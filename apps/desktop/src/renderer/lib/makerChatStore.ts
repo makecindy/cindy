@@ -3061,6 +3061,7 @@ function resolveActiveTurnPlanMode(
 
 type SteerPlanModeIntent = {
   requestedPlanMode: boolean | undefined;
+  owningTurnPlanMode: boolean | undefined;
   fromQueue: boolean;
   sawSteeringMarker: boolean;
   confirmedSameTurnSteer: boolean;
@@ -3070,10 +3071,37 @@ type SteerPlanModeIntent = {
 
 const steerPlanModeIntentsBySession = new Map<string, Map<string, SteerPlanModeIntent>>();
 
+function applyPlanModeToSessionCache(
+  sessionId: string,
+  clientId: string,
+  planMode: boolean | undefined,
+): void {
+  if (typeof planMode === 'boolean') {
+    rememberSentMessagePlanMode(sessionId, clientId, planMode);
+  } else {
+    sentMessagePlanModeBySession.get(sessionId)?.delete(clientId);
+  }
+}
+
+function applyPlanModeToChatMessage(
+  message: ChatMessage,
+  planMode: boolean | undefined,
+): ChatMessage {
+  if (typeof planMode === 'boolean') {
+    if (message.retryPlanMode === planMode) return message;
+    return { ...message, retryPlanMode: planMode };
+  }
+  if (!('retryPlanMode' in message)) return message;
+  const next = { ...message };
+  delete next.retryPlanMode;
+  return next;
+}
+
 function recordSteerPlanModeIntent(
   sessionId: string,
   clientId: string,
   requestedPlanMode: boolean | undefined,
+  owningTurnPlanMode: boolean | undefined,
   fromQueue: boolean,
 ): SteerPlanModeIntent {
   let intents = steerPlanModeIntentsBySession.get(sessionId);
@@ -3087,6 +3115,7 @@ function recordSteerPlanModeIntent(
   }
   const intent: SteerPlanModeIntent = {
     requestedPlanMode,
+    owningTurnPlanMode,
     fromQueue,
     sawSteeringMarker: false,
     confirmedSameTurnSteer: false,
@@ -3111,7 +3140,21 @@ function clearSteerPlanModeIntent(sessionId: string, clientId: string): void {
   if (intents.size === 0) steerPlanModeIntentsBySession.delete(sessionId);
 }
 
-function reconcileSteerFallbackPlanModesFromProjection(
+function resolveSettlingQueuedMessagePlanMode(
+  sessionId: string,
+  item: QueuedMessage,
+): boolean | undefined {
+  const steerIntent = getSteerPlanModeIntent(sessionId, item.clientId);
+  if (steerIntent?.confirmedSameTurnSteer) {
+    return steerIntent.owningTurnPlanMode;
+  }
+  if (typeof item.createOpts?.planMode === 'boolean') {
+    return item.createOpts.planMode;
+  }
+  return item.chatMessage.retryPlanMode;
+}
+
+function reconcileSteerPlanModesFromProjection(
   projection: AgentInputProjection,
   projectedQueue: readonly QueuedMessage[],
   projectedIds: ReadonlySet<string>,
@@ -3123,12 +3166,15 @@ function reconcileSteerFallbackPlanModesFromProjection(
   const dispatchDelivery = projection.queueSnapshot?.dispatchDelivery;
   const activeRecoveryItem =
     projection.recovery?.kind === 'active-turn' ? projection.recovery.item : undefined;
-  let fallbackModes: Map<string, boolean | undefined> | null = null;
+  let reconciledModes: Map<string, boolean | undefined> | null = null;
   for (const [clientId, intent] of intents) {
     const inSteering = steeringIds.has(clientId);
     if (inSteering) intent.sawSteeringMarker = true;
     if (dispatchClientId === clientId && dispatchDelivery === 'steer') {
       intent.confirmedSameTurnSteer = true;
+      applyPlanModeToSessionCache(projection.sessionId, clientId, intent.owningTurnPlanMode);
+      reconciledModes ??= new Map();
+      reconciledModes.set(clientId, intent.owningTurnPlanMode);
       continue;
     }
     if (intent.confirmedSameTurnSteer) continue;
@@ -3152,15 +3198,11 @@ function reconcileSteerFallbackPlanModesFromProjection(
         : activeTurnRecoveryMatches && typeof activeRecoveryItem?.createOpts?.planMode === 'boolean'
           ? activeRecoveryItem.createOpts.planMode
           : intent.requestedPlanMode;
-    if (typeof fallbackPlanMode === 'boolean') {
-      rememberSentMessagePlanMode(projection.sessionId, clientId, fallbackPlanMode);
-    } else {
-      sentMessagePlanModeBySession.get(projection.sessionId)?.delete(clientId);
-    }
-    fallbackModes ??= new Map();
-    fallbackModes.set(clientId, fallbackPlanMode);
+    applyPlanModeToSessionCache(projection.sessionId, clientId, fallbackPlanMode);
+    reconciledModes ??= new Map();
+    reconciledModes.set(clientId, fallbackPlanMode);
   }
-  return fallbackModes;
+  return reconciledModes;
 }
 
 function syncSteeredMessagePlanMode(
@@ -3168,24 +3210,13 @@ function syncSteeredMessagePlanMode(
   clientId: string,
   planMode: boolean | undefined,
 ): void {
-  if (typeof planMode === 'boolean') {
-    rememberSentMessagePlanMode(sessionId, clientId, planMode);
-  } else {
-    sentMessagePlanModeBySession.get(sessionId)?.delete(clientId);
-  }
+  applyPlanModeToSessionCache(sessionId, clientId, planMode);
   setState(sessionId, (s) => {
     let changed = false;
     const messages = s.messages.map((message) => {
       if (message.clientId !== clientId) return message;
-      if (typeof planMode === 'boolean') {
-        if (message.retryPlanMode === planMode) return message;
-        changed = true;
-        return { ...message, retryPlanMode: planMode };
-      }
-      if (!('retryPlanMode' in message)) return message;
-      changed = true;
-      const next = { ...message };
-      delete next.retryPlanMode;
+      const next = applyPlanModeToChatMessage(message, planMode);
+      if (next !== message) changed = true;
       return next;
     });
     return changed ? { ...s, messages } : s;
@@ -5697,7 +5728,7 @@ function applyInputProjection(
     markRemoteOptimisticSendAccepted(projection.sessionId, queued.clientId, queued);
     cancelRemoteOptimisticSettlingRetirement(projection.sessionId, queued.clientId);
   }
-  const fallbackSteerModes = reconcileSteerFallbackPlanModesFromProjection(
+  const reconciledSteerModes = reconcileSteerPlanModesFromProjection(
     projection,
     projectedQueue,
     projectedIds,
@@ -5843,13 +5874,13 @@ function applyInputProjection(
       ...locallyDispatchedQueueItems,
     ].reduce<ChatMessage[]>((messages, item) => {
       if (messages.some((message) => message.clientId === item.clientId)) return messages;
-      const row = {
-        ...item.chatMessage,
-        ...(typeof item.createOpts?.planMode === 'boolean'
-          ? { retryPlanMode: item.createOpts.planMode }
-          : {}),
-        isPendingPersist: true,
-      };
+      const row = applyPlanModeToChatMessage(
+        {
+          ...item.chatMessage,
+          isPendingPersist: true,
+        },
+        resolveSettlingQueuedMessagePlanMode(projection.sessionId, item),
+      );
       return [...messages, remoteProjection ? reserveRemoteUser(row, messages) : row];
     }, dedupedMessages);
     const projectionSettledCodexReconnect = Boolean(
@@ -5898,19 +5929,12 @@ function applyInputProjection(
         ? messagesBeforeAutoResume.filter((m) => m.clientId !== AUTO_RESUME_PENDING_CLIENT_ID)
         : messagesBeforeAutoResume;
     const collapsedMessages = collapseConsecutiveAutoResumeRows(withPendingCard);
-    const messages = fallbackSteerModes
-      ? collapsedMessages.map((message) => {
-          if (!fallbackSteerModes.has(message.clientId)) return message;
-          const fallbackPlanMode = fallbackSteerModes.get(message.clientId);
-          if (typeof fallbackPlanMode === 'boolean') {
-            if (message.retryPlanMode === fallbackPlanMode) return message;
-            return { ...message, retryPlanMode: fallbackPlanMode };
-          }
-          if (!('retryPlanMode' in message)) return message;
-          const next = { ...message };
-          delete next.retryPlanMode;
-          return next;
-        })
+    const messages = reconciledSteerModes
+      ? collapsedMessages.map((message) =>
+          reconciledSteerModes.has(message.clientId)
+            ? applyPlanModeToChatMessage(message, reconciledSteerModes.get(message.clientId))
+            : message,
+        )
       : collapsedMessages;
     const projectionErrorReason =
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
@@ -13716,6 +13740,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
       log.warn('remote optimistic composer restore failed:', restoreError);
     }
   }
+  clearSteerPlanModeIntent(sessionId, clientId);
   clearRemoteOptimisticSend(sessionId, clientId);
   if (!remoteOptimisticSendRecords(sessionId)?.size) {
     clearSessionStarting(sessionId);
@@ -13975,6 +14000,13 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     const optimisticMessage = { ...queued.chatMessage, isPendingPersist: true };
     if (record.deliveryMode === 'steer') {
       const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, queued.clientId);
+      recordSteerPlanModeIntent(
+        sessionId,
+        queued.clientId,
+        typeof queued.createOpts.planMode === 'boolean' ? queued.createOpts.planMode : undefined,
+        owningTurnPlanMode,
+        false,
+      );
       if (typeof owningTurnPlanMode === 'boolean') {
         optimisticMessage.retryPlanMode = owningTurnPlanMode;
       } else {
@@ -17905,6 +17937,7 @@ async function steerMessageCore(
     sessionId,
     queued.clientId,
     typeof queued.createOpts.planMode === 'boolean' ? queued.createOpts.planMode : undefined,
+    owningTurnPlanMode,
     false,
   );
   const deviceLinkRemote = remoteScopeAtStart !== null;
@@ -18166,6 +18199,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         sessionId,
         clientId,
         typeof queued.createOpts.planMode === 'boolean' ? queued.createOpts.planMode : undefined,
+        owningTurnPlanMode,
         true,
       );
       markLocalSentUserMessage(sessionId, clientId);

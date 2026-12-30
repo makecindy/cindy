@@ -78,6 +78,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { updateQueuedMessageContent, type AgentInputProjection } from '../../shared/agentInputQueue';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -1369,7 +1370,11 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
         createdAt: remoteSteers[0].chatMessage.createdAt ?? new Date().toISOString(),
       },
     });
-    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
+    expect(
+      makerChatStore
+        .getSnapshot(REMOTE_SESSION_ID)
+        .messages.find((m) => m.clientId === remoteSteers[0].clientId)?.retryPlanMode,
+    ).toBe(false);
   });
 
   it('preserves requested plan mode when a direct steer falls back to a new turn while racing the end of a normal turn', async () => {
@@ -1794,5 +1799,611 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     const resent = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
     expect(resent.createOpts.preservePlanMode).toBeUndefined();
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
+
+  it('reconciles restored remote Plan steer back to Plan mode when Host falls back to a new turn after plan_review approval', async () => {
+    vi.useFakeTimers();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    const remoteEnqueues: QueuedMessage[] = [];
+    const remoteSteers: QueuedMessage[] = [];
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        remoteEnqueues.push(args[1] as QueuedMessage);
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:input:steer') {
+        remoteSteers.push(args[1] as QueuedMessage);
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:resolve-interaction') {
+        return { accepted: true };
+      }
+      if (channel === 'maker:set-plan-mode' || channel === 'localDb:sessions:touchUserSend') {
+        return undefined;
+      }
+      if (channel === 'localDb:sessions:get') {
+        return await mocks.sessionGet(args[0]);
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-restored-fallback-initial',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'plan_review',
+        source: 'claude-code',
+        data: { requestId: 'pr-approve-restored', plan: '1. edit target file', planFilePath: '/tmp/plan.md' },
+      },
+    });
+    makerChatStore.respondToPlanReview(REMOTE_SESSION_ID, 'pr-approve-restored', true);
+    await flushMicrotasks();
+    expect(
+      makerChatStore
+        .getSnapshot(REMOTE_SESSION_ID)
+        .messages.find((m) => m.role === 'plan_review' && m.planReviewRequestId === 'pr-approve-restored')
+        ?.planReviewStatus,
+    ).toBe('approved');
+
+    const restoredClientId = 'restored-remote-plan-steer-1';
+    const restoredCreatedAt = new Date(Date.now() + 1000).toISOString();
+    const restoredRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: `message:${restoredClientId}`,
+      deviceId: 'mac-mini',
+      sessionId: REMOTE_SESSION_ID,
+      clientId: restoredClientId,
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'steer',
+      state: 'queued',
+      queued: {
+        clientId: restoredClientId,
+        content: 'restored plan steer falling back to new turn',
+        createdAt: restoredCreatedAt,
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        planModeAtSend: true,
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(restoredRecord);
+    await flushMicrotasks();
+    expect(remoteSteers).toHaveLength(1);
+    expect(remoteSteers[0]?.createOpts.planMode).toBe(true);
+
+    onInputProjection?.(
+      emptyProjection(REMOTE_SESSION_ID, {
+        pendingQueue: [],
+        steeringQueueClientIds: [],
+        queueSnapshot: {
+          host: 'mac-mini',
+          sequence: 2,
+          dispatchClientId: restoredClientId,
+          dispatchDelivery: 'turn',
+        },
+      }),
+    );
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-restored-plan-steer-turn',
+        clientId: restoredClientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'restored plan steer falling back to new turn',
+        createdAt: restoredCreatedAt,
+      },
+    });
+
+    const restoredRow = makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1);
+    expect(restoredRow?.clientId).toBe(restoredClientId);
+    expect(restoredRow?.retryPlanMode).toBe(true);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    remoteEnqueues.length = 0;
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = remoteEnqueues[0];
+    expect(retriedQueued?.text).toBe('restored plan steer falling back to new turn');
+    expect(retriedQueued?.createOpts.planMode).toBe(true);
+    expect(retriedQueued?.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('reconciles restored remote normal steer back to normal mode when Host falls back to a new turn after a Plan turn', async () => {
+    vi.useFakeTimers();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    const remoteEnqueues: QueuedMessage[] = [];
+    const remoteSteers: QueuedMessage[] = [];
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        remoteEnqueues.push(args[1] as QueuedMessage);
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:input:steer') {
+        remoteSteers.push(args[1] as QueuedMessage);
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:set-plan-mode' || channel === 'localDb:sessions:touchUserSend') {
+        return undefined;
+      }
+      if (channel === 'localDb:sessions:get') {
+        return await mocks.sessionGet(args[0]);
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-restored-normal-fallback-initial',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+
+    const restoredClientId = 'restored-remote-normal-steer-1';
+    const restoredCreatedAt = new Date(Date.now() + 1000).toISOString();
+    const restoredRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: `message:${restoredClientId}`,
+      deviceId: 'mac-mini',
+      sessionId: REMOTE_SESSION_ID,
+      clientId: restoredClientId,
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'steer',
+      state: 'queued',
+      queued: {
+        clientId: restoredClientId,
+        content: 'restored normal steer falling back to new turn',
+        createdAt: restoredCreatedAt,
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        planModeAtSend: false,
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(restoredRecord);
+    await flushMicrotasks();
+    expect(remoteSteers).toHaveLength(1);
+    expect(remoteSteers[0]?.createOpts.planMode).toBe(false);
+
+    onInputProjection?.(
+      emptyProjection(REMOTE_SESSION_ID, {
+        pendingQueue: [],
+        steeringQueueClientIds: [],
+        queueSnapshot: {
+          host: 'mac-mini',
+          sequence: 2,
+          dispatchClientId: restoredClientId,
+          dispatchDelivery: 'turn',
+        },
+      }),
+    );
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-restored-normal-steer-turn',
+        clientId: restoredClientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'restored normal steer falling back to new turn',
+        createdAt: restoredCreatedAt,
+      },
+    });
+
+    const restoredRow = makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1);
+    expect(restoredRow?.clientId).toBe(restoredClientId);
+    expect(restoredRow?.retryPlanMode).toBe(false);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    remoteEnqueues.length = 0;
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = remoteEnqueues[0];
+    expect(retriedQueued?.text).toBe('restored normal steer falling back to new turn');
+    expect(retriedQueued?.createOpts.planMode).toBe(false);
+    expect(retriedQueued?.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('preserves owning Plan turn mode on settling row when steering a queued normal message confirms same-turn delivery', async () => {
+    vi.useFakeTimers();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    const remoteEnqueues: QueuedMessage[] = [];
+    const remoteSteers: QueuedMessage[] = [];
+    let queuedNormalItem: QueuedMessage | undefined;
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const queued = args[1] as QueuedMessage;
+        remoteEnqueues.push(queued);
+        if (queued.text === 'queued normal message steered into plan') {
+          queuedNormalItem = queued;
+          return emptyProjection(String(args[0]), {
+            pendingQueue: [queued],
+            turnInProgress: true,
+          });
+        }
+        return emptyProjection(String(args[0]), { turnInProgress: true });
+      }
+      if (channel === 'maker:input:steer') {
+        remoteSteers.push(args[1] as QueuedMessage);
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]), {
+          pendingQueue: queuedNormalItem ? [queuedNormalItem] : [],
+          turnInProgress: true,
+        });
+      }
+      if (channel === 'maker:set-plan-mode' || channel === 'localDb:sessions:touchUserSend') {
+        return undefined;
+      }
+      if (channel === 'localDb:sessions:get') {
+        return await mocks.sessionGet(args[0]);
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-settling-plan-initial',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(false);
+
+    await makerChatStore.sendMessage(
+      REMOTE_SESSION_ID,
+      'queued normal message steered into plan',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    await flushMicrotasks();
+    expect(queuedNormalItem).toBeDefined();
+    expect(queuedNormalItem?.createOpts.planMode).toBe(false);
+    expect(
+      makerChatStore
+        .getSnapshot(REMOTE_SESSION_ID)
+        .pendingQueue.some((item) => item.clientId === queuedNormalItem!.clientId),
+    ).toBe(true);
+    expect(
+      makerChatStore
+        .getSnapshot(REMOTE_SESSION_ID)
+        .messages.some((message) => message.clientId === queuedNormalItem!.clientId),
+    ).toBe(false);
+
+    const accepted = await makerChatStore.steerQueuedMessage(
+      REMOTE_SESSION_ID,
+      queuedNormalItem!.clientId,
+    );
+    expect(accepted).toBe(true);
+    expect(remoteSteers).toHaveLength(1);
+
+    onInputProjection?.(
+      emptyProjection(REMOTE_SESSION_ID, {
+        pendingQueue: [],
+        steeringQueueClientIds: [],
+        turnInProgress: true,
+        queueSnapshot: {
+          host: 'mac-mini',
+          sequence: 5,
+          dispatchClientId: queuedNormalItem!.clientId,
+          dispatchDelivery: 'steer',
+        },
+      }),
+    );
+
+    const settlingRow = makerChatStore
+      .getSnapshot(REMOTE_SESSION_ID)
+      .messages.find((message) => message.clientId === queuedNormalItem!.clientId);
+    expect(settlingRow).toBeDefined();
+    expect(settlingRow?.isPendingPersist).toBe(true);
+    expect(settlingRow?.retryPlanMode).toBe(true);
+
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-settling-normal-steered-into-plan',
+        clientId: queuedNormalItem!.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'queued normal message steered into plan',
+        createdAt: queuedNormalItem!.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    remoteEnqueues.length = 0;
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = remoteEnqueues[0];
+    expect(retriedQueued?.text).toBe('queued normal message steered into plan');
+    expect(retriedQueued?.createOpts.planMode).toBe(true);
+    expect(retriedQueued?.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('keeps owning normal turn mode on settling row when steering a queued Plan message into a normal turn', async () => {
+    vi.useFakeTimers();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    const remoteEnqueues: QueuedMessage[] = [];
+    let queuedPlanItem: QueuedMessage | undefined;
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const queued = args[1] as QueuedMessage;
+        remoteEnqueues.push(queued);
+        if (queued.text === 'queued plan message steered into normal') {
+          queuedPlanItem = queued;
+          return emptyProjection(String(args[0]), {
+            pendingQueue: [queued],
+            turnInProgress: true,
+          });
+        }
+        return emptyProjection(String(args[0]), { turnInProgress: true });
+      }
+      if (channel === 'maker:input:steer') {
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]), {
+          pendingQueue: queuedPlanItem ? [queuedPlanItem] : [],
+          turnInProgress: true,
+        });
+      }
+      if (channel === 'maker:set-plan-mode' || channel === 'localDb:sessions:touchUserSend') {
+        return undefined;
+      }
+      if (channel === 'localDb:sessions:get') {
+        return await mocks.sessionGet(args[0]);
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: false,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial normal turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-settling-normal-initial',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial normal turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    await makerChatStore.sendMessage(
+      REMOTE_SESSION_ID,
+      'queued plan message steered into normal',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    await flushMicrotasks();
+    expect(queuedPlanItem).toBeDefined();
+    expect(queuedPlanItem?.createOpts.planMode).toBe(true);
+
+    const accepted = await makerChatStore.steerQueuedMessage(
+      REMOTE_SESSION_ID,
+      queuedPlanItem!.clientId,
+    );
+    expect(accepted).toBe(true);
+
+    onInputProjection?.(
+      emptyProjection(REMOTE_SESSION_ID, {
+        pendingQueue: [],
+        steeringQueueClientIds: [],
+        turnInProgress: true,
+        queueSnapshot: {
+          host: 'mac-mini',
+          sequence: 5,
+          dispatchClientId: queuedPlanItem!.clientId,
+          dispatchDelivery: 'steer',
+        },
+      }),
+    );
+
+    const settlingRow = makerChatStore
+      .getSnapshot(REMOTE_SESSION_ID)
+      .messages.find((message) => message.clientId === queuedPlanItem!.clientId);
+    expect(settlingRow).toBeDefined();
+    expect(settlingRow?.isPendingPersist).toBe(true);
+    expect(settlingRow?.retryPlanMode).toBe(false);
+
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-settling-plan-steered-into-normal',
+        clientId: queuedPlanItem!.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'queued plan message steered into normal',
+        createdAt: queuedPlanItem!.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    remoteEnqueues.length = 0;
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = remoteEnqueues[0];
+    expect(retriedQueued?.text).toBe('queued plan message steered into normal');
+    expect(retriedQueued?.createOpts.planMode).toBe(false);
+    expect(retriedQueued?.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
   });
 });
