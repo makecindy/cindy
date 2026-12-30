@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, setClaudeSupportedModelsListener, type AuthState, type Maker, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import { isProviderDisabled, type CatalogModel } from '@cindy/model-providers';
@@ -12,7 +13,7 @@ import { mapCodexAppServerModelsToCatalog } from '../../../desktop/src/main/make
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { createAnthropicModelDiscovery, mergeAnthropicPoolSdkModels } from '../../../desktop/src/main/maker-host/model-discovery/anthropicDiscoveryCore.js';
 import { captureNativeProviderAuthorizationGeneration, isNativeProviderAuthBound, isNativeProviderAuthRevoked, isNativeProviderAuthSharedSystemCredential } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
-import { restoreCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
+import { restoreCodexModelSnapshot, saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { mergeSubscriptionPoolClaudeModels, mergeSubscriptionPoolCodexModels, type ClaudePoolAccountModelEntry, type CodexPoolAccountModelEntry } from '../../../desktop/src/main/subscription-accounts/poolModelsMergeCore.js';
 import { accountDirectory, accountOwnerPrefix, readBoundSubscriptionAccountIds, readLegacyCodexProviderId, readPool, readProviderBoundAccountIds } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -66,8 +67,12 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
   let sawHold = false;
   let lastCodexModels: CatalogModel[] = [];
   let codexAuthEpoch = 0;
+  let lastCodexAccountKey: string | undefined;
+  let retiredCodexKey: string | undefined;
+  let allowNextCodexShrink = false;
   let lastClaudeEmail: string | undefined;
   let lastClaudeLoggedIn: boolean | undefined;
+  let retiredClaudeKey: string | null = null;
   let allowNextClaudeShrink = false;
   const claudePoolSnapshots = new Map<string, PoolClaudeSnapshot>();
   const codexPoolSnapshots = new Map<string, PoolCodexSnapshot>();
@@ -78,6 +83,9 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
 
   const ownerCurrent = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && ports.isCurrent();
   const writable = () => ownerCurrent() && !ports.isHeld();
+  const claudeAccountKeyOf = (email?: string | null) =>
+    email?.trim() ? createHash('sha256').update(email.trim().toLowerCase()).digest('hex') : null;
+  const currentClaudeAccountKey = () => claudeAccountKeyOf(peekClaudeCliLoginStatus()?.email ?? lastClaudeEmail);
   const isSigningIn = (kind: SubscriptionProvider, accountId: string) => ports.subscriptionAccounts?.()?.signingIn?.(kind, accountId) === true;
   const hasAnySigningIn = (kind: SubscriptionProvider) => {
     const pool = readPool(kind);
@@ -126,6 +134,12 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     applyDiscoveredModels: models => setAnthropicDiscoveredModels(models),
     canWriteDisk: writable,
     writeGeneration: ports.holdGeneration,
+    accountKey: currentClaudeAccountKey,
+    canHydrateCache: cachedKey => {
+      if (!retiredClaudeKey) return true;
+      const currentKey = currentClaudeAccountKey();
+      return Boolean(currentKey && currentKey === retiredClaudeKey && (!cachedKey || cachedKey === currentKey));
+    },
     preserveOnAnyShrink: true,
     onApplied: () => notifyChanged('anthropic'),
     log,
@@ -235,22 +249,50 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     await anthropicDiscovery.loadFromDiskCache(generation);
   }
 
-  async function hydrateCodexCache(generation: number, allowShrink = false): Promise<void> {
+  async function hydrateCodexCache(generation: number, allowShrink = false, forceReloadSnapshots = false): Promise<void> {
     if (!ownerCurrent() || generation !== ports.holdGeneration()) return;
     const epoch = codexAuthEpoch;
     const stillCurrent = () => ownerCurrent() && generation === ports.holdGeneration() && epoch === codexAuthEpoch;
     const pool = readPool('openai');
     if (!pool) {
       const bound = isBound('openai');
+      const preview = await readCodexLocalAuthPreview(ports.codexHome()).catch(() => ({ authenticated: false as const }));
+      if (!stillCurrent()) return;
+      const currentKey = bound && preview.authenticated && preview.authSource === 'oauth' ? preview.accountKey : undefined;
+      const priorKey = lastCodexAccountKey ?? retiredCodexKey;
+      const accountSwitched = Boolean(priorKey && currentKey && currentKey !== priorKey);
+      if (accountSwitched) {
+        allowNextCodexShrink = true;
+        lastCodexAccountKey = currentKey;
+        retiredCodexKey = undefined;
+        const ownSnapshot = currentKey ? await restoreCodexModelSnapshot('default', currentKey).catch(() => undefined) : undefined;
+        if (!stillCurrent()) return;
+        if (ownSnapshot?.models.length) applyCodexMainModels(ownSnapshot.models, 'cache', true);
+        return;
+      }
       const cached = await readCodexDiscoveredModelsFromHome(ports.codexHome(), bound);
-      if (!stillCurrent() || cached === null) return;
-      if (cached.length === 0) {
-        if (!isSigningIn('openai', 'default') && lastCodexModels.length > 0 && !(await hasActiveCodexOAuthInHome(ports.codexHome(), bound)) && stillCurrent()) {
+      if (!stillCurrent()) return;
+      let resolved = cached && cached.length > 0 ? cached : null;
+      if (!resolved && currentKey) {
+        const snapshot = await restoreCodexModelSnapshot('default', currentKey).catch(() => undefined);
+        if (!stillCurrent()) return;
+        if (snapshot?.models.length) resolved = snapshot.models;
+      }
+      if (!resolved) {
+        if (cached !== null && !isSigningIn('openai', 'default') && lastCodexModels.length > 0 && !(await hasActiveCodexOAuthInHome(ports.codexHome(), bound)) && stillCurrent()) {
           applyCodexMainModels([], 'cache', true);
         }
         return;
       }
-      applyCodexMainModels(cached, 'cache', allowShrink);
+      if (currentKey) {
+        lastCodexAccountKey = currentKey;
+        retiredCodexKey = undefined;
+        if (writable()) {
+          await saveCodexModelSnapshot('default', currentKey, { models: resolved, confirmedAt: Date.now() }, () =>
+            writable() && ports.holdGeneration() === generation && codexAuthEpoch === epoch).catch(() => undefined);
+        }
+      }
+      applyCodexMainModels(resolved, 'cache', allowShrink);
       return;
     }
     let changed = false;
@@ -266,7 +308,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       codexPoolAuth.set(account.id, { authenticated, ...(accountKey ? { accountKey } : {}) });
       if (!authenticated || !accountKey) { if (codexPoolSnapshots.delete(account.id)) changed = true; continue; }
       const existing = codexPoolSnapshots.get(account.id);
-      if (existing?.accountKey === accountKey && existing.models.length > 0) continue;
+      if (!forceReloadSnapshots && existing?.accountKey === accountKey && existing.models.length > 0) continue;
       const restored = await restoreCodexModelSnapshot(account.id, accountKey).catch(() => undefined);
       if (!stillCurrent()) return;
       let restoredModels = restored?.models ?? [];
@@ -276,11 +318,13 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
         if (fallback?.length) restoredModels = fallback;
       }
       if (restoredModels.length > 0) {
+        const nextModels = !allowShrink && existing?.accountKey === accountKey && existing.models.length > restoredModels.length
+          ? existing.models : restoredModels;
         codexPoolSnapshots.set(account.id, {
-          accountKey, models: restoredModels, probedInSession: false,
+          accountKey, models: nextModels, probedInSession: forceReloadSnapshots ? true : existing?.probedInSession ?? false,
           ...(restored?.retainedDisplay ? { retainedDisplay: restored.retainedDisplay.models } : {}),
         });
-        changed = true;
+        if (!sameModels(existing?.models, nextModels)) changed = true;
       }
     }
     const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
@@ -417,7 +461,22 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     });
     assertCurrent();
     if (!ok || mapped.length === 0) return false;
-    applyCodexMainModels(mapped, 'list', false);
+    const preview = await readCodexLocalAuthPreview(ports.codexHome()).catch(() => ({ authenticated: false as const }));
+    assertCurrent();
+    const currentKey = preview.authenticated && preview.authSource === 'oauth' ? preview.accountKey : undefined;
+    const priorKey = lastCodexAccountKey ?? retiredCodexKey;
+    const switched = Boolean(priorKey && currentKey && currentKey !== priorKey);
+    const allowShrink = allowNextCodexShrink || switched;
+    allowNextCodexShrink = false;
+    if (currentKey) {
+      lastCodexAccountKey = currentKey;
+      retiredCodexKey = undefined;
+    }
+    applyCodexMainModels(mapped, 'list', allowShrink);
+    if (currentKey && writable()) {
+      await saveCodexModelSnapshot('default', currentKey, { models: mapped, confirmedAt: Date.now() }, () =>
+        writable() && ports.holdGeneration() === generation && codexAuthEpoch === epoch).catch(() => undefined);
+    }
     return true;
   }
 
@@ -522,6 +581,8 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
   function clearCodex(): void {
     cancel('openai');
     codexAuthEpoch += 1;
+    if (lastCodexAccountKey) retiredCodexKey = lastCodexAccountKey;
+    lastCodexAccountKey = undefined;
     codexPoolSnapshots.clear(); codexPoolAuth.clear();
     applyCodexMainModels([], 'cache', true);
   }
@@ -539,19 +600,28 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
           if (writable() && resumedGeneration !== undefined) void refresh('anthropic', { force: true });
           return;
         }
+        const prevKey = currentClaudeAccountKey() ?? retiredClaudeKey;
+        retiredClaudeKey = prevKey ?? 'unknown';
         lastClaudeEmail = undefined; claudePoolSnapshots.clear(); claudePoolAuth.clear();
-        void anthropicDiscovery.clear(writable()).catch(() => undefined);
+        void anthropicDiscovery.clear(prevKey === null && writable()).catch(() => undefined);
         return;
       }
-      const switched = Boolean(lastClaudeEmail && options.email && options.email !== lastClaudeEmail);
+      const nextKey = claudeAccountKeyOf(options.email ?? peekClaudeCliLoginStatus()?.email);
+      const switched = Boolean((lastClaudeEmail && options.email && options.email !== lastClaudeEmail)
+        || (retiredClaudeKey && nextKey && nextKey !== retiredClaudeKey));
       if (options.email) lastClaudeEmail = options.email;
       const runAfter = (task: Promise<unknown>) => void task.catch(() => undefined).then(() => {
         if (writable() && resumedGeneration !== undefined && ports.holdGeneration() === gen) void refresh('anthropic', { force: true });
       });
       if (switched) {
+        retiredClaudeKey = null;
+        allowNextClaudeShrink = true;
         cancel('anthropic'); claudePoolSnapshots.delete('default'); claudePoolAuth.delete('default');
         runAfter(anthropicDiscovery.clear(writable()));
-      } else if (writable()) runAfter(hydrateAnthropicCache(gen));
+      } else if (writable()) {
+        if (nextKey && nextKey === retiredClaudeKey) retiredClaudeKey = null;
+        runAfter(hydrateAnthropicCache(gen));
+      }
       return;
     }
     if (authenticated && options.liveModelsApplied) { cancel('openai'); return; }
@@ -688,7 +758,9 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     pauseForHold() { sawHold = true; cancel('anthropic'); cancel('openai'); },
     onNativeOAuthCommitted(action: 'login' | 'logout') {
       if (!ownerCurrent() || action !== 'logout') return;
-      cancel('anthropic'); lastClaudeEmail = undefined; claudePoolSnapshots.delete('default'); claudePoolAuth.delete('default');
+      cancel('anthropic');
+      retiredClaudeKey = currentClaudeAccountKey() ?? retiredClaudeKey ?? 'unknown';
+      lastClaudeEmail = undefined; claudePoolSnapshots.delete('default'); claudePoolAuth.delete('default');
       if (readPool('anthropic')) void publishClaudePool(true, false);
       else void anthropicDiscovery.clear(false).catch(() => undefined);
     },
@@ -711,7 +783,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       await resume(true, true);
     },
     discoverAnthropicScoped: (scope: CredentialsRotationScope) => discoverScoped('anthropic', scope),
-    discoverCodexScoped: (scope: CredentialsRotationScope) => discoverScoped('openai', scope),
+    syncCodexPoolSnapshots: () => (readPool('openai') ? hydrateCodexCache(ports.holdGeneration(), false, true) : Promise.resolve()),
     waitForIdleForTest: () => anthropicDiscovery.waitForIdleForTest(),
     close() {
       if (closed) return;

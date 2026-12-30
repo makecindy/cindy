@@ -57,14 +57,14 @@ export function createExecutionOwner(ports: ExecutionOwnerPorts) {
 type Publication<T> = (scope: CredentialsRotationScope) => Promise<() => T>;
 type ModelExecutionPorts = ExecutionOwnerPorts &
   Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'prepareCodexRediscovery' | 'onClaudeModels'> & {
-    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list'>;
+    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list'> & {
+      nativeModelDiscovery?: Pick<import('../../assembly/native-model-discovery.js').HostNativeModelDiscovery, 'syncCodexPoolSnapshots'>;
+    };
     agentGraph: Pick<OwnerRefreshPorts, 'maker'>;
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
     catalog: Publication<{ changed: boolean }>;
-    discovery: Record<'anthropic' | 'openaiMedia' | 'xai' | 'xaiMedia', Publication<boolean>> & {
-      openai?: Publication<boolean>;
-    };
+    discovery: Record<'anthropic' | 'openaiMedia' | 'xai' | 'xaiMedia', Publication<boolean>>;
     prepareCodexModels(...args: Parameters<OwnerRefreshPorts['onCodexModels']>): Promise<() => void>;
   };
 
@@ -124,19 +124,20 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
     onClaudeModels(id, models) { current().admit(); ports.onClaudeModels(id, models); },
     refreshCatalog: scope => publish(ports.catalog, scope),
     refreshProvider(id, scope) {
-      const discover = (kind: Exclude<keyof typeof ports.discovery, 'openai'>) => publish(ports.discovery[kind], scope);
+      const discover = (kind: keyof typeof ports.discovery) => publish(ports.discovery[kind], scope);
       return refreshBuiltinProviderModels(id, {
         refreshXd: () => execution.listProviders({ ...scope, ownerId: owner.ownerId, force: true,
           gateway: ports.modelAccess.gateway }).then(result => { if (result.error) throw new Error(result.error); }),
         refreshAnthropic: () => discover('anthropic'),
-        refreshOpenAi() {
-          if (ports.discovery.openai) return publish(ports.discovery.openai, scope);
+        async refreshOpenAi() {
           scope.assertBeforeCommit();
-          return maker.refreshAgentLocalModels('codex', {
+          const ok = await maker.refreshAgentLocalModels('codex', {
             credentialMode: 'oauth-bearer', signal: scope.signal,
             assertCurrent: scope.assertBeforeCommit,
             assertDeliveryCurrent: () => { scope.signal.throwIfAborted(); current().reply(); },
           });
+          if (ok) await ports.config.nativeModelDiscovery?.syncCodexPoolSnapshots().catch(() => undefined);
+          return ok;
         },
         refreshOpenAiMedia: () => discover('openaiMedia'),
         refreshXai: () => discover('xai'),

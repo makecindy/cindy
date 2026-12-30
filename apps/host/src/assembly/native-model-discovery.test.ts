@@ -32,6 +32,7 @@ import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../deskt
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.ts';
 import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.ts';
 import { createAnthropicModelDiscovery } from '../../../desktop/src/main/maker-host/model-discovery/anthropicDiscoveryCore.ts';
 import { createHostNativeModelDiscovery } from './native-model-discovery.ts';
 
@@ -274,7 +275,8 @@ test('Claude discovery lists models, preserves list on failure or shrink, refres
     f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length ?? 0,
     0,
   );
-  assert.equal(fs.existsSync(cacheFile), false);
+  const persistedOnLogout = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as { accountKey?: string };
+  assert.equal(typeof persistedOnLogout.accountKey, 'string');
 });
 
 test('extra Claude subscription accounts merge with Desktop pool rules across main and separate providers', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -872,6 +874,14 @@ test('offline CLI status failure preserves hydrated anthropic-models.json, while
   assert.equal(fs.existsSync(cacheFile), true, 'logout commit leaves disk removal to Desktop commit or revoked cleanup');
 
   await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'unidentified logout refuses to rehydrate untagged anthropic-models.json',
+  );
+  f.config.nativeModelDiscovery.noteClaudeModels('anthropic', [{
+    value: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'],
+  }]);
   assert.equal(getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length, 1);
   unbindNativeProviderAuth('anthropic', { revoked: true });
   await f.config.publicViews();
@@ -1250,4 +1260,210 @@ test('primary ChatGPT invalidation preserves healthy extra pool account snapshot
     f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'openai')?.models.codex?.map(m => m.id),
     ['gpt-5.4-healthy'],
   );
+});
+
+test('Claude logout then login different account shows only new account models, while same account offline reuses cache', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'acct-a@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  let probeMode: 'acct-a' | 'acct-b' | 'offline' = 'acct-a';
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        if (probeMode === 'offline') throw new Error('offline');
+        const rows = probeMode === 'acct-a'
+          ? [
+              { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
+              { value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7' },
+              { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5', supportsEffort: false },
+            ]
+          : [{ value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7' }];
+        options?.onSupportedModels?.(rows);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  await f.config.nativeModelDiscovery.resume();
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-7', 'claude-haiku-4-5'],
+  );
+
+  f.config.onNativeOAuthCommitted('maker:claude-oauth:logout');
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual((await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code'] ?? [], []);
+
+  probeMode = 'offline';
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'acct-a@example.test' });
+  f.config.nativeModelDiscovery.authChanged('anthropic', true, { email: 'acct-a@example.test' });
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-7', 'claude-haiku-4-5'],
+    're-logging in as same account A offline still reuses cached list',
+  );
+
+  f.config.onNativeOAuthCommitted('maker:claude-oauth:logout');
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+
+  probeMode = 'offline';
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'acct-b@example.test' });
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'different account B must not hydrate account A cached list',
+  );
+  probeMode = 'acct-b';
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-sonnet-4-7'],
+    'account B with fewer models shows only B models without being blocked by A list',
+  );
+});
+
+test('ChatGPT primary logout then login different account shows only new account models, while same account offline reuses cache', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const writeCodexAuth = (id: string, email: string) => fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt(id, email), id_token: fakeJwt(id, email), account_id: id },
+  }));
+  writeCodexAuth('codex-a', 'a@example.test');
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    fetched_at: new Date().toISOString(),
+    client_version: '0.180.0',
+    models: [
+      { slug: 'gpt-5.4', display_name: 'GPT-5.4', visibility: 'list', supported_in_api: true, priority: 1, context_window: 272_000 },
+      { slug: 'gpt-5.4-mini', display_name: 'GPT-5.4 Mini', visibility: 'list', supported_in_api: true, priority: 2, context_window: 272_000 },
+    ],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  let probeMode: 'offline' | 'acct-b' = 'offline';
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'codex') return false;
+        if (probeMode === 'offline') throw new Error('offline');
+        await options?.onModelsListed?.([codexItem('gpt-5.4-mini', 'GPT-5.4 Mini')]);
+        return true;
+      },
+    },
+    codexAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini'],
+  );
+
+  f.config.nativeModelDiscovery.authChanged('openai', false);
+  fs.rmSync(path.join(codexHome, 'models_cache.json'), { force: true });
+  assert.deepEqual((await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex ?? [], []);
+
+  probeMode = 'offline';
+  writeCodexAuth('codex-a', 'a@example.test');
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini'],
+    're-logging in as same ChatGPT account A offline reuses A cached models even after models_cache.json removal',
+  );
+
+  f.config.nativeModelDiscovery.authChanged('openai', false);
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    fetched_at: new Date().toISOString(),
+    client_version: '0.180.0',
+    models: [
+      { slug: 'gpt-5.4', display_name: 'GPT-5.4', visibility: 'list', supported_in_api: true, priority: 1, context_window: 272_000 },
+      { slug: 'gpt-5.4-mini', display_name: 'GPT-5.4 Mini', visibility: 'list', supported_in_api: true, priority: 2, context_window: 272_000 },
+    ],
+  }));
+
+  probeMode = 'acct-b';
+  writeCodexAuth('codex-b', 'b@example.test');
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'openai')?.models.codex ?? [],
+    [],
+    'different ChatGPT account B must not inherit stale account A models_cache.json',
+  );
+  await f.config.nativeModelDiscovery.refresh('openai', { force: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-mini'],
+    'ChatGPT account B with fewer models shows only B models',
+  );
+});
+
+test('forced ChatGPT pool discovery waits for aborted prior flight and starts a fresh probe instead of coalescing into undefined', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-force', 'force@example.test'), id_token: fakeJwt('acct-force', 'force@example.test'), account_id: 'acct-force' },
+  }));
+  const accountKey = codexAccountDisplayKey('force@example.test', 'acct-force')!;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: { openai: { legacyCodexDefault: true, strategy: 'round-robin', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] } },
+    bindings: {},
+  }));
+
+  let calls = 0;
+  const firstEntered = Promise.withResolvers<void>();
+  const disposeGate = Promise.withResolvers<void>();
+  const chatgpt = createHostChatgptAccounts({
+    codexHome: () => codexHome,
+    outboundFetch: async () => new Response(null, { status: 200 }),
+    captureCheck: () => () => {},
+    engine: () => ({
+      refreshLocalModels: async options => {
+        calls += 1;
+        if (calls === 1) {
+          firstEntered.resolve();
+          await new Promise<void>((_, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+          return false;
+        }
+        await options?.onModelsListed?.([codexItem('gpt-5.5', 'GPT-5.5')]);
+        return true;
+      },
+      disposeAccountHosts: async () => {
+        if (calls === 1) await disposeGate.promise;
+      },
+    }),
+  });
+
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const first = chatgpt.discoverModels('default', accountKey, c1.signal, false);
+  await firstEntered.promise;
+  c1.abort();
+  const forced = chatgpt.discoverModels('default', accountKey, c2.signal, true);
+  disposeGate.resolve();
+  assert.equal(await first, undefined);
+  const models = await forced;
+  assert.equal(calls, 2, 'forced discovery started a fresh probe after prior aborted flight settled');
+  assert.deepEqual(models?.map(m => m.id), ['gpt-5.5']);
 });

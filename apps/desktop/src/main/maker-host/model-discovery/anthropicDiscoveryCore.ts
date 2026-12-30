@@ -290,6 +290,8 @@ export interface AnthropicModelDiscoveryPorts {
   applyDiscoveredModels(models: CatalogModel[]): void;
   canWriteDisk?(): boolean;
   writeGeneration?(): number;
+  accountKey?(): string | null;
+  canHydrateCache?(cachedAccountKey: string | null): boolean;
   preserveOnAnyShrink?: boolean;
   onApplied?(models: CatalogModel[]): void;
   log?: Pick<Logger, 'info' | 'warn'>;
@@ -384,10 +386,12 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
   ): Promise<void> {
     const expectedWriteGen = writeGen();
     if (!writeCurrent(expectedWriteGen) || !generationCanApply(generation, models)) return;
+    const accountKey = options?.pooled ? null : (ports.accountKey?.() ?? null);
     const payload = JSON.stringify(
       {
         fetchedAt: new Date().toISOString(),
         ...(options?.pooled ? { pooled: true } : {}),
+        ...(accountKey ? { accountKey } : {}),
         models,
         explicitWindows: Object.fromEntries(explicitWindows),
         explicitEffortModelIds: models.map((model) => model.id).filter((id) => explicitEffortModelIds.has(id)),
@@ -455,6 +459,11 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
     try {
       const raw: unknown = JSON.parse(await fsp.readFile(ports.cacheFilePath(), 'utf-8'));
       if (generation !== authGeneration || writeGen() !== expectedWriteGen || !ports.hasConnectedClaudeAccount()) return false;
+      const rawAccountKey = (raw as { accountKey?: unknown } | null)?.accountKey;
+      const cachedKey = typeof rawAccountKey === 'string' && rawAccountKey.length > 0 ? rawAccountKey : null;
+      const currentKey = ports.accountKey?.() ?? null;
+      if (cachedKey && currentKey && cachedKey !== currentKey) return false;
+      if (ports.canHydrateCache?.(cachedKey) === false) return false;
       const models = (raw as { models?: unknown } | null)?.models;
       if (!Array.isArray(models) || models.length === 0) return false;
       const windows = (raw as { explicitWindows?: unknown }).explicitWindows;

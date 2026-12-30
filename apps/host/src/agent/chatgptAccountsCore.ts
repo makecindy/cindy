@@ -37,7 +37,7 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
     isNativeProviderAuthSharedSystemCredential: provider => isNativeProviderAuthSharedSystemCredential(provider, { repair: false }),
   });
   const rejected = new Map<string, string>();
-  const discoveries = new Map<string, Promise<CatalogModel[] | undefined>>();
+  const discoveries = new Map<string, { promise: Promise<CatalogModel[] | undefined>; signal?: AbortSignal }>();
   const failedAt = new Map<string, number>();
   const now = () => ports.now?.() ?? Date.now();
   const directoryOf = (accountId: string) => homes.directoryFor('openai', accountId);
@@ -104,9 +104,16 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
 
   function discovery(accountId: string, accountKey: string, check?: () => void, signal?: AbortSignal): Promise<CatalogModel[] | undefined> {
     const key = JSON.stringify([accountId, accountKey]);
-    const pending = discoveries.get(key);
-    if (pending) return pending;
+    const existing = discoveries.get(key);
+    if (existing) {
+      if (!existing.signal?.aborted) return existing.promise;
+      return existing.promise.then(() => (signal?.aborted ? undefined : discovery(accountId, accountKey, check, signal)));
+    }
     const guard = check ?? ports.captureCheck();
+    const entry: { promise: Promise<CatalogModel[] | undefined>; signal?: AbortSignal } = {
+      signal,
+      promise: Promise.resolve(undefined),
+    };
     const flight = discover(accountId, accountKey, guard, signal).then(models => {
       failedAt.delete(key);
       return models;
@@ -116,8 +123,11 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
       if (!signal?.aborted && checkValid) failedAt.set(key, now());
       log.warn('ChatGPT account model discovery failed', { error: error instanceof Error ? error.name : typeof error });
       return undefined;
-    }).finally(() => { discoveries.delete(key); });
-    discoveries.set(key, flight);
+    }).finally(() => {
+      if (discoveries.get(key) === entry) discoveries.delete(key);
+    });
+    entry.promise = flight;
+    discoveries.set(key, entry);
     return flight;
   }
 

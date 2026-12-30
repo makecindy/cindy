@@ -93,7 +93,9 @@ export function createHostAssemblyContext(
     publish: (event) => {
       sources.eventHub.publish(event);
     },
-    onNativeOAuthCommitted: sources.onNativeOAuthCommitted,
+    onNativeOAuthCommitted: (channel) => {
+      sources.onNativeOAuthCommitted?.(channel);
+    },
   };
   return assembleFamilyPorts(core, sources, [...families, ...inlinePortFamilies]);
 }

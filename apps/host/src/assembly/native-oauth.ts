@@ -15,7 +15,7 @@ export const nativeOAuthFamily = {
   family: 'native-oauth',
   resultFields: Object.fromEntries(nativeOAuthChannels.map(channel => [channel, { result }])),
   bind(ctx) {
-    const grant = createNativeOAuthGrants({ ...ctx, onCommitted: ctx.onNativeOAuthCommitted });
+    const grant = createNativeOAuthGrants(ctx);
     return Object.fromEntries(nativeOAuthChannels.map(channel => {
       const handler: HostIpcBinding = ([command], caller) => grant(channel, caller, command as Parameters<Grant>[2]);
       return [channel, handler];

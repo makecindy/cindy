@@ -632,7 +632,7 @@ export function batchOneSources(s: BatchSource, source: {
   const database = getCurrentDbClientSnapshot();
   const nativeDiscovery = (source.config as {
     nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
-      'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped' | 'discoverCodexScoped'>;
+      'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped'>;
   } | undefined)?.nativeModelDiscovery;
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
@@ -775,10 +775,6 @@ export function batchOneSources(s: BatchSource, source: {
       discovery: {
         anthropic: scope => source.discovery?.anthropic ? source.discovery.anthropic(scope)
           : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
-        ...(source.discovery?.openai || nativeDiscovery ? {
-          openai: scope => source.discovery?.openai ? source.discovery.openai(scope)
-            : nativeDiscovery ? nativeDiscovery.discoverCodexScoped(scope) : missing(),
-        } : {}),
         xai: discovery('xai'),
         openaiMedia: discovery('openaiMedia'),
         xaiMedia: discovery('xaiMedia'),
