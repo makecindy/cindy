@@ -51,8 +51,22 @@ import { HELP_KNOWLEDGE } from '../../../desktop/src/main/maker-ipc/helpKnowledg
 import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
+import { createHostHelperSessionTools, type HostHelperSessionToolsPorts } from './hostHelperSessionToolsCore.js';
 
-const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set([
+  'ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project',
+  'hibernate_task_worktree', 'set_current_session_title', 'rename_sessions', 'archive_sessions',
+  'unarchive_sessions', 'complete_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions',
+  'delete_session', 'move_session', 'create_task_worktree', 'create_task_tag', 'update_task_tag',
+  'add_task_tags', 'remove_task_tags', 'reorder_task_tags', 'delete_task_tag',
+]);
+const SESSION_LIFECYCLE_TOOLS = new Set([
+  'set_current_session_title', 'rename_sessions', 'archive_sessions', 'unarchive_sessions',
+  'complete_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions', 'delete_session',
+  'move_session', 'create_task_worktree', 'list_task_tags', 'get_task_tags', 'find_tasks_by_tag',
+  'create_task_tag', 'update_task_tag', 'add_task_tags', 'remove_task_tags', 'reorder_task_tags',
+  'delete_task_tag',
+]);
 
 interface Options {
   profileDir: string;
@@ -95,6 +109,7 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  sessionTools?: Omit<HostHelperSessionToolsPorts, 'current' | 'owner' | 'profileHold' | 'isCallerBlocked' | 'withAccountDataAccess'>;
   t(key: string): string;
 }
 
@@ -137,6 +152,12 @@ export function createHostToolService(options: Options) {
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
+    if (
+      call.server === 'cindy_helper' && call.sessionId &&
+      SESSION_LIFECYCLE_TOOLS.has(call.tool) && options.isSessionCallerBlocked?.(call.sessionId)
+    ) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Caller is not authorized for this tool.' };
+    }
     const writesProfile = call.server === 'cindy_scheduler' ||
       (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
@@ -303,6 +324,16 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.sessionTools
+        ? createHostHelperSessionTools({
+            ...options.sessionTools,
+            current,
+            owner: options.owner,
+            profileHold: options.profileHold,
+            isCallerBlocked: options.isSessionCallerBlocked,
+            withAccountDataAccess,
+          })
+        : {}),
       ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),

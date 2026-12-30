@@ -19,6 +19,7 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
   acknowledgeAttention(sessionId: string): Promise<void>;
   publish(event: Record<string, unknown>): void;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  callerSessionId?: string;
 }): Promise<CompleteSessionsResult> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throwIpcError('PRECONDITION_FAILED', 'Host local database is not ready');
@@ -59,6 +60,7 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
   const beforeMutation = async () => { assertCommit(); };
   const { changed, error } = await completeSessionsInCore([sessionId], {
     db: snapshot.client.drizzle,
+    callerSessionId: deps.callerSessionId,
     beforeMutation,
     isBusyForArchive: deps.isBusyForArchive,
     patchInboxHandled: (id, expectedActivity, options) =>

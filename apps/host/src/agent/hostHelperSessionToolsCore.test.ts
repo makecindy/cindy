@@ -1,0 +1,381 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
+import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createTaskTagService } from '../../../desktop/src/main/localDb/ipc/taskTagService.js';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostToolService } from './host-tools.js';
+import { completeHostInboxSession } from './inbox-completion.js';
+import { createHostSessionUpdate } from './session-update.js';
+import { createHostWorktreeLifecycle } from './worktree-lifecycle.js';
+
+const OWNER = 'host-session-tools-owner';
+
+async function setupSessionToolsFixture(context: test.TestContext, options?: { wireSessionTools?: boolean }) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-sess-tools-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const profile = path.join(root, 'profile');
+  const appData = path.join(root, 'app-data');
+  const projectA = path.join(root, 'project-a');
+  const projectB = path.join(root, 'project-b');
+  for (const dir of [profile, appData, projectA, projectB]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  execFileSync('git', ['init', '-b', 'main'], { cwd: projectA, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: projectA, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: projectA, stdio: 'ignore' });
+  fs.writeFileSync(path.join(projectA, 'README.md'), 'hello\n');
+  execFileSync('git', ['add', '.'], { cwd: projectA, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: projectA, stdio: 'ignore' });
+
+  configureUserDataDir(profile);
+  configureAppDataDir(appData);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => commitVolatileAppSession('signed-out', null, true));
+
+  const dbPath = path.join(profile, `cindy-${OWNER}.db`);
+  const drizzleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/drizzle');
+  const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+  configureSqliteVecExtPath(
+    path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`),
+  );
+  configureMigrationRuntime({ drizzleDir, isPackaged: false });
+  const sqlite = new Database(dbPath);
+  loadSqliteVec(sqlite);
+  await runMigrations(sqlite, dbPath);
+  const db = drizzle(sqlite, { schema });
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, OWNER);
+  t.after(() => {
+    clearCurrentDbClient(client);
+    sqlite.close();
+  });
+
+  const nowMs = Date.now();
+  await db.insert(schema.sessions).values([
+    {
+      id: 'caller-task',
+      title: 'Initial Title',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs - 10_000,
+      updatedAt: nowMs - 10_000,
+    },
+    {
+      id: 'idle-task',
+      title: 'Idle Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      userSendAt: nowMs - 8_000,
+      lastActivityAt: nowMs - 5_000,
+      createdAt: nowMs - 9_000,
+      updatedAt: nowMs - 5_000,
+    },
+    {
+      id: 'pinned-task',
+      title: 'Pinned Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      pinnedAt: nowMs - 7_000,
+      userSendAt: nowMs - 6_000,
+      lastActivityAt: nowMs - 4_000,
+      createdAt: nowMs - 8_000,
+      updatedAt: nowMs - 4_000,
+    },
+    {
+      id: 'busy-task',
+      title: 'Busy Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs - 7_000,
+      updatedAt: nowMs - 3_000,
+    },
+    {
+      id: 'move-anchor-b',
+      title: 'Project B Anchor',
+      agentKind: 'cc',
+      workingDir: projectB,
+      projectDir: projectB,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs - 6_000,
+      updatedAt: nowMs - 2_000,
+    },
+    {
+      id: 'bot-task',
+      title: 'Bot Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'bot',
+      createdAt: nowMs - 6_000,
+      updatedAt: nowMs - 2_000,
+    },
+    {
+      id: 'guest-task',
+      title: 'Guest Task',
+      agentKind: 'cc',
+      workingDir: projectA,
+      projectDir: projectA,
+      workspaceKind: 'project',
+      status: 'active',
+      source: 'feishu',
+      createdAt: nowMs - 6_000,
+      updatedAt: nowMs - 2_000,
+    },
+  ]);
+
+  const state = {
+    current: true,
+    held: false,
+    busyIds: new Set(['busy-task']),
+    runningIds: new Set(['busy-task']),
+    manualRenames: [] as string[],
+    events: [] as Array<Record<string, unknown>>,
+    worktreeChanges: [] as string[],
+  };
+
+  const sessionUpdate = createHostSessionUpdate({
+    isBusyForArchive: id => state.busyIds.has(id),
+    persistSessionFields: async () => {},
+    publish: event => state.events.push(event),
+    restoreTaskToActive: async id => {
+      sqlite.prepare("UPDATE sessions SET status = 'active', archived_at = NULL WHERE id = ?").run(id);
+    },
+    onManualTitleWrite: id => state.manualRenames.push(id),
+    onPinned: () => {},
+    setModel: async () => ({}),
+    move: {
+      lookupSessionWorktreeBinding: () => null,
+      closeIdleSessionForMove: async () => true,
+      broadcastRecentWorkdirsChanged: () => {},
+    },
+  });
+
+  const taskTags = createTaskTagService({
+    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: `cloud:${OWNER}:1`, ownerStamp: { dataOwnerId: OWNER, ownerGeneration: 1 } }),
+    isDataOwnerBroadcastScopeCurrent: () => state.current,
+    broadcastSessionPatched: (sessionId, patch) => state.events.push({ type: 'session_changed', sessionId, patch }),
+    tapWindowBroadcast: (_channel, payload) => state.events.push({ type: 'task_tags_changed', payload }),
+  });
+  const worktreeLifecycle = createHostWorktreeLifecycle(profile);
+
+  const toolService = createHostToolService({
+    profileDir: profile,
+    ownerId: OWNER,
+    owner: () => ({ dataOwnerId: OWNER, ownerGeneration: 1 }),
+    current: () => state.current,
+    profileHold: () => (state.held
+      ? { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' }
+      : null),
+    isSessionCallerBlocked: id => id === 'guest-task',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations: createHostConfirmations({ current: () => state.current }),
+    taskActions: {
+      input: id => ({ key: 'input', ownerInput: id !== 'guest-task', boundary: 'input' }),
+    },
+    ...(options?.wireSessionTools === false
+      ? {}
+      : {
+          sessionTools: {
+            updateSession: (sessionId, patch, opts, assertWriteAllowed, onWriteDispatched) =>
+              sessionUpdate(sessionId, patch, opts, assertWriteAllowed, onWriteDispatched),
+            completeSession: (sessionId, assertAccess, callerSessionId) => completeHostInboxSession(sessionId, {
+              patch: (id, patch, assertCommit, onWriteDispatched, opts) =>
+                sessionUpdate(id, patch, opts, assertCommit, onWriteDispatched),
+              waitForError: async () => {},
+              assertAccess,
+              isBusyForArchive: id => state.busyIds.has(id),
+              acknowledgeAttention: async () => {},
+              publish: event => state.events.push(event),
+              callerSessionId,
+            }),
+            isBusyForArchive: id => state.busyIds.has(id),
+            isSessionRunning: id => state.runningIds.has(id),
+            onManualTitleWrite: id => state.manualRenames.push(id),
+            publish: event => state.events.push(event),
+            executeTaskTags: taskTags.executeTaskTags,
+            worktree: {
+              lifecycle: () => worktreeLifecycle,
+              onChanged: id => state.worktreeChanges.push(id),
+            },
+          },
+        }),
+    t: k => k,
+  });
+  t.after(() => toolService.close());
+
+  const helperProvider = toolService.providers.find(p => p.name === 'cindy_helper');
+  assert.ok(helperProvider?.toHostTools);
+
+  const openRuntime = (sessionId: string) => {
+    const rt = helperProvider.toHostTools!({
+      sessionId,
+      agentKind: 'claude-code',
+      workingDir: projectA,
+    });
+    t.after(() => rt.close());
+    return async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await rt.call(name, args);
+      return JSON.parse((res.content.find(item => item.type === 'text') as { text: string }).text);
+    };
+  };
+
+  return { sqlite, projectA, projectB, state, openRuntime };
+}
+
+test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooze, delete, move, tag, and create worktree', async context => {
+  const f = await setupSessionToolsFixture(context);
+  const call = f.openRuntime('caller-task');
+
+  const titled = await call('set_current_session_title', { title: 'Renamed Current', mode: 'explicit' });
+  assert.equal(titled.ok, true, JSON.stringify(titled));
+  assert.equal(titled.title, 'Renamed Current');
+
+  const preview = await call('rename_sessions', {
+    changes: [{ session_id: 'idle-task', title: 'Idle Renamed', expected_current_title: 'Idle Task' }],
+    dry_run: true,
+  });
+  assert.equal(preview.ok, true, JSON.stringify(preview));
+  assert.equal(preview.changes[0].new_title, 'Idle Renamed');
+  assert.equal(typeof preview.confirmation_token, 'string');
+
+  const renamed = await call('rename_sessions', {
+    changes: [{ session_id: 'idle-task', title: 'Idle Renamed', expected_current_title: 'Idle Task' }],
+    dry_run: false,
+    confirmation_token: preview.confirmation_token,
+  });
+  assert.equal(renamed.ok, true, JSON.stringify(renamed));
+  assert.ok(f.state.manualRenames.includes('idle-task'));
+
+  const pinned = await call('pin_sessions', { session_ids: ['idle-task'] });
+  assert.equal(pinned.ok, true, JSON.stringify(pinned));
+  const unpinned = await call('unpin_sessions', { session_ids: ['idle-task'] });
+  assert.equal(unpinned.ok, true, JSON.stringify(unpinned));
+
+  const snoozed = await call('snooze_sessions', { session_ids: ['idle-task'], until: 'indefinite' });
+  assert.equal(snoozed.ok, true, JSON.stringify(snoozed));
+  const unsnoozed = await call('snooze_sessions', { session_ids: ['idle-task'], until: 'cancel' });
+  assert.equal(unsnoozed.ok, true, JSON.stringify(unsnoozed));
+
+  const archived = await call('archive_sessions', {
+    session_ids: ['busy-task', 'pinned-task', 'bot-task', 'idle-task'],
+    only_if_safe: true,
+  });
+  assert.equal(archived.ok, true, JSON.stringify(archived));
+  assert.deepEqual(archived.changed.map((item: { session_id: string }) => item.session_id), ['idle-task']);
+  assert.deepEqual(
+    archived.skipped.map((item: { session_id: string; reason: string }) => [item.session_id, item.reason]),
+    [['busy-task', 'running'], ['pinned-task', 'pinned'], ['bot-task', 'managed']],
+  );
+
+  const unarchived = await call('unarchive_sessions', { session_ids: ['idle-task'] });
+  assert.equal(unarchived.ok, true, JSON.stringify(unarchived));
+
+  const completeSelfDenied = await call('complete_sessions', { session_ids: ['caller-task'] });
+  assert.equal(completeSelfDenied.ok, false, JSON.stringify(completeSelfDenied));
+  assert.equal(completeSelfDenied.errorCode, 'PRECONDITION_FAILED');
+
+  const completed = await call('complete_sessions', { session_ids: ['pinned-task'] });
+  assert.equal(completed.ok, true, JSON.stringify(completed));
+  assert.equal(completed.changed[0].mode, 'handled');
+
+  const moved = await call('move_session', { session_id: 'idle-task', working_dir: f.projectB });
+  assert.equal(moved.ok, true, JSON.stringify(moved));
+  assert.equal(moved.working_dir, f.projectB);
+
+  const moveBotDenied = await call('move_session', { session_id: 'bot-task', working_dir: f.projectB });
+  assert.equal(moveBotDenied.ok, false);
+  const moveBusyDenied = await call('move_session', { session_id: 'busy-task', working_dir: f.projectB });
+  assert.equal(moveBusyDenied.ok, false);
+
+  const createdTag = await call('create_task_tag', { name: 'P0', color: 'red' });
+  assert.equal(createdTag.ok, true, JSON.stringify(createdTag));
+  const tagId = createdTag.tag.id as string;
+
+  const addedTags = await call('add_task_tags', { session_id: 'idle-task', tag_ids: [tagId] });
+  assert.equal(addedTags.ok, true, JSON.stringify(addedTags));
+  const listedTags = await call('list_task_tags', {});
+  assert.equal(listedTags.ok, true, JSON.stringify(listedTags));
+  assert.ok(listedTags.tags.some((item: { id: string }) => item.id === tagId));
+
+  const deletedTag = await call('delete_task_tag', { tag_id: tagId });
+  assert.equal(deletedTag.ok, true, JSON.stringify(deletedTag));
+
+  const worktree = await call('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(worktree.ok, true, JSON.stringify(worktree));
+  assert.equal(worktree.created, true);
+  assert.ok(fs.existsSync(worktree.worktree_path));
+  assert.deepEqual(f.state.worktreeChanges, ['caller-task']);
+
+  const deleted = await call('delete_session', { session_id: 'idle-task' });
+  assert.equal(deleted.ok, true, JSON.stringify(deleted));
+  assert.equal(deleted.status, 'deleted');
+});
+
+test('enforces guest, profileHold, account-switch, and unwired rejections for session tools', async context => {
+  const f = await setupSessionToolsFixture(context);
+  const call = f.openRuntime('caller-task');
+  const guestCall = f.openRuntime('guest-task');
+
+  assert.equal((await guestCall('rename_sessions', {
+    changes: [{ session_id: 'idle-task', title: 'Hijacked' }],
+    dry_run: true,
+  })).ok, false);
+  assert.equal((await guestCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
+  assert.equal((await guestCall('create_task_tag', { name: 'GuestTag', color: 'blue' })).ok, false);
+  assert.equal((await guestCall('list_task_tags', {})).ok, false);
+
+  f.state.held = true;
+  assert.equal((await call('set_current_session_title', { title: 'Blocked', mode: 'explicit' })).ok, false);
+  assert.equal((await call('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
+  assert.equal((await call('pin_sessions', { session_ids: ['idle-task'] })).ok, false);
+  assert.equal((await call('delete_session', { session_id: 'idle-task' })).ok, false);
+  assert.equal((await call('create_task_tag', { name: 'HeldTag', color: 'blue' })).ok, false);
+  f.state.held = false;
+
+  f.state.current = false;
+  assert.equal((await call('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
+  f.state.current = true;
+
+  const unwired = await setupSessionToolsFixture(context, { wireSessionTools: false });
+  const unwiredCall = unwired.openRuntime('caller-task');
+  assert.equal((await unwiredCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
+});

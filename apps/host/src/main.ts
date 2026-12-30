@@ -520,6 +520,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { completeHostInboxSession } from './agent/inbox-completion.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -2068,6 +2069,30 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
     },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
+    sessionTools: {
+      updateSession: (sessionId, patch, options, assertWriteAllowed, onWriteDispatched) =>
+        serverDeps.updateSession(sessionId, patch, options, assertWriteAllowed, onWriteDispatched),
+      completeSession: (sessionId, assertAccess, callerSessionId) => completeHostInboxSession(sessionId, {
+        patch: (id, patch, assertCommit, onWriteDispatched, options) =>
+          serverDeps.updateSession(id, patch, options, assertCommit, onWriteDispatched),
+        waitForError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
+        assertAccess,
+        isBusyForArchive: isHostTaskBusyForArchive,
+        acknowledgeAttention: taskId => deviceLink?.acknowledgeSessionRead(taskId, 'explicit') ?? Promise.resolve(),
+        publish: event => eventHub.publish(event),
+        schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),
+        callerSessionId,
+      }),
+      isBusyForArchive: isHostTaskBusyForArchive,
+      isSessionRunning: id => inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
+      onManualTitleWrite: id => hostAutoTitle.markManuallyRenamed(id),
+      publish: event => eventHub.publish(event),
+      executeTaskTags: taskTags.executeTaskTags,
+      worktree: {
+        lifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
+        onChanged: sessionId => hibernation.onWorktreeChanged(sessionId),
+      },
+    },
     groupChat: {
       getService: () => groupEntry?.agentTools,
       avatar: {
