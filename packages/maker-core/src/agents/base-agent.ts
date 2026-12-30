@@ -1504,6 +1504,7 @@ export interface SendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   signal?: AbortSignal;
   origin?: SendOrigin;
