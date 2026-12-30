@@ -39,6 +39,9 @@ vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => 
 vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost: () => null }));
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
+import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { setActiveSidebarSessionId } from '@/features/right-sidebar/globalTabs';
+import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -50,6 +53,43 @@ import type { SidebarTabWindowAssignmentPayload } from '../../../../shared/sideb
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
+
+it.each([false, true])('restores the detached selection before opening a named view and discards a hidden request (hide=%s)', async hide => {
+  const subscribe = () => () => {};
+  const context = { sessionId: 'host', available: true, workdir: null, remoteHostId: null };
+  const pending = Promise.withResolvers<typeof context>();
+  let command!: (value: RsbWindowCommand) => void;
+  const getContext = vi.fn(async () => context);
+  window.electronAPI = { platform: 'darwin', rightSidebarWindow: {
+    getContext, onContextChanged: subscribe, onTabHandoff: subscribe,
+    rendererReady: async () => {}, presentationReady: async () => {},
+    onCommand(listener: typeof command) { command = listener; return subscribe(); },
+    onVisibilityChanged(listener: typeof h.visibility) { h.visibility = listener; return subscribe(); },
+  } } as unknown as Window['electronAPI'];
+  const execute = vi.mocked(executeSidebarCommand);
+  const restore = vi.mocked(setActiveSidebarSessionId);
+  execute.mockResolvedValue(undefined);
+  await act(async () => { render(<SidebarWindowLayout />); });
+  await act(async () => { h.visibility?.({ visible: true }); });
+  await act(async () => { h.visibility?.({ visible: false }); });
+  getContext.mockReturnValueOnce(pending.promise);
+  execute.mockClear();
+  restore.mockClear();
+  const view = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board' } as const;
+  await act(async () => { h.visibility?.({ visible: true }); command(view); });
+  expect(execute).not.toHaveBeenCalled();
+  if (hide) await act(async () => { h.visibility?.({ visible: false }); });
+  await act(async () => { pending.resolve(context); });
+  if (hide) await act(async () => { h.visibility?.({ visible: true }); });
+  expect(restore).toHaveBeenCalledWith('host', { restoreSelection: true });
+  expect(execute).toHaveBeenCalledTimes(hide ? 0 : 1);
+  if (!hide) {
+    expect(execute.mock.calls[0][0]).toEqual(view);
+    expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  }
+  await act(async () => { command(view); });
+  expect(execute).toHaveBeenCalledTimes(hide ? 1 : 2);
+});
 it('shows a global page without a task and retains the hidden-window placeholder', async () => {
   const subscribe = () => () => {};
   window.electronAPI = { platform: 'darwin', rightSidebarWindow: {

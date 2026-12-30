@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RsbWindowCommand } from '../../../shared/rightSidebarWindow';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
 
@@ -61,7 +62,10 @@ export function SidebarWindowLayout() {
     setActiveNamedView(getGlobalTabs().some(tab => tab.id === id &&
       Boolean((tab.state as PluginViewTabState | null)?.resourceViewId)));
   }, []);
-  const [windowVisible, setWindowVisible] = useState(false);
+  const [visibleRevision, setVisibleRevision] = useState<number | null>(null);
+  const windowVisible = visibleRevision !== null;
+  const restoredRevision = useRef<number | null>(null);
+  const pendingViews = useRef<Extract<RsbWindowCommand, { type: 'open-plugin-view' }>[]>([]);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
   const contextRevisionRef = useRef(0);
@@ -134,19 +138,19 @@ export function SidebarWindowLayout() {
         .then((next) => {
           if (cancelled || visibilityRevisionRef.current !== revision) return;
           if (contextRevisionRef.current === contextRevision) setCtx(next);
-          setWindowVisible(true);
+          setVisibleRevision(revision);
         })
         .catch((err) => {
           if (cancelled || visibilityRevisionRef.current !== revision) return;
           log.warn('refresh context on show failed', { err, attempt });
           if (contextRevisionRef.current !== contextRevision) {
-            setWindowVisible(true);
+            setVisibleRevision(revision);
             return;
           }
           const delay = SIDEBAR_CONTEXT_REFRESH_RETRY_DELAYS_MS[attempt];
           if (delay === undefined) {
             setCtx(null);
-            setWindowVisible(true);
+            setVisibleRevision(revision);
             return;
           }
           retryTimer = setTimeout(() => {
@@ -159,13 +163,14 @@ export function SidebarWindowLayout() {
     const offVisibility = window.electronAPI.rightSidebarWindow.onVisibilityChanged((payload) => {
       const revision = ++visibilityRevisionRef.current;
       if (!payload.visible) {
+        pendingViews.current = [];
         clearRetryTimer();
-        setWindowVisible(false);
+        setVisibleRevision(null);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         setWindowChromeRevision((revision) => revision + 1);
       } else {
         clearRetryTimer();
-        setWindowVisible(false);
+        setVisibleRevision(null);
         const contextRevision = contextRevisionRef.current;
         refreshForRevision(revision, contextRevision, 0);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -183,8 +188,14 @@ export function SidebarWindowLayout() {
   const interactiveSessionId = windowVisible ? sessionId : null;
 
   useEffect(() => {
+    if (visibleRevision !== null && visibleRevision !== visibilityRevisionRef.current) return;
     setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
-  }, [interactiveSessionId]);
+    restoredRevision.current = visibleRevision;
+    if (visibleRevision === null) return;
+    for (const command of pendingViews.current.splice(0)) {
+      void executeSidebarCommand(command).catch((err) => log.warn('sidebar command failed', err));
+    }
+  }, [interactiveSessionId, visibleRevision]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   useEffect(() => {
@@ -203,6 +214,10 @@ export function SidebarWindowLayout() {
     let mounted = true;
     const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
       const visibilityRevision = visibilityRevisionRef.current;
+      if (cmd.type === 'open-plugin-view' && restoredRevision.current !== visibilityRevision) {
+        pendingViews.current.push(cmd);
+        return;
+      }
       void executeSidebarCommand(cmd, undefined, (targetSessionId) =>
         mounted && visibilityRevisionRef.current === visibilityRevision &&
         contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId)
