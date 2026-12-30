@@ -7,6 +7,7 @@ import {
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
 import { createDesktopRoutineHandover } from './maker-ipc/v1RoutineHandover.js';
 import { authenticatedHostAttachment } from './host-cutover-launch.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
@@ -50,6 +51,7 @@ import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonito
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { withoutReconnectSuggestions } from './cindy-brain/ghostOauthReconnectHints.js';
 import type { InstalledGhost } from '../shared/ghost.js';
+import { taskPrPlugins } from '../shared/ghostCardTaskPr.js';
 import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
 import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { getGhostHandoffStore } from './cindy-brain/handoffStore.desktop.js';
@@ -462,7 +464,7 @@ import {
 import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-link/remoteMediaProtocol';
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
-import { readCachedImage } from './cindy-media/readCachedImage';
+import { readCachedImage, readPreviewSize } from './cindy-media/readCachedImage';
 import { forwardAttachment, isAttachmentTransfer } from './cindy-media/attachmentTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
 import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from './lightboxMediaIpc';
@@ -536,6 +538,9 @@ import {
   getCindyVersionLockScope,
   isCindyPersonalRuntime,
 } from './cindy-make/versionRuntimeIdentity.js';
+import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrollmentCore.js';
+import { describeErrorChain } from './utils/errorChain.js';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
@@ -556,6 +561,8 @@ import {
   registerRemoteMediaProtocolHandler,
 } from './device-link/remoteMediaProtocol';
 import { registerLocalFileProtocolHandler } from './localFileProtocol';
+import { networkFileKeyArguments } from './networkFileKey';
+import { formatRendererConsoleMessage } from './rendererConsoleMessage';
 import { registerAudioFileProtocolHandler } from './audioFileProtocol';
 import {
   buildSystemPathBlocklist,
@@ -1635,6 +1642,9 @@ import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
+import { registerOrcaPeerCollabIpc } from './maker-ipc/orcaPeerCollabIpc.desktop.js';
+import { getDesktopOrcaPeerCollabHub } from './maker-ipc/register.js';
+import { getDesktopOrcaPeerCollabSettingsService } from './maker-host/orca-peer-collab-settings-store.js';
 import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { registerOrcaWorkerLabelIpc } from './maker-ipc/orcaWorkerLabelIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
@@ -2207,6 +2217,10 @@ function installHostClientMode(): boolean {
   }));
   const negotiatedChannels = ['ghosts:composer-list'];
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
+    readTaskPrPlugins: async () => {
+      const roster = await ghostsSync?.readCurrent() as { ghosts: InstalledGhost[] } | undefined;
+      return taskPrPlugins(roster?.ghosts ?? []);
+    },
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     createWindowTask: async (event, body) => {
@@ -3105,7 +3119,7 @@ function installHostClientMode(): boolean {
     void modelVisibilitySync?.refresh().catch(() => undefined);
   };
   const acceptHostOwnerChange = (auth: authManager.AuthState) => {
-    lastHostAuthOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    lastHostAuthOwner = authManager.resolveDelegatedHostOwnerId(auth);
     dismissAllPluginConfirmations();
     ghostsSync?.clear();
     modelVisibilitySync?.clear();
@@ -3245,7 +3259,7 @@ function installHostClientMode(): boolean {
     return platformTransition;
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
-    const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const nextOwner = authManager.resolveDelegatedHostOwnerId(auth);
     const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
     rosterSync.ownerChanged(previousOwner, projectWindowOwnerStamp());
@@ -6410,6 +6424,19 @@ const startupGate = runSingleInstanceStartupGate({
   onLockAcquired: () => {
     windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
+    enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: realUserDataDirForLock,
+      hostClientMode,
+      env: process.env,
+      hasSingleInstanceLock: () => app.hasSingleInstanceLock(),
+      isHostProfileAdopted,
+      onWillQuit: (revoke) => app.once('will-quit', revoke),
+      onError: (err) => {
+        createLogger('cindy-media-outbox').warn('outbox blob root enrollment skipped', {
+          error: describeErrorChain(err),
+        });
+      },
+    });
     finishCindyVersionStartup();
     app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
       const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);
@@ -6584,6 +6611,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
         ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
         ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ...networkFileKeyArguments(),
       ],
       spellcheck: false,
       backgroundThrottling: true,
@@ -6874,14 +6902,14 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     rendererGuardLog.error(`preload-error path=${preloadPath} error=${error.message}`);
   });
   mainWindow.webContents.on('console-message', (details) => {
-    const { level, message, lineNumber, sourceId } = details;
+    const { level } = details;
     if (level === 'error') {
       rendererConsoleLog.error(
-        `renderer console.error ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.error ${formatRendererConsoleMessage(details)}`,
       );
     } else if (level === 'warning' && !app.isPackaged) {
       rendererConsoleLog.warn(
-        `renderer console.warn ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.warn ${formatRendererConsoleMessage(details)}`,
       );
     }
   });
@@ -8960,6 +8988,10 @@ const registerIpcHandlers = () => {
             if (isTrustedAppRendererWindow(window)) window.webContents.send(channel, revision, owner);
           }
         },
+      });
+      registerOrcaPeerCollabIpc(ipcMain, {
+        getHub: getDesktopOrcaPeerCollabHub,
+        getSettingsService: getDesktopOrcaPeerCollabSettingsService,
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
       registerWorkingStatusIpc();
@@ -11659,6 +11691,12 @@ const registerIpcHandlers = () => {
     }
   }
 
+  ipcMain.handle('image-cache:preview-size', async (event, params: { url: string }) => {
+    assertTrustedAppRendererEvent(event);
+    requireString(params?.url, 'url');
+    return readPreviewSize(params, resolveBusinessUserDataDir(app.getPath('userData')));
+  });
+
   ipcMain.handle(
     'image-cache:read-base64',
     async (
@@ -12478,7 +12516,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
+  initUpdateService({ hostClientMode, requiresManagedHost: hostClientMode && !serviceAttached, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);
@@ -12986,10 +13024,19 @@ onQuit('im', async () => {
   if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
+  const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);
+  if (customVersion && !customVersion.ready) return stopImConnection('quit');
+  const linuxPaths = process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
+  const receiptPath = linuxPaths ? linuxPaths.receipt : path.join(profileDir, 'handover-reboot.sqlite');
   return retireDesktopTransports(profileDir, getActiveAppSession,
     () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
-    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined,
-    !!proceed).then(proceed);
+    linuxPaths, !!proceed).then(proceed, error => {
+      if (!fs.existsSync(receiptPath)) {
+        proceed?.restoreCustomVersionSelection?.();
+        customVersion?.restoreIfAborted();
+      }
+      throw error;
+    });
 }, 'async');
 onQuit(
   'pi-subagent-final-sweep',

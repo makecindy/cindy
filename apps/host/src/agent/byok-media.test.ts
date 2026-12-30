@@ -6,21 +6,27 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import type { AgentEvent, Session } from '@cindy/maker-core';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import {
   providerMediaGuideOfficialOnly,
   providerMediaGuideProtocol,
   resolveProviderHttpConnection,
 } from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
+import { buildByokPricing, setByokPricing } from '../../../desktop/src/main/model-access/byokPricing.js';
 import { resetExecutableMediaModelCache } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
+import { installCompanyUsageCapture, installExecutionReporting, type CompanyModelTokens } from '../../../desktop/src/main/usage/companyTokenFacts.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
+import { createEventHub } from '../events.mjs';
 import { hostBlobStore } from '../media-store.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -28,7 +34,9 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { installHostByokMediaRuntime, hostEnterpriseMedia } from './byok-media.js';
 import { createByokProjection } from './byok-projection.js';
 import { configureHostOwner } from './claude-auth.mjs';
+import { createInputQueue } from './input-queue.mjs';
 import { captureHostMediaWriter, installHostMediaInvocationRuntime } from './media-invocation-runtime.js';
+import { createHostUsageRecording } from './usage-recording.js';
 import { createHostEnterpriseMediaGate } from './wave4/hostEnterpriseMediaCore.js';
 
 const ownerId = 'fixture-enterprise-owner';
@@ -46,6 +54,12 @@ function tempDir(t: TestContext, prefix: string) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => { open = resolve; });
+  return { opened, open };
 }
 
 const gatewayGuide = {
@@ -99,10 +113,22 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   const open = () => openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const bind = ({ db, drizzle }: Awaited<ReturnType<typeof open>>) => {
-    const client = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+    const raw = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+    const client: DbClient = Object.assign(Object.create(raw) as DbClient, {
+      exec: async (sql: string, params?: unknown[], preSend?: () => void) => {
+        const pause = paused.write;
+        if (pause && sql.startsWith('UPDATE messages')) {
+          paused.write = null;
+          pause.reached.open();
+          await pause.release.opened;
+        }
+        return raw.exec(sql, params, preSend);
+      },
+    });
     setCurrentDbClient(client, ownerId);
     return client;
   };
+  const paused = { write: null as null | { reached: ReturnType<typeof gate>; release: ReturnType<typeof gate> } };
   let opened = await open();
   let client = bind(opened);
   const close = async () => { clearCurrentDbClient(client); await client.dispose(); };
@@ -115,11 +141,11 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   const videoSubmit = readFixture('upstream/minimax-video-v2/submit.200.json');
   const videoRunning = readFixture('upstream/minimax-video-v2/query.200.succeeded.json');
   const state = { key: 'member-key-1', enterprisePosts: [] as Array<{ path: string; authorization?: string; body: Record<string, unknown> }>,
-    gatewayPosts: 0, guideReads: [] as string[], rejectNext: false, taskPolls: [] as Array<{ path: string; authorization?: string }> };
+    gatewayPosts: 0, guideReads: [] as string[], rejectNext: false, onEnterprisePost: undefined as (() => Promise<void> | void) | undefined, taskPolls: [] as Array<{ path: string; authorization?: string }> };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
-    const json = (status: number, body: unknown) => {
-      res.writeHead(status, { 'content-type': 'application/json' });
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && url.pathname === '/api/model-access/models') {
@@ -144,14 +170,16 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
         if (url.pathname === '/images/generations') {
           state.gatewayPosts += 1;
-          return json(200, { image: png.toString('base64') });
+          return json(200, { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing':
+            Buffer.from(JSON.stringify({ cost: 0.25, model: gatewayModel })).toString('base64url') });
         }
         state.enterprisePosts.push({ path: url.pathname, authorization: req.headers.authorization, body });
         if (state.rejectNext) {
           state.rejectNext = false;
           return json(401, { error: { message: 'invalid key' } });
         }
-        return json(200, url.pathname === '/v1/wand/minimax-video-v2/generation' ? videoSubmit : upstream);
+        void Promise.resolve(state.onEnterprisePost?.())
+          .then(() => json(200, url.pathname === '/v1/wand/minimax-video-v2/generation' ? videoSubmit : upstream));
       });
       return;
     }
@@ -167,14 +195,19 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   const serverApi = createHostServerApi({ token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN' });
+  const holds = { held: false, generation: 0 };
+  const assertWritable = () => { if (holds.held) throw new Error('PROFILE_HELD'); };
+  const queue = createInputQueue({ getMaker: () => undefined, getOwner: getCurrentDbClientSnapshot, hub: createEventHub() } as never);
+  cleanup.after(() => queue.dispose());
   const avatar = installHostMediaInvocationRuntime({
     gateway: () => ({ endpoint: base, credential: gatewayKey, reportRejected: () => {} }),
     account: () => ({ authenticated: true, realm: 'cn', userId: ownerId }),
     serverApi: (route, init) => serverApi(route, init),
     modelAccessApiBaseUrl: () => base,
     billingCurrency: async () => 'CNY',
-    assertProfileWritable: () => {},
-    holdGeneration: () => 0,
+    assertProfileWritable: assertWritable,
+    holdGeneration: () => holds.generation,
+    enqueueSessionWrite: (sessionId, label, write) => queue.imBehindDurableWrites(sessionId, label, write),
   });
   let snapshotOptions = options;
   let stored: string | null = snapshot(`${base}/v1`, state.key, snapshotOptions);
@@ -203,8 +236,10 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
       callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
     enterprise: hostEnterpriseMedia,
-    captureWriter: () => captureHostMediaWriter(() => 0),
-    assertWritable: () => {},
+    unsupportedSource: () => null,
+    unsupportedNote: () => null,
+    captureWriter: () => captureHostMediaWriter(() => holds.generation),
+    assertWritable,
   });
   const rotate = (key: string) => { state.key = key; stored = snapshot(`${base}/v1`, key, snapshotOptions); };
   const pause = async (ids: readonly string[]) => {
@@ -220,18 +255,21 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     resetExecutableMediaModelCache();
     await start();
   };
-  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart, removeSnapshot,
+  const releasedOnExit = () => { const held = gate(); cleanup.after(() => held.open()); return held; };
+  const pauseValueWrite = () => paused.write = { reached: gate(), release: releasedOnExit() };
+  return { call, avatar, state, holds, queue, releasedOnExit, pauseValueWrite, get client() { return client; }, get projection() { return projection; }, disabled, rotate, pause, restart, removeSnapshot,
     reads: () => reads, get opened() { return opened; }, profileDir };
 }
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
 
-test('the Host media tool lists only enterprise models and runs them through the shared Guide executor with the member key', async t => {
+test('the Host media tool lists enterprise models beside Cindy ones and runs them through the shared Guide executor with the member key', async t => {
   const f = await fixture(t);
   const listed = await f.call({ action: 'list_models', capability: 'image.generate' });
   assert.equal(listed.ok, true, JSON.stringify(listed));
-  assert.deepEqual(listed.models, [{ id: enterpriseModel, provider_id: providerId, source_agent: 'pi', source_agents: ['pi'],
-    name: 'Seedream', mode: 'image_generation' }]);
+  assert.deepEqual((listed.models as Array<{ provider_id: string }>).map(model => model.provider_id), ['xd', providerId]);
+  assert.deepEqual((listed.models as unknown[])[1], { id: enterpriseModel, provider_id: providerId, source_agent: 'pi', source_agents: ['pi'],
+    name: 'Seedream', mode: 'image_generation' });
   assert.equal((await f.call({ action: 'list_models', capability: 'audio.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
 
   const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel });
@@ -257,24 +295,25 @@ test('the Host media tool lists only enterprise models and runs them through the
   assert.equal((f.opened.db.prepare('SELECT * FROM daily_spend').all() as unknown[]).length, 0, 'enterprise media is billed by the server, not the Host');
 });
 
-test('the gate refuses gateway models, invocations prepared elsewhere and local media paths', async t => {
+test('a Cindy model runs once through the tool, is recorded as spend, and cannot stand in for an enterprise receipt', async t => {
   const f = await fixture(t);
-  const gatewayPrepare = await f.call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
-  assert.equal(gatewayPrepare.errorCode, 'MODEL_NOT_AVAILABLE');
-  const avatarCall = f.avatar.bind(() => {});
-  assert.equal((await avatarCall({ action: 'list_models', capability: 'image.generate' })).ok, true);
-  const avatarPrepared = await avatarCall({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
-  assert.equal(avatarPrepared.ok, true, JSON.stringify(avatarPrepared));
-  const foreign = String(avatarPrepared.invocation_id);
-  for (const request of [{ action: 'request', invocationId: foreign, body: { prompt: 'x' } }, { action: 'poll', invocationId: foreign }] as const) {
-    assert.equal((await f.call(request)).errorCode, 'UNSUPPORTED_CAPABILITY');
-  }
+  const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const invocationId = String(prepared.invocation_id);
   assert.equal((await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel,
-    sourceInvocationId: foreign })).errorCode, 'INVOCATION_NOT_FOUND');
+    sourceInvocationId: invocationId })).errorCode, 'INVOCATION_NOT_FOUND');
   assert.equal(f.state.gatewayPosts, 0);
+  const result = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(result.status, 'complete', JSON.stringify(result));
+  await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(f.state.gatewayPosts, 1);
+  assert.equal(f.state.enterprisePosts.length, 0);
+  assert.equal((f.opened.db.prepare('SELECT * FROM daily_spend').all() as unknown[]).length, 1);
   assert.equal((await f.call({ action: 'poll', invocationId: 'missing' })).errorCode, 'INVOCATION_NOT_FOUND');
+  const [url] = result.xdt_image_urls as string[];
+  assert.equal((await f.call({ action: 'resolve_local_path', url })).local_path, hostBlobStore.resolveSafe(url).absPath);
+  assert.equal((await f.call({ action: 'resolve_local_path', url: '/etc/hosts' })).ok, false);
   assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'MEDIA_REFERENCE_INVALID');
-  assert.equal((await f.call({ action: 'import_image', path: '/tmp/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
 });
 
 test('the Host agent media gate resolves account-owned managed attachments without enterprise catalog and enforces session, symlink, and ownership checks', async t => {
@@ -296,7 +335,8 @@ test('the Host agent media gate resolves account-owned managed attachments witho
 
   f.removeSnapshot();
   await f.projection.refreshMedia();
-  assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+  const listed = await f.call({ action: 'list_models' });
+  assert.deepEqual((listed.models as Array<{ provider_id: string }>).map(model => model.provider_id), ['xd'], JSON.stringify(listed));
 
   const resolved = await f.call({ action: 'resolve_local_path', url: stored.url }, undefined, sessionId);
   assert.equal(resolved.ok, true, JSON.stringify(resolved));
@@ -338,7 +378,9 @@ test('the Host agent media gate resolves account-owned managed attachments witho
 test('disabled models and a missing snapshot remove enterprise media, and a rejected key reads the snapshot again', async t => {
   const f = await fixture(t);
   f.disabled.add(enterpriseModel);
-  assert.equal((await f.call({ action: 'list_models', capability: 'image.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+  const rows = async (request: { action: 'list_models'; capability?: 'image.generate' }) =>
+    ((await f.call(request)).models as Array<{ provider_id: string }>).map(model => model.provider_id);
+  assert.deepEqual(await rows({ action: 'list_models', capability: 'image.generate' }), ['xd']);
   assert.equal((await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel })).errorCode,
     'MODEL_NOT_AVAILABLE');
   const target = { providerId, agent: 'pi' as const, modelId: enterpriseModel };
@@ -363,7 +405,7 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   f.removeSnapshot();
   await f.projection.refreshMedia();
   assert.equal(await f.projection.readMedia(), null);
-  assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+  assert.deepEqual(await rows({ action: 'list_models' }), ['xd']);
 });
 
 test('a paused enterprise model only takes paid recovery after a refresh or a restart', async t => {
@@ -382,7 +424,7 @@ test('a paused enterprise model only takes paid recovery after a refresh or a re
     assert.equal((await f.projection.readMedia())?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
     assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
     const listed = await f.call({ action: 'list_models' });
-    assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);
+    assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [gatewayModel, enterpriseModel], phase);
     for (const request of [
       { action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel },
       { action: 'prepare', capability: 'video.generate', modelId: videoModel },
@@ -498,3 +540,114 @@ test('a paid enterprise video task stays pollable and recoverable after sign-out
     sourceInvocationId: invocationId,
   })).errorCode, 'RECOVERY_TARGET_MISMATCH');
 });
+
+async function pricedRound(t: TestContext) {
+  const f = await fixture(t);
+  setByokPricing(buildByokPricing([{ id: providerId, name: 'Acme TokenHub', connectionRevision: 1, models: [],
+    mediaModels: [{ id: enterpriseModel, name: 'Seedream', nativeApi: 'tokenhub-si-image', mode: 'image_generation',
+      modalities: { input: ['text'], output: ['image'] }, currency: 'CNY', inputCostPerToken: 0.00001 }] }]));
+  t.after(() => setByokPricing({}));
+  f.opened.db.prepare("INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('task', 'Task', 1, 1)").run();
+  f.opened.db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('round', 'round', 'task', 'user', 'draw', 2)").run();
+  const prepare = async () => {
+    const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel }, undefined, 'task');
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    return String(prepared.invocation_id);
+  };
+  const request = (invocationId: string) => f.call({ action: 'request', invocationId, body: validBody }, undefined, 'task');
+  const stored = async (count: number) => t.waitFor(() => assert.equal(
+    f.opened.db.prepare("SELECT COUNT(*) FROM media_invocations WHERE state = 'complete'").pluck().get(), count), { timeout: 15_000 });
+  const values = () => {
+    const meta = JSON.parse(f.opened.db.prepare("SELECT agent_meta FROM messages WHERE id = 'round'").pluck().get() as string ?? '{}') as
+      { mediaValueEstimates?: Array<{ amount: number }>; mediaValueDetails?: Array<{ valueKey: string }> };
+    return { keys: (meta.mediaValueDetails ?? []).map(detail => detail.valueKey), amounts: (meta.mediaValueEstimates ?? []).map(money => money.amount) };
+  };
+  return { ...f, prepare, request, stored, values };
+}
+
+test('two images that finish together in one round both keep their cost', { timeout: 60_000 }, async t => {
+  const f = await pricedRound(t);
+  const [first, second] = [await f.prepare(), await f.prepare()];
+  const pause = f.pauseValueWrite();
+  const submitted = f.releasedOnExit();
+  f.state.onEnterprisePost = () => {
+    if (f.state.enterprisePosts.length === 2) submitted.open();
+    return submitted.opened;
+  };
+  const results = Promise.all([first, second].map(f.request));
+  await pause.reached.opened;
+  await f.stored(2);
+  pause.release.open();
+  assert.deepEqual((await results).map(result => result.status), ['complete', 'complete']);
+  assert.deepEqual(f.values().keys.sort(), [first, second].sort());
+  assert.deepEqual(f.values().amounts.map(amount => amount.toFixed(4)), ['0.2600']);
+});
+
+test('a round with two enterprise images reports its company usage once and keeps both costs', { timeout: 60_000 }, async t => {
+  const f = await pricedRound(t);
+  const model = 'claude-sonnet-4-6';
+  const reports: CompanyModelTokens[][] = [];
+  installCompanyUsageCapture(() => samples => { reports.push([...samples]); });
+  installExecutionReporting({ direct: id => id === 'anthropic', available: () => true, challenge: () => null,
+    issue: async () => null, redeem: async () => undefined });
+  setSessionProvider('task', 'anthropic');
+  const usage = createHostUsageRecording({
+    pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null, getGatewayAccountCurrency: async () => 'CNY' },
+    isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
+  });
+  t.after(() => {
+    usage.close();
+    installExecutionReporting(undefined);
+    installCompanyUsageCapture(() => undefined);
+    setSessionProvider('task', null);
+  });
+  f.opened.db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('reply', 'reply', 'task', 'assistant', 'done', 3)").run();
+  const session = { id: 'task', agentKind: 'claude-code', model, remoteHostId: null, agentDeviceId: null, getTurnGeneration: () => 1 } as unknown as Session;
+  const event = (type: string, data: unknown) => ({ type, source: 'claude-code', sessionTurnGeneration: 1, data }) as unknown as AgentEvent;
+  usage.noteRunningStatus(session, event('status', { isRunning: true }));
+
+  const [first, second] = [await f.prepare(), await f.prepare()];
+  const pause = f.pauseValueWrite();
+  const submitted = f.releasedOnExit();
+  f.state.onEnterprisePost = () => {
+    if (f.state.enterprisePosts.length === 2) submitted.open();
+    return submitted.opened;
+  };
+  const results = Promise.all([first, second].map(f.request));
+  await pause.reached.opened;
+  await f.stored(2);
+  usage.record(session, event('done', {
+    total_cost_usd: 0, modelUsageCumulativeStartsAtZero: true,
+    modelUsage: { [model]: { inputTokens: 120, outputTokens: 30, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: 0 } },
+  }), 'reply', { enqueueDurableWrite: (label, write) => f.queue.imBehindDurableWrites('task', label, write) }, getCurrentDbClientSnapshot());
+  await t.waitFor(() => assert.equal(reports.length, 1), { timeout: 15_000 });
+  pause.release.open();
+  assert.deepEqual((await results).map(result => result.status), ['complete', 'complete']);
+  await usage.drain();
+  assert.equal((await f.request(first)).status, 'complete');
+  assert.deepEqual(reports, [[{ model, input: 120, output: 30, cacheRead: 10, cacheWrite: 5 }]]);
+  assert.equal(f.state.enterprisePosts.length, 2);
+  assert.deepEqual(f.values().keys.sort(), [first, second].sort());
+  assert.deepEqual(f.values().amounts.map(amount => amount.toFixed(4)), ['0.2600']);
+});
+
+for (const [name, interrupt] of [
+  ['the desktop takes the profile', f => { f.holds.held = true; f.holds.generation += 1; }],
+  ['the desktop takes and returns the profile', f => { f.holds.generation += 1; }],
+  ['the account changes', f => { commitVolatileAppSession('cloud', 'fixture-other-owner', true); setCurrentDbClient(f.client, 'fixture-other-owner'); }],
+] as ReadonlyArray<[string, (f: Awaited<ReturnType<typeof pricedRound>>) => void]>) {
+  test(`a cost still waiting in the queue when ${name} is not written`, { timeout: 60_000 }, async t => {
+    const f = await pricedRound(t);
+    const invocationId = await f.prepare();
+    const blocker = f.releasedOnExit();
+    let blocked: Promise<unknown> | undefined;
+    f.state.onEnterprisePost = () => { blocked = f.queue.imBehindDurableWrites('task', 'blocker', () => blocker.opened); };
+    const settled = f.request(invocationId).then(result => result.ok, () => false);
+    await f.stored(1);
+    interrupt(f);
+    blocker.open();
+    await blocked;
+    assert.equal(await settled, false);
+    assert.deepEqual(f.values(), { keys: [], amounts: [] });
+  });
+}

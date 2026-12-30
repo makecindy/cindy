@@ -244,6 +244,7 @@ export interface TransportOptions {
   admit(remoteId: string): boolean;
   onIncoming(channel: PeerChannel): void;
   relay?: { uplink: Pick<AgentNetUplink, 'kind' | 'send' | 'onDatagram' | 'close'>; deviceId: string; isAvailable?(peerDeviceId: string): boolean;
+    guest?: { hostDeviceId: string; canSend(deviceId: string): boolean };
     udpCredentials?(): { session: Uint8Array; key: Uint8Array; probe?: boolean } | null };
   relayUdpServer?: string;
   relayIdOf?(remoteId: string): string | undefined;
