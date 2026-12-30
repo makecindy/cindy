@@ -10902,6 +10902,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
@@ -10912,6 +10913,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}),
             ...(isValidPluginPreviewSlot(p.slot) ? { slot: p.slot } : {}),
             ...(p.reload === true ? { reload: true as const } : {}),
+            ...(p.pauseWhenHidden === true ? { pauseWhenHidden: true as const } : {}),
           }
         : undefined;
       void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {

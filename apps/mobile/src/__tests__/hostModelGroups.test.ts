@@ -1404,7 +1404,12 @@ it.each([
     const names = ['runControlAction', 'selectComposerPluginEngine', 'refreshSessionGroupBinding', 'switchSessionByModelGroup'];
     function collect(node: ts.Node) {
       if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(ast))) {
-        extracted.set(node.name.getText(ast), (node.initializer as ts.CallExpression).arguments[0].getText(ast));
+        const init = node.initializer;
+        const fn = init && ts.isCallExpression(init) && init.expression.getText(ast) === 'useCallback'
+          ? init.arguments[0]
+          : init;
+        if (!fn || !ts.isArrowFunction(fn)) throw new Error(`Expected arrow function for ${node.name.getText(ast)}`);
+        extracted.set(node.name.getText(ast), fn.getText(ast));
       }
       ts.forEachChild(node, collect);
     }
