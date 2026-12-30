@@ -267,6 +267,8 @@ let nextDeviceSessionListMutationEpoch = 0;
 const deviceSessionListMembershipEpochs = new Map<string, number>();
 let deviceSessionListMembershipEpochFloor = 0;
 let nextDeviceSessionListMembershipEpoch = 0;
+let sideChatCountOrderFloor = 0;
+let nextSideChatCountOrder = 0;
 
 const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
   'status',
@@ -305,6 +307,24 @@ function readDeviceSessionListMutationEpoch(deviceId: string): number {
 function bumpDeviceSessionListMembershipEpoch(deviceId: string): void {
   if (!deviceId) return;
   deviceSessionListMembershipEpochs.set(deviceId, ++nextDeviceSessionListMembershipEpoch);
+}
+
+function appliedSideChatCountOrder(deviceId: string | undefined, parentId: string): number {
+  const stored = deviceId ? (shards.get(deviceId)?.sideChatCountEpochs?.get(parentId) ?? 0) : 0;
+  return Math.max(sideChatCountOrderFloor, stored);
+}
+
+function advanceSideChatCountOrder(
+  shard: DeviceShard,
+  parentId: string,
+  order = ++nextSideChatCountOrder,
+): void {
+  let epochs = shard.sideChatCountEpochs;
+  if (!epochs) {
+    epochs = new Map();
+    shard.sideChatCountEpochs = epochs;
+  }
+  if (order > (epochs.get(parentId) ?? 0)) epochs.set(parentId, order);
 }
 
 function readDeviceSessionListMembershipEpoch(deviceId: string): number {
@@ -4793,12 +4813,7 @@ export const remoteSessionStore = {
       ids.add(row.id);
       additions.push(stamp(row, deviceId, shard.deviceName));
       if (typeof row.sideChatCount === 'number') {
-        let epochs = shard.sideChatCountEpochs;
-        if (!epochs) {
-          epochs = new Map();
-          shard.sideChatCountEpochs = epochs;
-        }
-        epochs.set(row.id, (epochs.get(row.id) ?? 0) + 1);
+        advanceSideChatCountOrder(shard, row.id);
       }
     }
     shard.pages = pages;
@@ -4882,7 +4897,7 @@ export const remoteSessionStore = {
     }
     for (const raw of rawSessions) {
       if (typeof raw.sideChatCount === 'number' && nextSessionIdSet.has(raw.id)) {
-        nextSideChatCountEpochs.set(raw.id, (nextSideChatCountEpochs.get(raw.id) ?? 0) + 1);
+        nextSideChatCountEpochs.set(raw.id, ++nextSideChatCountOrder);
       }
     }
     const sideChatCountEpochs = nextSideChatCountEpochs.size > 0 ? nextSideChatCountEpochs : undefined;
@@ -7668,6 +7683,7 @@ export const remoteSessionStore = {
     deviceSessionListMutationEpochs.clear();
     deviceSessionListMembershipEpochFloor = ++nextDeviceSessionListMembershipEpoch;
     deviceSessionListMembershipEpochs.clear();
+    sideChatCountOrderFloor = ++nextSideChatCountOrder;
     shards.clear();
     newMakerWorktreePreferences.clear();
     orcaWorkerActivityHosts.clear();
@@ -7805,32 +7821,26 @@ export const remoteSessionStore = {
     return () => { deviceRemovalListeners.delete(listener); };
   },
 
-  captureSideChatCountGuard(parentId: string): () => boolean {
+  captureSideChatCountGuard(parentId: string): (() => boolean) & { order?: number } {
     const deviceId = sessionDeviceIndex.get(parentId);
-    const epoch = deviceId ? (shards.get(deviceId)?.sideChatCountEpochs?.get(parentId) ?? 0) : 0;
-    const count = sessionById(parentId)?.sideChatCount;
-    return () => {
+    const order = ++nextSideChatCountOrder;
+    const guard: (() => boolean) & { order?: number } = () => {
       const currentDeviceId = sessionDeviceIndex.get(parentId);
       if (deviceId && currentDeviceId !== deviceId) return false;
-      const currentEpoch = currentDeviceId
-        ? (shards.get(currentDeviceId)?.sideChatCountEpochs?.get(parentId) ?? 0)
-        : 0;
-      return currentEpoch === epoch && sessionById(parentId)?.sideChatCount === count;
+      return order > appliedSideChatCountOrder(currentDeviceId, parentId);
     };
+    guard.order = order;
+    return guard;
   },
 
-  setSideChatCount(deviceId: string, parentId: string, count: number): void {
+  setSideChatCount(deviceId: string, parentId: string, count: number, order?: number): void {
     const parent = sessionById(parentId);
     if (!parent?.deviceLinkDeviceId
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
     const shard = shards.get(parent.deviceLinkDeviceId);
     if (shard) {
-      let epochs = shard.sideChatCountEpochs;
-      if (!epochs) {
-        epochs = new Map();
-        shard.sideChatCountEpochs = epochs;
-      }
-      epochs.set(parentId, (epochs.get(parentId) ?? 0) + 1);
+      if (order !== undefined && order <= appliedSideChatCountOrder(parent.deviceLinkDeviceId, parentId)) return;
+      advanceSideChatCountOrder(shard, parentId, order ?? ++nextSideChatCountOrder);
     }
     if (parent.sideChatCount === count) return;
     bumpDeviceSessionListMutationEpoch(parent.deviceLinkDeviceId);

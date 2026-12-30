@@ -20,7 +20,7 @@ export interface SideChatsCacheScope {
   relayGeneration: number;
   deviceId: string;
   revocation: object | undefined;
-  isCountCurrent?: () => boolean;
+  isCountCurrent?: (() => boolean) & { order?: number };
 }
 
 export interface CachedSideChatsEntry {
@@ -240,7 +240,7 @@ export function putCachedSideChats(
     updatedAt: now,
   });
   if (hostIds && (!scope.isCountCurrent || scope.isCountCurrent())) {
-    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size);
+    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size, scope.isCountCurrent?.order);
   }
 }
 
