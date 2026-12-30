@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GOOGLE_GEMINI_MARK_DATA_URL, GOOGLE_GEMINI_PROVIDER_NAME } from '@cindy/maker-shared/branding';
+import type { ProviderView } from '@cindy/model-providers';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -392,17 +393,18 @@ describe('plugin engines with the settings from Settings → Model providers', (
       key, ghostId: 'antigravity', harnessId: 'agy', name: 'Google Gemini',
       hostModelRouting: { protocols: ['google-generative-ai'] },
     })]);
-    const provider = {
+    const provider: ProviderView = {
       id: 'custom-gemini', name: 'Custom Gemini', source: 'user', connected: true, agents: ['pi'],
+      auth: { method: 'apiKey' },
       routing: { pi: { upstream: 'https://fixture.invalid', wireProtocol: 'google-generative-ai', authStrategy: 'api-key-header' } },
       models: { pi: ['neon', 'hidden'].map(id => ({
-        id, name: id, status: 'active', piApi: 'google-generative-ai', contextWindow: 128000,
+        id, name: id, piApi: 'google-generative-ai', contextWindow: 128000, efforts: [], defaultEffort: null,
       })) },
-    } as const;
+    };
     const engines = pluginEngineDescriptors();
     expect(engines.map(engine => engine.providerId)).toEqual([`acp-plugin:${key}`]);
     expect(pluginEngineDescriptors(undefined, {
-      providers: [{ ...provider, agents: ['pi'] }],
+      providers: [provider],
       visibilityOverride: (_agent, _providerId, modelId) => modelId === 'hidden' ? false : undefined,
     })).toEqual([
       ...engines,

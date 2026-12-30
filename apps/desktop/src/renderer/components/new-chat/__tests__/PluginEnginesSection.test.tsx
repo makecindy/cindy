@@ -1093,7 +1093,7 @@ describe('host-routed plugin engine trigger', () => {
     fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Orchid API' }));
     const model = await screen.findByRole('option', { name: /Gemini Neon/ });
-    expect(model.querySelector('[data-unified-triple]')).toHaveTextContent('Antigravity');
+    expect(model.querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
     fireEvent.click(model);
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith(expect.objectContaining(selection)));
     expect(onModelChange).not.toHaveBeenCalled();
