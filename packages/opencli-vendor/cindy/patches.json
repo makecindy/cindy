@@ -4453,6 +4453,11 @@
     "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', high: '${{ item.high }}', low: '${{ item.low }}', volume: '${{ item.volume }}' } },"
   },
   {
+    "file": "clis/eastmoney/northbound.js",
+    "before": "    const key = (dir === 'south' || dir === 's') ? 's2n' : 'n2s';",
+    "after": "    const key = (dir === 'south' || dir === 's') ? 'n2s' : 's2n';"
+  },
+  {
     "file": "clis/twitter/reply.js",
     "before": "import { parseTweetUrl, unwrapBrowserResult } from './shared.js';",
     "after": "import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';"
