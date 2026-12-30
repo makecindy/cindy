@@ -74,6 +74,7 @@ describe('drafts before an automatic restart', () => {
   }
 
   async function openWindow() {
+    // reset-modules: 窗口关掉再打开后，内存里的草稿都没了
     vi.resetModules();
     vi.stubGlobal('window', {
       electronAPI: {
