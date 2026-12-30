@@ -1348,7 +1348,8 @@ export async function handleInvoke(
         createSentImageRetainer(normalizedDeviceId));
      } catch (err) {
        if (isIpcError(err) && (err.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
-         || err.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED')) {
+         || err.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
+         || err.code === 'ATTACHMENT_SOURCE_UNAVAILABLE')) {
          throw err;
        }
        if (isIpcError(err) && (err.code === 'PERMISSION_DENIED' || err.code === 'INVALID_PARAMS')) {

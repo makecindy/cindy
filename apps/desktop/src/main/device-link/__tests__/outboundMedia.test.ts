@@ -1062,7 +1062,7 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
 
     await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
     missingGate.resolve();
-    await expect(pending).rejects.toBe(missingError);
+    await expect(pending).rejects.toMatchObject({ code: 'ATTACHMENT_SOURCE_UNAVAILABLE', cause: missingError });
     expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/ok.bin');
 
     dialog.resolve(null);
@@ -1112,6 +1112,16 @@ describe('rewriteOutboundMedia — upload failure diagnostics', () => {
       'CANCELLED_BY_SIBLING_FAILURE', 'CANCELLED_BY_SIBLING_FAILURE', 'CANCELLED_BY_SIBLING_FAILURE', 'OTHER',
     ]);
     expect(failures().every((event) => event.meta.sizeBucket === '<1MB')).toBe(true);
+  });
+
+  it('keeps the original missing-file reason when the user-facing error names the attachment', async () => {
+    const failures = recordedFailures();
+    const file = '/gone/report.pdf';
+    uploadLocalFile.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'stat', path: file }));
+    await expect(rewriteOutboundMedia('maker:send', ['sess', {
+      type: 'user', content: [{ type: 'file', path: file, originalName: 'report.pdf' }],
+    }])).rejects.toMatchObject({ message: '[ATTACHMENT_SOURCE_UNAVAILABLE] report.pdf' });
+    expect(failures().map((event) => event.meta.reason)).toEqual(['ENOENT']);
   });
 
   it('tags uploads in a batch the sender cancelled', async () => {

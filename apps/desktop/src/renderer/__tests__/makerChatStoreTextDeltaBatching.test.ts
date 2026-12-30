@@ -8326,6 +8326,8 @@ describe('makerChatStore text delta batching', () => {
   it.each([
     ['[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.', false],
     ['[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.', true],
+    ['[ATTACHMENT_SOURCE_UNAVAILABLE] recover-me.png', false],
+    ['[ATTACHMENT_SOURCE_UNAVAILABLE] recover-me.png', true],
   ] as const)(
     'calls the composer recovery callback after permanent failure: %s (offline=%s)', async (failure, offline) => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
@@ -8381,9 +8383,7 @@ describe('makerChatStore text delta batching', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(enqueueAttempts).toBe(2);
-    if (failure.includes('DEVICE_LINK_MEDIA_ACCESS_DENIED')) {
-      expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain('[DEVICE_LINK_MEDIA_ACCESS_DENIED]');
-    }
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain(failure);
     expect(onRemoteOptimisticFailure).toHaveBeenCalledWith(queued?.clientId, expect.any(Error));
     expect(onRemoteOptimisticFailure.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(setRemoteOptimisticAttachmentUrls).mock.invocationCallOrder[

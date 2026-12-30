@@ -1,3 +1,4 @@
+import { safeAttachmentDisplayName } from '../../shared/attachmentSafety';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors';
 
 export function createSourceFileAccessError() {
@@ -12,6 +13,16 @@ export function isSourceFileAccessError(error: unknown, source: string | Buffer)
   return (code === 'EPERM' || code === 'EACCES')
     && path === source
     && (syscall === 'open' || syscall === 'stat' || syscall === 'fstat' || syscall === 'read');
+}
+
+export function isSourceFileMissingError(error: unknown, source: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, syscall, path } = error as NodeJS.ErrnoException;
+  return code === 'ENOENT' && path === source && (syscall === 'open' || syscall === 'stat');
+}
+
+export function createSourceFileMissingError(cause: unknown, name: unknown) {
+  return createIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', safeAttachmentDisplayName(name) ?? '', { cause });
 }
 
 export function sourceFileReadError(error: Error, source: string | Buffer): Error {

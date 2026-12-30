@@ -25,9 +25,15 @@ import {
   mayCompressOutboundImage,
 } from './outboundImageCompress';
 import { buildLegacyAttachmentOssRef, parseAttachmentOssRef } from '../../shared/attachmentOssRef';
+import { isIpcError } from '../../shared/ipc-errors';
 import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
-import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
+import {
+  createSourceFileAccessError,
+  createSourceFileMissingError,
+  isSourceFileAccessError,
+  isSourceFileMissingError,
+} from './sourceFileError';
 import {
   onSourceFileAccessDiscard,
   readWithSourceFileAccessRecovery,
@@ -148,6 +154,7 @@ async function uploadAttachment(
       if (isSourceFileAccessError(error, file)) {
         throw createSourceFileAccessError();
       }
+      if (isSourceFileMissingError(error, file)) throw createSourceFileMissingError(error, originalName);
       throw error;
     }
   };
@@ -272,7 +279,7 @@ async function uploadAttachmentOnce(
       return ref;
     } catch (error) {
       recordMediaUploadDiagnostic({
-        error,
+        error: isIpcError(error) && error.code === 'ATTACHMENT_SOURCE_UNAVAILABLE' ? error.cause : error,
         mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
         sizeBytes: attachmentSizeHint(src),
         cancelledBy: uploadCancelSource(error, batchContext),

@@ -1814,8 +1814,13 @@ function isRemoteAroundClientIdMiss(error: unknown): boolean {
   return formatRemoteError(error).includes('NOT_FOUND');
 }
 
+function isUnreadableAttachmentError(error: unknown): boolean {
+  const code = extractIpcError(error)?.code;
+  return code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' || code === 'ATTACHMENT_SOURCE_UNAVAILABLE';
+}
+
 function isTerminalRemoteInputError(error: unknown): boolean {
-  if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') return true;
+  if (isUnreadableAttachmentError(error)) return true;
   const formatted = formatRemoteError(error);
   return formatted.includes('NOT_FOUND') || formatted.includes('REMOTE_OPTIMISTIC_SESSION_PURGED');
 }
@@ -13275,7 +13280,7 @@ async function dispatchRemoteOptimisticSend(
       return { kind: 'failed', error: undefined };
     }
     if (record.deliveryMode === 'queue') {
-      if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
+      if (isUnreadableAttachmentError(error) && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
       const refusal = remoteInputRefusalForError(error);
@@ -13398,7 +13403,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
     && isDataOwnerGenerationCurrent(record.dataOwner)
-    && (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
+    && (isUnreadableAttachmentError(error)
       || isAnnotationBurnInError(error)
       || maintenanceInputRefused(error))) {
     record.onRemoteInputRejected();

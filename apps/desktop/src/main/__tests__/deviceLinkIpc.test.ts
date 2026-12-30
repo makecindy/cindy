@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
@@ -201,6 +204,7 @@ import {
 } from '@cindy/maker-shared/device-link-contract';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { invokeWithClosedLinkRecovery } from '../device-link/linkRecovery';
+import { rewriteOutboundMedia, withPeerAttachmentUpload } from '../device-link/outboundMedia';
 import { ServerApiError } from '../serverApiClient.desktop';
 import { directoryRetryDeadline } from '../device-link/directoryThrottle';
 
@@ -1926,6 +1930,51 @@ describe('device-link controller handlers', () => {
     const deps = makeDeps({ invoke, rewriteOutboundMedia: vi.fn().mockRejectedValue(error) });
     await expect(handleInvoke(deps, 'dev-2', 'maker:send', ['s', {}])).rejects.toBe(error);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['maker:input:enqueue', (file: string) => ({ files: [{ name: 'gone.pdf', path: file, mimeType: 'application/pdf' }] })],
+    ['maker:send', (file: string) => ({ type: 'user', content: [{ type: 'file', path: file, originalName: 'gone.pdf' }] })],
+  ])('names a deleted source attachment instead of asking for a retry: %s', async (channel, message) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'cindy-missing-source-'));
+    try {
+      const invoke = vi.fn();
+      const file = path.join(root, 'gone.pdf');
+      const error = await handleInvoke(makeDeps({ invoke, rewriteOutboundMedia }), 'dev-2', channel, ['s', message(file)])
+        .catch((reason: unknown) => reason);
+      expect(error).toMatchObject({
+        code: 'ATTACHMENT_SOURCE_UNAVAILABLE',
+        message: '[ATTACHMENT_SOURCE_UNAVAILABLE] gone.pdf',
+        cause: { code: 'ENOENT', path: file },
+      });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['a missing file other than the attachment', { code: 'ENOENT', syscall: 'open', path: '/other/file' }],
+    ['a missing-file message without a structured path', {}],
+    ['a dropped connection', { code: 'ECONNRESET' }],
+  ])('keeps the transfer failure for %s', async (_label, fields) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'cindy-present-source-'));
+    try {
+      const file = path.join(root, 'present.pdf');
+      await writeFile(file, 'present');
+      const invoke = vi.fn();
+      const failure = Object.assign(new Error('ENOENT: upload failed'), fields);
+      const deps = makeDeps({
+        invoke,
+        rewriteOutboundMedia: (channel, args) => withPeerAttachmentUpload(async () => { throw failure; },
+          () => rewriteOutboundMedia(channel, args)),
+      });
+      await expect(handleInvoke(deps, 'dev-2', 'maker:input:enqueue', ['s', { files: [{ name: 'present.pdf', path: file }] }]))
+        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', cause: failure });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('invoke:出方向改写成功 → 改写后的 args 才发给 invoke', async () => {
