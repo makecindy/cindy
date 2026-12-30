@@ -556,6 +556,8 @@ import {
   registerRemoteMediaProtocolHandler,
 } from './device-link/remoteMediaProtocol';
 import { registerLocalFileProtocolHandler } from './localFileProtocol';
+import { networkFileKeyArguments } from './networkFileKey';
+import { formatRendererConsoleMessage } from './rendererConsoleMessage';
 import { registerAudioFileProtocolHandler } from './audioFileProtocol';
 import {
   buildSystemPathBlocklist,
@@ -578,6 +580,7 @@ import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -3104,7 +3107,7 @@ function installHostClientMode(): boolean {
     void modelVisibilitySync?.refresh().catch(() => undefined);
   };
   const acceptHostOwnerChange = (auth: authManager.AuthState) => {
-    lastHostAuthOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    lastHostAuthOwner = authManager.resolveDelegatedHostOwnerId(auth);
     dismissAllPluginConfirmations();
     ghostsSync?.clear();
     modelVisibilitySync?.clear();
@@ -3244,7 +3247,7 @@ function installHostClientMode(): boolean {
     return platformTransition;
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
-    const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const nextOwner = authManager.resolveDelegatedHostOwnerId(auth);
     const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
     rosterSync.ownerChanged(previousOwner, projectWindowOwnerStamp());
@@ -6583,6 +6586,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
         ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
         ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ...networkFileKeyArguments(),
       ],
       spellcheck: false,
       backgroundThrottling: true,
@@ -6873,14 +6877,14 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     rendererGuardLog.error(`preload-error path=${preloadPath} error=${error.message}`);
   });
   mainWindow.webContents.on('console-message', (details) => {
-    const { level, message, lineNumber, sourceId } = details;
+    const { level } = details;
     if (level === 'error') {
       rendererConsoleLog.error(
-        `renderer console.error ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.error ${formatRendererConsoleMessage(details)}`,
       );
     } else if (level === 'warning' && !app.isPackaged) {
       rendererConsoleLog.warn(
-        `renderer console.warn ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.warn ${formatRendererConsoleMessage(details)}`,
       );
     }
   });
@@ -9231,6 +9235,7 @@ const registerIpcHandlers = () => {
     needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime()
       && !(isManagedCliDisabled('claude-code') && isManagedCliDisabled('codex'))
       && needsInitialEngineChoice(),
+    isUnattended: () => isUnattendedCloudGuest(),
     isWindows: process.platform === 'win32',
     userDataPath: () => app.getPath('userData'),
     translate: t,
@@ -9642,6 +9647,10 @@ const registerIpcHandlers = () => {
     prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
     getMainWindow: () => mainWindowRef,
     getLegacyMigrated: () => didMigrateLegacyDataForUser(authManager.getCurrentUserId()),
+    getAccountState: () => {
+      const { ownerGeneration, ownerBoundaryPending } = authManager.getAuthState();
+      return { generation: ownerGeneration, boundaryPending: isAppSessionBoundaryPending() || ownerBoundaryPending === true };
+    },
   });
   disposeSkillhubAutoSyncAuthListener = authManager.onAuthStateChange((state) => {
     if (!state.isAuthenticated) return;
@@ -13223,6 +13232,10 @@ export const bootstrapElectron = createDesktopReadyInitializer(
   !hostClientMode && app.hasSingleInstanceLock() ? {
     reports: getPreviousRunReports(),
     warn: async () => {
+      if (isUnattendedCloudGuest()) {
+        createLogger('startup-diagnostics').warn('previous instance is stalled; continuing startup on an unattended cloud computer');
+        return;
+      }
       try {
         await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
       } catch {

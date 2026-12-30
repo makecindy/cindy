@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAuthService, type AuthState } from '../authService';
+import { createAuthService, getDataOwnerAuthMode, type AuthState } from '../authService';
 
 const route = vi.hoisted(() => ({ navigate: vi.fn(), error: vi.fn(), exitLocalMode: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: route.error } }));
@@ -69,6 +69,20 @@ afterEach(() => {
 });
 
 describe('renderer auth service', () => {
+  it('only exposes the mode of a matching, settled owner without booting authentication', () => {
+    const owner = { dataOwnerId: 'local', generation: 1 };
+    expect(getDataOwnerAuthMode(owner)).toBeUndefined();
+    expect(window.electronAPI.onAuthStateChange).not.toHaveBeenCalled();
+    createAuthService();
+    push(local);
+    expect(getDataOwnerAuthMode(owner)).toBe('local');
+    expect(getDataOwnerAuthMode({ ...owner, generation: 2 })).toBeUndefined();
+    expect(getDataOwnerAuthMode({ ...owner, dataOwnerId: 'other' })).toBeUndefined();
+    push({ ...local, ownerBoundaryPending: true });
+    expect(getDataOwnerAuthMode(owner)).toBeUndefined();
+    expect(initialize).not.toHaveBeenCalled();
+  });
+
   it('shares one initialization and replays the accepted snapshot to late observers', async () => {
     const service = createAuthService();
     const first = service.initialize();

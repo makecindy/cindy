@@ -421,6 +421,7 @@ let refusedSelection: string | null = null;
 let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
+let untrustedEnrollmentSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
 const agentNetRefusalScope = () => {
   const relay = activeSelfHostedRelay();
@@ -442,7 +443,10 @@ export function onAgentNetIdentityRefusedChange(listener: () => void): () => voi
   return () => { refusalListeners.delete(listener); };
 }
 export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRefusalScope(); }
-export function agentNetIdentityRefusalReason(): string | null { return agentNetIdentityRefused() ? refusedReason : null; }
+export function agentNetIdentityRefusalReason(): string | null {
+  if (agentNetIdentityRefused()) return refusedReason;
+  return untrustedEnrollmentSelection === agentNetRefusalScope() ? 'UNTRUSTED_ENROLLMENT' : null;
+}
 export function agentNetIdentityUnreadable(): boolean {
   return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRefusalScope();
 }
@@ -471,11 +475,13 @@ export function clearAgentNetLocalIdentityRefusal(): void {
   const changed = refusedSelection !== null
     || refusedReason !== null
     || unreadableIdentitySelection !== null
-    || reenrollmentApprovalSelection !== null;
+    || reenrollmentApprovalSelection !== null
+    || untrustedEnrollmentSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
   reenrollmentApprovalSelection = null;
+  untrustedEnrollmentSelection = null;
   if (changed) notifyRefusalChanged();
 }
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
@@ -507,15 +513,8 @@ export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Pro
     return 'skipped';
   }
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
-  const wasChanged = refusedSelection !== null
-    || unreadableIdentitySelection !== null
-    || reenrollmentApprovalSelection !== null;
-  refusedSelection = null;
-  refusedReason = null;
-  unreadableIdentitySelection = null;
-  reenrollmentApprovalSelection = null;
   membership.reset();
-  if (wasChanged) notifyRefusalChanged();
+  clearAgentNetLocalIdentityRefusal();
   return 'rejoined';
 }
 export async function officialAgentNetRemoved(): Promise<boolean> {
@@ -573,11 +572,17 @@ export async function createAgentNetOrLegacySocket<T>(
   identityConflict?: AgentNetIdentityConflictObserver,
 ): Promise<AgentNetAppSocket | T> {
   const scope = agentNetSessionScope();
+  const enrollmentScope = agentNetRefusalScope();
   let encrypted: AgentNetAppSocket | null;
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
     if (scope !== agentNetSessionScope() || isAppSessionBoundaryPending()) throw error;
     let stateChanged = false;
+    if (!activeSelfHostedRelay() && error instanceof Error && error.message === 'UNTRUSTED_ENROLLMENT'
+      && enrollmentScope === agentNetRefusalScope() && untrustedEnrollmentSelection !== enrollmentScope) {
+      untrustedEnrollmentSelection = enrollmentScope;
+      stateChanged = true;
+    }
     if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) {
       stateChanged = markAgentNetIdentityUnreadable() || stateChanged;
     }
@@ -605,9 +610,11 @@ export async function createAgentNetOrLegacySocket<T>(
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
   if (encrypted) {
-    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null)) {
+    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null
+      || untrustedEnrollmentSelection === enrollmentScope)) {
       unreadableIdentitySelection = null;
       reenrollmentApprovalSelection = null;
+      untrustedEnrollmentSelection = null;
       notifyRefusalChanged();
     }
     onTransport?.(true);
