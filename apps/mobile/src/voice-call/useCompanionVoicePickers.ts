@@ -18,6 +18,7 @@ import { useVoicePickers, type VoicePicker } from './useVoicePickers';
 import { useVoicePreviewContent } from './useVoicePreviewContent';
 
 const FOLLOW_GLOBAL = '';
+const FOLLOW_GLOBAL_MODE = 'follow-global';
 
 export type CompanionVoicePickerId = 'mode' | 'voice' | 'model' | 'protocol';
 export type CompanionVoicePickers = Partial<Record<CompanionVoicePickerId, VoicePicker>>;
@@ -114,11 +115,11 @@ export function useCompanionVoicePickers({
     content: {
       id: 'mode',
       title: modeLabel,
-      selectedId: view.modeOverride ?? FOLLOW_GLOBAL,
+      selectedId: view.modeOverride ?? FOLLOW_GLOBAL_MODE,
       sections: [{
         key: 'mode',
         choices: [
-          { id: FOLLOW_GLOBAL, title: followGlobal, detail: modeName(view.globalMode) },
+          { id: FOLLOW_GLOBAL_MODE, title: followGlobal, detail: modeName(view.globalMode) },
           ...(settings.models.length > 0 ? [{
             id: 'realtime', title: modeName('realtime'), detail: t('settings.voice.modeRealtimeHint'),
           }] : []),

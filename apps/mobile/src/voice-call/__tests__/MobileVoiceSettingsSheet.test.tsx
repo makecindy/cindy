@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   openLink: vi.fn(async () => undefined),
   call: { target: null as object | null, snapshot: { phase: 'idle' } },
+  nativeMenu: { value: false },
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -31,8 +32,17 @@ vi.mock('@/device-link/useDeviceLinkActions', () => ({
   useDeviceLinkActions: () => ({ invoke: h.invoke, openLink: h.openLink }),
 }));
 vi.mock('@/platform/chrome', () => ({
-  NativePullDownMenu: ({ children }: { children: ReactNode }) => children,
-  usesNativePullDownMenu: () => false,
+  NativePullDownMenu: ({ actions, children, onAction }: {
+    actions: { id: string; title: string }[]; children: ReactNode; onAction(id: string): void;
+  }) => (
+    <>
+      {children}
+      {actions.map((action) => (
+        <button data-testid={`menu.${action.id || 'EMPTY'}`} key={action.id} onClick={() => action.id && onAction(action.id)} />
+      ))}
+    </>
+  ),
+  usesNativePullDownMenu: () => h.nativeMenu.value,
 }));
 vi.mock('@/components/ErrorNotice', () => ({
   ErrorNotice: ({ message, actions }: { message: string; actions?: ReactNode }) =>
@@ -108,6 +118,7 @@ beforeEach(() => {
   resetVoiceSettingsStore();
   h.invoke.mockReset().mockResolvedValue(current);
   h.call = { target: null, snapshot: { phase: 'idle' } };
+  h.nativeMenu.value = false;
 });
 afterEach(cleanup);
 
@@ -182,4 +193,15 @@ it('does not ask an offline computer', async () => {
   await open({ online: false });
   expect(text('notice')).toBe('offline');
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('lets a native menu clear the conversation mode back to the global one', async () => {
+  h.nativeMenu.value = true;
+  h.invoke.mockImplementation(async (_device: string, _channel: string, [request]) =>
+    request.override === undefined ? { ...current, companionOverride: { mode: 'speech' } } : { ...current, companionOverride: request.override });
+  await open();
+  expect(screen.queryByTestId('menu.EMPTY')).toBeNull();
+  await click('menu.follow-global');
+  expect(requests().at(-1)).toEqual({ op: 'set-settings', botId: 'bot', override: null });
+  expect(text('voiceSettings.mode')).toBe('followGlobal');
 });
