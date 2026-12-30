@@ -817,6 +817,166 @@ describe('InputHandoffSession', () => {
     expect(finished[0]).toMatchObject({ status: 'succeeded' });
   });
 
+  it('presses the next button instead of resend when the verification-code field is masked', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let verified = false;
+    let resent = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: '验证', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: '验证', frame: [0, 0, 1200, 900] },
+        nodes: verified
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/home', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: '验证成功', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+              n('0.2', 'AXTextField', { title: '验证码', secure: true, frame: [100, 250, 300, 30] }),
+              n('0.3', 'AXButton', { title: '发送验证码', frame: [420, 250, 120, 30] }),
+              n('0.4', 'AXButton', { title: '下一步', frame: [100, 310, 140, 36] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.3') resent = true;
+        if (request.kind === 'press' && request.ref === '0.4') verified = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, { target: { app: 'Google Chrome', windowTitle: '验证' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts.map((control) => control.label)).toEqual(['手机号', '验证码']);
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: '18600000000', [texts[1].id]: '123456' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['text', '0.2'], ['press', '0.4']]);
+    expect(resent).toBe(false);
+    expect(verified).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('fills an offscreen new password across an inline bare send button on a code-only recovery page', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let resetDone = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: '重置密码', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: '重置密码', frame: [0, 0, 1200, 900] },
+        nodes: resetDone
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/done', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: '重置成功', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+              n('0.0', 'AXStaticText', { value: '验证码已发送至 138****0000', frame: [100, 150, 320, 24] }),
+              n('0.1', 'AXTextField', { title: '验证码', frame: [100, 200, 300, 30] }),
+              n('0.2', 'AXButton', { title: '发送', frame: [420, 200, 80, 30] }),
+              n('0.3', 'AXTextField', { title: '新密码', secure: true, frame: [100, 900, 300, 0] }),
+              n('0.4', 'AXButton', { title: '确认提交', frame: [100, 900, 140, 0] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.4') resetDone = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, { target: { app: 'Google Chrome', windowTitle: '重置密码' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts.map((control) => control.label)).toEqual(['验证码', '新密码']);
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: '123456', [texts[1].id]: 'synthetic-new-pass' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['text', '0.3'], ['press', '0.4']]);
+    expect(resetDone).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('presses bare Send on a click-only standalone English OTP page', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let verified = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: 'Verify', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: 'Verify', frame: [0, 0, 1200, 900] },
+        nodes: verified
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/home', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: 'Verified', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 200, 300, 30] }),
+              n('0.2', 'AXButton', { title: 'Send', frame: [100, 260, 100, 36] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.2') verified = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, { target: { app: 'Google Chrome', windowTitle: 'Verify' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: '123456' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['press', '0.2']]);
+    expect(verified).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
+  });
+
   it('rejects stale or foreign submissions', async () => {
     const { session, latest } = harness(fakeDesktop().driver);
     await session.start();

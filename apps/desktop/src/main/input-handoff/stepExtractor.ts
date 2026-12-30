@@ -50,6 +50,8 @@ const SIGN_IN_SECRETS = new Set<InputHandoffContentType>(['password', 'one-time-
 const SIGN_IN_ACCOUNTS = new Set<InputHandoffContentType>(['username', 'email']);
 const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
+const OTP_LABEL =
+  /(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i;
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|agree|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
@@ -145,8 +147,7 @@ function nearbyLabel(field: NativeAxNode, texts: Array<{ node: NativeAxNode; ind
 export function contentTypeFor(node: NativeAxNode, label: string): InputHandoffContentType {
   if (node.secure) return 'password';
   const hint = [label, node.placeholder, node.domId, node.desc, node.title].filter(Boolean).join(' ');
-  if (/(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i.test(hint))
-    return 'one-time-code';
+  if (OTP_LABEL.test(hint)) return 'one-time-code';
   if (/(e-?mail|邮箱|邮件)/i.test(hint)) return 'email';
   if (/(phone|mobile|\btel\b|手机|电话)/i.test(hint)) return 'tel';
   if (/(user ?name|\blogin\b|account|用户名|账号|帐号|工号|登录名)/i.test(hint)) return 'username';
@@ -482,17 +483,21 @@ function isContactField(control: ScreenControl): boolean {
 }
 
 function isOtpCodeField(control: ScreenControl, hasContact: boolean): boolean {
-  return isOwnerField(control) && !control.multiline &&
-    (control.contentType === 'one-time-code' || (hasContact && /^(?:code|pin|otp|口令)$/i.test(control.label)));
+  return isOwnerField(control) && !control.multiline && (
+    control.contentType === 'one-time-code' ||
+    OTP_LABEL.test(control.label) ||
+    (!!control.placeholder && OTP_LABEL.test(control.placeholder)) ||
+    (hasContact && /^(?:code|pin|otp|口令)$/i.test(control.label))
+  );
 }
 
 function isBareSendAction(control: ScreenControl): boolean {
   return control.kind === 'button' && !control.link && BARE_SEND_LABEL.test(control.label);
 }
 
-function isSendCodeAction(control: ScreenControl): boolean {
+function isSendCodeHelper(control: ScreenControl): boolean {
   return isSubmitAction(control) &&
-    (SEND_CODE_HELPER_LABEL.test(control.label) || isBareSendAction(control));
+    (SEND_CODE_HELPER_LABEL.test(control.label) || control.label === '发送');
 }
 
 function isInlineOtpSend(
@@ -501,11 +506,16 @@ function isInlineOtpSend(
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
 ): boolean {
   if (!isBareSendAction(controls[index]) || !run.length) return false;
-  if (!run.some(isContactField)) return false;
-  const hasOtp = run.some((field) => isOtpCodeField(field, true));
+  const hasContact = run.some(isContactField);
+  const hasOtp = run.some((field) => isOtpCodeField(field, hasContact));
+  if (!hasContact && !hasOtp) return false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
-    if (isOwnerField(candidate)) return hasOtp ? candidate.contentType === 'password' : isOtpCodeField(candidate, true);
+    if (isOwnerField(candidate)) {
+      return hasOtp
+        ? candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact)
+        : isOtpCodeField(candidate, true);
+    }
     if (isFormEndAction(candidate)) return false;
   }
   return false;
@@ -536,13 +546,16 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
-    isSubmitAction(control) && (!hasCodeField || !isSendCodeAction(control));
+    isSubmitAction(control) && (!hasCodeField || (!isSendCodeHelper(control) && !isBareSendAction(control)));
   if (hasCodeField) {
     const exactNext = controls.findIndex((control, i) =>
       i > lastInput && i < end && isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
     if (exactNext >= 0) return exactNext;
   }
-  return controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
+  const fallback = controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
+  if (fallback >= 0 || !hasCodeField) return fallback;
+  return controls.findIndex((control, i) =>
+    i > lastField && i < end && isBareSendAction(control) && !isSendCodeHelper(control));
 }
 
 function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {

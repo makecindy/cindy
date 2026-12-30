@@ -644,7 +644,7 @@ describe('extractStep', () => {
     },
   );
 
-  it('preserves final Send boundary on standalone OTP form before an offscreen newsletter form', () => {
+  it('preserves final Send boundary and submit action on standalone OTP form before an offscreen newsletter form', () => {
     const standalone = extractStep(snapshot([
       node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
       node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 200, 300, 30] }),
@@ -653,7 +653,14 @@ describe('extractStep', () => {
       node('0.4', 'AXButton', { title: 'Submit', frame: [100, 900, 120, 0] }),
     ]));
     expect(standalone.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Verification code']);
-    expect(standalone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    expect(standalone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
+
+    const singleClickOnly = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: 'Send', frame: [100, 250, 100, 36] }),
+    ]));
+    expect(singleClickOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
 
     const withPhone = extractStep(snapshot([
       node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
@@ -675,6 +682,88 @@ describe('extractStep', () => {
       node('0.3', 'AXButton', { title: 'Continue', frame: [260, 340, 120, 36] }),
     ]));
     expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send message']);
+  });
+
+  it.each([
+    ['手机号', '验证码', '发送验证码', '下一步'],
+    ['Phone', 'Verification code', 'Send code', 'Next'],
+    ['Phone', 'Verification code', 'Send', 'Sign in'],
+    ['Phone', 'Verification code', 'Send', 'Next'],
+  ])(
+    'recognizes masked OTP field %s / %s so %s does not beat %s',
+    (phoneLabel, codeLabel, resendLabel, submitLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: phoneLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: codeLabel, secure: true, frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: resendLabel, frame: [420, 250, 120, 30] }),
+        node('0.4', 'AXButton', { title: submitLabel, frame: [100, 310, 140, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
+
+  it('recognizes standalone masked OTP field with resend helper', () => {
+    const withNext = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '验证码', secure: true, frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+      node('0.3', 'AXButton', { title: '下一步', frame: [100, 260, 140, 36] }),
+    ]));
+    expect(withNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
+
+    const resendOnly = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '验证码', secure: true, frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: '发送验证码', frame: [420, 200, 120, 30] }),
+    ]));
+    expect(resendOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+  });
+
+  it.each([
+    ['验证码已发送至 138****0000', '验证码', false, '发送', '新密码', '确认提交'],
+    ['验证码已发送至 138****0000', '验证码', true, '发送', '新密码', '确认提交'],
+    ['Code sent to user@example.test', 'Verification code', false, 'Send', 'New password', 'Confirm'],
+  ])(
+    'keeps offscreen password field across inline bare send on code-only recovery form (%s / %s, secure=%s)',
+    (hintText, codeLabel, secureCode, sendLabel, passwordLabel, submitLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+        node('0.0', 'AXStaticText', { value: hintText, frame: [100, 150, 320, 24] }),
+        node('0.1', 'AXTextField', { title: codeLabel, secure: secureCode, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: sendLabel, frame: [420, 200, 80, 30] }),
+        node('0.3', 'AXTextField', { title: passwordLabel, secure: true, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: submitLabel, frame: [100, 900, 140, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual([codeLabel, passwordLabel]);
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
+
+  it.each([
+    ['AXTextArea', 'Message', 'Send'],
+    ['AXTextArea', '消息', '发送'],
+    ['AXTextField', '评论', '发送'],
+  ])(
+    'selects bare send submit on chat or comment form (%s %s -> %s)',
+    (role, fieldLabel, sendLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/chat', frame: [0, 60, 1200, 840] }),
+        node('0.1', role, { title: fieldLabel, frame: [100, 200, 400, 120] }),
+        node('0.2', 'AXButton', { title: sendLabel, frame: [100, 340, 100, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([sendLabel]);
+    },
+  );
+
+  it('prefers Next over Send code on standalone English OTP step', () => {
+    const step = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: 'Send code', frame: [420, 200, 120, 30] }),
+      node('0.3', 'AXButton', { title: 'Next', frame: [100, 260, 140, 36] }),
+    ]));
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Next']);
   });
 });
 
