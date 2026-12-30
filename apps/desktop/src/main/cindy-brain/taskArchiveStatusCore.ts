@@ -60,6 +60,7 @@ export async function readArchiveStatusForTask(sessionId: string, reads: TaskArc
   const freshHumanInfo = normalizeHumanInfo(await reads.revision(sessionId));
   if (!freshHumanInfo || !reads.eligible()) return { status: 'disabled' };
   if (snapshot.status === 'ready') {
+    if (latestMergedAt === undefined && freshHumanInfo.revision !== humanInfo.revision) return { status: 'disabled' };
     if (typeof freshRestored === 'number' && isSuppressedByRestore(freshRestored, latestMergedAt, latestCardUpdatedAt)) {
       return { status: 'disabled', optedOut: true };
     }

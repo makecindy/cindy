@@ -290,6 +290,25 @@ describe('readArchiveStatusForTask', () => {
       .toEqual({ status: 'disabled', optedOut: true });
   });
 
+  it.each([1, 2])('blocks archive when a reply arrives during lookup %i and a merge timestamp is missing', async (replyAt) => {
+    let lookup = 0;
+    const mergedAt = '2026-12-30T03:00:00Z';
+    const before = Date.parse(mergedAt) - 1000;
+    let human = { revision: 'original', lastHumanAt: before };
+    const read = () => readArchiveStatusForTask('s', {
+      eligible: () => true,
+      cards: async () => [{ html: AUTO_CARD }, { html: AUTO_CARD_10 }],
+      revision: async () => human,
+      status: async (_id, keys) => {
+        lookup += 1;
+        if (lookup === replyAt) human = { revision: 'reply', lastHumanAt: before + 2000 };
+        return optedInArchiveStatus([prRef(9), prRef(10)], keys, async () => [mergedPr(9, mergedAt), mergedPr(10)]);
+      },
+    });
+    if (replyAt === 2) expect(await read()).toEqual({ status: 'ready', humanRevision: 'original' });
+    expect(await read()).toEqual({ status: 'disabled' });
+  });
+
   it('integrates real SQLite cards/messages and real task-management store across restore, continued chat, pinning, and corrupt settings', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pr-auto-archive-int-'));
     tempDirs.push(dir);
