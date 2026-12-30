@@ -30811,7 +30811,10 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
+    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
+    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
     "why": {
+      "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",
       "expiring": "Primeira pela quota",
       "order": "A primeira fonte disponível",

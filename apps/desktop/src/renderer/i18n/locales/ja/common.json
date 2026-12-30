@@ -30207,7 +30207,10 @@
       "refused": "モデルがリクエストを拒否しました",
       "location": "このタスクではこの場所を使用できません"
     },
+    "cooldownKind": {"connection": "接続の失敗", "billing": "課金の失敗", "model": "モデルの失敗", "device": "デバイスの失敗"},
+    "cooldownScope": {"device": "デバイス単位", "provider": "プロバイダー単位", "account": "アカウント単位", "model": "モデル単位"},
     "why": {
+      "cooldownUntil": "最近の失敗により一時的にスキップされました。冷却はタスク間で共有されます。選択時点で再試行まで約 {{seconds}} 秒でした。",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
       "expiring": "クォータの順で先頭",
       "order": "利用できる先頭のソース",
