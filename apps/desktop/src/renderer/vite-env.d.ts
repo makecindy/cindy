@@ -6516,6 +6516,14 @@ interface ElectronAPI {
           import('@/lib/ccAgent.types').Message
         >
       >;
+      historyViewAfter: (
+        sessionId: string,
+        opts: import('@cindy/maker-shared/message-window').HistoryViewAfterOptions,
+      ) => Promise<
+        import('@cindy/maker-shared/message-window').HistoryViewForwardPage<
+          import('@/lib/ccAgent.types').Message
+        >
+      >;
       workDetails: (
         sessionId: string,
         ref: import('@cindy/maker-shared/message-window').HistoryWorkReference,

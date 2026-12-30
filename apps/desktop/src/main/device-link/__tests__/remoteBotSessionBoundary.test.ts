@@ -421,6 +421,9 @@ it('coalesces concurrent single-session invocation checks within one tick into a
   expect(batch.mock.calls[0]?.[0]).toEqual(['s1', 's2']);
 
   hidden = true;
-  await expect(assertRemoteBotInvocationAllowed(['s2'], 'local-db:messages:list')).rejects.toThrow('[NOT_FOUND]');
+  await Promise.all([
+    expect(assertRemoteBotInvocationAllowed(['s2', { anchorId: 'm' }], 'local-db:messages:view-after')).rejects.toThrow('[NOT_FOUND]'),
+    expect(assertRemoteBotInvocationAllowed(['s2'], 'local-db:messages:list')).rejects.toThrow('[NOT_FOUND]'),
+  ]);
   expect(batch).toHaveBeenCalledTimes(2);
 });

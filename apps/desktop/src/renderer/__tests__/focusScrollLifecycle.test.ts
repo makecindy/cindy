@@ -437,6 +437,7 @@ describe('MessageStream focus cancellation wiring', () => {
       'const scrollbarDragStartTopRef',
     );
     expect(pin).toContain('if (!windowCoversEndRef.current) return');
+    expect(pin).toContain('if (sectionRef.current) return');
     expect(pin).toContain('setUnreadKeys(NO_UNREAD_KEYS)');
     expect(pin).toContain('setFirstVisibleItemKey(null)');
   });
@@ -444,7 +445,7 @@ describe('MessageStream focus cancellation wiring', () => {
   it('cancels chip jumps on scrollbar mousedown as well as wheel and touch', () => {
     const takeover = sourceBetween(
       'const onWheel = (event: WheelEvent) => {',
-      '}, [\n    clearChipJumpSuppression,\n    endScrollbarDrag,\n    pinAutoFollowForUserDownIntent,\n    triggerUserIntentFill,\n    unpinAutoFollowForUserUpIntent,\n  ]);',
+      'const onHistoryNavigationKey = (event: KeyboardEvent) => {',
     );
     expect(takeover).toContain('clearChipJumpSuppression();');
     expect(takeover).toContain("root.addEventListener('mousedown', onMouseDown)");

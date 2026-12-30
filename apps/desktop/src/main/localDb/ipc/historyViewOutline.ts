@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import type { HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
 import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
@@ -8,8 +9,12 @@ import { messages } from '../schema';
 
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const parent = sql`lower(trim(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END))`;
   const contains = (marker: string) => sql`instr(CAST(${body} AS BLOB), CAST(${marker} AS BLOB)) > 0`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
+  const groupedResult = sql`CASE WHEN ${contains('toolUseIds')} THEN CASE
+    WHEN json_type(${body}, '$') <> 'text' THEN ${body}
+    WHEN json_valid(json_extract(${body}, '$')) THEN json_extract(${body}, '$') END END`;
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
@@ -24,6 +29,16 @@ export function historyOutlineContent(): SQL<string> {
         THEN json_type(value, '$.ok') IS 'false' OR (json_type(value, '$.status') = 'text' AND json_extract(value, '$.status') <> 'created')
         ELSE 0 END)
       ELSE 0 END`;
+  const compactToolResult = sql`CASE WHEN CASE
+    WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
+      THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')
+    WHEN ${contains('<tool_use_error>')} OR CASE
+      WHEN json_valid(json_extract(${body}, '$')) THEN
+        json_extract(json_extract(${body}, '$'), '$.ok') IS 0
+        OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
+        OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
+      ELSE 0 END THEN 1
+    ELSE 0 END THEN '<tool_use_error>' WHEN ${delivered} THEN '{"ok":true}' ELSE '' END`;
   return sql<string>`CASE
     WHEN ${messages.role} NOT IN ('thinking', 'tool_use', 'tool_result', 'assistant') THEN ${body}
     WHEN NOT json_valid(${body}) THEN CASE
@@ -76,19 +91,11 @@ export function historyOutlineContent(): SQL<string> {
       AND NOT (${contains('xdt_')} OR ${contains('xdt-file:')} OR ${contains('cindy-media:')})
       AND NOT (length(${body}) <= 16384 AND (
         (${contains('"target_session_id"')} AND ${contains('"wake_kind"')}) OR ${contains('cindy_process_media')}))
-      THEN json_quote(CASE WHEN CASE
-        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
-          THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')
-        WHEN ${contains('<tool_use_error>')} OR CASE
-          WHEN json_valid(json_extract(${body}, '$')) THEN
-            json_extract(json_extract(${body}, '$'), '$.ok') IS 0
-            OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
-            OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
-          ELSE 0 END THEN 1
-        ELSE 0 END
-        THEN '<tool_use_error>' WHEN ${delivered} THEN '{"ok":true}' ELSE '' END)
+      THEN CASE WHEN json_type(${groupedResult}, '$.toolUseIds') = 'array'
+        THEN json_object('toolUseIds', json_extract(${groupedResult}, '$.toolUseIds'), 'text', ${compactToolResult})
+        ELSE json_quote(${compactToolResult}) END
     WHEN ${messages.role} = 'assistant'
-      AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
+      AND (${parent} GLOB 'toolu[_-]*' OR ${parent} GLOB 'call[_-]*' OR ${parent} GLOB 'chatcmpl-tool-*') THEN json_quote('')
     ELSE ${body} END`;
 }
 
@@ -271,6 +278,9 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
       agentMeta.replyToClientId = replyToClientId;
     }
     row = { ...row, agentMeta };
+    if (row.role === 'assistant' && typeof agentMeta.parentUuid === 'string' && isSubagentParentToolUseId(agentMeta.parentUuid)) {
+      return { ...row, content: '' };
+    }
   }
   if (row.role !== 'tool_use') return row;
   const cacheKey = toolUseOutlineCacheKey(row);

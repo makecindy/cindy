@@ -14,9 +14,12 @@ const source = readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'),
   'utf8',
 ).replace(/\r\n/g, '\n');
-const start = source.indexOf('  const triggerUserIntentFill =');
-const end = source.indexOf('\n  useEffect(', start);
-const callback = ts.transpileModule(source.slice(start, end), {
+const sourceFile = ts.createSourceFile('MessageStream.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const stream = sourceFile.statements.find((node): node is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(node) && node.name?.text === 'MessageStream')!;
+const fill = stream.body!.statements.flatMap((node) => ts.isVariableStatement(node)
+  ? [...node.declarationList.declarations] : []).find((node) => node.name.getText(sourceFile) === 'triggerUserIntentFill')!;
+const callback = ts.transpileModule(`return (${(fill.initializer as ts.CallExpression).arguments[0].getText(sourceFile)});`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -67,6 +70,7 @@ describe('history prefetch', () => {
       );
       const latch = { current: false };
       const bindings = {
+        section: null,
         useCallback: (fn: unknown) => fn,
         scrollRef: { current: { scrollTop: 1200, scrollHeight: 9000, clientHeight: 754 } },
         visibleRenderItems: [{}],
@@ -83,10 +87,7 @@ describe('history prefetch', () => {
         expandWindow: vi.fn(),
         refreshViewportAnchor: () => order.push('anchor'),
       };
-      const trigger = new Function(
-        ...Object.keys(bindings),
-        callback + ';return triggerUserIntentFill;',
-      )(...Object.values(bindings));
+      const trigger = new Function(...Object.keys(bindings), callback)(...Object.values(bindings));
       trigger();
       trigger();
       expect(order).toEqual(['anchor', 'request']);
@@ -110,6 +111,7 @@ describe('wheel history intent', () => {
       const unpin = vi.fn();
       let nestedOwnsScroll = false;
       const bindings = {
+        section: null,
         root: { scrollHeight, clientHeight: 754, scrollTop: 0 },
         bookmarkInvalidatedRef: { current: true },
         clearChipJumpSuppression: vi.fn(),

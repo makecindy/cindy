@@ -29,6 +29,7 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
   const expandWindow = vi.fn();
   const isNearBottomRef = { current: following };
   const bindings = {
+    section: null, prefetchFollowingHistory: vi.fn(),
     scrollRef: { current: { scrollTop: 10_000, scrollHeight: 10_600 + distance, clientHeight: 600 } },
     contentRef: { current: null },
     prevScrollTopRef: { current: 10_000 - delta },

@@ -601,3 +601,9 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
 - 核对版本与清空须在同一次系统操作里完成，不能先查版本再调用无条件清空。Windows 打开剪贴板后核对，GNOME 与 Hyprland 只释放 Cindy 自己仍持有的内容；macOS 没有原子接口，在同一脚本内连续核对与清空，版本不连续时不算清空成功。做不到核对的 Linux X11 不声明 `clipboardClear`；手机端没有对应原生接口，不清空手机本机，iOS 清空后仍可带动电脑清空。
 - 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。
+
+## 历史阅读窗口正向翻页
+
+- `local-db:messages:view-after` 是独立只读通道，对应 Node Host 的 `POST /api/messages/history-view-after`。入参为 `(sessionId, { anchorId, anchorKind?, inclusive?, lazyDetails? })`，只读持久化历史。旧通道 `local-db:messages:view` 继续承担读取最新窗口及向前回溯，沿用原有差量编码与工作块订阅。
+- `prevCursor` 和 `nextNewerCursor` 来自本页实际消费的原始消息边界。`reachedStoredEnd` 只表示到达持久化历史末尾，接回实时窗口前仍须核验连续重叠。已清空、回退、删除或尚未落库的锚点返回 `NOT_FOUND`，无法在预算内保留安全边界时返回 `UNSUPPORTED_CAPABILITY`。
+- 新控制端仅在远端明确不认识新通道时回退到旧查询与既有历史读页。能力缺失按设备记五分钟，设备断开或重连时清除。共享任务访客须有目标任务的 `history.read` 权限，沿用历史回包脱敏。原有中继帧和存储格式保持兼容。

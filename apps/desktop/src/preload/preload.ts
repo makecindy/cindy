@@ -6875,6 +6875,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId: string,
         opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:view', sessionId, opts),
+      historyViewAfter: (
+        sessionId: string,
+        opts: import('@cindy/maker-shared/message-window').HistoryViewAfterOptions,
+      ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:view-after', sessionId, opts),
       workDetails: (
         sessionId: string,
         ref: unknown,

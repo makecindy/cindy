@@ -33,6 +33,10 @@ import {
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('admits forward history as an explicit remote channel', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:view-after')).toBe(true);
+  });
+
   it('admits Worker project context but not project labels', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-context')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-label')).toBe(false);

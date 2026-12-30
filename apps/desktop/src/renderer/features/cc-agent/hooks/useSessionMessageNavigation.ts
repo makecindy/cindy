@@ -18,10 +18,10 @@ import type { FollowingMessagesRequest, FollowingMessagesResult } from '@/compon
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
 import {
-  extendSessionHistoryLocation,
-  joinSessionHistoryTail,
+  loadNewerSessionHistoryLocation,
   locateSessionHistoryHit,
   locateSessionNavTarget,
+  locateSessionSearchJump,
   type SessionHistoryLocation,
 } from '../lib/sessionHistoryLocation';
 
@@ -154,35 +154,29 @@ export function useSessionMessageNavigation(
     },
     [sessionId, searchBoundary, changeReadingLocation, locateCloudMessage, t],
   );
-  const resumeTimeline = useCallback(async () => {
-    const reading = readingRef.current;
-    if (!reading) return;
-    searchGeneration.current++;
-    const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-    if (latest) requestFocusMessage(latest.clientId);
-    else setFocusedMessageTarget(null);
-    changeReadingLocation(null);
-  }, [changeReadingLocation, requestFocusMessage]);
+  const tail = sessionId ? getRemoteHistoryView(sessionId) : undefined;
+  useLayoutEffect(() => {
+    if (!sessionId) return;
+    const unsubscribe = makerChatStore.subscribeToMessageRemovals(sessionId, exitReadingLocation);
+    const unsubscribeReset = (readingLocation?.tail ?? tail)?.subscribeToReset(exitReadingLocation);
+    return () => {
+      unsubscribe();
+      unsubscribeReset?.();
+    };
+  }, [sessionId, tail, readingLocation?.tail, exitReadingLocation]);
+
   const loadFollowingMessages = useCallback(async (
     { isCurrent, beforeExit }: FollowingMessagesRequest,
   ): Promise<FollowingMessagesResult> => {
     const reading = readingRef.current;
     if (!reading) return 'stale';
     const generation = searchGeneration.current;
-    const current = () => generation === searchGeneration.current
-      && reading === readingRef.current && isCurrent();
-    const rows = historyViewLeaves(reading.section.getSnapshot().items)
-      .flatMap(item => item.type === 'messages' ? item.messages : []);
-    const head = rows[0];
-    const anchor = rows.at(-1);
-    if (!head || !anchor) return 'failed';
+    const current = () => generation === searchGeneration.current && reading === readingRef.current && isCurrent();
     try {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
+      const outcome = await loadNewerSessionHistoryLocation(reading, current);
       if (!current()) return 'stale';
-      if (outcome !== 'connected') return outcome ?? 'failed';
-      const joined = await joinSessionHistoryTail(reading, head, current);
-      if (!current()) return 'stale';
-      if (!joined) return 'failed';
+      if (outcome === 'reconnect-failed' || reading.section.getSnapshot().newerError) return 'failed';
+      if (outcome !== 'connected') return outcome === 'extended' ? outcome : 'stale';
       beforeExit();
       changeReadingLocation(null);
       return 'connected';
@@ -192,6 +186,9 @@ export function useSessionMessageNavigation(
       return 'failed';
     }
   }, [changeReadingLocation]);
+  const resumeTimeline = useCallback(async () => {
+    if (readingRef.current) exitReadingLocation();
+  }, [exitReadingLocation]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -316,6 +313,18 @@ export function useSessionMessageNavigation(
       finish(jump.messageClientId);
       return;
     }
+    if (tail?.getSnapshot().ready && !jump.messageClientId.startsWith('cloud-history:')) {
+      const current = () => !cancelled && generation === searchGeneration.current;
+      void locateSessionSearchJump(sessionId, jump.messageClientId, searchBoundary, readingRef.current, current)
+        .then((result) => {
+          if (current() && result) {
+            changeReadingLocation(result.location);
+            requestFocusMessage(jump.messageClientId);
+            consume();
+          } else finish();
+        }, () => finish());
+      return () => { cancelled = true; };
+    }
     const loadAround = jump.messageIdKind === 'clientId'
       ? makerChatStore.loadAroundMessageClientId
       : makerChatStore.loadAroundMessage;
@@ -334,7 +343,7 @@ export function useSessionMessageNavigation(
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
+  }, [sessionId, tail, searchBoundary, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   const locateFocusMessage = useCallback(
     (

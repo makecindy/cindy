@@ -84,6 +84,11 @@ describe('SQLite history outline', () => {
     }
     expect(outline('tool_result', JSON.stringify({ ok: true, worker_id: 'w', note: 'x'.repeat(17_000) }))).toBe('');
   });
+  it.each([false, true])('keeps grouped tool result IDs in the compact outline (stored as text=%s)', (text) => {
+    const grouped = { toolUseIds: ['first', 'second'], summary: 'tool output'.repeat(10_000) };
+    expect(outline('tool_result', text ? JSON.stringify(grouped) : grouped)).toEqual({ toolUseIds: grouped.toolUseIds, text: '' });
+  });
+
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
       for (const namespace of [undefined, null, 'acme']) {
@@ -193,12 +198,18 @@ describe('SQLite history outline', () => {
   });
   it('keeps visible prose, artifacts and malformed legacy bodies intact', () => {
     expect(outline('assistant', 'Final answer')).toBe('Final answer');
-    expect(outline('assistant', 'Internal prose', { parentUuid: 'agent' })).toBe('');
+    expect(outline('assistant', 'Legacy final answer', { parentUuid: 'da169220-8d34-46b1-9c69-e5e35e5c6a41', turnCompleted: true })).toBe('Legacy final answer');
+    expect(outline('assistant', 'Internal prose', { parentUuid: 'toolu_agent' })).toBe('');
     const media = JSON.stringify({ xdt_image_url: 'cindy-media://blobs/test.png' });
     expect(outline('tool_result', media)).toBe(media);
     expect(outline('tool_result', 'xdt-file://report.pdf')).toBe('xdt-file://report.pdf');
     expect(outline('tool_use', '{broken', null, true)).toBe('{broken');
     expect(() => outline('tool_use', { toolName: 'file_change', input: { changes: ['malformed'] } })).not.toThrow();
+  });
+  it('compacts compat subagent prose after SQL projection while preserving an unresolved parent', () => {
+    const message = { id: 'a', clientId: 'a', role: 'assistant', content: 'Answer', createdAt: '', agentMeta: { parentUuid: 'Task_x12_dup2' } };
+    expect(withHistoryArtifacts(message).content).toBe('');
+    expect(withHistoryArtifacts({ ...message, agentMeta: { parentUuid: 'opaque-parent' } }).content).toBe('Answer');
   });
   it('retains command file candidates without sending command bodies in the summary', () => {
     const content = outline('tool_use', { toolName: 'Bash', input: { command: 'echo done > /work/report.txt' } });

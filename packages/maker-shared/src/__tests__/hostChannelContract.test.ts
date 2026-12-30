@@ -206,3 +206,12 @@ describe('local-db:sessions:update', () => {
     expect(body()).toEqual({ sessionId: 's', patch: {} });
   });
 });
+
+it('routes forward history separately through trusted Renderer IPC', () => {
+  const channel = HOST_CONTRACT_CHANNELS.find((entry) => entry.desktopChannel === 'local-db:messages:view-after');
+  expect(channel).toMatchObject({
+    webPath: 'localDb.messages.historyViewAfter', hostPath: '/api/messages/history-view-after', trustedRenderer: true,
+  });
+  const opts = { anchorId: 'c1', anchorKind: 'clientId', inclusive: true, lazyDetails: true };
+  expect(channel?.body?.(['s1', opts])).toEqual({ sessionId: 's1', opts });
+});

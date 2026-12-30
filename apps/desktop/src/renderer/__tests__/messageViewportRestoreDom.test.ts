@@ -26,6 +26,7 @@ import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider'
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
 import { useSessionMessageNavigation } from '../features/cc-agent/hooks/useSessionMessageNavigation';
 import * as history from '../features/cc-agent/lib/sessionHistoryLocation';
+import { storedHistoryFixture, storedSubagentHistory } from '../features/cc-agent/lib/__tests__/storedHistoryFixture';
 import { toast } from '../lib/toast';
 import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import * as transport from '../lib/makerTransport';
@@ -348,7 +349,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
     searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onLoadFollowingMessages' | 'onExitReadingLocation' | 'historyVisibleAfter'
       | 'historyCleared' | 'isLoadingMore' | 'hasMoreMessages' | 'historyWindowHasIsland' | 'onLoadMore'> = {},
-    retainInActivity = false) {
+    retainInActivity = false, olderOffset?: (viewport: HTMLElement) => number) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     let activityMode: 'visible' | 'hidden' = 'visible';
@@ -358,6 +359,8 @@ describe('MessageStream follow-latest lifecycle', () => {
         ...searchProps, historyReadSource, sessionId, messages, workingDir: '', historyLoaded: true,
         readingLocation: navigation ? navigation.readingLocation : searchProps.readingLocation,
         onExitReadingLocation: navigation ? navigation.exitReadingLocation : searchProps.onExitReadingLocation,
+        onResumeTimeline: navigation ? navigation.resumeTimeline : searchProps.onResumeTimeline,
+        onLoadFollowingMessages: navigation ? navigation.loadFollowingMessages : searchProps.onLoadFollowingMessages,
         focusMessageClientId: navigation?.focusedMessageTarget?.clientId ?? focusMessageClientId,
         focusMessageRequestId: navigation?.focusedMessageTarget?.requestId,
       });
@@ -388,7 +391,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.dataset.renderItemKey === 'msg-recent') return new DOMRect(0, -20, 600, 400);
       if (this.dataset.renderItemKey === 'msg-older') {
-        return new DOMRect(0, 80 - (viewport?.scrollTop ?? 0), 600, 400);
+        return new DOMRect(0, 80 + (viewport ? (olderOffset?.(viewport) ?? 0) : 0) - (viewport?.scrollTop ?? 0), 600, 400);
       }
       return originalRect.call(this);
     });
@@ -806,7 +809,7 @@ describe('MessageStream follow-latest lifecycle', () => {
       details: vi.fn(), expanded: vi.fn(),
     });
     await tail.refresh();
-    const section = await tail.openReadingWindow('successor', row => row.id === target.id, () => true);
+    const section = await tail.openReadingWindow('successor', row => row.id === target.id, () => true, true);
     if (!section) throw new Error('Missing projected section');
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const resume = vi.fn(async () => {});
@@ -838,6 +841,32 @@ describe('MessageStream follow-latest lifecycle', () => {
       mounted.dispose();
       history.mockRestore();
       focus.mockRestore();
+    }
+  });
+
+  it.each(['user', 'assistant'] as const)('scrolls to the focused subagent %s inside loaded reading-window details', async role => {
+    const sessionId = `viewport-subagent-${role}`;
+    const { rows, user, assistant } = storedSubagentHistory(sessionId);
+    const target = role === 'user' ? user : assistant;
+    const sibling = role === 'user' ? assistant : user;
+    const { tail } = await storedHistoryFixture(sessionId, rows);
+    const opened = await tail.openReadingWindowFrom({
+      anchorId: target.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true,
+    }, row => row.clientId === target.clientId, () => true);
+    if (!opened) throw new Error('Missing subagent reading window');
+    const historyView = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const mounted = mountStream(sessionId, target.clientId, 'outline', [], { readingLocation: { tail, section: opened.section } });
+    try {
+      const exact = mounted.viewport.querySelector(`[data-message-client-id="${target.clientId}"]`);
+      expect(exact).not.toBeNull();
+      expect(exact?.textContent).toContain(target.content);
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
+      expect(mounted.viewport.querySelector(`[data-message-client-id="${sibling.clientId}"]`)).toBeNull();
+    } finally {
+      mounted.dispose();
+      focus.mockRestore();
+      historyView.mockRestore();
     }
   });
 
@@ -957,6 +986,262 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  it('only loads the preceding turn after upward input and preserves the reading anchor', async () => {
+    const earlier = { ...older, id: 'preceding-stored', clientId: 'preceding', createdAt: new Date(1).toISOString() };
+    const target = { ...older, id: 'old-stored', createdAt: new Date(2).toISOString() };
+    const latest = { ...recent, id: 'recent-stored', createdAt: new Date(10).toISOString() };
+    const page = vi.fn(async (before?: string) => ({
+      version: 1 as const, items: projectHistoryView(before ? [earlier] : [latest], false, true),
+      hasMore: false, nextCursor: null,
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page, details: vi.fn(), expanded: vi.fn(),
+      pageAfter: async () => ({ version: 1, items: projectHistoryView([target], false, true),
+        hasMoreOlder: true, prevCursor: target.id, hasMoreNewer: true, nextNewerCursor: target.id, reachedStoredEnd: false }),
+    });
+    await tail.refresh();
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: target.id }, () => true, () => true))!;
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const mounted = mountStream('older-section-at-top', undefined, 'outline', [latest], { readingLocation: { tail, section } }, false,
+      (viewport) => viewport.querySelector('[data-message-client-id="preceding"]') ? 40 : 0);
+    try {
+      const top = () => mounted.viewport.querySelector('[data-render-item-key="msg-older"]')!.getBoundingClientRect().top;
+      expect(top()).toBe(80);
+      act(() => { fireEvent.scroll(mounted.viewport); });
+      expect(page).toHaveBeenCalledOnce();
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: -38 }); });
+      expect(page).toHaveBeenLastCalledWith(target.id);
+      expect(section.getSnapshot().hasMore).toBe(false);
+      expect(mounted.viewport.querySelector('[data-message-client-id="preceding"]')).not.toBeNull();
+      expect(top()).toBe(80);
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: -38 }); });
+      expect(page).toHaveBeenCalledTimes(2);
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+    }
+  });
+
+  it('leaves a short middle section at its requested start until the user scrolls up', async () => {
+    const target = { ...older, id: 'stored-old', createdAt: new Date(2).toISOString() };
+    const prior = { ...older, clientId: 'prior-short', id: 'stored-prior', createdAt: new Date(1).toISOString() };
+    let olderReads = 0;
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async (before) => {
+        if (before) olderReads++;
+        return { version: 1, items: projectHistoryView(before ? [prior] : [], false, true), hasMore: false, nextCursor: null };
+      },
+      pageAfter: async () => ({ version: 1, items: projectHistoryView([target], false, true),
+        hasMoreOlder: true, prevCursor: target.id, hasMoreNewer: true, nextNewerCursor: target.id, reachedStoredEnd: false }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: target.id }, () => true, () => true))!;
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400);
+    const mounted = mountStream('middle-section-short-on-mount', undefined, 'outline', [target], { readingLocation: { tail, section } });
+    try {
+      mounted.resizeContent(400);
+      await act(async () => { await new Promise<void>((done) => requestAnimationFrame(() => done())); });
+      expect(olderReads).toBe(0);
+      expect(section.getSnapshot().hasMore).toBe(true);
+      expect(mounted.viewport.querySelector('[data-message-client-id="prior-short"]')).toBeNull();
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: -36 }); });
+      expect(olderReads).toBe(1);
+      expect(mounted.viewport.querySelector('[data-message-client-id="prior-short"]')).not.toBeNull();
+    } finally {
+      mounted.dispose();
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+      history.mockRestore();
+    }
+  });
+
+  it('keeps a short middle section in place when the navigation index is unavailable', async () => {
+    const target = { ...older, id: 'stored-old', createdAt: new Date(2).toISOString() };
+    const prior = { ...older, clientId: 'prior-unindexed', id: 'stored-prior', createdAt: new Date(1).toISOString() };
+    const page = vi.fn(async (before?: string) => ({ version: 1 as const,
+      items: projectHistoryView(before ? [prior] : [], false, true), hasMore: false, nextCursor: null,
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({ page,
+      pageAfter: async () => ({ version: 1, items: projectHistoryView([target], false, true),
+        hasMoreOlder: true, prevCursor: target.id, hasMoreNewer: true, nextNewerCursor: target.id, reachedStoredEnd: false }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: target.id }, () => true, () => true))!;
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const navIndex = vi.spyOn(transport, 'navIndexPageFor').mockRejectedValue(new Error('Navigation index unavailable'));
+    vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => window.setTimeout(() => {
+      callback({ didTimeout: false, timeRemaining: () => 50 });
+    }, 0));
+    vi.stubGlobal('cancelIdleCallback', (id: number) => window.clearTimeout(id));
+    const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400);
+    const sessionId = 'middle-section-without-nav-index';
+    const mounted = mountStream(sessionId, undefined, 'outline', [target], { readingLocation: { tail, section } });
+    try {
+      mounted.resizeContent(400);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await new Promise<void>((done) => requestAnimationFrame(() => done())); });
+      expect(navIndex).toHaveBeenCalledWith(sessionId, expect.anything());
+      expect(page).not.toHaveBeenCalled();
+      expect(section.getSnapshot().hasMore).toBe(true);
+      expect(mounted.viewport.querySelector('[data-message-client-id="prior-unindexed"]')).toBeNull();
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: -36 }); });
+      expect(page).toHaveBeenCalledExactlyOnceWith(target.id);
+      expect(mounted.viewport.querySelector('[data-message-client-id="prior-unindexed"]')).not.toBeNull();
+    } finally {
+      mounted.dispose();
+      navIndex.mockRestore();
+      history.mockRestore();
+      clientHeight.mockRestore();
+      scrollHeight.mockRestore();
+    }
+  });
+
+  it('preserves the last scrolled pixel when a delayed forward page changes the section layout', async () => {
+    const sessionId = 'forward-loading-user-scroll';
+    const target = { ...older, id: 'stored-old', createdAt: new Date(1).toISOString() };
+    const following = { ...recent, clientId: 'following', id: 'stored-following', createdAt: new Date(2).toISOString() };
+    const latest = { ...recent, id: 'stored-latest', createdAt: new Date(10).toISOString() };
+    let complete!: () => void;
+    const pending = new Promise<void>((resolve) => { complete = resolve; });
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView([latest], false, true), hasMore: false, nextCursor: null }),
+      pageAfter: async (options) => {
+        if (!options.inclusive) await pending;
+        const messages = options.inclusive ? [target] : [following];
+        return { version: 1, items: projectHistoryView(messages, false, true), hasMoreOlder: false, prevCursor: null,
+          hasMoreNewer: true, nextNewerCursor: messages[0].id, reachedStoredEnd: false };
+      },
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const { result, unmount } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+    const mounted = mountStream(sessionId, undefined, 'outline', [latest], {}, false,
+      (viewport) => viewport.querySelector('[data-message-client-id="following"]') ? 40 : 0);
+    try {
+      await act(async () => { expect(await result.current.locateNavRailTarget(target.clientId)).toBe(true); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      mounted.resizeContent(1100);
+      await act(async () => {
+        mounted.viewport.scrollTop = 120;
+        fireEvent.scroll(mounted.viewport);
+        fireEvent.wheel(mounted.viewport, { deltaY: 40 });
+        await Promise.resolve();
+      });
+      expect(result.current.readingLocation?.section.getSnapshot().loadingNewer).toBe(true);
+      await act(async () => {
+        mounted.viewport.scrollTop = 220;
+        fireEvent.scroll(mounted.viewport);
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      });
+      expect(mounted.viewport.scrollTop).toBe(220);
+      await act(async () => { complete(); });
+      expect(mounted.viewport.querySelector('[data-message-client-id="following"]')).not.toBeNull();
+      expect(result.current.readingLocation?.section.getSnapshot().loadingNewer).toBe(false);
+      expect(mounted.viewport.scrollTop).toBe(260);
+      expect(mounted.viewport.querySelector('[data-render-item-key="msg-older"]')?.getBoundingClientRect().top).toBe(-140);
+    } finally {
+      complete();
+      mounted.dispose();
+      unmount();
+      history.mockRestore();
+    }
+  });
+
+  it.each(['wheel', 'touch'] as const)('prefetches down by %s on a short section, pauses after failure, and retries by click', async (input) => {
+    const target = { ...older, id: 'old-stored', createdAt: new Date(1).toISOString() };
+    const latest = { ...recent, id: 'recent-stored', createdAt: new Date(10).toISOString() };
+    const pageAfter = vi.fn().mockResolvedValueOnce({
+      version: 1, items: projectHistoryView([target], false, true),
+      hasMoreOlder: false, prevCursor: null, hasMoreNewer: true, nextNewerCursor: target.id, reachedStoredEnd: false,
+    }).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      version: 1, items: projectHistoryView([latest], false, true),
+      hasMoreOlder: true, prevCursor: latest.id, hasMoreNewer: false, nextNewerCursor: null, reachedStoredEnd: true,
+    });
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView([latest], false, true), hasMore: false, nextCursor: null }),
+      pageAfter, details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const { section } = (await tail.openReadingWindowFrom({ anchorId: target.id }, () => true, () => true))!;
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const load = vi.fn(async () => {
+      const outcome = await section.loadNewer();
+      return section.getSnapshot().newerError ? 'failed' as const : outcome === 'extended' ? outcome : 'stale' as const;
+    });
+    const mounted = mountStream(`short-section-prefetch-${input}`, undefined, 'outline', [latest], {
+      readingLocation: { tail, section }, onResumeTimeline: async () => {}, onLoadFollowingMessages: load,
+    });
+    const down = () => {
+      if (input === 'wheel') fireEvent.wheel(mounted.viewport, { deltaY: 38 });
+      else {
+        fireEvent.touchStart(mounted.viewport, { touches: [{ clientY: 100 }] });
+        fireEvent.touchMove(mounted.viewport, { touches: [{ clientY: 60 }] });
+        fireEvent.touchEnd(mounted.viewport);
+      }
+    };
+    try {
+      mounted.resizeContent(400);
+      await act(async () => { down(); });
+      expect(load).toHaveBeenCalledOnce();
+      expect(section.getSnapshot().newerError).toBeInstanceOf(Error);
+      await act(async () => { down(); });
+      expect(load).toHaveBeenCalledOnce();
+      await act(async () => { fireEvent.click(mounted.viewport.querySelector('[data-history-gap] button')!); });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(section.getSnapshot()).toMatchObject({ hasMoreNewer: false, newerError: null });
+      expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).not.toBeNull();
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+    }
+  });
+
+  it('reanchors at the same pixel before paint when the forward section reconnects to the live tail', async () => {
+    const target = { ...older, id: 'old-stored', createdAt: new Date(1).toISOString() };
+    const latest = { ...recent, id: 'recent-stored', createdAt: new Date(10).toISOString() };
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView([latest], false, true), hasMore: false, nextCursor: null }),
+      pageAfter: async (opts) => ({ version: 1, items: projectHistoryView(opts.inclusive ? [target] : [latest], false, true),
+        hasMoreOlder: !opts.inclusive, prevCursor: opts.inclusive ? null : latest.id,
+        hasMoreNewer: !!opts.inclusive, nextNewerCursor: opts.inclusive ? target.id : null, reachedStoredEnd: !opts.inclusive }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const { result, unmount } = renderHook(() => useSessionMessageNavigation('reading-handoff-pixel', null, undefined, false));
+    const mounted = mountStream('reading-handoff-pixel', undefined, 'outline', [latest], {}, false,
+      (viewport) => viewport.querySelector('[data-history-gap]') ? 0 : 40);
+    try {
+      await act(async () => { await result.current.locateNavRailTarget(target.clientId); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      act(() => {
+        mounted.viewport.scrollTop = 100;
+        fireEvent.scroll(mounted.viewport);
+      });
+      const bounds = () => mounted.viewport.querySelector('[data-message-client-id="older"]')!
+        .closest('[data-render-item-key]')!.getBoundingClientRect().top;
+      expect(bounds()).toBe(-20);
+      await act(async () => { fireEvent.click(mounted.viewport.querySelector('[data-history-gap] button')!); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      expect(result.current.readingLocation).toBeNull();
+      expect(mounted.viewport.querySelector('[data-history-gap]')).toBeNull();
+      expect(bounds()).toBe(-20);
+      expect(mounted.viewport.scrollTop).toBe(140);
+      expect(focus).not.toHaveBeenCalled();
+      expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).not.toBeNull();
+    } finally {
+      mounted.dispose();
+      unmount();
+      history.mockRestore();
+      focus.mockRestore();
+    }
+  });
+
   it('switches from a historical section to the same session’s sidebar hit before focusing it', async () => {
     const sessionId = 'sidebar-hit-while-reading';
     const target = { ...older, id: 'stored-old', createdAt: new Date(1).toISOString() };
@@ -964,13 +1249,11 @@ describe('MessageStream follow-latest lifecycle', () => {
     const tail = new HistoryViewController<HistoryChatMessage>({
       page: async before => ({ version: 1, items: projectHistoryView(before ? [target] : [latest], false, true),
         nextCursor: null, hasMore: false }),
+      pageAfter: async () => ({ version: 1, items: projectHistoryView([target], false, true),
+        hasMoreOlder: false, prevCursor: null, hasMoreNewer: true, nextNewerCursor: target.id, reachedStoredEnd: false }),
       details: vi.fn(), expanded: vi.fn(),
     });
     await tail.refresh();
-    const row = { ...target, sessionId, role: 'user' as const, agentMeta: null, toolUseId: null };
-    const around = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockResolvedValue([
-      row, { ...row, id: 'next', clientId: 'next' },
-    ]);
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const snapshot = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue({
       ...makerChatStore.getSnapshot(sessionId), messages: [latest],
@@ -1005,7 +1288,6 @@ describe('MessageStream follow-latest lifecycle', () => {
       focus.mockRestore();
       snapshot.mockRestore();
       history.mockRestore();
-      around.mockRestore();
     }
   });
 
