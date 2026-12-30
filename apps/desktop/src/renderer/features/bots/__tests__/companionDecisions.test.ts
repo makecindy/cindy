@@ -141,7 +141,7 @@ describe('decision projection', () => {
 
   it('drops a remote roster placeholder once a concrete item explains the wait', () => {
     const task = source('task', { deviceId: 'pc' });
-    const roster = source('main', { deviceId: 'pc', fallback: true });
+    const roster = source('main', { deviceId: 'pc', fallback: 'roster' });
     const project = (withMain: boolean) => projectCompanionDecisions([task, roster], (item) =>
       item === task ? content({ pendingAskUser: ask('q', choice) })
         : withMain ? content({ pendingAskUser: ask('own', choice) }) : null, () => false).decisions;

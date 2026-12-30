@@ -185,6 +185,21 @@ describe('companion decision panel', () => {
     expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(2);
   });
 
+  it('ignores clicks for a moment when a shorter list pulls the scrolled cards down', () => {
+    const view = render(strip([question('one'), question('two')]));
+    openPanel();
+    const scroller = document.querySelector<HTMLElement>('[data-decision-scroller]')!;
+    scroller.scrollTop = 200;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = 120;
+    view.rerender(strip([question('one')]));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(450); });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(1);
+  });
+
   it('opens the original topic', async () => {
     render(strip([visual('one')]));
     openPanel();

@@ -40,7 +40,7 @@ function evaluate(input: EvaluateInput, tasks: Session[] = [], awaiting: string[
   const summary = classifyBotWorkspaceTasks(
     tasks, new Set(), new Map(awaiting.map((id) => [id, 'awaiting' as const])), new Map(), () => null);
   const { waiting: sources, failed } = collectDecisionSources({
-    bots: [], remoteBots: [], summary, workersByLead: new Map(), waitingSessionIds: new Set(), mainSessionId: 'open-chat', ...input, activities,
+    bots: [], remoteBots: [], summary, workersByLead: new Map(), waitingSessionIds: new Set(), mainSessionId: 'open-chat', remotePhaseOf: () => undefined, ...input, activities,
   });
   const projected = projectCompanionDecisions(sources, (source) => contents[source.contentSessionId] ?? null, () => false, failed);
   const base = input.bots?.length ? localTeammateStatus(input.bots[0]!, activities, false, input.waitingSessionIds)
@@ -98,6 +98,16 @@ describe('everything that lights the waiting dot can be answered from the main c
     })]);
   });
 
+  it('keeps one computer from hiding what another computer waits for', () => {
+    const asking = { ...remoteBot, teammateActivity: { phase: 'needs-interaction' } } as RemoteBot;
+    const { sources, count } = evaluate({
+      bots: [profile], waitingSessionIds: new Set(['main']),
+      remoteBots: [asking, { ...asking, deviceId: 'mini', deviceName: 'Mini', sessionId: 'mini-main' }],
+    });
+    expect(sources.map((source) => source.sessionId)).toEqual(['main', 'remote-main', 'mini-main']);
+    expect(count).toBe(3);
+  });
+
   it('does not mix up leads that share an id on two computers', () => {
     const { sources } = evaluate({
       bots: [profile], workersByLead: groupWorkersByLead([worker('w', { leadSessionId: 'main', leadDeviceId: 'pc' })]),
@@ -141,6 +151,8 @@ it('does not call a question plain while the start of its turn is on an earlier 
   expect(questionContext([reply], ask, true)).toBe('unseen');
   expect(questionContext([message('user', 'draw'), reply], ask, true)).toBe('plain');
   expect(questionContext([reply], ask, false)).toBe('plain');
+  const asked = { ...message('ask_user', 'Which?'), askUserRequestId: 'q' } as ChatMessage;
+  expect(questionContext([reply, asked, message('user', 'by the way')], ask, true)).toBe('unseen');
 });
 
 describe('everything that lights the failed dot is named in the main chat', () => {
@@ -191,8 +203,18 @@ describe('everything that lights the failed dot is named in the main chat', () =
     expect(evaluate({ remoteBots: [{ ...remoteBot, online: false }] }).problems).toEqual([]);
   });
 
-  it('lists the main chat of a remote companion next to a failed task of its own', () => {
-    const both = evaluate({ remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' } }] }, [session('far', { ...interrupted, ...far })]);
+  it('counts one failed task on another computer once, although that roster repeats it for the companion', () => {
+    const roster = { remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' as const } }] };
+    const once = evaluate(roster, [session('far', { ...interrupted, ...far })]);
+    expect(once.problems.map((problem) => problem.sessionId)).toEqual(['far']);
+    const elsewhere = evaluate(roster, [session('far', { ...interrupted, deviceLinkDeviceId: 'mini', deviceLinkDeviceName: 'Mini' })]);
+    expect(elsewhere.problems.map((problem) => problem.sessionId).sort()).toEqual(['far', 'remote-main']);
+  });
+
+  it('lists the main chat of a remote companion next to a failed task when it failed by itself', () => {
+    const both = evaluate({
+      remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' } }], remotePhaseOf: () => 'error',
+    }, [session('far', { ...interrupted, ...far })]);
     expect(both.problems.map((problem) => problem.sessionId).sort()).toEqual(['far', 'remote-main']);
   });
 

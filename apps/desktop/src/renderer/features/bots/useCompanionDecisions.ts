@@ -3,6 +3,7 @@ import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionBubble';
 import {
   getRemoteLiveGeneration,
+  getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { Session } from '@/lib/ccAgent.types';
@@ -57,6 +58,7 @@ export interface DecisionSourceInput {
   workersByLead: ReadonlyMap<string, readonly AttentionWorker[]>;
   waitingSessionIds: ReadonlySet<string>;
   mainSessionId: string;
+  remotePhaseOf: (sessionId: string, deviceId: string) => string | undefined;
 }
 
 function leadKey(sessionId: string, deviceId: string | null): string {
@@ -156,7 +158,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
         deviceName: session.deviceLinkDeviceName ?? null,
         title: session.title,
         waiting: status === 'awaiting',
-        fallback: input.workersByLead.get(leadKey(session.id, deviceId))?.some((worker) => !worker.failed) ?? false,
+        fallback: input.workersByLead.get(leadKey(session.id, deviceId))?.some((worker) => !worker.failed) ? 'lead' : undefined,
         hostUncertain: Boolean(session.remoteHostId),
       });
     }
@@ -173,7 +175,7 @@ export function collectDecisionSources(input: DecisionSourceInput): CollectedDec
         deviceName: bot.deviceName,
         title: '',
         waiting: phase === 'needs-interaction',
-        fallback: true,
+        fallback: input.remotePhaseOf(bot.sessionId, bot.deviceId) === phase ? undefined : 'roster',
       });
     }
     addWorkers(bot.sessionId, bot.deviceId, '');
@@ -199,7 +201,11 @@ export function questionContext(
     { persistId: ask.persistId, requestId: ask.requestId, questions: ask.questions, isPending: true },
   );
   if (target?.kind === 'image') return 'picture';
-  return hasMoreMessages && !messages.some((message) => message.role === 'user') ? 'unseen' : 'plain';
+  if (!hasMoreMessages) return 'plain';
+  const askIndex = messages.findIndex((message) => message.askUserRequestId === ask.requestId
+    || Boolean(ask.persistId) && (message.id === ask.persistId || message.clientId === ask.persistId));
+  const before = askIndex >= 0 ? messages.slice(0, askIndex) : messages;
+  return before.some((message) => message.role === 'user') ? 'plain' : 'unseen';
 }
 
 function readQuestionContext(sessionId: string, content: PendingInteractionContent, ask: PendingAskUser): QuestionContext {
@@ -293,6 +299,7 @@ export function useCompanionDecisions(
 
   const snapshot = JSON.stringify(collectDecisionSources({
     bots: ownBots, remoteBots: ownRemoteBots, activities, summary, workersByLead, waitingSessionIds, mainSessionId,
+    remotePhaseOf: (sessionId, deviceId) => getRemoteSessionActivity(sessionId, deviceId)?.phase,
   }));
   const { waiting: sources, failed } = useMemo(() => JSON.parse(snapshot) as CollectedDecisionSources, [snapshot]);
   const contentSources = useMemo(() => [...sources, ...failed], [sources, failed]);

@@ -80,6 +80,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
   const list = useRef<HTMLDivElement | null>(null);
   const positions = useRef<DecisionCardPositions>(new Map());
   const listHeight = useRef(0);
+  const scrollTop = useRef(0);
   const guardedUntil = useRef(performance.now() + PANEL_OPEN_GUARD_MS);
   const allowClick = useCallback(() => performance.now() >= guardedUntil.current, []);
   const focusPanel = useCallback(() => {
@@ -102,7 +103,9 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
       return;
     }
     const next = measureCards(listNode, growth);
-    if (decisionCardsShifted(positions.current, next)) {
+    const pulledBack = scrollNode.scrollTop < scrollTop.current - 1;
+    scrollTop.current = scrollNode.scrollTop;
+    if (pulledBack || decisionCardsShifted(positions.current, next)) {
       guardedUntil.current = performance.now() + PANEL_SHIFT_GUARD_MS;
     }
     positions.current = next;
@@ -141,6 +144,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
         ref={scroller}
         tabIndex={-1}
         data-decision-scroller
+        onScroll={(event) => { scrollTop.current = event.currentTarget.scrollTop; }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none [overflow-anchor:none]"
       >
         <div ref={list} className="relative flex flex-col divide-y divide-[var(--border-default)]">

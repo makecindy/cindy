@@ -45,7 +45,7 @@ export interface DecisionSource {
   waiting: boolean;
   lead?: DecisionWorkerLead;
   hostUncertain?: boolean;
-  fallback?: boolean;
+  fallback?: 'lead' | 'roster';
 }
 
 export type DecisionProblemCause = 'attention' | 'blocked' | 'config' | 'signIn' | 'quota';
@@ -294,6 +294,14 @@ export function withOwnProblems(
   return { ...state, problems: [...problems.values()] };
 }
 
+type DecisionPlace = Pick<DecisionSource, 'deviceId' | 'lead'>;
+
+function explainsFallback(place: DecisionPlace, source: DecisionSource): boolean {
+  return source.fallback === 'lead'
+    ? place.lead?.sessionId === source.sessionId && place.lead.deviceId === source.deviceId
+    : (place.lead?.deviceId ?? place.deviceId) === source.deviceId;
+}
+
 export function projectCompanionDecisions(
   sources: readonly DecisionSource[],
   contentOf: (source: DecisionSource) => DecisionContentState | null | undefined,
@@ -301,17 +309,20 @@ export function projectCompanionDecisions(
   problemSources: readonly DecisionSource[] = [],
 ): CompanionDecisionState {
   const decisions = new Map<string, CompanionDecision>();
-  let settling = false;
+  const settling: DecisionSource[] = [];
   for (const source of sources) {
-    if (source.fallback && (decisions.size > 0 || settling) && !hasDecisionContent(contentOf(source))) continue;
+    if (source.fallback && !hasDecisionContent(contentOf(source))
+      && [...decisions.values(), ...settling].some((place) => explainsFallback(place, source))) continue;
     const sourceSettling = source.waiting && isSettling(decisionSourceKey(source));
-    settling ||= sourceSettling;
+    if (sourceSettling) settling.push(source);
     for (const decision of decisionsForSource(source, contentOf(source), sourceSettling)) {
       if (!decisions.has(decision.key)) decisions.set(decision.key, decision);
     }
   }
   const waiting = new Set([...decisions.values()].map(decisionSourceKey));
-  const problems = problemSources.filter((source) => !waiting.has(decisionSourceKey(source))).map((source) => {
+  const failed = problemSources.filter((source) => !waiting.has(decisionSourceKey(source)));
+  const problems = failed.filter((source) => source.fallback !== 'roster'
+    || !failed.some((place) => place !== source && explainsFallback(place, source))).map((source) => {
     const content = contentOf(source);
     return problemFor(source, { error: content?.error ?? null, errorReason: content?.errorReason ?? null });
   });
