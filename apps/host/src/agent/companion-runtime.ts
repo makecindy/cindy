@@ -725,7 +725,7 @@ export function startHostCompanionRuntime(ports: {
             return api<T>(path, method, body, actorId);
           };
           assertCurrent();
-          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
+          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle, registry?.supportsLiveBlackCat);
         }),
         media,
         deleteDisposition: () => registry?.companionDeleteDisposition === true,
