@@ -167,6 +167,27 @@ async function nativeInputs(name) {
   return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
 }
 
+test('mobile group links reach the invitation panel on cold and warm launch without widening other schemes', async t => {
+  globalThis.nativeInputTest = { push: { on() {} } };
+  t.after(() => { delete globalThis.nativeInputTest; });
+  const { installInputs, launch } = await nativeInputs('mobile-group-links');
+  const events = [], app = {}, ability = {};
+  const open = uri => launch({ action: 'ohos.want.action.viewData', uri }, ability);
+  const invite = 'cindy://chat-invite/' + 'A'.repeat(43);
+  const address = 'cindy://public-group/sample-room';
+  open(invite);
+  installInputs(app);
+  app.native.listen(event => events.push(event));
+  assert.deepEqual(events, [{ incomingLink: invite }]);
+  open(address);
+  assert.deepEqual(events, [{ incomingLink: invite }, { incomingLink: address }]);
+  for (const uri of ['cindy://gift/example', 'cindy://provider-share/join?test', 'cindy://relay/join?test',
+    'cindy://chat-invite.invalid/example', 'cindydev://public-group/sample-room', 'xdt-maker://public-group/sample-room']) {
+    open(uri);
+  }
+  assert.equal(events.length, 2);
+});
+
 test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
   let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
@@ -420,7 +441,7 @@ test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whit
   assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
   assert.ok(browsable.uris.some(uri => uri.host === 'session'));
   assert.deepEqual(entry.skills.flatMap(skill => skill.uris || []).filter(uri => uri.scheme === 'cindy'),
-    [{scheme:'cindy',host:'session'}]);
+    [{scheme:'cindy',host:'session'}, {scheme:'cindy',host:'chat-invite'}, {scheme:'cindy',host:'public-group'}]);
   const legacy = entry.skills.find(skill => skill.uris?.some(uri => uri.scheme === 'xdt-maker'));
   assert.ok(legacy?.actions.includes('ohos.want.action.viewData') && legacy.entities.includes('entity.system.browsable'));
   assert.deepEqual(entry.skills.flatMap(skill => skill.uris || []).filter(uri => uri.scheme === 'xdt-maker'),

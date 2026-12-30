@@ -12136,6 +12136,36 @@ test('AgentNet provider HTTPS links require a trusted origin, a provider receipt
   assert.deepEqual(calls, ['preview', 'accept']);
 });
 
+test('mobile and CN group links preview the same invite or public address without joining on open', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('mobile-group-links');
+  const links = app.incomingLinks, calls = [];
+  const token = 'A'.repeat(43), address = 'sample-room';
+  app.companions.api = async (path, body, method) => {
+    calls.push([path, body, method]);
+    return { groupId: '00000000-1234-abcd-abcd-012345678910', name: 'Sample', joined: false };
+  };
+  for (const scheme of ['cindy', 'cindycn']) {
+    for (const [link, endpoint, body] of [
+      ['chat-invite/' + token, '/invite-links/preview', { token }],
+      ['public-group/' + address, '/public-addresses/preview', { address }],
+    ]) {
+      app.external({ incomingLink: scheme + '://' + link });
+      assert.equal(links.kind, 'group');
+      assert.deepEqual(calls, []);
+      assert.equal((await links.run('start')).phase, 'join');
+      assert.deepEqual(calls.splice(0), [[endpoint, body, 'POST']]);
+      links.clear();
+    }
+  }
+  for (const uri of ['cindy://chat-invite/bad', 'cindy://chat-invite/' + token + '?join=1',
+    'cindy://public-group/Bad', 'cindy://public-group/https://share.cindy.com.cn/g/example',
+    'cindy://provider-share/join?invitation=' + token, 'cindydev://chat-invite/' + token]) {
+    assert.throws(() => links.receive(uri), error => error.feedbackKey === 'guest_invalid');
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('incoming links isolate the confirmation, group membership and selected receiving computer', async t => {
   globalThis.harmonyPorts={request:async(url,body,auth,method)=>{
     assert.equal(url,'https://share.cindy.com.cn/api/chat-invites/'+'s'.repeat(32)+'/token');

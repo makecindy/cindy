@@ -34,15 +34,17 @@ function parseLink(uri, sharedProvider) {
     if (target) return {kind:'provider',link:buildProviderShareLink(target.invitation,target.server,'cindycn')};
     return;
   }
-  if (!uri.startsWith('cindycn://')) return;
+  if (/^cindy(?:cn)?:\/\/(?:chat-invite|public-group)\/[^/?#]+$/.test(uri)) {
+    const token = parseChatInvitationToken(uri);
+    if (token) return { kind:'group', token };
+    const address = parseGroupPublicAddress(uri);
+    if (address) return { kind:'group', address };
+    return;
+  }
   if (/^cindycn:\/\/gift\/(?:[a-zA-Z0-9-]+|#[a-zA-Z0-9-]+)$/.test(uri)) {
     const code = giftCardCodeFromInput(uri);
     if (code) return { kind:'gift', code };
   }
-  const token = parseChatInvitationToken(uri);
-  if (token) return { kind:'group', token };
-  const address = parseGroupPublicAddress(uri);
-  if (address && uri.startsWith('cindycn://public-group/')) return { kind:'group', address };
   if (!uri.startsWith('cindycn://provider-share/join?')) return;
   const net = parseAgentNetSharingInvitation(uri,'provider-share');
   const parsed = parseProviderShareInvitationIntent(uri);

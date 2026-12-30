@@ -79,6 +79,8 @@
             "entities": ["entity.system.browsable"],
             "uris": [
               { "scheme": "cindy", "host": "session" },
+              { "scheme": "cindy", "host": "chat-invite" },
+              { "scheme": "cindy", "host": "public-group" },
               { "scheme": "xdt-maker", "host": "session" }
             ]
           },

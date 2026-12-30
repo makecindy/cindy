@@ -17,6 +17,14 @@ for (const [name, source] of files) {
 }
 const manifest = JSON.parse(execFileSync('unzip', ['-p', hap, 'module.json'], { encoding: 'utf8' }));
 const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
+for (const scheme of ['cindy', 'cindycn']) {
+  for (const host of ['chat-invite', 'public-group']) {
+    const groupLink = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+      skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>
+        uri.scheme === scheme && uri.host === host && !uri.path));
+    assert.ok(groupLink, 'The installed entry ability must accept ' + scheme + '://' + host + '/ links');
+  }
+}
 for (const host of ['shared-task', 'relay']) {
   const invitation = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
     skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>

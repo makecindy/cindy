@@ -47,7 +47,8 @@ export function launch(want, owner) {
     deliver({ relayInvitation: want.uri });
     return;
   }
-  if (typeof want.uri==='string' && (/^cindycn:\/\/(?:gift|public-group|chat-invite|provider-share)(?:[/?#]|$)/.test(want.uri) ||
+  if (typeof want.uri==='string' && (/^cindy(?:cn)?:\/\/(?:public-group|chat-invite)(?:[/?#]|$)/.test(want.uri) ||
+      /^cindycn:\/\/(?:gift|provider-share)(?:[/?#]|$)/.test(want.uri) ||
       (want.uri.startsWith(shareBaseUrl+'/') && /^\/(?:gift[?#]|g\/|chat-invite\/)/.test(want.uri.slice(shareBaseUrl.length))) ||
       want.uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#') ||
       want.uri.startsWith(deviceLinkApiBaseUrl+'/api/agent-net/provider-share/join#') ||
