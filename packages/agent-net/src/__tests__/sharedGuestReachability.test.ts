@@ -100,6 +100,9 @@ async function openGuest(kind: GrantKind) {
       await opened;
       return live;
     },
+    read() {
+      void client.invoke(peer, { channel: 'local-db:sessions:get', args: ['session'] }, 180_000).catch(() => undefined);
+    },
     send() {
       const outcome: { error?: { code?: string; message: string } } = {};
       void client.invoke(peer, { channel: 'maker:input:enqueue', args: ['session', { clientId: 'one' }] }, 180_000)
@@ -195,6 +198,83 @@ it.each(['before', 'after'] as const)('does not claim a message written %s ten t
     h.failDialsAfter(3_000);
     live.drop();
     const error = await settled();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
+});
+
+it.each([
+  ['own link down', 500], ['own link down', 3_000], ['own link down', 10_000],
+  ['host unreachable', 500], ['host unreachable', 3_000], ['host unreachable', 10_000],
+] as const)('knows a message behind failed reads never left when %s and each dial takes %i ms to fail', async (situation, dialMs) => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.failDialsAfter(dialMs);
+    if (situation === 'own link down') h.loseOwnLink();
+    live.drop();
+    h.read();
+    const settled = h.send();
+    expect(await settled()).toMatchObject({ code: 'NOT_CONNECTED', message: PEER_NOT_REACHED_UNSENT_MESSAGE });
+    expect(h.written).not.toContain('invoke');
+  } finally { h.dispose(); }
+});
+
+it('knows messages still waiting for a sending slot never left when a read before them fails', async () => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.failDialsAfter(500);
+    live.drop();
+    h.read();
+    const messages = Array.from({ length: 20 }, () => h.send());
+    for (const settled of messages) expect(await settled()).toMatchObject({ code: 'NOT_CONNECTED', message: PEER_NOT_REACHED_UNSENT_MESSAGE });
+    expect(h.written).not.toContain('invoke');
+  } finally { h.dispose(); }
+});
+
+it('reports a message behind a failed read as undelivered when the directory lists the host offline', async () => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.failDialsAfter(3_000);
+    live.drop();
+    h.read();
+    const settled = h.send();
+    h.listHost(false);
+    expect(await settled()).toMatchObject({ code: 'DEVICE_OFFLINE' });
+    expect(h.written).not.toContain('invoke');
+  } finally { h.dispose(); }
+});
+
+it.each([
+  ['host unreachable', 500], ['host unreachable', 3_000], ['host unreachable', 10_000], ['host listed offline', 3_000],
+] as const)('does not claim a written message never left because the read before it failed (%s, dials take %i ms)', async (situation, dialMs) => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.read();
+    const settled = h.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.written.filter(kind => kind === 'invoke')).toHaveLength(2);
+    h.failDialsAfter(dialMs);
+    live.drop();
+    if (situation === 'host listed offline') h.listHost(false);
+    const error = await settled();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
+});
+
+it('does not vouch for a message behind a failed read once ten thousand requests were written', async () => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    await h.exchangeOthers(10_000);
+    h.failDialsAfter(3_000);
+    live.drop();
+    h.read();
+    const error = await h.send()();
     expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
     expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
   } finally { h.dispose(); }

@@ -17,7 +17,12 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/mai
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { bindingStore } from '../../../desktop/src/main/im/binding.js';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocationCode } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
-import { prepareTaskWorktree } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import {
+  prepareTaskWorktree,
+  sameTaskWorktreeRequest,
+  taskWorktreeRequestFingerprint,
+  type TaskWorktreeRequestFingerprint,
+} from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { validateLocalProjectDirectory } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
 import { validateTaskProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -190,8 +195,7 @@ export function createHostHelperSessionTools(
   };
 
   const worktreeInFlight = new Map<string, {
-    sparseProfile?: string;
-    repoDir?: string;
+    request: TaskWorktreeRequestFingerprint;
     run: Promise<Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>>>;
   }>();
 
@@ -611,17 +615,22 @@ export function createHostHelperSessionTools(
     },
 
     createTaskWorktree: ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
+      const request = taskWorktreeRequestFingerprint({ repoDir, baseRef, sparseProfile });
       const existing = worktreeInFlight.get(callerSessionId);
       if (existing) {
-        if (existing.sparseProfile !== sparseProfile || (sparseProfile && existing.repoDir !== repoDir)) {
+        if (!sameTaskWorktreeRequest(existing.request, request)) {
           return Promise.resolve({
             ok: false as const,
             errorCode: 'WORKTREE_UNAVAILABLE',
-            message: 'Another worktree request is in progress with a different repository or profile.',
+            message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
           });
         }
         return existing.run;
       }
+      let entry: {
+        request: TaskWorktreeRequestFingerprint;
+        run: Promise<Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>>>;
+      };
       const run = ports.withAccountDataAccess(callerSessionId, async assertCurrent => {
         await assertTaskActionCurrent();
         await assertCurrent();
@@ -679,8 +688,11 @@ export function createHostHelperSessionTools(
         };
       }).catch((error): Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>> => ({
         ok: false, errorCode: errorCodeOf(error), message: msgOf(error),
-      })).finally(() => worktreeInFlight.delete(callerSessionId));
-      worktreeInFlight.set(callerSessionId, { run, sparseProfile, repoDir });
+      })).finally(() => {
+        if (worktreeInFlight.get(callerSessionId) === entry) worktreeInFlight.delete(callerSessionId);
+      });
+      entry = { request, run };
+      worktreeInFlight.set(callerSessionId, entry);
       return run;
     },
 

@@ -167,6 +167,14 @@ try {
 
 Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
 
+## 远端 Agent 技能与个人配置内容缓存
+
+- `maker:remote-agent:v1` 的 `caps` 响应仅对同账号所有者直连控制端（`trust === 'owner'`）追加可选字段 `personalFileCache?: { digests: Record<string, string>; managedDigests?: Record<string, string> }`，按控制端隔离上报执行端已落盘缓存的个人技能/配置包（三段路径键 → 64 位 SHA-256）及未本地安装的托管技能（`plugin:skill` → 64 位 SHA-256）。`open` 载荷追加可选 `acceptsCacheMiss?: true`，`personal` 追加可选 `cachedBundles?: Array<{ key: string; digest: string }>`；错误码集合追加 `REMOTE_AGENT_CACHE_MISS`。
+- 新控制端与新执行端协商时，命中的个人包改以 `cachedBundles` 引用并省略对应 `personal.files`，命中的缓存托管技能沿用 `managedSkills[].reuse = true` 并携带 `acceptsCacheMiss: true`。执行端在授权通过后按控制端缓存还原并做哈希、路径与预算校验，任一缓存失效或超预算时返回 `REMOTE_AGENT_CACHE_MISS`，控制端自动以全量文件（同时保留主机自有已装技能 `managedSkills.digests`）重发一次 `open`。
+- 访客（`trust === 'guest'`）与供应商组中转（`relay` 存在）绝不声明 `personalFileCache`、绝不读写 `skill-cache` 持久化缓存且拒绝携带 `cachedBundles`，从根源保持共享访客的零持久化隐私边界。
+- 滚动兼容：新控制端连接未声明 `personalFileCache` 的旧执行端时不发送 `cachedBundles` 或 `acceptsCacheMiss`，沿用原全量上传；旧控制端连接新执行端时忽略 `personalFileCache`，仍照常全量上传且仅在 `managedSkills.digests` 命中执行端本地安装技能时复用。无新增中转帧、独立 IPC 通道或数据库迁移。
+
+
 Node Host 读取同一快照，把已就绪企业连接的媒体模型交给 media 工具，其执行路径与 Desktop 相同。Host 的 media 工具只开放企业模型，不导入本机图片，也不解析本机路径。下载地址超出调用说明的范围时直接拒绝。401 后重读快照，不在 Host 内同步目录。Host 自行同步目录时同样声明这项能力。
 
 个人连接按预设 ID、地址、协议和请求路径匹配 `runtimes.pi.media`。旧版会忽略这个字段。媒体模型随预设更新，不写回连接配置。个人调用直连已匹配的供应商，企业直通只读取官方调用说明、使用当前成员凭据和完整别名。查询可在同一账号和端点下换 Key，切换账号或端点必须停止。401 最多刷新一次并只重试查询，403 不刷新。
@@ -320,6 +328,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
 - 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端识别后按 peer 代次缓存不支持结论并保留本地内存标注、不再重复发送，旧控制端读取含新字段的草稿时同样忽略未知字段。
+- 网页批注草稿（`ComposerDraftRecord.browserComments`）作为可选字段随本机 `composer-drafts.json` 持久化（单草稿上限 50 条、总序列化上限 512 KiB；页面辅助字段 `pageUrl` / `editableText` / `styleChanges` 单值上限 32 KiB、`provenance` 单值上限 8 KiB、选择器上限 4 KiB，写入端对超长辅助字段做截断或省略超长 `editableText`，不截断用户评论且单条超限不阻断同草稿其余批注落盘），截图仅引用既有 `cindy-media://blobs/` 地址而不写入内联图片字节；写操作新增仅本机允许的 `setBrowserComments`（远端调用返回 `PERMISSION_DENIED`），变更广播一律沿用既有 `addAttachment` 操作码（含删空最后一条批注、`draft: null` 场景，以保持旧端与移动端版本游标兼容并避免触发最后一个普通附件被删的清理分支）。远端出口（Desktop 主进程与 Host 的远端 `get` / `list` / `mutate` 响应及经 `forwardPush` 发往远端的 `maker:composer-draft:changed` 推送）一律剥离 `browserComments`，仅含批注的草稿对远端投影为 `null`（`list` 中省略），本机窗口及 Host 到本机桌面窗口的推送照旧接收完整内容。远端调用发起 `clear`（`sent` / `manual`）时仅清空正文与附件并保留本机网页批注，仍向远端返回 `{ applied, draft: null, revision, clearedAt }` 确认清空并保留 `clearedRevision` / `clearedAt` 墓碑以拒绝晚到的旧正文写入；远程任务/远程新任务草稿收到远端清空事件时同样保留本机控制端内存中的未发送批注，仅在本机发送或丢弃时清空；`deleted` 与本机 `clear` 照旧连同批注一起清空并推进批注清空游标以拒绝晚到的旧批注写入。跨设备同步暂不同步网页批注，控制端不对远端目标发送 `setBrowserComments` 也不上传批注截图；旧端读取含 `browserComments` 的本地草稿记录时直接忽略未知字段，截图文件缺失时按无图降级而不阻塞正文与其他附件。
 - Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
 ## 同账号 Harness 只读状态

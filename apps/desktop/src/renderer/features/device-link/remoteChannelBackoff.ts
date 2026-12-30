@@ -1,3 +1,4 @@
+import { PEER_NOT_REACHED_MESSAGE, isScopedPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -71,6 +72,13 @@ export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
   return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
 }
 
+export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown): boolean {
+  if (isPeerUpstreamDisconnectedError(error)) return true;
+  const ipc = extractIpcError(error);
+  return !isScopedPeer(deviceId) && ipc?.code === 'DEVICE_LINK_NOT_CONNECTED'
+    && ipc.message.includes(PEER_NOT_REACHED_MESSAGE);
+}
+
 export function isPeerUpgradingError(error: unknown): boolean {
   const text = errorCodeAndMessage(error);
   if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
@@ -96,7 +104,7 @@ export function recordPeerUpstreamDisconnected(
   options?: { includeUpgrading?: boolean },
 ): boolean {
   const matches =
-    isPeerUpstreamDisconnectedError(error)
+    isPeerSteadilyUnavailableError(deviceId, error)
     || (options?.includeUpgrading === true && isPeerUpgradingError(error));
   if (!matches) return false;
   if (!isDataOwnerGenerationCurrent(fence.owner)) return false;

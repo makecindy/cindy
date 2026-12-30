@@ -19,6 +19,8 @@ function installCindyCacheRecovery(pi) {
   // relax mixed strict tools. Process-local, bounded and keyed by the complete
   // request identity; catalog defaults and other endpoints remain untouched.
   const mixedStrictRoutes = new Set();
+  const rejectedThinkingByRoute = new Map();
+  const thinkingFields = ['reasoning_opaque', 'reasoning_content', 'reasoning', 'reasoning_text', 'reasoning_details'];
   const pendingReleases = new Map();
   let routeRules = new Map();
   function rules() {
@@ -297,18 +299,44 @@ function installCindyCacheRecovery(pi) {
       return { ...tool, function: definition };
     }) };
   }
-  function strictRejection(message, provider) {
+  function requestRejection(message, provider) {
     const text = message?.errorMessage;
     if (typeof text !== 'string' || text.length > 64 * 1024 || message.stopReason !== 'error'
-      || message.content?.length || (message.usage?.output ?? 0) > 0) return false;
+      || message.content?.length || (message.usage?.output ?? 0) > 0) return;
     const prefix = text.startsWith('400:') ? '400:' : provider + ' API error (400):';
-    if (!text.startsWith(prefix)) return false;
+    if (!text.startsWith(prefix)) return;
     let data;
-    try { data = JSON.parse(text.slice(prefix.length).trim()); } catch { return false; }
+    try { data = JSON.parse(text.slice(prefix.length).trim()); } catch { return; }
     const error = data?.error ?? data;
-    return error && typeof error === 'object' && !Array.isArray(error)
-      && (error.param == null || error.param === '' || error.param === 'tools')
-      && error.message === 'Cannot use strict tool with non-strict tool in the same request';
+    if (error && typeof error === 'object' && !Array.isArray(error)) return error;
+  }
+  function thinkingRejection(error) {
+    return typeof error?.message === 'string'
+      && /^(?:Copilot: )?messages\.\d+\.content\.\d+: Invalid \x60signature\x60 in \x60thinking\x60 block\.\s+The block is bound to a different conversation\./.test(error.message);
+  }
+  function thinkingReplay(payload, known) {
+    if (!Array.isArray(payload.messages)) return [];
+    const hasOpaque = message => message?.role === 'assistant'
+      && typeof message.reasoning_opaque === 'string' && message.reasoning_opaque.length > 0;
+    if (!known && !payload.messages.some(hasOpaque)) return [];
+    return payload.messages.flatMap((message, index) => {
+      if (message?.role !== 'assistant') return [];
+      const fields = thinkingFields.filter(field => message[field] != null && message[field] !== '');
+      if (!fields.length) return [];
+      return [{ index, fields, identity: fingerprint(fields.map(field => [field, message[field]])),
+        opaque: hasOpaque(message) }];
+    });
+  }
+  function withoutThinking(payload, replay, rejected) {
+    if (!replay.length || !rejected?.size) return payload;
+    const messages = [...payload.messages];
+    for (const { index, fields, identity } of replay) {
+      if (!rejected.has(identity)) continue;
+      const message = { ...messages[index] };
+      for (const field of fields) delete message[field];
+      messages[index] = message;
+    }
+    return { ...payload, messages };
   }
   function rejectedFieldList(text) {
     let rest = text.trimStart().replace(/^\[\s*/, '');
@@ -452,8 +480,14 @@ function installCindyCacheRecovery(pi) {
     })();
     await input.promise;
   }
-  for (const name of ['tool_call', 'tool_execution_start', 'model_select', 'session_switch', 'session_shutdown']) {
+  for (const name of ['tool_call', 'tool_execution_start', 'model_select']) {
     pi.on(name, invalidate);
+  }
+  for (const name of ['session_switch', 'session_shutdown']) {
+    pi.on(name, () => {
+      invalidate();
+      rejectedThinkingByRoute.clear();
+    });
   }
   pi.on('before_provider_request', async (event, ctx) => {
     // Older registries cannot safely restore an extension provider's ownership.
@@ -481,11 +515,14 @@ function installCindyCacheRecovery(pi) {
         const owner = turn;
         const startedAt = Date.now();
         const learned = owner.learned.has(key);
-        let strictIdentity;
+        let routeIdentity;
         let learnedStrict = false;
         let originalFingerprint;
-        let originalStrictFingerprint;
+        let originalFullFingerprint;
         let originalIdentity;
+        let thinkingTrial;
+        let thinkingProjection;
+        let remainingThinking = [];
         let hasCache = false;
         let hasMixedStrict = false;
         let strictProjection = false;
@@ -495,7 +532,14 @@ function installCindyCacheRecovery(pi) {
           if (strictProjection && event.type === 'done' && turn === owner && owner.valid
             && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
             if (mixedStrictRoutes.size >= 128) mixedStrictRoutes.delete(mixedStrictRoutes.values().next().value);
-            mixedStrictRoutes.add(strictIdentity);
+            mixedStrictRoutes.add(routeIdentity);
+          }
+        };
+        const learnThinking = (event) => {
+          if (thinkingProjection && event.type === 'done' && turn === owner && owner.valid
+            && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
+            if (rejectedThinkingByRoute.size >= 128) rejectedThinkingByRoute.delete(rejectedThinkingByRoute.keys().next().value);
+            rejectedThinkingByRoute.set(routeIdentity, thinkingProjection);
           }
         };
         const requestOptions = (trial) => ({ ...options,
@@ -504,9 +548,12 @@ function installCindyCacheRecovery(pi) {
             const finalPayload = replacement === undefined ? payload : replacement;
             if (!finalPayload || typeof finalPayload !== 'object' || Array.isArray(finalPayload)) return finalPayload;
             const currentIdentity = requestIdentity(requestModel, options);
+            const currentRoute = JSON.stringify([key, currentIdentity]);
+            const rejectedThinking = rejectedThinkingByRoute.get(currentRoute);
+            const replay = model.api === 'openai-completions' ? thinkingReplay(finalPayload, rejectedThinking) : [];
             if (trial) {
-              if (!sameInput() || (trial === 'strict'
-                ? fingerprint(finalPayload) !== originalStrictFingerprint
+              if (!sameInput() || (trial !== 'cache'
+                ? fingerprint(finalPayload) !== originalFullFingerprint
                 : fingerprint(withoutCache(finalPayload, fields)) !== originalFingerprint)
                 || currentIdentity !== originalIdentity) {
                 skipped = true;
@@ -515,56 +562,78 @@ function installCindyCacheRecovery(pi) {
               if (trial === 'strict') {
                 // Preserve only this confirmed projection across Pi's native
                 // retries; a failed contrast must not teach other inputs.
-                owner.strictTrial = { identity: strictIdentity, fingerprint: originalStrictFingerprint };
+                owner.strictTrial = { identity: routeIdentity, fingerprint: originalFullFingerprint };
                 strictProjection = true;
               }
-              const next = trial === 'strict' ? withoutStrict(finalPayload) : withoutCache(finalPayload, fields);
+              if (trial === 'thinking') {
+                owner.thinkingTrial = { identity: routeIdentity, fingerprint: originalFullFingerprint, rejected: thinkingTrial };
+                thinkingProjection = thinkingTrial;
+              }
+              const projected = withoutThinking(finalPayload, replay, thinkingProjection ?? rejectedThinking);
+              const next = trial === 'strict' ? withoutStrict(projected)
+                : trial === 'cache' ? withoutCache(projected, fields) : projected;
               const cached = learned ? withoutCache(next, fields) : next;
               return hasMixedStrict && learnedStrict ? withoutStrict(cached) : cached;
             }
             hasCache = fields.some(field => Object.hasOwn(finalPayload, field));
             hasMixedStrict = model.api === 'openai-completions' && model.compat?.supportsStrictMode === true
               && mixedStrictTools(finalPayload);
-            strictIdentity = JSON.stringify([key, currentIdentity]);
-            learnedStrict = hasMixedStrict && mixedStrictRoutes.has(strictIdentity);
-            strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === strictIdentity
+            routeIdentity = currentRoute;
+            remainingThinking = replay.filter(block => !rejectedThinking?.has(block.identity));
+            learnedStrict = hasMixedStrict && mixedStrictRoutes.has(routeIdentity);
+            strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === routeIdentity
               && owner.strictTrial.fingerprint === fingerprint(finalPayload);
-            if ((hasCache || hasMixedStrict) && sameInput() && !owner.attempted && requestModel?.id === model.id
+            thinkingProjection = sameInput() && owner.thinkingTrial?.identity === routeIdentity
+              && owner.thinkingTrial.fingerprint === fingerprint(finalPayload) ? owner.thinkingTrial.rejected : undefined;
+            const hasOpaqueThinking = remainingThinking.some(block => block.opaque);
+            if ((hasCache || hasMixedStrict || hasOpaqueThinking) && sameInput() && !owner.attempted && requestModel?.id === model.id
               && requestModel?.api === model.api && requestModel?.baseUrl === model.baseUrl) {
-              originalFingerprint = fingerprint(withoutCache(finalPayload, fields));
-              if (hasMixedStrict) originalStrictFingerprint = fingerprint(finalPayload);
+              if (hasCache) originalFingerprint = fingerprint(withoutCache(finalPayload, fields));
+              if (hasMixedStrict || hasOpaqueThinking) originalFullFingerprint = fingerprint(finalPayload);
               originalIdentity = currentIdentity;
             }
-            const next = learned || owner.trialKey === key ? withoutCache(finalPayload, fields) : finalPayload;
+            const projected = withoutThinking(finalPayload, replay, thinkingProjection ?? rejectedThinking);
+            const next = learned || owner.trialKey === key ? withoutCache(projected, fields) : projected;
             return hasMixedStrict && (learnedStrict || strictProjection) ? withoutStrict(next) : next;
           },
         });
         for await (const event of invoke(requestOptions(false))) {
           if (event.type !== 'error') {
             learnStrict(event);
+            learnThinking(event);
             // A successful response start rules out retrying an in-stream failure.
             owner.safe = false;
             yield event;
             continue;
           }
-          const rejectsStrict = strictRejection(event.error, provider);
+          const rejection = requestRejection(event.error, provider);
+          const rejectsStrict = (rejection?.param == null || rejection.param === '' || rejection.param === 'tools')
+            && rejection?.message === 'Cannot use strict tool with non-strict tool in the same request';
           const strictTrial = rejectsStrict && hasMixedStrict && !learnedStrict;
+          const rejectsThinking = model.api === 'openai-completions' && thinkingRejection(rejection);
+          const canDropThinking = rejectsThinking && remainingThinking.some(block => block.opaque);
           // A named tools rejection is not evidence about optional cache fields.
-          const evidence = rejectsStrict ? undefined : failureKind(event.error, provider, fields);
-          if ((!strictTrial && (!evidence || learned || !hasCache))
-            || !originalFingerprint || !sameInput() || owner.attempted) {
+          const evidence = rejectsStrict || rejectsThinking ? undefined : failureKind(event.error, provider, fields);
+          const trial = canDropThinking ? 'thinking' : strictTrial ? 'strict'
+            : evidence && !learned && hasCache ? 'cache' : undefined;
+          const original = trial === 'cache' ? originalFingerprint : originalFullFingerprint;
+          if (!trial || !original || !sameInput() || owner.attempted) {
             yield { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };
             continue;
           }
           owner.attempted = true;
-          if (!strictTrial) owner.trialKey = key;
-          for await (const retried of invoke(requestOptions(strictTrial ? 'strict' : 'cache'))) {
+          if (canDropThinking) {
+            thinkingTrial = new Set(rejectedThinkingByRoute.get(routeIdentity));
+            for (const block of remainingThinking) thinkingTrial.add(block.identity);
+          } else if (!strictTrial) owner.trialKey = key;
+          for await (const retried of invoke(requestOptions(trial))) {
             if (skipped) {
               yield options?.signal?.aborted ? retried : { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };
               return;
             }
             learnStrict(retried);
-            if (!strictTrial && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
+            learnThinking(retried);
+            if (trial === 'cache' && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
               && ['stop', 'toolUse'].includes(retried.message?.stopReason)) {
               const record = remember(key, evidence, startedAt);
               if (record) owner.learned.add(key);

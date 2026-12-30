@@ -204,6 +204,12 @@ export function readPiRequestBodyRejectionError(
 
 export type AcpMediaRecovery = 'continue' | 'follow-up' | { retryUserClientId: string };
 
+export interface PrepareUnhealthySessionGuard {
+  readonly signal?: AbortSignal;
+  readonly beforeMutation?: () => void | Promise<void>;
+  readonly beforeCommit?: () => void;
+}
+
 function acpMediaFailureId(
   messages: OverflowSourceMessage[],
   recovery: AcpMediaRecovery,
@@ -571,12 +577,14 @@ export interface ContextOverflowRolloverDeps {
       replacementRoute?: NativeSessionRecoveryTarget & { expectedSdkSessionId: string };
     },
     signal?: AbortSignal,
+    assertBeforeCommit?: () => void,
   ): Promise<void>;
   clearNativeSession?(
     sessionId: string,
     expectedClearedAt: number | null,
     expectedSdkSessionId: string,
     signal?: AbortSignal,
+    assertBeforeCommit?: () => void,
   ): Promise<void>;
   setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number, replay?: UserReplayHandoff): void;
   readPendingHandoffGeneration?(sessionId: string): number;
@@ -718,6 +726,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
     acpMediaRecovery?: AcpMediaRecovery,
+    guard?: (() => void) | PrepareUnhealthySessionGuard,
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
@@ -1262,7 +1271,19 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
     acpMediaRecovery?: AcpMediaRecovery,
+    guard?: PrepareUnhealthySessionGuard,
   ): Promise<boolean> => {
+    const assertBeforeCommit = guard?.beforeCommit || guard?.signal
+      ? () => {
+          guard?.beforeCommit?.();
+          guard?.signal?.throwIfAborted();
+        }
+      : undefined;
+    const assertCanMutate = async () => {
+      await guard?.beforeMutation?.();
+      assertBeforeCommit?.();
+      signal.throwIfAborted();
+    };
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
     if (!sessionRow || sessionRow.status === 'deleted') return false;
@@ -1376,10 +1397,16 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const emptyHistory = source.length === 0 ||
       (errorHistory?.complete && errorHistory.messages.every(message => message.role === 'error'));
     if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && emptyHistory && deps.clearNativeSession) {
-      signal.throwIfAborted();
+      await assertCanMutate();
       if (runtime) await deps.closeSession(sessionId);
-      signal.throwIfAborted();
-      await deps.clearNativeSession(sessionId, sessionRow.clearedAt, sessionRow.sdkSessionId, signal);
+      await assertCanMutate();
+      await deps.clearNativeSession(
+        sessionId,
+        sessionRow.clearedAt,
+        sessionRow.sdkSessionId,
+        signal,
+        ...(assertBeforeCommit ? [assertBeforeCommit] : []),
+      );
       signal.throwIfAborted();
       deps.onRebuilt?.(sessionId);
       deps.log.info('cleared unused native session before first turn without writing rebuild card', {
@@ -1414,9 +1441,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const handoffEnd = keepFailedInput ? pendingIndex + 1 : pendingIndex;
     const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, handoffEnd) : replaySource)
       .filter((message) => message.role !== 'error');
-    signal.throwIfAborted();
+    await assertCanMutate();
     if (runtime) await deps.closeSession(sessionId);
-    signal.throwIfAborted();
+    await assertCanMutate();
     const label = engineLabelForOverflow(sessionRow.agentKind);
     const engineKind = dbToMakerEngineKind(normalizeOverflowDbAgentKind(sessionRow.agentKind));
     const mediaRecoveryNotice = claudeInvalidImage
@@ -1439,7 +1466,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const accountReplay = mediaFailureId && typeof acpMediaRecovery === 'object'
       ? buildUserReplayHandoff(handoffMessages, handoffOptions, acpMediaRecovery.retryUserClientId) : undefined;
     const handoff = mediaRecoveryNotice + historyHandoff;
-    signal.throwIfAborted();
+    await assertCanMutate();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
       ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
@@ -1451,7 +1478,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
       ...((claudeInvalidImage || compactProxyRejected) && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
-    }, signal);
+    }, signal, ...(assertBeforeCommit ? [assertBeforeCommit] : []));
     signal.throwIfAborted();
     if (accountReplay) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, accountReplay);
     else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
@@ -1644,6 +1671,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
       acpMediaRecovery?: AcpMediaRecovery,
+      guard?: (() => void) | PrepareUnhealthySessionGuard,
     ): Promise<boolean> {
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
@@ -1654,12 +1682,14 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         }
         return false;
       }
+      const normalizedGuard: PrepareUnhealthySessionGuard | undefined =
+        typeof guard === 'function' ? { beforeCommit: guard } : guard;
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {
         return await deps.withCloseSuppressed(
           sessionId,
-          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery),
+          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery, normalizedGuard),
         );
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
