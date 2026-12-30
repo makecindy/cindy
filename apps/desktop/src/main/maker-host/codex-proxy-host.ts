@@ -4297,6 +4297,7 @@ function resolveCodexCustomProviderRoutingDecision(
 }
 
 const namespacedResponsesTransforms = new WeakSet<RequestTransform>();
+const customProviderWebSocketTransformSet = new WeakSet<RequestTransform>();
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
@@ -4379,6 +4380,10 @@ function createTransformRequestChain(
   namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
   namespacedResponsesTransforms.add(replayedToolsTransform);
   namespacedResponsesTransforms.add(crossProviderCompactionCompatTransform);
+  customProviderWebSocketTransformSet.add(byteDanceSeedResponsesCompatTransform);
+  customProviderWebSocketTransformSet.add(miniMaxResponsesCompatTransform);
+  customProviderWebSocketTransformSet.add(replayedToolsTransform);
+  customProviderWebSocketTransformSet.add(crossProviderCompactionCompatTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4883,6 +4888,9 @@ async function createCodexProxyHandle(
         access: NonNullable<ReturnType<typeof captureHostedSessionModelAccess>>;
         account: ReturnType<typeof getSessionSubscriptionAccount>;
       };
+  const requestTransforms = createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+    ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes);
+  const customProviderFrameTransforms = requestTransforms.filter(transform => customProviderWebSocketTransformSet.has(transform));
   const buildWebSocketTransforms = (
     ctx: Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>,
     bound?: BoundWebSocketAccess,
@@ -5053,17 +5061,20 @@ async function createCodexProxyHandle(
           const subagentNext = cancelFrame
             ? next
             : createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
-          const historyRepaired = cancelFrame
-            || bound.route.capabilities.websockets !== true
-            || bound.route.capabilities.imageGeneration === true
-            ? subagentNext
-            : createCrossProviderCompactionCompatTransform()(subagentNext, routeCtx) ?? subagentNext;
-          const endpointNormalized = cancelFrame || !isPlainObject(historyRepaired)
-            ? historyRepaired
-            : normalizeResponsesEndpointRequest(historyRepaired, {
+          let frameBody: unknown = subagentNext;
+          if (!cancelFrame) {
+            for (const transform of customProviderFrameTransforms) {
+              if (!isPlainObject(frameBody)) break;
+              const transformed = transform(frameBody, routeCtx);
+              if (isPlainObject(transformed)) frameBody = transformed;
+            }
+          }
+          const endpointNormalized = cancelFrame || !isPlainObject(frameBody)
+            ? frameBody
+            : normalizeResponsesEndpointRequest(frameBody, {
                 harness: 'codex', protocol: 'openai-responses',
                 upstreamBase: bound.routing.upstream,
-                model: String(historyRepaired.model ?? ''),
+                model: String(frameBody.model ?? ''),
               });
           const reconciled = isPlainObject(endpointNormalized)
             ? createCustomProviderReasoningTransform([bound.route])(endpointNormalized, routeCtx) ?? endpointNormalized
@@ -5195,8 +5206,7 @@ async function createCodexProxyHandle(
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
+    transformRequest: requestTransforms.map(
       (transform): RequestTransform => {
         const scoped: RequestTransform = (body, ctx) => {
           if (crossProviderRequests.has(ctx.headers)) {

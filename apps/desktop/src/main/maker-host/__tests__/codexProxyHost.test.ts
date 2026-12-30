@@ -11586,6 +11586,73 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     }
   });
 
+  it.each([
+    { label: 'MiniMax', slug: 'minimax-reasoning', baseUrl: 'https://api.minimaxi.com/v1', model: 'MiniMax-E2E', reasoning: { effort: 'xhigh', summary: 'auto' }, expected: { effort: 'high' } },
+    { label: 'ByteDance Seed', slug: 'seed-reasoning', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2.0-pro', reasoning: { effort: 'high', summary: 'auto' }, expected: { effort: 'high' } },
+  ])('normalizes $label provider reasoning options on custom Provider WebSocket frames', async ({ slug, baseUrl, model, reasoning, expected }) => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const provider = buildUserProvider({
+      id: `ws-${slug}-provider`, name: 'WebSocket reasoning provider',
+      runtimes: { codex: {
+        baseUrl,
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: model, name: model, reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-reasoning-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    host.registerComposed(`${slug}-session`, `${slug}-thread`, 'PROMPT');
+    setSessionProvider(`${slug}-session`, provider.id);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': `${slug}-thread` },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', model, reasoning, input: 'hello' }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.reasoning).toEqual(expected);
+    } finally {
+      clearSessionProvider(`${slug}-session`);
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps custom Provider WebSocket frames free of stateless-provider continuation errors', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
