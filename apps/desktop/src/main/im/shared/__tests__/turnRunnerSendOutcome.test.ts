@@ -1,3 +1,4 @@
+import * as typingAccountBoundary from '../../accountBoundary';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,7 @@ import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
 import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
-import { activateImAccountBoundary, deactivateImAccountBoundary, ImAccountScopeClosedError } from '../../accountBoundary';
+import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
@@ -6706,7 +6707,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     it('stops typing once when send throws ImAccountScopeClosedError', async () => {
       const { adapter, setTyping } = makeTypingAdapter();
       const harness = createSessionHarness(async () => {
-        throw new ImAccountScopeClosedError();
+        throw new typingAccountBoundary.ImAccountScopeClosedError();
       }, SESSION_ID);
       mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
       const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
@@ -6717,7 +6718,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           text: 'account closed',
           attachments: [],
           userMessageId: 'msg-typing-account-closed',
-        })).rejects.toThrow(ImAccountScopeClosedError);
+        })).rejects.toThrow(typingAccountBoundary.ImAccountScopeClosedError);
         expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
       } finally {
         await localRunner.disposeAllSessions();
@@ -10635,6 +10636,4 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
   });
-
-
 });
