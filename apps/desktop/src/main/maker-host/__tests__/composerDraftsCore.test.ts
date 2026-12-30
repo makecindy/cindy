@@ -2106,4 +2106,155 @@ describe('composerDraftsCore', () => {
     expect(remoteDeletedClear.draft).toBeNull();
     expect((await makeStore().get('sess-rc')).draft).toBeNull();
   });
+
+  it('rejects stale pre-clear setBrowserComments after clear plus setText while allowing post-clear comments, concurrent text edits, and remote-clear-preserved comment writes', async () => {
+    const store = makeStore();
+    const makeComment = (id: string, text: string) => ({
+      id,
+      markerNumber: 1,
+      pageUrl: 'https://example.com/app',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: text,
+      screenshot: {
+        id: `shot-${id}`,
+        name: `${id}.png`,
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    });
+    const oldComment = makeComment('bc-old', 'already sent');
+    const freshComment = makeComment('bc-fresh', 'new comment after clear');
+
+    clock = 1000;
+    const r1 = await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-bc-clear-race', browserComments: [oldComment], updatedAt: 1000 },
+      { caller: 'local' },
+    );
+    expect(r1.applied).toBe(true);
+
+    clock = 2000;
+    const r2 = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-bc-clear-race', reason: 'sent', updatedAt: 2000 },
+      { caller: 'local' },
+    );
+    expect(r2.applied).toBe(true);
+
+    clock = 3000;
+    const r3 = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-clear-race', text: 'fresh draft', updatedAt: 3000 },
+      { caller: 'local' },
+    );
+    expect(r3.applied).toBe(true);
+
+    const lateWithOldBase = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [oldComment],
+        baseRevision: r1.revision,
+        updatedAt: 3500,
+      },
+      { caller: 'local' },
+    );
+    expect(lateWithOldBase.applied).toBe(false);
+    expect(lateWithOldBase.draft?.text).toBe('fresh draft');
+    expect(lateWithOldBase.draft?.browserComments).toBeUndefined();
+
+    const lateWithoutBase = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [oldComment],
+        updatedAt: 1500,
+      },
+      { caller: 'local' },
+    );
+    expect(lateWithoutBase.applied).toBe(false);
+    expect((await store.get('sess-bc-clear-race')).draft?.browserComments).toBeUndefined();
+
+    const afterClearNew = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment],
+        baseRevision: r3.revision,
+        updatedAt: 4000,
+      },
+      { caller: 'local' },
+    );
+    expect(afterClearNew.applied).toBe(true);
+    expect(afterClearNew.draft?.browserComments).toEqual([freshComment]);
+
+    clock = 5000;
+    const textOnlyEdit = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-clear-race', text: 'fresh draft edited in window B', updatedAt: 5000 },
+      { caller: 'local' },
+    );
+    expect(textOnlyEdit.applied).toBe(true);
+
+    const commentAfterTextEdit = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment, makeComment('bc-second', 'second comment')],
+        baseRevision: afterClearNew.revision,
+        updatedAt: 5100,
+      },
+      { caller: 'local' },
+    );
+    expect(commentAfterTextEdit.applied).toBe(true);
+    expect(commentAfterTextEdit.draft?.browserComments?.map((item) => item.id)).toEqual([
+      'bc-fresh',
+      'bc-second',
+    ]);
+
+    clock = 6000;
+    const remotePreservingClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-bc-clear-race',
+        reason: 'sent',
+        baseRevision: textOnlyEdit.revision,
+        updatedAt: 6000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remotePreservingClear.applied).toBe(true);
+
+    const inFlightLocalComment = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment, makeComment('bc-third', 'in-flight during remote clear')],
+        baseRevision: commentAfterTextEdit.revision,
+        updatedAt: 6100,
+      },
+      { caller: 'local' },
+    );
+    expect(inFlightLocalComment.applied).toBe(true);
+    expect(inFlightLocalComment.draft?.browserComments?.map((item) => item.id)).toEqual([
+      'bc-fresh',
+      'bc-third',
+    ]);
+  });
 });

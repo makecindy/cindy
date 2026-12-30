@@ -1026,6 +1026,52 @@ export function parseComposerDraftMutateResult(value: unknown): ComposerDraftMut
   };
 }
 
+export function projectComposerDraftRecordForRemote(
+  record: ComposerDraftRecord | null,
+): ComposerDraftRecord | null {
+  if (!record || typeof record !== 'object') return null;
+  const hasText = typeof record.text === 'string' && record.text.trim().length > 0;
+  const hasAttachments = Array.isArray(record.attachments) && record.attachments.length > 0;
+  if (!hasText && !hasAttachments) return null;
+  if (!('browserComments' in record)) return record;
+  const { browserComments: _omitted, ...shared } = record;
+  return shared;
+}
+
+export function projectComposerDraftGetResultForRemote(
+  result: ComposerDraftGetResult,
+): ComposerDraftGetResult {
+  const draft = projectComposerDraftRecordForRemote(result.draft);
+  return draft === result.draft ? result : { ...result, draft };
+}
+
+export function projectComposerDraftListResultForRemote(
+  result: ComposerDraftListResult,
+): ComposerDraftListResult {
+  let changed = false;
+  const drafts: ComposerDraftRecord[] = [];
+  for (const record of result.drafts) {
+    const projected = projectComposerDraftRecordForRemote(record);
+    if (projected !== record) changed = true;
+    if (projected) drafts.push(projected);
+  }
+  return changed ? { ...result, drafts } : result;
+}
+
+export function projectComposerDraftMutateResultForRemote(
+  result: ComposerDraftMutateResult,
+): ComposerDraftMutateResult {
+  const draft = projectComposerDraftRecordForRemote(result.draft);
+  return draft === result.draft ? result : { ...result, draft };
+}
+
+export function projectComposerDraftChangedEventForRemote(
+  event: ComposerDraftChangedEvent,
+): ComposerDraftChangedEvent {
+  const draft = projectComposerDraftRecordForRemote(event.draft);
+  return draft === event.draft ? event : { ...event, draft };
+}
+
 export const COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS = 15 * 60_000;
 const COMPOSER_DRAFT_UNSUPPORTED_PEER_MAX_ENTRIES = 256;
 

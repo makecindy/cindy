@@ -461,6 +461,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     updatedAt: number;
     sourceKey: string;
     clientUpdatedAt?: number;
+    cleared?: true;
   }
 
   const clearEpochByScopeSession = new Map<string, number>();
@@ -502,11 +503,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return `${scope}\u0000${sessionKey}`;
   }
 
-  function bumpClearEpoch(scope: string, sessionKey: string): void {
+  function bumpClearEpoch(
+    scope: string,
+    sessionKey: string,
+    preserveBrowserComments = false,
+  ): void {
     const key = clearEpochKey(scope, sessionKey);
     clearEpochByScopeSession.set(key, (clearEpochByScopeSession.get(key) ?? 0) + 1);
     lastTextWriteByScopeSession.delete(key);
-    lastBrowserCommentsWriteByScopeSession.delete(key);
+    if (!preserveBrowserComments) {
+      lastBrowserCommentsWriteByScopeSession.delete(key);
+    }
     lastAnyWriteByScopeSession.delete(key);
   }
 
@@ -1478,24 +1485,36 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       }
 
       if (parsed.op === 'setBrowserComments') {
-        if (existing) {
-          const commentsCursor = lastBrowserCommentsWriteByScopeSession.get(scopeSessionKey);
-          if (
-            commentsCursor &&
-            isStaleAgainstCursor(
-              commentsCursor,
-              sourceKey,
-              parsed.baseRevision,
-              parsed.updatedAt,
-              opUpdatedAt,
-            )
-          ) {
+        const commentsCursor = lastBrowserCommentsWriteByScopeSession.get(scopeSessionKey);
+        if (commentsCursor?.cleared) {
+          const supersededByClear =
+            parsed.baseRevision !== undefined
+              ? parsed.baseRevision < commentsCursor.revision
+              : parsed.updatedAt !== undefined && parsed.updatedAt <= commentsCursor.updatedAt;
+          if (supersededByClear) {
             return {
               applied: false,
-              draft: cloneRecordForRead(existing),
-              revision: existing.revision,
+              draft: existing ? cloneRecordForRead(existing) : null,
+              revision: existing?.revision ?? commentsCursor.revision,
+              ...(!existing && existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
             };
           }
+        } else if (
+          existing &&
+          commentsCursor &&
+          isStaleAgainstCursor(
+            commentsCursor,
+            sourceKey,
+            parsed.baseRevision,
+            parsed.updatedAt,
+            opUpdatedAt,
+          )
+        ) {
+          return {
+            applied: false,
+            draft: cloneRecordForRead(existing),
+            revision: existing.revision,
+          };
         }
         if (!existing && existingClearedRevision !== undefined) {
           const supersededByClear =
@@ -1544,9 +1563,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           preserveTextWriteCursor(scopeSessionKey, existing);
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
-          if (existingClearedRevision === undefined) {
-            delete state.clearedRevision[sessionKey];
-          }
           recordWriteCursor(
             lastBrowserCommentsWriteByScopeSession,
             scopeSessionKey,
@@ -1683,7 +1699,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = preservedRecord;
         state.clearedAt[sessionKey] = clearTimestamp;
         state.clearedRevision[sessionKey] = revision;
-        bumpClearEpoch(target.scope, sessionKey);
+        bumpClearEpoch(target.scope, sessionKey, true);
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target, read);
         await reclaimUnreferencedAttachments(target, state, [
@@ -1711,6 +1727,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       state.clearedAt[sessionKey] = clearTimestamp;
       state.clearedRevision[sessionKey] = revision;
       bumpClearEpoch(target.scope, sessionKey);
+      lastBrowserCommentsWriteByScopeSession.set(scopeSessionKey, {
+        revision,
+        updatedAt: clearTimestamp,
+        sourceKey,
+        ...(parsed.updatedAt !== undefined ? { clientUpdatedAt: parsed.updatedAt } : {}),
+        cleared: true,
+      });
       const pruned = pruneInPlace(state, currentNow);
       await atomicWriteJson(target, read);
       await reclaimUnreferencedAttachments(target, state, [
