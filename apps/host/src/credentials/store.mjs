@@ -257,7 +257,11 @@ export async function createCredentialStore(options) {
       return await decryptAsync(ciphertext);
     },
     revision(recordKey) {
-      return readFileRevision(recordPath(recordKey));
+      const file = recordPath(recordKey);
+      const primary = readFileRevision(file);
+      if (primary !== null) return primary;
+      const backup = readFileRevision(`${file}.bak`);
+      return backup === null ? null : `bak:${backup}`;
     },
     read(recordKey) {
       const file = recordPath(recordKey);

@@ -318,7 +318,25 @@ test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes c
 
   assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak');
   assert.equal(await store.readSnapshot('cindy_auth_session_v1'), 'session-from-bak');
+  const backupStat = fs.statSync(backupFile, { bigint: true });
+  const backupRev = `bak:${[backupStat.dev, backupStat.ino, backupStat.size, backupStat.mtimeNs, backupStat.ctimeNs].join(':')}`;
+  assert.equal(store.revision('cindy_auth_session_v1'), backupRev);
+
+  const replacedBak = encryptOsCryptPayload('session-from-bak-v2', testKey());
+  fs.writeFileSync(backupFile, replacedBak, { mode: 0o600 });
+  const replacedRev = store.revision('cindy_auth_session_v1');
+  assert.equal(typeof replacedRev, 'string');
+  assert.equal(replacedRev?.startsWith('bak:'), true);
+  assert.notEqual(replacedRev, backupRev);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak-v2');
+
+  fs.rmSync(backupFile);
   assert.equal(store.revision('cindy_auth_session_v1'), null);
+  assert.equal(store.read('cindy_auth_session_v1'), null);
+  fs.writeFileSync(backupFile, replacedBak, { mode: 0o600 });
+  const restoredBakRev = store.revision('cindy_auth_session_v1');
+  assert.equal(restoredBakRev?.startsWith('bak:'), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-from-bak-v2');
 
   fs.writeFileSync(primaryFile, 'corrupted-not-valid-base64-ciphertext', { mode: 0o600 });
   assert.throws(() => store.read('cindy_auth_session_v1'));
@@ -335,10 +353,9 @@ test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes c
   assert.equal(fs.existsSync(backupFile), false);
   assert.equal(store.read('cindy_auth_session_v1'), 'session-fresh');
   const primaryStat = fs.statSync(primaryFile, { bigint: true });
-  assert.equal(
-    store.revision('cindy_auth_session_v1'),
-    [primaryStat.dev, primaryStat.ino, primaryStat.size, primaryStat.mtimeNs, primaryStat.ctimeNs].join(':'),
-  );
+  const primaryRev = [primaryStat.dev, primaryStat.ino, primaryStat.size, primaryStat.mtimeNs, primaryStat.ctimeNs].join(':');
+  assert.equal(store.revision('cindy_auth_session_v1'), primaryRev);
+  assert.notEqual(primaryRev, restoredBakRev);
 
   const watched = [];
   const unwatched = [];
