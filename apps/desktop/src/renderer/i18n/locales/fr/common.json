@@ -24433,6 +24433,17 @@
     "ultra": "Ultra",
     "persistent": "Persistant"
   },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Réponses rapides avec raisonnement léger",
+      "medium": "Équilibre entre vitesse et profondeur",
+      "high": "Raisonnement approfondi pour les tâches difficiles",
+      "xhigh": "Raisonnement étendu pour les problèmes complexes",
+      "max": "Raisonnement maximal sur un seul Agent ; ne lance pas de sous-Agents automatiquement",
+      "ultra": "Lance automatiquement des sous-Agents en parallèle pour les tâches complexes",
+      "persistent": "Travail autonome prolongé ; ne lance pas de sous-Agents automatiquement"
+    }
+  },
   "scheduler": {
     "piModelSelection": {
       "smallerContextWindow": "La sélection du modèle Pi nécessite une confirmation en raison de sa fenêtre de contexte plus petite",
