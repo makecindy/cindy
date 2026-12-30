@@ -141,25 +141,23 @@ export function createPrepareTaskRuntimePluginTurn({
     skippedTurn: (sessionId, pluginId, reason) => log.info('runtime plugin skipped turn control', { sessionId, pluginId, reason }),
   });
   return (sessionId, message, signal, onPreparation) => {
-    let prepared: ReturnType<typeof taskRuntimePlugins.prepare>;
-    try {
-      prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
-    } catch (error) {
-      if (signal?.aborted) return Promise.resolve({});
-      logRuntimePluginSendRejection(log, sessionId, 'turn', error);
-      throw error;
-    }
-    return prepared?.then(options => ({ options })).catch(error => {
+    const handleFailure = (error: unknown) => {
       if (signal?.aborted) return {};
       logRuntimePluginSendRejection(log, sessionId, 'turn', error);
-      if (!(error instanceof RuntimePluginControlError)) throw error;
+      if (!(error instanceof RuntimePluginControlError)) throw new Error('Runtime turn preparation failed.');
       const code = error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' as const : 'PLUGIN_TURN_BLOCKED' as const;
       return { failure: {
         accepted: false as const,
         reason: code,
         outcome: createHostSendFailure(code, formatRuntimePluginControlFailureMessage('turn', error)),
       } };
-    });
+    };
+    try {
+      const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
+      return prepared?.then(options => ({ options }), handleFailure);
+    } catch (error) {
+      return Promise.resolve(handleFailure(error));
+    }
   };
 }
 

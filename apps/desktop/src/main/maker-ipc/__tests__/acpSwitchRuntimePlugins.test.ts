@@ -597,7 +597,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     },
   );
 
-  it('rethrows unexpected non-RuntimePluginControlError host failures in prepareRuntimeTurn after logging instead of forging PLUGIN_TURN_BLOCKED', async () => {
+  it.each(['sync', 'async'])('propagates a sanitized host failure for an unexpected %s turn preparation error', async (phase) => {
     const sessionId = 'unexpected-host-error';
     useRuntimePluginPrefsFile({
       [sessionId]: { 'will-start-turn': [{ pluginId: 'router', onFailure: 'block' }] },
@@ -607,9 +607,10 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       captureOwner: () => () => true,
       screen: vi.fn(),
     });
+    const hostError = new Error('database busy', { cause: new Error('private request text') });
     const runtimePluginControl = {
       ...baseControl,
-      run: () => Promise.reject(new Error('database busy')),
+      run: () => Promise.reject(hostError),
     };
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
@@ -627,7 +628,13 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       log,
     });
 
-    await expect(prepareRuntimeTurn(sessionId, 'hello')).rejects.toThrow('database busy');
+    const prepare = async () => prepareRuntimeTurn(sessionId, 'hello', undefined, () => {
+      if (phase === 'sync') throw hostError;
+    });
+    const result = prepare();
+    await expect(result).rejects.toThrow(/^Runtime turn preparation failed\.$/);
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(log.warn).toHaveBeenCalledTimes(1);
     expect(log.warn).toHaveBeenCalledWith('runtime plugin send preparation failed unexpectedly', {
       sessionId,
       stage: 'turn',
@@ -924,7 +931,10 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       applyRoute: vi.fn(async () => {}),
       log,
     });
-    await expect(failingTurn(unexpectedSessionId, 'hello')).rejects.toThrow(secretHostError);
+    const rejected = failingTurn(unexpectedSessionId, 'hello');
+    await expect(rejected).rejects.toMatchObject({ name: 'Error', message: 'Runtime turn preparation failed.' });
+    await expect(rejected).rejects.not.toHaveProperty('code');
+    await expect(rejected).rejects.not.toHaveProperty('cause');
     expect(log.warn).toHaveBeenCalledWith('runtime plugin send preparation failed unexpectedly', {
       sessionId: unexpectedSessionId,
       stage: 'turn',
