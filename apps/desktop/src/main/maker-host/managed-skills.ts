@@ -39,7 +39,7 @@ export async function cindyManagedSkillRoots(): Promise<string[]> {
 export const listCindyManagedSkills = (): Promise<ManagedSkill[]> => managedSkills.listCindyManagedSkills();
 
 export async function markCindyOfficialSkills<T extends { path?: string }>(
-  skills: readonly T[], remoteHostId?: string,
+  skills: readonly T[], remoteHostId?: string, snapshot?: readonly string[],
 ): Promise<Array<T & { cindyOfficial: boolean; enabled?: boolean }>> {
-  return managedSkills.markCindyOfficialSkills(skills, remoteHostId);
+  return managedSkills.markCindyOfficialSkills(skills, remoteHostId, snapshot);
 }

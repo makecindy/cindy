@@ -1,17 +1,18 @@
 import path from 'node:path';
 
-import type { EngineKind, Maker } from '@cindy/maker-core';
+import type { AgentDeps, EngineKind, Maker } from '@cindy/maker-core';
 
 import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../../../desktop/src/main/maker-host/managedSkillsCore.ts';
 import { withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.ts';
-import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
+import { projectSkillPaths } from '../../../desktop/src/main/maker-host/managedSkillsCore.ts';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 
 export interface HostAgentSkillListPorts {
   maker(): Pick<Maker, 'listAgentSkills'> | null;
+  listManagedSkills: NonNullable<AgentDeps['getManagedSkills']>;
   hasAgent(kind: EngineKind): boolean;
   readStoredWorkDir(sessionId: string): Promise<{ found: boolean; workDir?: string | null }>;
   isProfileHeld(): boolean;
@@ -33,8 +34,8 @@ export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('workingDir must be absolute');
     return runWithManagedSkillsRequestScope(async () => {
       if (kind !== 'codex' && !ports.isProfileHeld()) await ports.ensureSharedGlobalSkills();
-      const readDisabled = async () => {
-        const userDisabledPaths = readDisabledSkillPaths(
+      const readDisabled = async (projectRoot?: string) => {
+        const userDisabledPaths = await projectSkillPaths(projectRoot, workingDir, ports.listManagedSkills,
           await readBuiltInSkillDescriptorsInRequestScope(getUserDataDir(), getAppDataDir()),
         );
         return kind === 'claude-code' || kind === 'codex'

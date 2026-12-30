@@ -31,6 +31,17 @@ describe('plugin-engine Skill list', () => {
     expect(scanCustomizations).toHaveBeenLastCalledWith('pi', { workingDirs: [], kinds: ['skill'] });
   });
 
+  it('keeps both empty and nonempty launch snapshots across later preference changes', async () => {
+    const list = createPluginEngineSkillLister({
+      listManagedSkills: async () => [{ name: 'shared', path: '/shared/SKILL.md' }],
+      scanCustomizations: async () => ({ errors: [], items: [] }),
+      readDisabledSkillPaths: () => ['/shared'],
+    });
+    expect(await list({ workingDir: '/a', disabledSkillPaths: [] })).toMatchObject([{ name: 'shared' }]);
+    expect(await list({ workingDir: '/a', disabledSkillPaths: ['/shared'] })).toEqual([]);
+    expect(await list({ workingDir: '/a' })).toEqual([]);
+  });
+
   it('marks bundled Cindy authoring Skills as builtin for startup footprint breakdowns', async () => {
     const list = createPluginEngineSkillLister({
       listManagedSkills: async () => [

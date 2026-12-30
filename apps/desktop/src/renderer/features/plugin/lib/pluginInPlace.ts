@@ -27,6 +27,7 @@ export interface PluginInPlaceTarget {
   update?: boolean;
   requireRemoteTaskView?: boolean;
   workingDir?: string | null;
+  projectPluginPolicy?: boolean;
 }
 
 export type PluginInPlaceResult =
@@ -48,10 +49,17 @@ function failure(error: unknown, market: boolean): PluginInPlaceResult {
   };
 }
 
-async function turnOnInProject(ghost: InstalledGhost, workingDir: string | null | undefined): Promise<boolean> {
+async function turnOnInProject(ghost: InstalledGhost, { workingDir, projectPluginPolicy = true }: PluginInPlaceTarget): Promise<boolean> {
   if (!workingDir) return false;
   const id = installedGhostStoragePart(ghost);
-  if (!window.electronAPI.ghosts.workdirPrefsSync(workingDir).disabled.includes(id)) return false;
+  const api = window.electronAPI.ghosts;
+  if (projectPluginPolicy && api.projectPrefs) {
+    const state = await api.projectPrefs({ directory: workingDir, view: crypto.randomUUID() });
+    if (!state.disabled.includes(id)) return false;
+    await api.setProjectPrefs({ contextId: state.contextId, id, disabled: false });
+    return true;
+  }
+  if (!api.workdirPrefsSync(workingDir).disabled.includes(id)) return false;
   await window.electronAPI.ghosts.setWorkdirDisabled(workingDir, id, false);
   return true;
 }
@@ -98,6 +106,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
     if (target.requireRemoteTaskView && ghost.manifest.taskView?.remote !== true)
       return { status: 'unavailable' };
     try {
+      if (!ghost.enabled && target.workingDir) return { status: 'page', route: installedRoute(ghost) };
       if (!ghost.enabled) {
         await window.electronAPI.ghosts.setEnabled(
           installedGhostStoragePart(ghost),
@@ -106,7 +115,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
         );
         changed ??= 'enabled';
       }
-      if (await turnOnInProject(ghost, target.workingDir)) changed ??= 'enabled';
+      if (await turnOnInProject(ghost, target)) changed ??= 'enabled';
     } catch (error) {
       return failure(error, false);
     }
@@ -127,7 +136,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
         (target.requireRemoteTaskView && detail.manifest.taskView?.remote !== true)) return { status: 'unavailable' };
     if (detail.installState !== 'not-installed') return { status: 'page', route: marketRoute(detail.pluginId) };
     const { ghost } = await installReviewedMarketRelease(detail, target.installSource);
-    await turnOnInProject(ghost, target.workingDir);
+    await turnOnInProject(ghost, target);
     return { status: 'ready', ghost, changed: 'installed' };
   } catch (error) {
     return failure(error, true);

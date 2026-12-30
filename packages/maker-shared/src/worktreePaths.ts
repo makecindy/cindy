@@ -182,6 +182,15 @@ export function sessionTaskProjectDirectory(session: {
   return session.taskProjectDir ?? session.companion?.taskProjectDir ?? sessionProjectDirectory(session);
 }
 
+export function skillProjectDirectory(target: Parameters<typeof sessionTaskProjectDirectory>[0] & {
+  workspaceKind?: string | null;
+  remoteHostId?: string | null;
+}): string | undefined {
+  if (target.remoteHostId || target.workspaceKind === 'dialogue') return undefined;
+  const dir = sessionTaskProjectDirectory(target);
+  return dir?.trim() ? collapseWorktreeDirForGrouping(dir) : undefined;
+}
+
 export function sessionTaskProjectIconDirectory(session: Parameters<typeof sessionTaskProjectDirectory>[0] & {
   workspaceKind?: string | null;
 }): string | null {

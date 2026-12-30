@@ -1,3 +1,5 @@
+import { createProjectPluginContexts, type ProjectSelection, type ProjectSkillUpdate } from '../../../desktop/src/main/skillhub/projectCapabilitiesCore.js';
+import { invalidateAgentSkillListCache } from '../../../desktop/src/main/maker-ipc/agentSkillListCacheCore.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -74,11 +76,10 @@ import {
   type GhostUnreadEntry,
 } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
 import {
-  isGhostDisabledForWorkdir,
   listDisabledGhostIdsForWorkdir,
   normalizeWorkdirKey,
   readAllDisabledGhostIdsByWorkdir,
-  setGhostDisabledForWorkdir,
+  updateGhostWorkdirPolicy,
 } from '../../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
 import {
   readAllPluginTaskConfigsStrict,
@@ -239,6 +240,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     return state;
   }
 
+  const projectContexts = createProjectPluginContexts();
+  function projectCaller(ctx: import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext) {
+    if (!ctx.callerDocument) throwIpcError('PERMISSION_DENIED', 'Missing document');
+    return { picked: ctx.pickedProject, document: ctx.callerDocument, owner: ctx.owner.dataOwnerId, check() {
+      if (!deps.isOwnerCurrent(ctx.owner) || deps.isOwnerBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Account changed');
+    } };
+  }
   function requireRuntime(): PluginRuntime {
     const runtime = deps.getPlugins();
     if (!runtime || !runtime.current()) {
@@ -858,6 +866,19 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), (id, version) => declined[id] === version);
     },
 
+    async projectPrefs(ctx: import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext, input: ProjectSelection) {
+      const { target, contextId } = await projectContexts.select(projectCaller(ctx), input);
+      target.check();
+      return { contextId, disabled: listDisabledGhostIdsForWorkdir(target) };
+    },
+    async setProjectPrefs(ctx: import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext, input: ProjectSkillUpdate) {
+      const target = await projectContexts.resolve(projectCaller(ctx), input);
+      target.check();
+      ctx.signal.throwIfAborted();
+      const ghost = requireRuntime().getGhost(input.id);
+      if (!ghost?.enabled || ghost.retirement) throwIpcError('PRECONDITION_FAILED', 'Plugin unavailable');
+      return this.setWorkdirPrefs(target, input.id, input.disabled, ctx.owner);
+    },
     getWorkdirPrefs(workdir: string): { disabled: string[]; workdirKey: string } {
       requireRuntime();
       return {
@@ -867,7 +888,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     },
 
     setWorkdirPrefs(
-      workdir: string,
+      workdir: import('../../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js').GhostWorkdir,
       ghostId: string,
       disabled: boolean,
       owner: HostIpcOwnerStamp,
@@ -876,16 +897,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       assertMutationStillValid(runtime, owner);
       const target = runtime.getGhost(ghostId);
       const storedId = target ? installedGhostStoragePart(target) : ghostId;
-      const wasDisabled = isGhostDisabledForWorkdir(storedId, workdir);
-      const next = setGhostDisabledForWorkdir(workdir, storedId, disabled);
-      if (wasDisabled !== disabled) {
+      const next = updateGhostWorkdirPolicy(workdir, storedId, disabled);
+      if (next.changes.length) {
+        invalidateAgentSkillListCache();
         runtime.authorization.changes.emit(storedId, { source: 'workdir_policy' });
-        publishPush('ghosts:workdir-prefs-changed', {
-          workdirKey: normalizeWorkdirKey(workdir),
-          disabled: next,
-        }, owner);
+        for (const change of next.changes) publishPush('ghosts:workdir-prefs-changed', change, owner);
       }
-      return { disabled: next };
+      return { disabled: next.disabled };
     },
   };
 }

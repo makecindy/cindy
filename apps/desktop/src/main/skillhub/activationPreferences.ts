@@ -13,7 +13,31 @@ import {
   type BuiltInSkillDescriptor,
 } from '../maker-host/built-in-skills';
 
+type ProjectRules = Record<string, Record<string, { aliases: string[]; revision: string }>>;
+
+function normalizeProjects(raw: ProjectRules | undefined): ProjectRules {
+  const projects: ProjectRules = {};
+  for (const [root, rules] of Object.entries(raw ?? {})) {
+    if (!path.isAbsolute(root) || !rules || typeof rules !== 'object') continue;
+    for (const [key, rule] of Object.entries(rules)) {
+      if (!path.isAbsolute(key) || !rule || typeof rule.revision !== 'string' || !Array.isArray(rule.aliases)) continue;
+      (projects[root] ??= {})[key] = {
+        revision: rule.revision,
+        aliases: rule.aliases.filter(alias => typeof alias === 'string' && path.isAbsolute(alias)),
+      };
+    }
+  }
+  return projects;
+}
+
+function projectKey(root: string) {
+  if (!path.isAbsolute(root)) throw new Error('Invalid project directory');
+  const resolved = path.resolve(root);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 interface SkillActivationPreferences {
+  disabledByProject?: ProjectRules;
   disabledPaths: string[];
   discoveryPaths?: Record<string, string[]>;
   revisions?: Record<string, string>;
@@ -36,7 +60,8 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
   defaults: { disabledPaths: [] },
   normalize: (raw) => {
     const values = (raw as Partial<SkillActivationPreferences> | null)?.disabledPaths;
-    return { disabledPaths: Array.isArray(values)
+    return { disabledByProject: normalizeProjects((raw as SkillActivationPreferences | null)?.disabledByProject),
+      disabledPaths: Array.isArray(values)
       ? [...new Set(values.filter((v): v is string => typeof v === 'string' && path.isAbsolute(v)))].sort()
       : [],
       discoveryPaths: Object.fromEntries(Object.entries((raw as SkillActivationPreferences | null)?.discoveryPaths ?? {})
@@ -53,13 +78,14 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
   preserveUnreadableFile: true,
 });
 
-export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
+export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[], projectRoot?: string): readonly string[] {
   store.invalidateIfChanged();
   const value = store.read();
-  if (value.disabledPaths.length === 0) return [];
-  const disabledSet = new Set(value.disabledPaths);
-  const paths = value.disabledPaths.flatMap((source) => [source,
-    ...(value.discoveryPaths?.[source] ?? []).filter((alias) => {
+  const project = projectRoot ? value.disabledByProject?.[projectKey(projectRoot)] : undefined;
+  const disabledSet = new Set([...value.disabledPaths, ...Object.keys(project ?? {})]);
+  if (!disabledSet.size) return [];
+  const paths = [...disabledSet].flatMap((source) => [source,
+    ...[...value.discoveryPaths?.[source] ?? [], ...project?.[source]?.aliases ?? []].filter((alias) => {
       try { return fs.existsSync(alias) && skillActivationKey(alias) === source; }
       catch { return false; }
     }),
@@ -115,7 +141,33 @@ export function isCindyLearnSkillEnabledForCommandListing(): boolean {
   return !readDisabledSkillPathsForListing().includes(skillActivationKey(source));
 }
 
-export interface SkillActivationSnapshot { key: string; revision?: string; aliases: string[] }
+export function projectDisabledKeys(root: string): ReadonlySet<string> {
+  store.invalidateIfChanged();
+  return new Set(Object.keys(store.readStrict().disabledByProject?.[projectKey(root)] ?? {}));
+}
+
+export async function setProjectSkillDisabled(root: string, source: string, disabled: boolean,
+  discoveryPaths: readonly string[], canMutate: () => boolean): Promise<void> {
+  const project = projectKey(root);
+  const key = skillActivationKey(source);
+  await store.updateAtomic(({ value }) => {
+    if (value.disabledPaths.includes(key)) throw new Error('Skill disabled globally');
+    const rules = { ...value.disabledByProject?.[project] };
+    if (!!rules[key] === disabled) return value;
+    if (disabled) rules[key] = {
+      revision: randomUUID(),
+      aliases: [...new Set(discoveryPaths)].filter(alias => path.isAbsolute(alias) && skillActivationKey(alias) === key),
+    };
+    else delete rules[key];
+    const disabledByProject = { ...value.disabledByProject };
+    if (Object.keys(rules).length) disabledByProject[project] = rules;
+    else delete disabledByProject[project];
+    return { ...value, disabledByProject };
+  }, skillMutationWriteOptions(canMutate));
+  invalidateAgentSkillListCache();
+}
+
+export interface SkillActivationSnapshot { projects?: Record<string, string>; key: string; revision?: string; aliases: string[] }
 
 function skillMutationWriteOptions(canMutate: () => boolean) {
   return { assertWritable: () => {
@@ -127,20 +179,27 @@ export function snapshotSkillActivation(source: string): SkillActivationSnapshot
   store.invalidateIfChanged();
   const value = store.read();
   const key = skillActivationKey(source);
-  return value.disabledPaths.includes(key)
-    ? { key, revision: value.revisions?.[key], aliases: value.discoveryPaths?.[key] ?? [] } : null;
+  const projects = Object.fromEntries(Object.entries(value.disabledByProject ?? {})
+    .filter(([, rules]) => rules[key]).map(([root, rules]) => [root, rules[key].revision]));
+  return value.disabledPaths.includes(key) || Object.keys(projects).length
+    ? { key, projects, revision: value.revisions?.[key], aliases: value.discoveryPaths?.[key] ?? [] } : null;
 }
 
 export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnapshot, canMutate: () => boolean): Promise<void> {
   await store.updateAtomic(({ value }) => {
     const { key } = snapshot;
+    const disabledByProject = normalizeProjects(value.disabledByProject);
+    for (const [root, rules] of Object.entries(disabledByProject)) {
+      if (rules[key] && rules[key].revision === snapshot.projects?.[root]) delete rules[key];
+      if (!Object.keys(rules).length) delete disabledByProject[root];
+    }
     if (value.revisions?.[key] !== snapshot.revision
-      || JSON.stringify(value.discoveryPaths?.[key] ?? []) !== JSON.stringify(snapshot.aliases)) return value;
+      || JSON.stringify(value.discoveryPaths?.[key] ?? []) !== JSON.stringify(snapshot.aliases)) return { ...value, disabledByProject };
     const discoveryPaths = { ...value.discoveryPaths };
     const revisions = { ...value.revisions };
     delete discoveryPaths[key];
     delete revisions[key];
-    return { disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
+    return { disabledByProject, disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
   invalidateAgentSkillListCache();
 }
@@ -156,7 +215,7 @@ export async function setCindySkillEnabled(source: string, enabled: boolean, can
     delete aliases[key];
     if (!enabled) aliases[key] = [...new Set([...(value.discoveryPaths?.[key] ?? []), ...discoveryPaths])]
       .filter((alias) => path.isAbsolute(alias) && skillActivationKey(alias) === key);
-    return { revisions, discoveryPaths: aliases, disabledPaths: enabled
+    return { ...value, revisions, discoveryPaths: aliases, disabledPaths: enabled
       ? value.disabledPaths.filter((item) => item !== key)
       : [...new Set([...value.disabledPaths, key])].sort(),
     };
@@ -184,7 +243,15 @@ export async function renameSkillWithActivation(
     delete discoveryPaths[oldKey];
     delete discoveryPaths[newKey];
     if (value.disabledPaths.includes(oldKey)) discoveryPaths[newKey] = [destination];
-    return { disabledPaths: [...new Set(disabledPaths)].sort(), discoveryPaths, revisions };
+    const disabledByProject = normalizeProjects(value.disabledByProject);
+    for (const [root, rules] of Object.entries(disabledByProject)) {
+      const prior = rules[oldKey];
+      delete rules[oldKey];
+      delete rules[newKey];
+      if (prior) rules[newKey] = { revision: randomUUID(), aliases: [destination] };
+      if (!Object.keys(rules).length) delete disabledByProject[root];
+    }
+    return { disabledByProject, disabledPaths: [...new Set(disabledPaths)].sort(), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
   invalidateAgentSkillListCache();
 }

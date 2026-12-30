@@ -1580,7 +1580,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         Promise.resolve().then(async () => {
           const launchDisabledSkillPaths = opts.remoteHostId || reviewMode || hosted?.guest
             ? []
-            : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+            : [...(await this.launchDisabledSkills(opts))];
           const managedDisabledSkillLaunch = snapshotDisabledSkillLaunch(launchDisabledSkillPaths);
           const disabledSkillPaths = isolatedBotProfile(opts.botRuntimeProfile) ? [] : launchDisabledSkillPaths;
           const disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);

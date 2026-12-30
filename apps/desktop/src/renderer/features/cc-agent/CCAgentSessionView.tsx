@@ -2346,7 +2346,9 @@ function CCAgentSessionContent({
       startedAt: session?.activeTurnStartedAt ?? null,
       endedAt: session?.lastTurnEndedAt ?? null,
     });
+  const projectPluginPolicy = session?.workspaceKind === 'project' && !session.remoteHostId;
   const pluginSkillSetup = usePluginSkillSetup({
+    projectPluginPolicy,
     enabled:
       !!session &&
       !!sessionId &&
@@ -8193,6 +8195,7 @@ function CCAgentSessionContent({
                   sessionOrcaRole={session ? (session.orcaRole ?? null) : undefined}
                   sessionOrcaRemoteWorker={!!session?.orcaRemoteLead}
                   initialWorkingDir={session?.workingDir}
+                  pluginProjectDirectory={projectPluginPolicy ? session?.workingDir : undefined}
                   remoteHostId={session?.remoteHostId ?? null}
                   deviceLinkDeviceId={rightSidebarDeviceLinkDeviceId}
                   deviceLinkDeviceName={controlledDeviceName}

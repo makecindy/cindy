@@ -166,6 +166,8 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:ui-prompts': {
     'result[]': GHOST_UI_PROMPT_FIELDS,
   },
+  'ghosts:project-workdir-prefs': { result: { contextId: 'required', disabled: 'required' } },
+  'ghosts:project-workdir-prefs:set': { result: { disabled: 'required' } },
   'ghosts:workdir-prefs': {
     result: { disabled: 'required', workdirKey: 'required' },
   },
@@ -235,6 +237,10 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:usage-history-summary': ([id], ctx) => readUsageHistorySummary(historyDb(ctx), usageHistoryId(id), hostname(), Date.now()),
     'ghosts:ui-prompts': async (_args, ctx) =>
       service().listUiPrompts(ctx.uiLocale),
+    'ghosts:project-workdir-prefs': async ([input], ctx) =>
+      service().projectPrefs(ctx, input as import('../../../desktop/src/main/skillhub/projectCapabilitiesCore.js').ProjectSelection),
+    'ghosts:project-workdir-prefs:set': async ([input], ctx) =>
+      service().setProjectPrefs(ctx, input as import('../../../desktop/src/main/skillhub/projectCapabilitiesCore.js').ProjectSkillUpdate),
     'ghosts:workdir-prefs': async ([workdir]) =>
       service().getWorkdirPrefs(workdir as string),
     'ghosts:workdir-prefs:set': async ([workdir, ghostId, disabled], ctx) =>

@@ -1622,6 +1622,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:background-tasks:reveal', id, taskId),
     workdirPrefsSync: (workdir: string): { disabled: string[]; workdirKey?: string } =>
       ipcRenderer.sendSync('ghosts:workdir-prefs', workdir),
+    projectPrefs: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSelection) =>
+      ipcRenderer.invoke('ghosts:project-workdir-prefs', input),
+    setProjectPrefs: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSkillUpdate) =>
+      ipcRenderer.invoke('ghosts:project-workdir-prefs:set', input),
     workdirPrefs: (workdir: string): Promise<{ disabled: string[]; workdirKey?: string }> =>
       ipcRenderer.invoke('ghosts:workdir-prefs', workdir),
     setWorkdirDisabled: (
@@ -3628,6 +3632,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       skillId?: string;
       enabled: boolean;
     }): Promise<{ cindyEnabled: boolean }> => ipcRenderer.invoke('skillhub:set-enabled', params),
+    projectSkills: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSelection) =>
+      ipcRenderer.invoke('skillhub:project-skills', input),
+    setProjectSkill: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSkillUpdate) =>
+      ipcRenderer.invoke('skillhub:project-skills:set', input),
     onLocalStateChanged: fanOutSkillhubLocalStateChanged,
     scan: (params: {
       projects?: import('../main/skillhub/scanner').ProjectInput[];

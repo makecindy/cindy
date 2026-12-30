@@ -1,3 +1,4 @@
+import { capabilityPick, createProjectSkills } from './projectCapabilitiesCore.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { projectSkillList } from './customizationScanHost';
 import { inspectSkillListGrants } from './customizationScanHost';
@@ -117,15 +118,43 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     target: LocalSkillTarget | null;
     physicalIdentity: string;
   }>>();
-  const broadcastLocalChange = () => {
+  const broadcastLocalChange = (localOnly = false) => {
     invalidateAgentSkillListCache();
-    if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
+    if (!localOnly && options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         try { win.webContents.send('skillhub:local-state-changed'); } catch { }
       }
     }
   };
+  const projectSkills = createProjectSkills({
+    managedRoots: () => options.getManagedSkillRoots(),
+    async scan(directory) {
+      await joinSharedSkillPreparation(options.prepareSharedSkills, 'scan');
+      return scanAllSkills({ projects: [{ projectRoot: directory, hash: directory }], requireComplete: true },
+        options.getMaker(), options.getManagedSkillRoots(), options.getBuiltInSkills?.() ?? [], projectSkillList);
+    },
+  });
+  const projectCaller = (event: Electron.IpcMainInvokeEvent) => {
+    const frame = event.senderFrame;
+    const scope = activeOwnerScopeKey();
+    if (!frame) throwIpcError('PERMISSION_DENIED', 'Missing document');
+    return { picked: capabilityPick(frame), document: JSON.stringify([event.sender.id, frame.processId, frame.routingId]), owner: getCurrentDataOwnerId(),
+      check() {
+        if (event.sender.isDestroyed() || event.sender.mainFrame !== frame || activeOwnerScopeKey() !== scope
+          || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Project selection changed');
+      } };
+  };
+  ipcMain.handle('skillhub:project-skills', (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    return projectSkills.list(projectCaller(event), input);
+  });
+  ipcMain.handle('skillhub:project-skills:set', async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const result = await projectSkills.set(projectCaller(event), input);
+    broadcastLocalChange(true);
+    return result;
+  });
   const requireLocalSkill = async (event: Electron.IpcMainInvokeEvent, source: string, skillId?: string) => {
     assertTrustedAppRendererEvent(event);
     if (typeof source !== 'string' || !path.isAbsolute(source)) throwIpcError('INVALID_PARAMS', 'Invalid Skill');

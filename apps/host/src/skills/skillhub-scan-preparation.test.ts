@@ -1,3 +1,10 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,4 +68,34 @@ test('Host SkillHub scan awaits shared Skill preparation before listing projecte
   assert.deepEqual(order, ['prepared', 'built-ins']);
   assert.equal(result.success, true);
   assert.ok(result.skills.some(skill => skill.name === name));
+  await t.test('isolates native picker activation from global state and other caller documents', async () => {
+    const db = new Database(':memory:');
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    setCurrentDbClient(client, 'scan-owner');
+    try {
+      const directory = path.join(root, 'selected');
+      fs.mkdirSync(directory);
+      const selection = { directory, view: 'project' };
+      const picked = { ...ctx, pickedProject: await captureProjectRoot(directory) };
+      const read = bindings['skillhub:project-skills']!;
+      await assert.rejects(async () => read([selection], ctx as never));
+      const list = await read([selection], picked as never) as { contextId: string; skills: { id: string; name: string }[] };
+      const row = list.skills.find(skill => skill.name === name);
+      assert.ok(row);
+      assert.equal('absolutePath' in row, false);
+      const update = { id: row.id, contextId: list.contextId, disabled: true };
+      const set = bindings['skillhub:project-skills:set']!;
+      await assert.rejects(async () => set([update], { ...ctx, callerDocument: 'other' } as never));
+      await set([update], ctx as never);
+      assert.deepEqual(readDisabledSkillPaths([], directory), [projected]);
+      assert.deepEqual(readDisabledSkillPaths([], path.join(root, 'other')), []);
+      assert.deepEqual(readDisabledSkillPaths([]), []);
+      await set([{ ...update, disabled: false }], ctx as never);
+      assert.deepEqual(readDisabledSkillPaths([], directory), []);
+    } finally {
+      clearCurrentDbClient(client);
+      db.close();
+    }
+  });
 });

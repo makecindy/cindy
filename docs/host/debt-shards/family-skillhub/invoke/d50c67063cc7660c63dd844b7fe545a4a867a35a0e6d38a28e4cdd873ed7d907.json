@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "skillhub:project-skills:set",
+  "row": "| `skillhub:project-skills:set` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

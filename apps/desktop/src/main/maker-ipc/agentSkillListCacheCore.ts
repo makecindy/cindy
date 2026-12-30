@@ -8,6 +8,9 @@ const DEFAULT_CACHE_MAX_ENTRIES = 64;
 const MAX_WATCHED_SKILL_PATHS = 256;
 
 export interface AgentSkillListSessionMeta {
+  projectDir?: string | null;
+  workspaceKind?: string | null;
+  workDir?: string | null;
   agentKind?: string;
   reviewMode?: boolean;
   remoteHostId?: string | null;
@@ -239,7 +242,9 @@ export function createAgentSkillListCache<T extends AgentSkillListCacheEntryResu
     return JSON.stringify([
       req.ownerScopeKey,
       req.kind,
-      normalizeWorkingDir(req.workingDir, ports.platform),
+      normalizeWorkingDir(sessionMeta?.workDir ?? req.workingDir, ports.platform),
+      normalizeWorkingDir(sessionMeta?.projectDir ?? undefined, ports.platform),
+      sessionMeta?.workspaceKind ?? null,
       includeManagedPiPackages,
       req.palettePreview,
     ]);

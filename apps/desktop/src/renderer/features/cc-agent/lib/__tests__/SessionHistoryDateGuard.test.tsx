@@ -188,7 +188,8 @@ it('keeps the side-chat floor once an unfinished date is completed', async () =>
 });
 
 it('ships distinct unfinished-date copy in every locale', async () => {
-  const catalogs = import.meta.glob<{ default: { ccAgent: { search: Record<string, string> } } }>('../../../../i18n/locales/*/common.json');
+  type Catalog = { default: { ccAgent: { search: Record<string, string> } } };
+  const catalogs: Record<string, () => Promise<Catalog>> = import.meta.glob('../../../../i18n/locales/*/common.json');
   expect(Object.keys(catalogs)).toHaveLength(13);
   for (const [file, load] of Object.entries(catalogs)) {
     const { dateIncomplete, dateRangeInvalid } = (await load()).default.ccAgent.search;

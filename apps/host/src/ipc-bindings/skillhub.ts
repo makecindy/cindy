@@ -173,6 +173,8 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:read-sibling-file': read(async ({ filePath }: { filePath: string }, ctx) => readSkillSiblingFile({ filePath, ...await attested(ctx, filePath) })),
     'skillhub:read-skill': read(async ({ mdPath }: { mdPath: string }, ctx) => readSkillContent({ mdPath, ...await attested(ctx, mdPath) })),
     'skillhub:registry:get-by-name': read(async ({ name }: { name: string }) => ({ success: true, manifest: await registryService.readManifest(name, { readOnly: true }) })),
+    'skillhub:project-skills': ([input], ctx) => service.listProjectSkills(ctx, input as Parameters<typeof service.listProjectSkills>[1]),
+    'skillhub:project-skills:set': ([input], ctx) => service.setProjectSkill(ctx, input as Parameters<typeof service.setProjectSkill>[1]),
     'skillhub:scan': read(async (input: Parameters<typeof service.scan>[1], ctx) => {
       await publication?.recover(ctx, 100);
       return service.scan(ctx, input);
@@ -282,6 +284,12 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
     'result.manifest': {'schemaVersion': 'required', 'skillName': 'required', 'installs': 'required'},
     'result.manifest.installs[*]': {'version': 'required', 'authorId': 'required', 'folderHash': 'required', 'installedAt': 'required', 'updatedAt': 'required', 'origin': 'optional', 'autoSynced': 'optional', 'catalogScope': 'optional', 'catalogScopeMigrated': 'optional', 'provenance': 'optional'},
   },
+  'skillhub:project-skills': {
+    result: { contextId: 'required', skills: 'required' },
+    'result.skills[]': { id: 'required', name: 'required', source: 'required', description: 'required',
+      exclusive: 'required', disabled: 'required', globallyDisabled: 'required' },
+  },
+  'skillhub:project-skills:set': { result: { disabled: 'required' } },
   'skillhub:scan': {
     'result': {'success': 'required', 'error': 'optional', 'skills': 'optional', 'sources': 'optional', 'pendingCleanups': 'optional', 'learnSkillEnabled': 'optional'},
     'result.skills[]': {'id': 'required', 'urlKey': 'required', 'sourceKey': 'optional', 'requiresSourceKey': 'optional', 'engine': 'required', 'kind': 'required', 'scope': 'required', 'name': 'required', 'description': 'optional', 'absolutePath': 'required', 'discoveredPath': 'required', 'mdPath': 'required', 'linkedEngines': 'required', 'files': 'required', 'cindyEnabled': 'optional', 'canUninstall': 'optional', 'managedByPlugin': 'optional', 'builtIn': 'optional', 'uninstallLinkOnly': 'optional', 'discoveryPaths': 'optional', 'frontmatter': 'optional', 'parseError': 'optional', 'projectRoot': 'optional', 'projectHash': 'optional', 'registryEntry': 'required', 'registrySkillName': 'optional'},

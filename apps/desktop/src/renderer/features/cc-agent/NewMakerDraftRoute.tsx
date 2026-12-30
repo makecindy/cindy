@@ -1,3 +1,4 @@
+import { ProjectCapabilities } from './sidebar/ProjectCapabilities';
 import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -10155,7 +10156,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [fillComposerWithSuggestion, handleWtReturnToMain, t],
   );
   const installedGhosts = useInstalledGhosts(!isDeviceLinkDraft);
-  const suggestionDisabledIds = useWorkdirDisabledGhostIds(effectiveWorkingDir, installedGhosts, !isDeviceLinkDraft);
+  const capabilityDirectory = !isDeviceLinkDraft && !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId && effectiveWorkingDir
+    ? (!wtUseMainOnce && draftLeadWorktreePath) || effectiveWorkingDir : undefined;
+  const suggestionDisabledIds = useWorkdirDisabledGhostIds(capabilityDirectory, installedGhosts, !!capabilityDirectory, true);
   const usableSuggestionGhosts = useMemo(
     () =>
       new Map(
@@ -10345,7 +10348,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginSkillSetup = usePluginSkillSetup({
     enabled: !isRemoteProjectDraft && !isDeviceLinkDraft,
     ownerId: dataOwnerId,
-    workingDir: effectiveWorkingDir,
+    workingDir: capabilityDirectory ?? effectiveWorkingDir,
+    projectPluginPolicy: !!capabilityDirectory,
     targetKey: pluginSuggestionTargetKey,
     draftKey: NEW_MAKER_DRAFT_KEY,
     canFill: canFillComposer,
@@ -10495,6 +10499,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
           }
         />
+        {capabilityDirectory && (
+          <ProjectCapabilities directory={capabilityDirectory}
+            manage={() => setProjectSettingsMode('edit')} />
+        )}
         <FolderPickerPopover
           onCreateProject={canCreateProject ? () => setProjectSettingsMode('create') : undefined}
           open={folderPickerOpen}
@@ -10817,6 +10825,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onMutationLockChange={handleComposerMutationLockChange}
                     sessionId={undefined}
                     initialWorkingDir={effectiveWorkingDir}
+                    pluginProjectDirectory={capabilityDirectory}
                     remoteHostId={draft.remoteHostId ?? null}
                     sshCodexCatalogOverride={sshDraftCatalog}
                     deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
@@ -10986,6 +10995,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
         {projectSettingsMode && (
           <ProjectSettingsDialog
+            capabilityDirectory={capabilityDirectory}
             key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
             create={projectSettingsMode === 'create'}
             navigate={navigate}

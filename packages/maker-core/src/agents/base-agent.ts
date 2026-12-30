@@ -1,3 +1,4 @@
+import { skillProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { ChildProcess } from 'node:child_process';
 import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
@@ -633,7 +634,7 @@ export interface AgentDeps {
     subscribeAwake(listener: () => void): () => void;
   } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
-  getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
+  getDisabledSkillPaths?: (projectRoot?: string, workingDir?: string) => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
     options: ListCustomizationsOptions,
@@ -1821,6 +1822,12 @@ export interface AgentSessionHandle {
 export abstract class BaseAgent {
   abstract readonly kind: EngineKind;
   abstract readonly capabilities: Capabilities;
+
+  protected async launchDisabledSkills(opts: StartSessionOptions): Promise<readonly string[]> {
+    const project = skillProjectDirectory(opts);
+    const read = this.deps.getDisabledSkillPaths;
+    return await (project ? read?.(project, opts.workingDir) : read?.()) ?? [];
+  }
 
   private savedMemoryOverride: boolean | undefined;
   protected get memoryOverride(): boolean | undefined {

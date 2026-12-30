@@ -60,6 +60,7 @@ export interface BuildAcpAgentCoreOpts {
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  getDisabledSkillPaths?: AcpAgentDeps['getDisabledSkillPaths'];
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
@@ -144,6 +145,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     ...(opts.getMcpToolApprovalPolicy ? { getMcpToolApprovalPolicy: opts.getMcpToolApprovalPolicy } : {}),
     ...(opts.getMcpToolApprovalEvidence ? { getMcpToolApprovalEvidence: opts.getMcpToolApprovalEvidence } : {}),
     ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
+    getDisabledSkillPaths: opts.getDisabledSkillPaths,
     ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
@@ -382,6 +384,7 @@ export interface InstallPluginEnginesCoreOpts {
   makerMemory?: AgentDeps['makerMemory'];
   turnChangeCapture?: AgentDeps['turnChangeCapture'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  getDisabledSkillPaths?: AcpAgentDeps['getDisabledSkillPaths'];
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
@@ -408,6 +411,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.makerMemory ? { makerMemory: opts.makerMemory } : {}),
       ...(opts.turnChangeCapture ? { turnChangeCapture: opts.turnChangeCapture } : {}),
       ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
+      getDisabledSkillPaths: opts.getDisabledSkillPaths,
       ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
       ...(opts.reviewAutoPermissionAction ? { reviewAutoPermissionAction: opts.reviewAutoPermissionAction } : {}),
       getMcpToolApprovalPolicy: opts.getMcpToolApprovalPolicy ?? getDesktopMcpToolApprovalPolicy,

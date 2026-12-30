@@ -438,7 +438,10 @@ describe('host ghost sync mirrors', () => {
     expect(selectHostGhostMirrors([])).toEqual([]);
     expect(selectHostGhostMirrors(['ghosts:set-enabled'])).toEqual([]);
     expect(selectHostGhostMirrors(['ghosts:errand-prefs:set'])).toEqual([{ channel: 'ghosts:errand-prefs' }]);
-    expect(selectHostGhostMirrors(['ghosts:workdir-prefs:set'])).toEqual([{ channel: 'ghosts:workdir-prefs' }]);
+    expect(selectHostGhostMirrors(['ghosts:workdir-prefs:set'])).toEqual([]);
+    expect(selectHostGhostMirrors(['ghosts:project-workdir-prefs:set'])).toEqual([]);
+    expect(selectHostGhostMirrors(['ghosts:workdir-prefs:set', 'ghosts:project-workdir-prefs:set']))
+      .toEqual([{ channel: 'ghosts:workdir-prefs' }]);
     expect(selectHostGhostMirrors(['ghosts:mark-used'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
     expect(selectHostGhostMirrors(['ghosts:set-enabled', 'ghosts:mark-used'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
     expect(selectHostGhostMirrors(['ghosts:list', 'ghosts:set-enabled', 'ghosts:mark-used', 'ghosts:clear-unread'])).toEqual([
@@ -461,7 +464,7 @@ describe('host ghost sync mirrors', () => {
       'ghosts:uninstall', 'ghosts:restore-builtin', 'ghosts:set-enabled',
     ];
     const everything = [...rosterWriters, 'ghosts:list', 'ghosts:mark-used', 'ghosts:clear-unread',
-      'ghosts:workdir-prefs:set', 'ghosts:errand-prefs:set'];
+      'ghosts:workdir-prefs:set', 'ghosts:project-workdir-prefs:set', 'ghosts:errand-prefs:set'];
     expect(selectHostGhostMirrors(everything)).toEqual(ALL_MIRRORS);
     for (const local of rosterWriters) {
       const selected = selectHostGhostMirrors(everything.filter((channel) => channel !== local));

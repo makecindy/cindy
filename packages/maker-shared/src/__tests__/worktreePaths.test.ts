@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   collapseWorktreeDirForGrouping,
+  skillProjectDirectory,
   sessionProjectDirectory,
   sessionTaskProjectIconDirectory,
   groupingWorktreeBaseRepo,
@@ -12,6 +13,18 @@ import {
 } from '../worktreePaths.js';
 
 describe('worktreePaths', () => {
+  it.each(['.cindy-worktrees', '.xdt-worktrees', '.claude/worktrees', '.worktrees'])('shares a Skill policy under %s', dir => {
+    expect(skillProjectDirectory({ workingDir: '/a/' + dir + '/checkout/sub/' })).toBe('/a');
+  });
+
+  it('uses explicit checkout ownership and excludes remote and dialogue sessions even with a cwd', () => {
+    const selection = { workingDir: '/external/w', projectDir: '/a', taskProjectDir: '/task' };
+    expect(skillProjectDirectory(selection)).toBe('/task');
+    expect(skillProjectDirectory({ ...selection, workspaceKind: 'dialogue' })).toBeUndefined();
+    expect(skillProjectDirectory({ ...selection, remoteHostId: 'remote' })).toBeUndefined();
+    expect(skillProjectDirectory({})).toBeUndefined();
+  });
+
   it.each([
     ['C:/Repo/.CINDY-WORKTREES/topic', 'C:/Repo'],
     [String.raw`C:\Repo\.Cindy-Worktrees\topic`, String.raw`C:\Repo`],
