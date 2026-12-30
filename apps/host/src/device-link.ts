@@ -36,6 +36,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  MODEL_FAVORITES_CHANGED,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
@@ -2642,6 +2643,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
+    onModelFavoritesChanged: () => {
+      deps.publish?.({
+        type: 'plugin_push',
+        channel: MODEL_FAVORITES_CHANGED,
+        payload: {},
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
