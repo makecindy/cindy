@@ -203,7 +203,7 @@ test('models are not listed when the desktop app takes over while they are refre
   const check = () => { if (!f.state.current) throw new Error('Subscription account owner changed'); };
   await f.accounts.discoverModels(f.id, ACCOUNT_KEY);
 
-  await assert.rejects(f.accounts.rediscover('openai', [{ id: f.id, known: { accountKey: ACCOUNT_KEY } }], check, async () => true), /owner changed/);
+  await assert.rejects(f.accounts.rediscover('openai', [{ id: f.id, known: { accountKey: ACCOUNT_KEY } }], check, async () => true, async () => {}), /owner changed/);
 
   assert.doesNotMatch(JSON.stringify(getActiveCatalog()), /gpt-listed/);
 });

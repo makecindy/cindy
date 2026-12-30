@@ -284,7 +284,9 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     readLegacySubscriptionBelowReserve: ports.readLegacySubscriptionBelowReserve,
     async rediscoverSubscriptionPoolCodexModels(providerId, refreshLegacy) {
       await Promise.all(serving(providerId).map(account => read('openai', account.id)));
-      return chatgpt.rediscover(providerId, serving(providerId).filter(account => !account.paused && account.known?.authenticated), captureCheck(), refreshLegacy);
+      const check = captureCheck();
+      return chatgpt.rediscover(providerId, serving(providerId).filter(account => !account.paused && account.known?.authenticated), check, refreshLegacy,
+        accountId => facts.facts('openai', accountId, check, { fresh: true, cacheOnly: true }));
     },
     captureOpenAiGroupApiResponse: () => undefined,
     settleOpenAiGroupAccountHealth: async () => {},

@@ -16,7 +16,7 @@ export const HOST_CHATGPT_ACCOUNTS_NOTES = {
   role: 'ChatGPT 账号特有的部分：账号目录、历史目录、登录令牌和模型列表。选账号和租约在 subscriptionAccountsCore。',
   tokens: '令牌每次都从这个账号自己的 auth.json 读，关联登录每次还要按刚读到的文件核对是不是同一个人，任务中途换人也会停下。续期先重读文件，只有文件里还是被拒绝的那个令牌才去换新，和桥共用同一个队列；换不到就让任务报错重新登录，不用别的账号。桌面接管后，还没发出的续期不再发出。已经发出的，旧续期令牌在服务端已作废，所以文件里仍是那份登录时照常写回，桌面才能继续用；桌面换过号或退出过就不写。写回只为保住登录，接管前开始的读取和读到的令牌一律不能再用，桌面关闭后也一样。',
   history: '默认账号用系统登录、或账号关联外部登录时，对话历史放在 Cindy 自己的目录，令牌由 Host 交给 Codex。登录文件读不出或对不上时不分开，和桌面一致。',
-  models: '新任务要先知道账号支持哪些模型。桌面存过的列表直接用；没有就用这个账号启动一次 Codex 读取并存盘，用完关掉。读取失败一分钟内不重试，这期间新任务会被拒绝，旧任务不受影响。手动或自动刷新后，把各账号的模型合成一份给模型选择列表，读不到的账号沿用上次存下的；读取期间这个账号换了人登录，上次存下的就不再用。',
+  models: '新任务要先知道账号支持哪些模型。桌面存过的列表直接用；没有就用这个账号启动一次 Codex 读取并存盘，用完关掉。读取失败一分钟内不重试，这期间新任务会被拒绝，旧任务不受影响。手动或自动刷新后，把各账号的模型合成一份给模型选择列表，读不到的账号沿用上次存下的；新列表先更新到账号信息再公布，刚出现的模型马上能用；读取期间这个账号换了人登录，上次存下的就不再用。',
 } as const;
 
 const DISCOVERY_RETRY_MS = 60_000;
@@ -134,13 +134,17 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
       return discovery(accountId, accountKey);
     },
     async rediscover(providerId: string, accounts: readonly { id: string; known: { accountKey?: string } | null }[], check: () => void,
-      refreshLegacy: (providerId: string, assertCurrent: () => void) => ReturnType<BaseAgent['refreshLocalModels']>): Promise<boolean> {
+      refreshLegacy: (providerId: string, assertCurrent: () => void) => ReturnType<BaseAgent['refreshLocalModels']>,
+      refreshFacts: (accountId: string) => Promise<unknown>): Promise<boolean> {
       const found = await Promise.all(accounts.map(async ({ id, known }) => {
         const legacy = readLegacyCodexProviderId(id);
         if (legacy) return { ok: await refreshLegacy(legacy, check), models: [] };
         if (!known?.accountKey) return { ok: false, models: [] };
         const listed = await discovery(id, known.accountKey, check);
-        if (listed) return { ok: true, models: listed };
+        if (listed) {
+          await refreshFacts(id);
+          return { ok: true, models: listed };
+        }
         const saved = await restoreCodexModelSnapshot(id, known.accountKey);
         const { accountKey } = await readCodexLocalAuthPreview(directoryOf(id));
         return { ok: false, models: saved && accountKey === known.accountKey ? saved.models : [] };

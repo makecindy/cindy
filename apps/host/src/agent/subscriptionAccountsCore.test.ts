@@ -21,6 +21,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
@@ -475,4 +476,35 @@ test('other parts of Host can read the same account facts but cannot invalidate 
   f.later(MINUTE);
   await f.beforeSend();
   assert.deepEqual(changes, ['account-switch']);
+});
+
+test('a model found by refreshing the list can be chosen at once, by a new task and by one already running', async t => {
+  const f = await limitedFixture(t, 'openai', 'gpt-old', { pooled: true });
+  const offered = ['gpt-old'];
+  const engine = {
+    kind: 'codex',
+    async refreshLocalModels({ onModelsListed }: { onModelsListed(models: object[]): unknown }) {
+      await onModelsListed(offered.map(id => ({ id, model: id, displayName: id })));
+      return true;
+    },
+    async disposeAccountHosts() {},
+    async readAccountRateLimits() { return { rateLimits: { limitId: 'codex', planType: 'plus', ...f.codexWindow(10) } }; },
+  };
+  f.accounts.attachCodex(engine as never);
+  t.after(() => setDiscoveredCodexModels([]));
+  f.signIn('second@example.invalid', { main: 10 });
+  const start = (model: string, task: string) => f.accounts.acquire('openai', model, [`task:${task}`]);
+  const running = (await start('gpt-old', 'running'))!;
+  await assert.rejects(running.changeModel('gpt-new', async () => {}));
+  await assert.rejects(start('gpt-new', 'fresh'));
+
+  offered.push('gpt-new');
+  const agent = f.accounts.wrap(engine as never, { getState: async () => ({ authenticated: true, authSource: 'oauth' }) } as never) as unknown as typeof engine;
+  assert.equal(await agent.refreshLocalModels({ providerId: 'openai', credentialMode: 'oauth-bearer' } as never), true);
+
+  let applied = 0;
+  await running.changeModel('gpt-new', async () => { applied++; });
+  assert.equal(applied, 1);
+  (await start('gpt-new', 'fresh'))!.release();
+  running.release();
 });
