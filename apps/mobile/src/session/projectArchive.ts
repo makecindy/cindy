@@ -123,12 +123,12 @@ export async function previewRemoteProjectArchive(input: {
               const member = worktreeMembers[nextIndex++];
               if (!member) break;
               try {
-                const preview = await input.invoke<{ hasWorktree?: unknown; dirty?: unknown } | null>(
+                const preview = await input.invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown } | null>(
                   input.deviceId,
                   'worktree:removal-preview',
                   [member.id],
                 );
-                if (preview?.hasWorktree === true && preview?.dirty === true) {
+                if (preview?.hasWorktree === true && preview.dirty === true && preview.state !== 'timed-out') {
                   dirtyWorktreeCount += 1;
                 }
               } catch (error) {

@@ -113,7 +113,7 @@ import {
 } from '@cindy/maker-shared/botTimeline';
 import { markRemoteResourceRead, peekRemoteResourceReadAt, readRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { useIsFocused } from 'expo-router';
-import { AppState } from 'react-native';
+import { getSceneAppState, subscribeSceneAppState } from '@/platform/appForegroundState';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
@@ -414,6 +414,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const estimatedMentionPosition = useRef<{ generation: number; origin: number; completion?: Promise<void> } | null>(null);
   const personalLocate = useRef<string | null>(mentionLocate ? messageId ?? null : null);
   const jumpAttempts = useRef(0);
+  const jumpCursor = useRef<number | undefined>(undefined);
   const positionsFromReading = useRef(false);
   const viewportIntent = useRef(0);
   const tailFrame = useRef<number | null>(null);
@@ -430,7 +431,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       || (!threadRootId && !speaker.sourceMessageId && !speaker.threadRootId));
     return { ...value, round: { ...value.round, speakers } };
   }, [chat.state, threadRootId]);
-  const [foreground, setForeground] = useState(() => AppState.currentState === 'active');
+  const [foreground, setForeground] = useState(() => getSceneAppState() === 'active');
   const viewportOwner = `${user?.id ?? ''}:${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? 'main'}`;
   const [diagram, setDiagram] = useState<{ owner: string; messageId: string; sourceMessageId: string; sourceContent: string; payload: MessagePayload } | null>(null);
   const readingVisitScope = `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}`;
@@ -446,7 +447,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const sendTimelineCovered = Boolean(
     drawerCoveringChat || settings || threadsOpen || maskSettings || catchup || inlineFailures !== null || diagram?.owner === viewportOwner,
   );
-  if (!foreground || !focused || AppState.currentState !== 'active' || sendTimelineCovered || chat.verified === false || !chat.online) {
+  if (!foreground || !focused || getSceneAppState() !== 'active' || sendTimelineCovered || chat.verified === false || !chat.online) {
     sendStayAtLatestRef.current = null;
     sendStayAtLatestInterruptedRef.current++;
   }
@@ -911,7 +912,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const timer = setTimeout(() => setDismissedReadingOwner(null), 120);
     return () => clearTimeout(timer);
   }, [dismissedReadingOwner, viewportOwner]);
-  const canAcknowledge = useCallback(() => !separate && !waitingForRead && focused && AppState.currentState === 'active'
+  const canAcknowledge = useCallback(() => !separate && !waitingForRead && focused && getSceneAppState() === 'active'
     && stickToBottom.current && !pauseReadUntilInteraction.current && !mainUnread.current.threadReadDeferred, [separate, waitingForRead, focused]);
   const acknowledge = useCallback(() => {
     if (!canAcknowledge() || !group) return;
@@ -954,7 +955,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [confirmTail, verifyingThreadEntry, foreground]);
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledge);
-    const subscription = AppState.addEventListener('change', state => {
+    const subscription = subscribeSceneAppState(state => {
       if (state !== 'active') {
         sendStayAtLatestRef.current = null;
         sendStayAtLatestInterruptedRef.current++;
@@ -962,6 +963,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       setForeground(state === 'active');
       if (state === 'active') acknowledge();
     });
+    setForeground(getSceneAppState() === 'active');
     return () => { cancelAnimationFrame(frame); subscription.remove(); };
   }, [acknowledge, verifyingThreadEntry]);
   const cachedRow = group ? null : readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_REMOTE_COLLECTION_ID)
@@ -1155,7 +1157,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       let timer: ReturnType<typeof setTimeout> | undefined;
       let read = false;
       const cancel = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
-      const visible = () => !hasActiveNativeModal() && AppState.currentState === 'active' && previewVisibility.isReadable(key);
+      const visible = () => !hasActiveNativeModal() && getSceneAppState() === 'active' && previewVisibility.isReadable(key);
       const update = () => {
         if (!visible()) { cancel(); return; }
         if (read || timer !== undefined) return;
@@ -1234,8 +1236,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       else scrollToGroupMessage(activeScroll(), jumpTarget, restoreOffset.current?.offset ?? (top + spacing.md));
       return;
     }
-    if (chat.verified === false) return;
-    if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
+    if (chat.verified === false || chat.loadingOlder) return;
+    const cursor = tailFloor ?? latestGroup?.messages[0]?.sequence;
+    if (jumpAttempts.current === 0 || (personalLocate.current === jumpTarget && cursor !== undefined
+      && (jumpCursor.current === undefined || cursor < jumpCursor.current))) {
+      jumpCursor.current = cursor;
+      jumpAttempts.current = 0;
+    }
+    if (!group.hasMoreBefore || !latestGroup?.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
       if (restoreOffset.current === null) presentNativeInformationalAlert(t('groupChat.quote.unavailable'));
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget(''); return;
@@ -1248,7 +1256,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, restoreTargetMissing, chat.verified, chat.loadOlder, chat.pending, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
+  }, [jumpTarget, group, latestGroup, tailFloor, restoreTargetMissing, chat.verified, chat.loadingOlder, chat.loadOlder, chat.pending, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -1570,7 +1578,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       reading.showLatest();
     } else if (mainGroupTimeline && chat.server) {
       if (pinLatestForOfflineSend && sendScope === readingVisitScope) stayAtLatestScopeRef.current = readingVisitScope;
-      else if (canProtectSend && sendScope === readingVisitScope && foreground && focused && AppState.currentState === 'active'
+      else if (canProtectSend && sendScope === readingVisitScope && foreground && focused && getSceneAppState() === 'active'
         && !timelineCovered && !sendTimelineCovered && chat.online && chat.verified !== false) {
         sendStayAtLatestRef.current = { scope: readingVisitScope, revision: latestGroup?.historyRevision };
       }

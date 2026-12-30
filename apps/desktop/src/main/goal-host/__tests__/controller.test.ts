@@ -281,7 +281,7 @@ describe('questionsLookLikeGoalClarification', () => {
 class FakeSession implements SessionLike {
   readonly id: string;
   readonly agentKind: SessionLike['agentKind'];
-  readonly sends: Array<{ content: string; originKind?: string }> = [];
+  readonly sends: Array<{ content: string; originKind?: string; executionActor?: unknown }> = [];
   private listener: ((event: AgentEvent) => void) | null = null;
   running = false;
   generation = 0;
@@ -297,10 +297,10 @@ class FakeSession implements SessionLike {
 
   async send(
     message: { type: 'user'; content: string } | string,
-    opts?: { origin?: { kind?: string }; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
+    opts?: { origin?: { kind?: string }; executionActor?: unknown; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
   ): Promise<SessionSendResult> {
     const content = typeof message === 'string' ? message : message.content;
-    this.sends.push({ content, originKind: opts?.origin?.kind });
+    this.sends.push({ content, originKind: opts?.origin?.kind, executionActor: opts?.executionActor });
     opts?.onDispatching?.();
     const accepted = opts?.onAccepted?.();
     if (accepted) await accepted;
@@ -4004,6 +4004,66 @@ describe('GoalController', () => {
     }
   });
 
+  it.each(['limits', 'failed edit', 'open', 'objective', 'pause', 'dispose'])(
+    'handles a quota reset during an idle goal operation: %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const local = makeController({ now: () => Date.now() });
+      try {
+        await local.storage.set(seededGoal({
+          status: 'usageLimited', usageResetAt: 2_000, lastReason: 'usage limit reached',
+        }));
+        await local.controller.resumeActiveGoals();
+        const get = local.storage.get.bind(local.storage);
+        const update = local.storage.update.bind(local.storage);
+        if (scenario === 'open') {
+          vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+            entered.resolve();
+            await gate.promise;
+            return get(id);
+          });
+        } else {
+          vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+            entered.resolve();
+            await gate.promise;
+            if (scenario === 'failed edit') throw new Error('save failed');
+            return update(id, patch);
+          });
+        }
+        const operation = scenario === 'open'
+          ? local.controller.resumeOnOpen('s1')
+          : local.controller.updateGoal('s1', scenario === 'limits' || scenario === 'failed edit'
+            ? { maxTurns: 30, budgetTokens: 500 }
+            : { objective: 'new objective' });
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(local.session.sends).toHaveLength(0);
+        const stop = scenario === 'pause' ? local.controller.pauseGoal('s1')
+          : scenario === 'dispose' ? local.controller.dispose() : undefined;
+        gate.resolve();
+        if (scenario === 'failed edit') await expect(operation).rejects.toThrow('save failed');
+        else await operation;
+        await stop;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const state = await get('s1');
+        if (scenario === 'limits') expect(state).toMatchObject({ maxTurns: 30, budgetTokens: 500 });
+        if (scenario === 'objective') expect(state?.objective).toBe('new objective');
+        expect(state?.status).toBe(scenario === 'pause' ? 'paused' : scenario === 'dispose' ? 'usageLimited' : 'active');
+        expect(local.session.sends).toHaveLength(stop ? 0 : 1);
+        expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(
+          stop || scenario === 'objective' ? 0 : 1,
+        );
+      } finally {
+        gate.resolve();
+        await local.controller.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('restores quota auto-resume when resetAt passes while a busy /goal is being rejected', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -5799,6 +5859,45 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([
+    'Policy denied due to quota rule',
+    'Policy denied: rate limit policy triggered',
+    'Policy denied: request timeout or overloaded_error',
+    'Policy cancelled and stopped this guest turn',
+  ])('blocks a goal without pausing or retrying on acp-policy-refusal: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-policy-refusal', message,
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { createGoalEditBoundary } from './goalEditCore.js';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
@@ -257,7 +258,10 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
         shouldFire: false,
       };
     }
-    const stoppedByUser = outcome.errorReason !== ACP_ACTION_REQUIRED_REASON && /abort|cancel|interrupt|stopped/i.test(msg);
+    const stoppedByUser =
+      outcome.errorReason !== ACP_ACTION_REQUIRED_REASON &&
+      outcome.errorReason !== ACP_POLICY_REFUSAL_REASON &&
+      /abort|cancel|interrupt|stopped/i.test(msg);
     return {
       status: stoppedByUser ? 'paused' : 'blocked',
       lastReason:
@@ -355,6 +359,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 }
 
 interface TurnAccumulator {
+  usageResumeDue?: boolean;
   editTerminal?: Promise<void>;
   terminalRevision?: number;
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
@@ -1013,9 +1018,15 @@ export class GoalController {
       return next;
     } finally {
       if (!ownsOperationBoundary) this.releaseAdoptedBoundary(operationBoundary);
-      if (ownsOperationBoundary && this.turns.get(sessionId) === operationBoundary) {
-        this.turns.delete(sessionId);
-      }
+      if (ownsOperationBoundary) this.releaseIdleBoundary(sessionId, operationBoundary);
+    }
+  }
+
+  private releaseIdleBoundary(sessionId: string, boundary: TurnAccumulator): void {
+    if (this.turns.get(sessionId) !== boundary) return;
+    this.turns.delete(sessionId);
+    if (boundary.usageResumeDue && !this.disposing && !this.usageResumeTimers.has(sessionId)) {
+      this.scheduleUsageResume(sessionId, this.now());
     }
   }
 
@@ -1537,13 +1548,13 @@ export class GoalController {
     try {
       state = await this.deps.storage.get(sessionId);
     } catch (error) {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       throw error;
     }
     if (this.disposed || this.disposing) return;
     if (this.turns.get(sessionId) !== lifecycleBoundary) return;
     if (!state || state.status !== 'active') {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       return;
     }
     let releaseAgentSwitchLock = (): void => {};
@@ -2291,7 +2302,7 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON &&
+    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON && errorReason !== ACP_POLICY_REFUSAL_REASON &&
       (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
       this.deps.tryModelGroupRecovery) {
       const sleepGate = this.deps.sleepGate;
@@ -2702,8 +2713,12 @@ export class GoalController {
 
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
     this.usageResumeTimers.delete(sessionId);
-    if (this.disposed) return;
-    if (this.turns.has(sessionId)) return;
+    if (this.disposed || this.disposing) return;
+    const boundary = this.turns.get(sessionId);
+    if (boundary) {
+      boundary.usageResumeDue = true;
+      return;
+    }
     const lifecycleBoundary = freshTurn();
     this.turns.set(sessionId, lifecycleBoundary);
     const isCurrent = (): boolean => this.turns.get(sessionId) === lifecycleBoundary;
@@ -3021,6 +3036,7 @@ export class GoalController {
           outgoing as { type: 'user'; content: string },
           {
             origin: { kind: 'goal', goalSessionId: sessionId },
+            executionActor: resolveExecutionActorFromTurnContext({ sessionId, originKind: 'goal' }),
             planMode: false,
             onTurnReserved: noteReserved && (generation => {
               if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
