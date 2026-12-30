@@ -16357,7 +16357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           colors={conversationShareColors}
           messages={shareImages.messages}
           ref={conversationShareSvgRef}
-          width={conversationShareWidth}
+          width={shareImages.contentWidth ?? conversationShareWidth}
         />
         </RenderDiagnosticBoundary>
       ) : null}

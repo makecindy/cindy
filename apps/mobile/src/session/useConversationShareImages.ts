@@ -379,6 +379,7 @@ export function useConversationShareImages(
   return {
     prepare,
     cancel,
+    contentWidth: prepared?.job === job ? job?.context.contentWidth : undefined,
     messages: prepared?.job === job ? prepared.messages : [],
     revision: prepared?.job === job ? prepared.revision : 0,
   };
