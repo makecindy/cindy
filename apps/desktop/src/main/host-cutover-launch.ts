@@ -13,7 +13,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { recoveryFailure, unavailableHost } from './profileHandoverRecovery.js';
-import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
+import {
+  isWindowsBootIdentityV2,
+  readSchemaMigrationBootIdentity,
+} from './localDb/schemaMigrationBootIdentity.js';
 import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
 import { request } from 'node:http';
 import { join } from 'node:path';
@@ -253,7 +256,7 @@ export function publishWindowsTransportClose(rawProfile: string, boot: string, o
 function publishWindowsReceipt(rawProfile: string, boot: string, owner: string, generation: number,
   assertCurrent: () => void, retiringPluginWriter = false) {
   assertCurrent();
-  if (!/^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot) ||
+  if (!isWindowsBootIdentityV2(boot) ||
       !owner.trim() || !Number.isSafeInteger(generation) || generation < 0)
     throw recoveryFailure('VERIFY');
   const profile = windowsIdentity(rawProfile, 'directory').canonical;

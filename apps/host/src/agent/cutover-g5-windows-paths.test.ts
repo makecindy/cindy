@@ -381,7 +381,7 @@ test('G5 captureCutoverStartup accepts literal dev~1 directory, enforces case-ex
     const profile = path.join(root, folder);
     fs.mkdirSync(profile, { mode: 0o700 });
     const receipt = path.join(profile, 'handover-reboot.sqlite');
-    const boot = 'win32:' + randomUUID();
+    const boot = 'win32:v2:' + randomUUID();
     const rdb = new DatabaseSync(receipt);
     const stat = fs.lstatSync(receipt, { bigint: true });
     rdb.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');

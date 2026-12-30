@@ -10,6 +10,10 @@ import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-l
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
+  isValidStoredWindowsBootIdentity,
+  isWindowsBootIdentityV2,
+} from './localDb/schemaMigrationBootIdentity.js';
+import {
   evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, verifyAdoptedRebootRoute, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
@@ -256,10 +260,12 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
       const currentPaths = () => linuxCutoverPaths(managedAppData(initial), region);
       const paths = currentPaths();
       const source = verifiedSource(rawSource, paths.source, platform);
-      requireMatch(version.trim() && version === version.trim() &&
-        hash.test(machine) && boot.startsWith(platform + ':') &&
-        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot.slice(platform.length + 1)) &&
-        !boot.endsWith(':00000000-0000-0000-0000-000000000000'));
+      const validBoot = platform === 'win32'
+        ? isWindowsBootIdentityV2(boot)
+        : boot.startsWith(platform + ':') &&
+          /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot.slice(platform.length + 1)) &&
+          !boot.endsWith(':00000000-0000-0000-0000-000000000000');
+      requireMatch(version.trim() && version === version.trim() && hash.test(machine) && validBoot);
       const target = platform === 'linux' ? paths.target : source;
       const sourceScope = physical(source);
       const plan: Target = Object.freeze({ ...initial, source, sourceScope, target, argument: '--handover-to-host' });
@@ -342,7 +348,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           if (platform !== 'linux') {
             stage = 'witness';
             const previous = 'exited' in ports && ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
-            if (previous) {
+            if (previous && (platform !== 'win32' || isWindowsBootIdentityV2(previous.boot))) {
               witnessBoot = previous.boot;
               fingerprint = previous.fingerprint;
             } else {
@@ -374,6 +380,32 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           requireMatch(row.id === checkpoint.id && row.boot === checkpoint.boot && row.owner === checkpoint.owner &&
             row.generation === checkpoint.generation && row.owner && Number.isSafeInteger(row.generation));
         };
+        if (
+          platform === 'win32' &&
+          !isWindowsBootIdentityV2(checkpoint.witnessBoot ?? checkpoint.boot) &&
+          !checkpoint.started &&
+          ports.hostState(plan) === 'absent'
+        ) {
+          stage = 'witness';
+          verify(true);
+          const result = await bounded(signal => ports.preflight(plan, signal));
+          requireMatch(result.code === 'WRITER_RESTART_REQUIRED' && result.receipt === checkpoint.id && hash.test(result.fingerprint));
+          const upgraded: Checkpoint = {
+            ...checkpoint,
+            witnessBoot: boot,
+            fingerprint: result.fingerprint,
+            started: false,
+          };
+          const reverify = () => {
+            const row = receipt(ports, plan, result.fingerprint, boot);
+            requireMatch(row.id === checkpoint.id && row.owner === checkpoint.owner && row.generation === checkpoint.generation && row.boot === checkpoint.boot);
+          };
+          reverify();
+          stage = 'checkpoint';
+          await publish(upgraded);
+          reverify();
+          return { stage: 'awaiting_system_reboot' };
+        }
         if (boot === (checkpoint.witnessBoot ?? checkpoint.boot)) {
           requireMatch(!checkpoint.started && ports.hostState(plan) === 'absent');
           verify(true);
@@ -460,11 +492,13 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
     requireMatch(rows.length === 1 && transport.identity === key && transport.scope === physical(dirname(file)) &&
       typeof transport.owner === 'string' && transport.owner.trim() && Number.isSafeInteger(transport.generation) &&
       Number(transport.generation) >= 0 && typeof transport.id === 'string' && /^[a-f0-9]{48}$/.test(transport.id) &&
-      typeof transport.boot === 'string' && transport.boot.startsWith(windows ? 'win32:' : 'darwin:'));
+      typeof transport.boot === 'string' &&
+      (windows ? isValidStoredWindowsBootIdentity(transport.boot) : transport.boot.startsWith('darwin:')));
     const reboot = db.prepare(readTable).get(windows ? 'windows_reboot' : 'reboot')
       ? db.prepare(windows ? readWindows : readMac).get() ?? null : null;
     if (reboot) {
-      requireMatch(typeof reboot.boot === 'string' && reboot.boot.startsWith(windows ? 'win32:' : 'darwin:') &&
+      requireMatch(typeof reboot.boot === 'string' &&
+        (windows ? isValidStoredWindowsBootIdentity(reboot.boot) : reboot.boot.startsWith('darwin:')) &&
         typeof reboot.fingerprint === 'string' && hash.test(reboot.fingerprint) && typeof reboot.machine === 'string' &&
         typeof reboot.scope === 'string' && (!windows ||
           (reboot.receipt === createHash('sha256').update(JSON.stringify(transport)).digest('hex') &&
@@ -661,8 +695,14 @@ export function validateManagedServe(input: Installation, target: string, packag
   const phase = (['coordinate', 'preflight', 'start'] as const).find(value => mode === '--managed-handover=' + value);
   requireMatch(phase && argv.length === (phase === 'coordinate' ? 5 : 4));
   if (phase === 'coordinate') requireMatch(/^--retiring-pid=[1-9]\d{0,9}$/.test(retiring));
-  if (phase === 'preflight') requireMatch(input.platform !== 'linux' && !isHostProfileAdopted(target) &&
-    !readManagedReceipt(locations(input).file, input.platform === 'win32').reboot);
+  if (phase === 'preflight') {
+    const existingReboot = readManagedReceipt(locations(input).file, input.platform === 'win32').reboot;
+    requireMatch(
+      input.platform !== 'linux' &&
+      !isHostProfileAdopted(target) &&
+      (!existingReboot || (input.platform === 'win32' && !isWindowsBootIdentityV2(existingReboot.boot))),
+    );
+  }
   if (phase === 'start' && !isHostProfileAdopted(target)) requireMatch(loadCheckpoint(input)?.started === true);
   return { phase, pid: Number(retiring?.slice('--retiring-pid='.length)), binding: binding.slice('--profile-binding='.length) };
 }

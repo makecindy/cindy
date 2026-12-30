@@ -3,8 +3,10 @@ import Module, { createRequire } from 'node:module';
 
 const fixtureRequire = createRequire(__filename);
 const bootModulePath = fixtureRequire.resolve('../../schemaMigrationBootIdentity');
+const actualBootModule = fixtureRequire('../../schemaMigrationBootIdentity');
 const bootModule = new Module(bootModulePath);
 bootModule.exports = {
+  ...actualBootModule,
   readSchemaMigrationBootIdentity: async () => 'test:11111111-1111-1111-1111-111111111111',
 };
 bootModule.loaded = true;

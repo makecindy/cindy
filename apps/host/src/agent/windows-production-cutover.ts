@@ -8,6 +8,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import {
+  isProvenDifferentBoot,
+  isValidStoredWindowsBootIdentity,
+  isWindowsBootIdentityV2,
+} from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -23,7 +28,6 @@ function busy(): never { throw new AdmissionError('WRITER_STILL_RUNNING'); }
 function reboot(): never { throw new AdmissionError('WRITER_RESTART_REQUIRED'); }
 
 const filename = 'handover-reboot.sqlite';
-const uuid = /^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 interface Sample {
   bootType: number;
@@ -118,7 +122,7 @@ function receipt(db: DatabaseSync, scope: string, file: string) {
   const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2').all();
   const row = rows[0];
   if (rows.length !== 1 || row.scope !== scope || row.identity !== identity(file) ||
-      typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
+      typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !isValidStoredWindowsBootIdentity(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
   return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
 }
@@ -157,7 +161,7 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     const accounts = files(canonical);
     const key = identity(file);
     const boot = await ports.boot();
-    if (!uuid.test(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
+    if (!isWindowsBootIdentityV2(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       db.exec('PRAGMA trusted_schema=OFF');
@@ -242,7 +246,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       if (!row) return null;
       const { receipt, scope, machine, boot, fingerprint, clean } = row;
       if (receipt !== retired.digest || typeof scope !== 'string' || typeof machine !== 'string' ||
-          typeof boot !== 'string' || !uuid.test(boot) || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint) ||
+          typeof boot !== 'string' || !isValidStoredWindowsBootIdentity(boot) || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint) ||
           (clean !== null && typeof clean !== 'string')) return refuse();
       return { scope, machine, boot, fingerprint, clean };
     }
@@ -263,7 +267,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
+    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
@@ -282,7 +286,12 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           return { complete: true, pids };
         },
         assertRebootWindowCovered() {
-          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot();
+          if (
+            !previous ||
+            !isProvenDifferentBoot(previous.boot, boot.boot) ||
+            (isWindowsBootIdentityV2(retired.boot) && !isProvenDifferentBoot(retired.boot, boot.boot)) ||
+            initial.bootType !== 0
+          ) reboot();
         },
         async transports() {
           verify();
