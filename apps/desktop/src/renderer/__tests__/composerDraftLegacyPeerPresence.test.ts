@@ -4,9 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   type ComposerDraftMutation,
 } from '@cindy/device-link';
-import { getDraft, setComposerDraftOwner } from '@/lib/composerDraftStore';
+import {
+  clearDraft,
+  getDraft,
+  saveDraft,
+  setComposerDraftOwner,
+  watchRemoteComposerDraft,
+} from '@/lib/composerDraftStore';
 import {
   readPersistedRemoteComposerDrafts,
   writePersistedRemoteComposerDraft,
@@ -174,23 +181,165 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     expect(persisted.every(({ snapshot }) => snapshot.dirtyText === true)).toBe(true);
   });
 
-  it('re-probes a legacy peer only once per real reconnect instead of fanning out every draft', async () => {
+  it('keeps the verdict of an unchanged legacy peer across reconnects from either side', async () => {
     await startWithDirtyDrafts();
     await emitPresence();
     expect(remoteInvoke).toHaveBeenCalledTimes(1);
 
     reopenListener?.({ deviceId: LEGACY_PEER });
     await settle();
-    expect(remoteInvoke).toHaveBeenCalledTimes(2);
-
     await emitPresence({ online: false });
     await emitPresence();
-    expect(remoteInvoke).toHaveBeenCalledTimes(3);
-
     statusListener?.({ status: 'connecting' });
     statusListener?.({ status: 'online' });
     await emitPresence();
-    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds legacy peer probes by the verdict TTL while the link reconnects every 70 seconds', async () => {
+    await startWithDirtyDrafts();
+    await emitPresence();
+    const startedAt = Date.now();
+    for (let reconnect = 1; reconnect <= 50; reconnect += 1) {
+      vi.setSystemTime(startedAt + reconnect * 70_000);
+      if (reconnect % 2 === 0) await emitPresence({ online: false });
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+      await emitPresence();
+    }
+
+    expect(remoteInvoke).toHaveBeenCalledTimes(4);
+    for (let index = 0; index < DIRTY_DRAFTS; index += 1) {
+      expect(composerDocumentToPlainText(getDraft(sessionKey(index))?.text ?? null)).toBe(draftText(index));
+    }
+  });
+
+  it('settles on one verdict when a refusal straddles a reconnect of the same legacy peer', async () => {
+    let refuse!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    await startWithDirtyDrafts();
+    await emitPresence();
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    refuse(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] answered over the previous link'));
+    await settle();
+    for (let reconnect = 0; reconnect < 5; reconnect += 1) {
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+    }
+
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['link reopens first', 'own relay was down'])(
+    'resumes every dirty draft as soon as the upgraded version is known when %s',
+    async (order) => {
+      await startWithDirtyDrafts();
+      await emitPresence();
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      peerVersion = UPGRADED_VERSION;
+      if (order === 'link reopens first') {
+        reopenListener?.({ deviceId: LEGACY_PEER });
+        await settle();
+      } else {
+        statusListener?.({ status: 'connecting' });
+        statusListener?.({ status: 'online' });
+      }
+      await emitPresence({ appVersion: UPGRADED_VERSION });
+
+      const pushedTexts = mutateCalls().slice(1)
+        .map(([, , args]) => (args as ComposerDraftMutation[])[0])
+        .map((mutation) => (mutation.op === 'setText' ? mutation.text : ''));
+      expect(pushedTexts.sort()).toEqual(
+        Array.from({ length: DIRTY_DRAFTS }, (_, index) => draftText(index)).sort(),
+      );
+    },
+  );
+
+  it('delivers a clear made after the upgraded peer reopened its link but before its version is known', async () => {
+    await startWithDirtyDrafts();
+    await emitPresence();
+    peerVersion = UPGRADED_VERSION;
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    clearDraft(sessionKey(3));
+    await settle();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+    const mutations = mutateCalls().slice(1)
+      .map(([, , args]) => (args as Array<Extract<ComposerDraftMutation, { sessionKey: string }>>)[0])
+      .filter((mutation) => mutation.sessionKey === sessionKey(3));
+    expect(mutations.map(({ op }) => op)).toEqual(['clear']);
+  });
+
+  it('drops clears kept across a reconnect once the same legacy peer refuses again', async () => {
+    const ownerId = await startWithDirtyDrafts();
+    await emitPresence();
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    for (let index = 0; index < DIRTY_DRAFTS; index += 1) clearDraft(sessionKey(index));
+    await settle();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    for (let period = 0; period < 3; period += 1) {
+      vi.setSystemTime(Date.now() + COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS);
+      await emitPresence({ busy: period % 2 === 0 });
+    }
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix(ownerId))).toHaveLength(0);
+  });
+
+  it('refreshes a watched draft after the TTL when a reconnect inside the TTL was suppressed', async () => {
+    ownerSeq += 1;
+    setComposerDraftOwner(`legacy-peer-owner-${ownerSeq}`);
+    renderHook(() => useComposerDraftHost());
+    await emitPresence();
+    const stopWatching = watchRemoteComposerDraft(LEGACY_PEER, 'watched-session');
+    await settle();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    peerVersion = UPGRADED_VERSION;
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await emitPresence();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(Date.now() + COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS);
+    await emitPresence({ busy: true });
+    await emitPresence({ busy: false });
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenLastCalledWith(LEGACY_PEER, COMPOSER_DRAFT_GET_CHANNEL, ['watched-session']);
+    stopWatching();
+  });
+
+  it('re-probes on reconnect while the peer version is still unknown', async () => {
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: undefined });
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    peerVersion = UPGRADED_VERSION;
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    expect(mutateCalls()).toHaveLength(1 + DIRTY_DRAFTS);
+  });
+
+  it('does not let a late refusal override a newer accepted draft call', async () => {
+    await startWithDirtyDrafts();
+    let refuse!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    await emitPresence();
+
+    peerVersion = UPGRADED_VERSION;
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('accepted first'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(1);
+    refuse(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] late answer'));
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('still syncing'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(0);
   });
 
   it('resumes syncing every dirty draft once the peer reports an upgraded version', async () => {
