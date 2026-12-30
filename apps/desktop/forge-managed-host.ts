@@ -2,6 +2,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CallExpression, Identifier, Node, Program, SourceFile, Symbol as Binding } from 'typescript';
+import { assertOpenToOtherUsers } from '../host/scripts/host-package-release';
 import type { PackagedHandover } from './src/main/hostHandoverSwitchCore';
 import { checksumPin, embeddedHostExclusions, readReleaseFile, verifyHostRelease, type ReleasePin, type ReleaseTarget } from './src/main/releaseHandoverCore';
 
@@ -49,21 +50,6 @@ export function managedHostBuild(raw: string | undefined) {
       !verify(null, Buffer.from('cindy-managed-host-v1\n' + sha256 + '\n'), key, signature))
     throw new Error('Invalid managed Host signature');
   return { root: root as string, handover: handover as PackagedHandover, pin: { sha256, commit, modules: process.versions.modules } };
-}
-
-export function assertOpenToOtherUsers(root: string) {
-  if (process.platform === 'win32') return;
-  const blocked: string[] = [];
-  const pending = [root];
-  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-    const stat = fs.lstatSync(file);
-    if (stat.isSymbolicLink()) continue;
-    const needed = stat.isDirectory() || stat.mode & 0o100 ? 0o555 : 0o444;
-    if ((stat.mode & needed) !== needed)
-      blocked.push(`${path.relative(root, file) || '.'} (${(stat.mode & 0o777).toString(8)})`);
-    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) pending.push(path.join(file, name));
-  }
-  if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
 }
 
 export async function stageManagedHost(build: ReturnType<typeof managedHostBuild>, resources: string,

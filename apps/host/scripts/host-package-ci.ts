@@ -8,9 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
-import { assertOpenToOtherUsers } from '../../desktop/forge-managed-host.ts';
 import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
+import { assertOpenToOtherUsers } from './host-package-release.ts';
 import { assertPackagedTreeObserver } from './host-package-tree-observer.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));

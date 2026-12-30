@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { copyFile, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -46,6 +46,21 @@ export async function writeChecksums(root: string, bundles = false) {
   const hashes = await checksums(root, bundles);
   await writeFile(path.join(root, 'SHA256SUMS.json'), JSON.stringify(hashes, null, 2) + '\n');
   return hashes;
+}
+
+export function assertOpenToOtherUsers(root: string) {
+  if (process.platform === 'win32') return;
+  const blocked: string[] = [];
+  const pending = [root];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink()) continue;
+    const needed = stat.isDirectory() || stat.mode & 0o100 ? 0o555 : 0o444;
+    if ((stat.mode & needed) !== needed)
+      blocked.push(`${path.relative(root, file) || '.'} (${(stat.mode & 0o777).toString(8)})`);
+    if (stat.isDirectory()) for (const name of readdirSync(file)) pending.push(path.join(file, name));
+  }
+  if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
 }
 
 export async function stageSqliteVec(source: string, target: string, override?: string) {
