@@ -4017,6 +4017,7 @@ function _purgeSession(
   _deferredTurnErrorPersist.delete(sessionId);
   _liveErrorEpoch.delete(sessionId);
   _staleDeferredErrorPersistIds.delete(sessionId);
+  lastLiveTurnStatusSeq.delete(sessionId);
   const i = _accessOrder.indexOf(sessionId);
   if (i !== -1) _accessOrder.splice(i, 1);
 }
@@ -9749,6 +9750,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       if (isOlderHostTurn(getOrCreateState(sessionId).lastHostTurn, event.hostTurn)) return;
+      recordLiveTurnStatusEvent(sessionId);
       const update = {
         sessionId,
         ...data,
@@ -10013,6 +10015,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if ((isProductTurnDoneEvent(event) || event.type === 'error') && event.turnScope !== 'background') {
+      if (isProductTurnDoneEvent(event) || isTerminalErrorData(event.data)) {
+        recordLiveTurnStatusEvent(sessionId);
+      }
       if ((event.data as { silentStop?: boolean } | null)?.silentStop !== true
         && (event.type !== 'error' || isTerminalErrorData(event.data))) {
         noteStartingTerminal(sessionId, event.agentMeta?.replyToClientId);
@@ -10067,6 +10072,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (payload?.sessionId) getRemoteHistoryView(payload.sessionId)?.invalidate();
     const sessionId = payload?.sessionId;
     if (!sessionId || payload.status !== 'closed') return;
+    recordLiveTurnStatusEvent(sessionId);
     invalidateBackgroundTaskReconcile(sessionId);
     cancelBackgroundTaskReconcile(sessionId);
     backgroundTaskStaleRetrySessions.delete(sessionId);
@@ -12467,19 +12473,35 @@ export async function reconcileSessionsAfterDataOwnerRollback(): Promise<void> {
   }
 }
 
+let liveTurnStatusSeq = 0;
+const lastLiveTurnStatusSeq = new Map<string, number>();
+
+function recordLiveTurnStatusEvent(sessionId: string): void {
+  liveTurnStatusSeq += 1;
+  lastLiveTurnStatusSeq.set(sessionId, liveTurnStatusSeq);
+}
+
 function syncActiveTurnsFromMain(): void {
   const listActive = window.electronAPI?.maker?.listActive;
   if (typeof listActive !== 'function') return;
+  const owner = getDataOwnerGeneration();
+  const syncStartSeq = liveTurnStatusSeq;
 
   void listActive()
     .then((items) => {
-      if (!Array.isArray(items)) return;
+      if (!isDataOwnerGenerationCurrent(owner) || !Array.isArray(items)) return;
       const active = items.filter(isActiveSessionSnapshot);
       for (const item of active) {
+        const liveTurnUpdatedDuringSync =
+          (lastLiveTurnStatusSeq.get(item.sessionId) ?? 0) > syncStartSeq;
         setState(item.sessionId, (s) => {
           const resolvedKind: SessionChatState['agentKind'] = item.agentKind;
           const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
-          if (!item.isTurnRunning) {
+          if (
+            !item.isTurnRunning ||
+            liveTurnUpdatedDuringSync ||
+            (s.isStreaming && s.agentStatus.isRunning && s.error === null)
+          ) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
           }
           return {
