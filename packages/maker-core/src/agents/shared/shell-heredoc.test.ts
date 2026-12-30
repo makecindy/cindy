@@ -369,4 +369,70 @@ describe('shell heredoc command splitting', () => {
       .toBe('home-dir');
     expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
   });
+
+  it('scans retained heredoc chunks for executable brace blocks', () => {
+    for (const command of [
+      "sh <<'EOF'\nf() { rm -rf ~; }; f\nEOF",
+      "sh <<'EOF'\n{ rm -rf ~; }\nEOF",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    expect(
+      findCatastrophicDeleteTarget("cat <<'EOF' > a.md\nf() { rm -rf ~; }; f\nEOF", roots, { homeDir, platform: 'linux' }),
+    ).toBeNull();
+  });
+
+  it('skips parameter expansions when matching command substitution parentheses in heredocs', () => {
+    for (const command of [
+      'cat <<EOF > a.md\n$(echo ${x:-)}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo "${x:-)}"; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-(}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${#x}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-${y:-)}}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-$(echo ok)}; rm -rf ~)\nEOF',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    expect(shellCommandReadsCredentials('cat <<EOF > a.md\n$(echo ${x:-)}; cat .env)\nEOF', roots))
+      .toBe(true);
+  });
+
+  it('preserves one shell scope across multiple retained heredoc chunks', () => {
+    for (const command of [
+      [
+        "sh <<'EOF'",
+        'cd ~',
+        "sh <<'INNER'",
+        'echo ok',
+        'INNER',
+        'rm -rf ../tester',
+        'EOF',
+      ].join('\n'),
+      [
+        'cat <<EOF > a.md',
+        '$(cd ~',
+        "sh <<'INNER'",
+        'echo ok',
+        'INNER',
+        'rm -rf ../tester)',
+        'EOF',
+      ].join('\n'),
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    const isolated = [
+      "sh <<'EOF'",
+      'cd ~',
+      'EOF',
+      'rm -rf ../tester',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(isolated, roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+  });
 });

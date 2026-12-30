@@ -1443,6 +1443,7 @@ type SplitExecutableResult = {
   hasHeredoc: boolean;
   unterminatedHeredoc: boolean;
   preprocessed: string;
+  chunks: string[];
 };
 
 function splitNormalizedSegments(
@@ -1524,6 +1525,7 @@ function splitExecutableSegmentsWithMeta(
     hasHeredoc: heredocs.hasHeredoc,
     unterminatedHeredoc: heredocs.unterminatedHeredoc,
     preprocessed: heredocs.command,
+    chunks: heredocs.chunks,
   };
 }
 
@@ -3104,15 +3106,17 @@ function scopedDestructionReadingNeedsConsent(
     scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
   const split = splitExecutableSegmentsWithMeta(command, { powerShellQuotes });
   if (split.unterminatedHeredoc) return true;
-  const blocks = braceBlockPayloads(normalizeDollarQuotes(split.preprocessed, { powerShellQuotes }));
-  if (blocks.payloads.length > 0 || blocks.unbalanced) {
-    if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
-      && EXECUTABLE_SCRIPT_BLOCK.test(split.preprocessed)) return true;
-    if (depth < MAX_EXEC_REVIEW_DEPTH) {
-      for (const inner of blocks.payloads) {
-        if (inner.trim().length > 0
-          && scopedDestructionNeedsConsent(
-            inner, workspaceRoots, opts, depth + 1, scanPowerShellDotNet)) return true;
+  for (const chunk of split.chunks) {
+    const blocks = braceBlockPayloads(normalizeDollarQuotes(chunk, { powerShellQuotes }));
+    if (blocks.payloads.length > 0 || blocks.unbalanced) {
+      if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
+        && EXECUTABLE_SCRIPT_BLOCK.test(chunk)) return true;
+      if (depth < MAX_EXEC_REVIEW_DEPTH) {
+        for (const inner of blocks.payloads) {
+          if (inner.trim().length > 0
+            && scopedDestructionNeedsConsent(
+              inner, workspaceRoots, opts, depth + 1, scanPowerShellDotNet)) return true;
+        }
       }
     }
   }
@@ -5765,7 +5769,7 @@ function classifyShellReading(
   if (split.unterminatedHeredoc) return 'prompt-each-time';
   if (scopedDestructionNeedsConsent(command, workspaceRoots, opts)) return 'prompt-each-time';
   const scopedBase = split.hasHeredoc
-    ? deterministicScanVariants(split.preprocessed)
+    ? deterministicScanVariants(split.chunks.join('\n'))
     : { deEscaped, quotesOnly, deExpanded, deSubstituted };
   const scopedVariants = [
     scopedBase.quotesOnly,
@@ -6866,11 +6870,13 @@ function scanCatastrophicDeleteReading(
     if (hit) return hit;
   }
   const split = splitExecutableSegmentsWithMeta(command, { powerShellQuotes });
-  const blocks = braceBlockPayloads(normalizeDollarQuotes(split.preprocessed, { powerShellQuotes }));
-  for (const inner of blocks.payloads) {
-    if (inner.trim().length > 0) {
-      const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
-      if (hit) return hit;
+  for (const chunk of split.chunks) {
+    const blocks = braceBlockPayloads(normalizeDollarQuotes(chunk, { powerShellQuotes }));
+    for (const inner of blocks.payloads) {
+      if (inner.trim().length > 0) {
+        const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
+        if (hit) return hit;
+      }
     }
   }
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
