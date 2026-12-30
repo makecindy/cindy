@@ -1725,7 +1725,7 @@ import {
   errorContentToData,
   readPiRequestBodyRejectionError,
 } from './contextOverflowRollover.js';
-import { COMPACT_RECOVERY_FAILED_MARKER, compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
+import { tryCompactOversizedCompanionWithPorts } from './companionRequestTooLargeRecovery.js';
 import {
   classifyCodexHistoryOversized,
   reserveCodexForkCleanup,
@@ -30624,101 +30624,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
         }
       };
-      const recoveryRow = await readContextRecoverySession(sessionId);
-      if (
-        recoveryRow &&
-        recoveryRow.status === 'active' &&
-        !recoveryRow.remoteHostId &&
-        !recoveryRow.agentDeviceId &&
-        recoveryRow.agentKind === 'pi' &&
-        isBotChatContext(recoveryRow) &&
-        !isHeadlessGhostSetupTurn(sessionId) &&
-        !bindingStore.findByTarget(sessionId)
-      ) {
-        assertRecoveryOwner();
-        await drainPersistQueue();
-        assertRecoveryOwner();
-        const history = await listMessagesForAgentHandoff(sessionId, 400);
-        assertRecoveryOwner();
-        const latestRejection = readPiRequestBodyRejectionError(history, undefined, recoveryRow.providerId, true);
-        const errorRow = history.at(-1);
-        if (latestRejection && errorRow) {
-          if (maker.getSession(sessionId)?.isTurnRunning()) {
-            throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
-          }
-          const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
-          assertRecoveryOwner();
-          return compactOversizedCompanionSession({
-            sessionId,
-            instructions,
-            row: recoveryRow,
-            latestError: latestRejection,
-            latestRebuildMeta,
-            history,
-            findLatestUser: async () => {
-              assertRecoveryOwner();
-              try {
-                return await findLatestUserMessageForRebuild(sessionId);
-              } catch (cause) {
-                throwIpcError(
-                  'PRECONDITION_FAILED',
-                  `${COMPACT_RECOVERY_FAILED_MARKER} Could not read the request that exceeded the size limit.`,
-                  { cause },
-                );
-              } finally {
-                assertRecoveryOwner();
-              }
-            },
-            hasLiveSession: () => {
-              const live = maker.getSession(sessionId);
-              return Boolean(live && !live.getUsageSnapshot().needsRollover);
-            },
-            tryCompactLive: async (compactInstructions, guardMutation, guardDelivery) => {
-              const live = maker.getSession(sessionId);
-              if (!live?.capabilities.manualCompact?.supported) return { noop: true };
-              if (live.isTurnRunning()) {
-                throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
-              }
-              await guardMutation?.();
-              return live.compactSession(compactInstructions, guardDelivery);
-            },
-            rebuildSession: async (onCommitted) => {
-              if (!contextOverflowRolloverHolder) return false;
-              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
-            },
-            persistCompactRecovery: async () => {
-              assertRecoveryOwner();
-              const updated = await updateMessageContent(sessionId, errorRow.clientId, {
-                ...(errorContentToData(errorRow.content) as Record<string, unknown>),
-                diagnosticOnly: true,
-              }, undefined, {
-                role: 'error',
-                isCurrent: () => isDataOwnerBroadcastScopeCurrent(recoveryOwner),
-                assertCommit: assertRecoveryOwner,
-              });
-              assertRecoveryOwner();
-              if (!updated) {
-                throwIpcError('PRECONDITION_FAILED', 'The recovered error is no longer available');
-              }
-              broadcastMessageRow(sessionId, updated, recoveryOwner);
-            },
-            onCompactRecovered: (id) => {
-              agentInputCoordinatorHolder?.clearError(id);
-            },
-            beforeMutation: async () => {
-              assertRecoveryOwner();
-              await beforeMutation?.();
-              assertRecoveryOwner();
-            },
-            beforeDelivery: async () => {
-              assertRecoveryOwner();
-              await beforeDelivery?.();
-              assertRecoveryOwner();
-            },
-            log,
+      const companionRecovery = await tryCompactOversizedCompanionWithPorts({
+        sessionId,
+        instructions,
+        assertCurrent: assertRecoveryOwner,
+        readSession: readContextRecoverySession,
+        isExternalSession: (id) => isHeadlessGhostSetupTurn(id) || Boolean(bindingStore.findByTarget(id)),
+        drainPersistQueue,
+        listHistory: (id) => listMessagesForAgentHandoff(id, 400),
+        findLatestRebuildMeta: findLatestContextRebuildMeta,
+        findLatestUser: findLatestUserMessageForRebuild,
+        getLiveSession: (id) => maker.getSession(id),
+        rebuildSession: async (onCommitted) => {
+          if (!contextOverflowRolloverHolder) return false;
+          return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
+        },
+        markErrorDiagnosticOnly: async (errorClientId, diagnosticContent) => {
+          const updated = await updateMessageContent(sessionId, errorClientId, diagnosticContent, undefined, {
+            role: 'error',
+            isCurrent: () => isDataOwnerBroadcastScopeCurrent(recoveryOwner),
+            assertCommit: assertRecoveryOwner,
           });
-        }
-      }
+          assertRecoveryOwner();
+          if (!updated) {
+            throwIpcError('PRECONDITION_FAILED', 'The recovered error is no longer available');
+          }
+          broadcastMessageRow(sessionId, updated, recoveryOwner);
+        },
+        onCompactRecovered: (id) => {
+          agentInputCoordinatorHolder?.clearError(id);
+        },
+        beforeMutation,
+        beforeDelivery: beforeDelivery ? () => beforeDelivery() : undefined,
+        log,
+      });
+      if (companionRecovery.handled) return companionRecovery.result;
       try {
         const sess = await getOrResumeSessionForHistory(sessionId, 'compact');
         if (!sess?.capabilities.manualCompact?.supported) {
