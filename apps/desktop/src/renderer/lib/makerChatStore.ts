@@ -8034,8 +8034,21 @@ function resolveCompactBoundaryCreatedAt(
   if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
     return new Date().toISOString();
   }
+  let latestCompactMs = 0;
+  for (const row of messages) {
+    if (row.systemCardType !== 'compact') continue;
+    const rowMs = messageTime(row.createdAt);
+    if (Number.isFinite(rowMs) && rowMs > latestCompactMs) {
+      latestCompactMs = rowMs;
+    }
+  }
   const latestHostMs = latestRemoteHostMs(sessionId, messages);
-  if (latestHostMs <= 0) return new Date().toISOString();
+  if (latestHostMs <= 0) {
+    return new Date(
+      latestCompactMs > 0 ? Math.max(Date.now(), latestCompactMs + 1) : Date.now(),
+    ).toISOString();
+  }
+  const minCompactMs = Math.max(latestHostMs + 1, latestCompactMs > 0 ? latestCompactMs + 1 : 0);
   let trailingUnpersistedMs = Number.NaN;
   for (let index = messages.length - 1; index >= 0; index--) {
     const row = messages[index];
@@ -8057,9 +8070,9 @@ function resolveCompactBoundaryCreatedAt(
     }
   }
   if (Number.isFinite(trailingUnpersistedMs)) {
-    return new Date(Math.max(Date.now(), latestHostMs + 1, trailingUnpersistedMs)).toISOString();
+    return new Date(Math.max(Date.now(), minCompactMs, trailingUnpersistedMs)).toISOString();
   }
-  return new Date(latestHostMs + 1).toISOString();
+  return new Date(minCompactMs).toISOString();
 }
 
 function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {

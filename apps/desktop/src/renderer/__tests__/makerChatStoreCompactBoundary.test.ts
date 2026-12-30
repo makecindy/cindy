@@ -653,4 +653,91 @@ describe('handleStreamEvent compact boundary identity', () => {
       remoteProjectsStore.removeDevice('remote-host');
     }
   });
+
+  it('preserves compaction divider order across host hydration when controller clock is ahead', () => {
+    const remoteSessionId = 'remote-compact-order-across-hydration';
+    const controllerCompact1Ms = Date.parse('2026-09-08T00:05:02.000Z');
+    const controllerCompact2Ms = Date.parse('2026-09-08T00:05:05.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(controllerCompact1Ms);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:03.000Z',
+    } as never]);
+    try {
+      const initial = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'First question',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'user-2',
+            role: 'user' as const,
+            content: 'Second question',
+            isPendingPersist: true,
+            createdAt: '2026-09-08T00:05:01.000Z',
+          },
+        ],
+      };
+
+      const afterFirstCompact = handleStreamEvent(initial, {
+        ...compactEvent('remote-boundary-first'),
+        sessionId: remoteSessionId,
+      });
+      const firstDivider = afterFirstCompact.messages.at(-1)!;
+      expect(Date.parse(firstDivider.createdAt ?? '')).toBe(controllerCompact1Ms);
+
+      const hydratedState = {
+        ...afterFirstCompact,
+        messages: [
+          initial.messages[0],
+          {
+            id: 'srv-user-2',
+            clientId: 'user-2',
+            role: 'user' as const,
+            content: 'Second question',
+            createdAt: '2026-09-08T00:00:02.000Z',
+          },
+          firstDivider,
+          {
+            id: 'srv-think-2',
+            clientId: 'think-2',
+            role: 'thinking' as const,
+            content: 'Hydrated host work',
+            isStreaming: false,
+            thinkingStartedAt: Date.parse('2026-09-08T00:00:02.500Z'),
+            thinkingDurationMs: 500,
+            createdAt: '2026-09-08T00:00:03.000Z',
+          },
+        ],
+      };
+
+      vi.setSystemTime(controllerCompact2Ms);
+      const afterSecondCompact = handleStreamEvent(hydratedState, {
+        ...compactEvent('remote-boundary-second'),
+        sessionId: remoteSessionId,
+      });
+      const secondDivider = afterSecondCompact.messages.at(-1)!;
+      expect(Date.parse(secondDivider.createdAt ?? '')).toBeGreaterThan(Date.parse(firstDivider.createdAt ?? ''));
+
+      const sortedCompactIds = [...afterSecondCompact.messages]
+        .sort((a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? ''))
+        .filter((message) => message.systemCardType === 'compact')
+        .map((message) => message.clientId);
+      expect(sortedCompactIds).toEqual([firstDivider.clientId, secondDivider.clientId]);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
 });

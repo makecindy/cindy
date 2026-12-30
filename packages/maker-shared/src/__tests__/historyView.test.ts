@@ -1326,6 +1326,58 @@ describe('shared history view lifecycle', () => {
     }
   });
 
+  it('stops the later-work fallback at an optimistic user message after an interrupted turn', async () => {
+    type Message = HistoryMessageSource & { localDivider?: boolean; isPendingPersist?: boolean };
+    const user1 = row(1, 'user', 'interrupted question');
+    const oldWork = row(2, 'thinking', 'previous turn work');
+    const view = new HistoryViewController<Message>({
+      page: async () => ({ version: 1, items: projectHistoryView([user1, oldWork], false), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [oldWork], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = (liveMessages: Message[]) => renderHistoryView<Message, string>({
+      view, snapshot: view.getSnapshot(), liveMessages, streaming: true,
+      isLocalUser: (message) => message.isPendingPersist === true,
+      isLocalMessage: (message) => message.localDivider === true,
+      placeBeforeLaterWork: (message) => message.localDivider === true,
+      preserveWorkDetailAnchor: (message) => message.localDivider === true,
+      build: (rows) => rows.map((message) => message.clientId),
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: '',
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    try {
+      await view.refresh();
+      const user2: Message = { ...row(10, 'user', 'next question'), clientId: 'user-2', isPendingPersist: true };
+      const divider: Message = { ...row(11, 'assistant', ''), clientId: 'compact-next-turn', localDivider: true };
+      const trailingThinking: Message = { ...row(12, 'thinking', 'unpersisted thinking'), clientId: 'think-next-turn' };
+      expect(render([user1, oldWork, user2, divider, trailingThinking])).toEqual([
+        'c1',
+        'c2',
+        'user-2',
+        'compact-next-turn',
+      ]);
+      const skewedDivider: Message = { ...row(1, 'assistant', ''), clientId: 'compact-skewed-next', localDivider: true };
+      expect(render([user1, oldWork, user2, skewedDivider, trailingThinking])).toEqual([
+        'c1',
+        'c2',
+        'user-2',
+        'compact-skewed-next',
+      ]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('preserves current local user bubbles, source authority and store order despite clock skew', async () => {
     type Message = HistoryMessageSource & { isPendingPersist?: boolean; blockedByGhost?: boolean };
     const source = [row(1, 'user', 'kept'), row(10, 'assistant', 'answer'), row(11, 'user', 'persisted rewrite')];

@@ -60,8 +60,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   const partialWorkBySourceId = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
   const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
-  const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
-    || isEphemeral(row);
+  const isLocalUserRow = (row: T) => row.role === 'user' && options.isLocalUser?.(row) === true;
+  const isLocal = (row: T) => isLocalUserRow(row) || isEphemeral(row);
   const isStaleTail = (row: T) => options.staleTail?.has(row.clientId) === true && !isLocal(row);
   const isLive = (row: T) => options.isLive?.(row) || isPendingHandoff(row) || isStaleTail(row);
   const live = new Map(options.liveMessages.filter(isLive).map((row) => [row.clientId, row]));
@@ -179,9 +179,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   }
   if (options.placeBeforeLaterWork && references.size > 0) {
     let precedingNonWorkClientId: string | undefined;
+    let precedingLocalUserClientId: string | undefined;
     for (const row of orderedLiveMessages) {
       if (renderedIds.has(row.clientId) && !isLocal(row) && !references.has(row.clientId)) {
         precedingNonWorkClientId = row.clientId;
+      }
+      if (renderedIds.has(row.clientId) && isLocalUserRow(row)) {
+        precedingLocalUserClientId = row.clientId;
       }
       if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
       const current = rows.findIndex(item => item.clientId === row.clientId);
@@ -197,16 +201,22 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         preserveInline && !hasLaterWorkRow && precedingNonWorkClientId !== undefined
           ? rows.findIndex(item => item.clientId === precedingNonWorkClientId)
           : -1;
-      const minIndex = Math.max(historyMinIndex, overlayMinIndex);
+      const localUserMinIndex =
+        precedingLocalUserClientId !== undefined
+          ? rows.findIndex(item => item.clientId === precedingLocalUserClientId)
+          : -1;
+      const minIndex = Math.max(historyMinIndex, overlayMinIndex, localUserMinIndex);
       const beforeWork = findWorkPlacementIndex({
         rows,
         current,
         minIndex,
+        localUserMinIndex,
         time,
         laterLiveRows,
         hasLaterWorkRow,
         preserveInline,
         isLocal,
+        isEphemeral,
         sourceIds,
         references,
         placeholders,
@@ -363,11 +373,13 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
   rows,
   current,
   minIndex,
+  localUserMinIndex,
   time,
   laterLiveRows,
   hasLaterWorkRow,
   preserveInline,
   isLocal,
+  isEphemeral,
   sourceIds,
   references,
   placeholders,
@@ -376,11 +388,13 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
   rows: readonly T[];
   current: number;
   minIndex: number;
+  localUserMinIndex: number;
   time: number;
   laterLiveRows: readonly T[];
   hasLaterWorkRow: boolean;
   preserveInline: boolean;
   isLocal: (row: T) => boolean;
+  isEphemeral: (row: T) => boolean;
   sourceIds: ReadonlySet<string>;
   references: ReadonlyMap<string, HistoryWorkSummary>;
   placeholders: ReadonlySet<string>;
@@ -395,7 +409,7 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
   }
   if (laterLiveRows.length > 0) {
     const visitedMatches = new Set<string>();
-    for (let index = 0; index < current; index++) {
+    for (let index = Math.max(0, localUserMinIndex + 1); index < current; index++) {
       const item = rows[index];
       if (sourceIds.has(item.clientId)) continue;
       const summary = references.get(item.clientId);
@@ -425,7 +439,7 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
       contiguousWorkSummaryKey = summary.key;
       break;
     }
-    if (!isLocal(item)) break;
+    if (!isEphemeral(item)) break;
   }
   const visitedSummaries = new Set<string>();
   for (let index = minIndex + 1; index < current; index++) {
