@@ -1,11 +1,9 @@
-import { LengthMetrics } from '@kit.ArkUI';
-import { image } from '@kit.ImageKit';
 import { AppWallpaper } from './AppWallpaper';
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
-import { JumpToBottomButton, IconAction, PillAction, GeneratedReplyLabel, ConversationAiNotice, generatedReplyImage } from './Controls';
+import { JumpToBottomButton, IconAction, PillAction } from './Controls';
 import { AfterEditorLayout } from './AfterEditorLayout';
-import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks, isGeneratedRoomReply } from '../services/roomMessageText';
+import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks } from '../services/roomMessageText';
 import { RoomMentionPicker, RoomMentionOption } from '../services/roomMentions';
 import { MemberListSource } from './MemberListSource';
 import { HistorySource } from './HistorySource';
@@ -18,7 +16,6 @@ import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachmen
 
 @Component
 export struct RoomConversation {
-  @Prop keyboardShown: boolean = false;
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('userBubbleFill') private bubbleFill: string = '';
@@ -246,8 +243,7 @@ export struct RoomConversation {
         MenuItem({ content: row.replyCount ? $r('app.string.room_topic_open') : $r('app.string.room_topic_create') }).id('room-topic').onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
       }
       if (!this.buddy.host) {
-        MenuItem({ content: $r('app.string.room_share_image') }).id('room-share-image')
-          .onClick(() => this.run(() => this.shareImage(row)))
+        MenuItem({ content: $r('app.string.room_share_image') }).id('room-share-image').onClick(() => this.run(() => shareMessageImage(this.getUIContext(), 'room-body-' + row.id)))
       }
     }
   }
@@ -278,50 +274,13 @@ export struct RoomConversation {
           .onClick(() => this.locate(row.quote?.messageId || ''))
       }
   }
-  private shareImage(row: Item): Promise<void> {
-    const generated = isGeneratedRoomReply(row, !!this.buddy.group);
-    if (this.buddy.group && generated) {
-      return shareMessageImage(this.getUIContext(), 'room-content-' + row.id, this.sharedRoomImage.bind(this, row));
-    }
-    return shareMessageImage(this.getUIContext(), 'room-body-' + row.id,
-      generated ? generatedReplyImage.bind(this) : this.sharedRoomImage.bind(this, undefined));
-  }
-  @Builder
-  groupAuthor(row: Item, sharing: boolean) {
-    Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(5) } }) {
-      Text(row.author || $r('app.string.call_companion')).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).flexShrink(1)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
-      if (sharing) {
-        GeneratedReplyLabel().flexShrink(0)
-      } else if (isGeneratedRoomReply(row, true)) {
-        Text($r('app.string.group_ai_badge')).id('room-ai-badge-' + row.id)
-          .fontSize(11 * this.uiScale).lineHeight(15 * this.uiScale).fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.group_ai_badge')).backgroundColor($r('app.color.group_ai_badge_surface'))
-          .padding({ left: 4, right: 4 }).borderRadius(4).flexShrink(0)
-          .accessibilityText($r('app.string.ai_generated'))
-      }
-    }.constraintSize({ minHeight: 28 })
-  }
-  @Builder
-  sharedRoomImage(groupReply: Item | undefined, pixels: image.PixelMap, width: number, height: number) {
-    Column({ space: 6 }) {
-      if (groupReply) { this.groupAuthor(groupReply, true) }
-      Image(pixels).width(width).height(height)
-    }.width(width).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.canvas'))
-  }
   @Builder
   body(row: Item) {
     Column({ space: 6 }) {
-      if (this.buddy.group && !row.continued && row.role !== 'user' && (row.author || isGeneratedRoomReply(row, true))) {
-        this.groupAuthor(row, false)
+      if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
+        Text(row.author).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).constraintSize({ minHeight: 28 })
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
       }
-      this.messageContent(row)
-    }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
-      .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
-  }
-  @Builder
-  messageContent(row: Item) {
-    Column({ space: 6 }) {
       if (row.role !== 'user') { this.quoted(row) }
       if (row.media?.length) {
         MessageAttachments({ row: row, room: true, sizes: this.sizes, linked: this.connected,
@@ -344,10 +303,11 @@ export struct RoomConversation {
             }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
           }
         }.alignItems(HorizontalAlign.Start).padding(this.bubblePadding(row))
-          .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : Color.Transparent)
+          .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
           .borderWidth(row.role === 'user' ? (this.buddy.group ? '1px' : this.bubbleBorder ? 0.5 : 0) : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
       }
-    }.id('room-content-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+    }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
+      .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
   }
   @Builder
   message(row: Item) {
@@ -554,7 +514,6 @@ export struct RoomConversation {
       else if (!this.failed && !this.rows.length) { Text($r('app.string.companion_empty')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.failed) { PillAction({ label: $r('app.string.companion_history_retry'), onTap: () => this.run(() => this.workspace!.cloudHistory(false)) }) }
       if (this.error) { Text(this.error).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8) }
-      if (!this.buddy.group && !this.keyboardShown) { ConversationAiNotice() }
       if (this.buddy.group && this.profile?.writable) { this.composer() }
       else { Text(this.buddy.group ? $r('app.string.group_readonly') : $r('app.string.companion_readonly')).id('companion-readonly').fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).padding(12) }
     }.width('100%').height('100%')

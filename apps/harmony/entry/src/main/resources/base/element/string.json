@@ -333,14 +333,6 @@
       "value": "暂无任务"
     },
     {
-      "name": "group_ai_badge",
-      "value": "AI"
-    },
-    {
-      "name": "ai_generated",
-      "value": "内容由AI生成"
-    },
-    {
       "name": "microphone_reason",
       "value": "用于听写任务草稿、与 AI 伙伴实时通话。"
     },

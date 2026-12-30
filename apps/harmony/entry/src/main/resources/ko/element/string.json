@@ -333,10 +333,6 @@
       "value": "아직 작업 기록이 없습니다"
     },
     {
-      "name": "ai_generated",
-      "value": "AI가 생성한 콘텐츠"
-    },
-    {
       "name": "microphone_reason",
       "value": "작업 초안 받아쓰기와 AI 동반자와의 음성 통화에 사용합니다."
     },

@@ -333,10 +333,6 @@
       "value": "Aún no hay tareas"
     },
     {
-      "name": "ai_generated",
-      "value": "Contenido generado por IA"
-    },
-    {
       "name": "microphone_reason",
       "value": "Para dictar tareas y hacer llamadas de voz con amigos de IA."
     },

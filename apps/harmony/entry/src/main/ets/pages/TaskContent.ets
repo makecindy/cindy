@@ -5,7 +5,7 @@ import { AttachmentSizes } from '../services/messageAttachments';
 import { RunMetrics } from '../services/workspace';
 import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { PillAction, GeneratedReplyLabel } from './Controls';
+import { PillAction } from './Controls';
 
 import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
@@ -313,7 +313,6 @@ export struct HistoryMessage {
   followUp?: (drafts: FollowUpAnswer[]) => Promise<void>;
   questionJump?: (clientId: string) => void;
   @Prop questionWritable: boolean = false;
-  @Prop sharing: boolean = false;
   toggleWork: () => void = () => {};
   @Prop files: boolean = false;
   locateQuote: (clientId: string) => void = () => {};
@@ -494,7 +493,6 @@ export struct HistoryMessage {
       }.width('100%').alignItems(HorizontalAlign.End)
     } else if (this.item.role === 'assistant') {
       Column({ space: 4 }) {
-        if (this.sharing) { GeneratedReplyLabel() }
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
           MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id,

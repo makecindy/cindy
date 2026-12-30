@@ -333,10 +333,6 @@
       "value": "タスクはまだありません"
     },
     {
-      "name": "ai_generated",
-      "value": "AIが生成したコンテンツ"
-    },
-    {
       "name": "microphone_reason",
       "value": "タスクの下書きの音声入力と、AI 仲間との音声通話に使用します。"
     },

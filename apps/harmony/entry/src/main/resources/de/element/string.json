@@ -333,10 +333,6 @@
       "value": "Noch keine Aufgaben"
     },
     {
-      "name": "ai_generated",
-      "value": "KI-generierter Inhalt"
-    },
-    {
       "name": "microphone_reason",
       "value": "Zum Diktieren von Aufgaben und für Sprachanrufe mit KI-Freunden."
     },
