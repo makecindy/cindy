@@ -412,6 +412,7 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     });
     socket.write(upgradeRequest('/codex/responses', endpoint.host));
     await new Promise<void>((resolve, reject) => {
+      // real-wait: bound waiting for revoked socket close
       const timer = setTimeout(() => reject(new Error('client socket remained open after authorization revoked')), 2_000);
       socket.once('error', reject);
       socket.once('close', () => { clearTimeout(timer); resolve(); });
