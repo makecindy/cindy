@@ -44,7 +44,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind } from '../../../desktop/src/sh
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
-import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
@@ -118,7 +118,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     needsNativeSessionHandoff: async (sessionId, row) => {
       const target = { ...row, id: sessionId, agentKind: dbToMakerEngineKind(row.agentKind), model: row.model ?? undefined };
       applySessionRuntimeOverrideForStart(target, false);
-      return await activeHostClaudeAccounts()?.needsNewSession(sessionId, target) ?? false;
+      return await activeHostSubscriptionAccounts()?.needsNewSession(sessionId, target) ?? false;
     },
     needsSharedAccountIndexRebuild: (id, row) => sharedNativeSessionNeedsAccountIndexScrub(id, row, isSessionSharedTaskActive(id)),
     getRuntimeSession: sessionId => host.getMaker().getSession(sessionId),
