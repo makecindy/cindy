@@ -31,6 +31,10 @@ const signedIn = { mode: 'cloud', dataOwnerId: 'owner', dataOwnerGeneration: 3, 
 const signedOut = { mode: 'signed-out', dataOwnerId: null, isAuthenticated: false, isInitializing: false };
 const auth = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth.current ?? signedIn }));
+const appShell = vi.hoisted(() => ({ localDbGateStatus: 'ready' as 'pending' | 'ready' | 'fatal' | 'decision' }));
+vi.mock('@/contexts/AppShellCoverContext', () => ({
+  useAppShellCover: () => ({ localDbGateStatus: appShell.localDbGateStatus }),
+}));
 vi.mock('../SetupMigrationWalkthroughBar', () => ({ SetupMigrationWalkthroughBar: () => null }));
 
 const createCustomProvider = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
@@ -53,6 +57,7 @@ afterEach(() => {
   cleanup();
   translation.t = (key) => key;
   auth.current = null;
+  appShell.localDbGateStatus = 'ready';
 });
 
 const plan: SetupMigrationPlan = {
@@ -338,6 +343,119 @@ it('opens the get-started guide once after a sign-in, on the path Main decided',
   view.rerender(<SetupMigrationHost />);
   await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+});
+
+it('waits for the kept old-data notice to close before opening the get-started guide', async () => {
+  const { setupMigration } = installApi();
+  let phase: 'kept' | null = 'kept';
+  (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.legacyMigration = {
+    getState: vi.fn(async () => ({ phase })),
+    onState: vi.fn(() => () => {}),
+    confirm: vi.fn(),
+  };
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  expect(getFirstRunGuideState().open).toBe(false);
+
+  phase = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  expect(getFirstRunGuideState()).toMatchObject({ open: true, manual: false, migration: true });
+});
+
+it('keeps the startup pending-offer check when the local database becomes ready while it waits', async () => {
+  const { setupMigration } = installApi();
+  setupMigration.state.mockResolvedValue({ lastRun: null, pendingMigrationOffer: true });
+  setupMigration.firstRunGuide.mockResolvedValueOnce({
+    show: true,
+    migration: true,
+    legacyMigrated: false,
+  });
+  appShell.localDbGateStatus = 'pending';
+  vi.useFakeTimers();
+  const view = render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  appShell.localDbGateStatus = 'ready';
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true });
+  expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
+});
+
+it('waits for the local database before querying the guide after the old-data notice closes', async () => {
+  const { setupMigration } = installApi();
+  let phase: 'kept' | null = 'kept';
+  (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.legacyMigration = {
+    getState: vi.fn(async () => ({ phase })),
+    onState: vi.fn(() => () => {}),
+    confirm: vi.fn(),
+  };
+  appShell.localDbGateStatus = 'pending';
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  phase = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  appShell.localDbGateStatus = 'ready';
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  expect(getFirstRunGuideState()).toMatchObject({ open: true, manual: false, migration: true });
+});
+
+it('drops the guide wait when the user signs out before the old-data notice closes', async () => {
+  const { setupMigration } = installApi();
+  let phase: 'kept' | null = 'kept';
+  (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.legacyMigration = {
+    getState: vi.fn(async () => ({ phase })),
+    onState: vi.fn(() => () => {}),
+    confirm: vi.fn(),
+  };
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  auth.current = signedOut;
+  view.rerender(<SetupMigrationHost />);
+  phase = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  expect(getFirstRunGuideState().open).toBe(false);
+});
+
+it('drops the guide wait when the account changes before the old-data notice closes', async () => {
+  const { setupMigration } = installApi();
+  let phase: 'kept' | null = 'kept';
+  (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.legacyMigration = {
+    getState: vi.fn(async () => ({ phase })),
+    onState: vi.fn(() => () => {}),
+    confirm: vi.fn(),
+  };
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  appShell.localDbGateStatus = 'pending';
+  auth.current = { ...signedIn, dataOwnerId: 'other-owner', dataOwnerGeneration: 4 };
+  view.rerender(<SetupMigrationHost />);
+  phase = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  expect(getFirstRunGuideState().open).toBe(false);
 });
 
 it('preselects only on first load and never substitutes a source after refresh', async () => {

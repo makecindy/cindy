@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../shared/botTemplatePreset.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import type { MediaRefKind } from '../cindy-media/ledger.js';
@@ -281,6 +283,162 @@ export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
       !hasCustomTaskTags(db) &&
       !hasAccountMedia(db) &&
       !hasUnfinishedWork(db)
+    );
+  } finally {
+    db.close();
+  }
+}
+
+const REPLACEABLE_DB_IGNORED_TABLES: ReadonlySet<string> = new Set([
+  'migration_history',
+  'migration_meta',
+  'vec_table_meta',
+  'embedding_meta',
+  'token_reporting_window',
+  'account_usage_snapshots',
+  'chat_cache_rooms',
+  'chat_cache_messages',
+  'plugin_usage_subjects',
+  'task_tags',
+  'media_blobs',
+  'media_refs',
+]);
+
+const DEFAULT_COMPANION_ID = 'cindy-default';
+
+const DEFAULT_COMPANION_TABLES: ReadonlySet<string> = new Set([
+  'bot_profiles',
+  'bot_profile_versions',
+  'bot_lifecycle_events',
+  'project_aliases',
+]);
+
+const DEFAULT_COMPANION_PROFILE = {
+  id: DEFAULT_COMPANION_ID,
+  display_name: 'Cindy',
+  description: '',
+  avatar: BOT_TEMPLATE_PRESET_AVATARS.cindy,
+  avatar_color: 'violet',
+  status: 'active',
+  hidden_at: null,
+  pinned_at: null,
+  canonical_session_id: null,
+};
+
+const DEFAULT_COMPANION_SETTINGS: Readonly<Record<string, unknown>> = {
+  templateId: 'cindy',
+  permissions: 'auto',
+  toolsetMode: 'inherit',
+  toolsets: [],
+  mcpMode: 'inherit',
+  mcpServers: [],
+  skillMode: 'allowlist',
+  skills: [],
+  skillsExcluded: [],
+  memory: true,
+  modelOverride: null,
+  modelChainOverride: null,
+  userContextSource: '',
+};
+
+const APP_CHOSEN_SETTINGS: ReadonlySet<string> = new Set([
+  'harness',
+  'model',
+  'providerId',
+  'effort',
+  'fastMode',
+  'modelChain',
+  'toolCapabilityVersion',
+  'invitation',
+  'projectMode',
+]);
+
+function hasOnlyUntouchedDefaultCompanion(db: SnapshotDb): boolean {
+  const rows = (table: string, order = '') =>
+    hasTable(db, table)
+      ? (db.prepare(`SELECT * FROM ${quoted(table)} ${order}`).all() as Record<string, unknown>[])
+      : [];
+  const profiles = rows('bot_profiles');
+  const aliases = rows('project_aliases');
+  const aliasesMatch = () =>
+    aliases.length <= 1 &&
+    aliases.every(
+      (row) =>
+        row.alias === 'Buddy Cindy' &&
+        /^local:.*[\\/]bots[\\/]cindy-default[\\/]workspace$/.test(String(row.project_key)),
+    );
+  if (profiles.length === 0) {
+    return rows('bot_profile_versions').length === 0 && rows('bot_lifecycle_events').length === 0 && aliasesMatch();
+  }
+  const [profile, ...others] = profiles;
+  if (!profile || others.length > 0) return false;
+  if (Object.entries(DEFAULT_COMPANION_PROFILE).some(([column, value]) => profile[column] !== value)) return false;
+
+  const versions = rows('bot_profile_versions', 'ORDER BY version');
+  if (versions.length === 0 || versions.length !== profile.current_version) return false;
+  const settings = versions.map((version) => JSON.parse(String(version.capabilities_json)) as Record<string, unknown>);
+  const [created] = settings;
+  if (created.templateId !== 'cindy' || created.permissions !== 'auto') return false;
+  const createdAsShipped = Object.entries(created).every(([key, value]) =>
+    Object.hasOwn(DEFAULT_COMPANION_SETTINGS, key)
+      ? isDeepStrictEqual(value, DEFAULT_COMPANION_SETTINGS[key])
+      : APP_CHOSEN_SETTINGS.has(key),
+  );
+  const unchanged = ({ invitation: _invitation, projectMode: _projectMode, ...rest }: Record<string, unknown>) => rest;
+  if (
+    !createdAsShipped ||
+    !versions.every((version, index) =>
+      version.bot_id === DEFAULT_COMPANION_ID &&
+      version.version === index + 1 &&
+      version.identity_source === CINDY_DEFAULT_IDENTITY &&
+      settings[index].projectMode !== false &&
+      isDeepStrictEqual(unchanged(settings[index]), unchanged(created)),
+    )
+  ) {
+    return false;
+  }
+
+  const events = rows('bot_lifecycle_events');
+  if (
+    events.length > 1 ||
+    events.some((event) => event.bot_id !== DEFAULT_COMPANION_ID || event.event_type !== 'created' || event.session_id !== null)
+  ) {
+    return false;
+  }
+
+  return aliasesMatch();
+}
+
+export function hasDefaultCompanion(dbFile: string): boolean {
+  const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
+  try {
+    return hasTable(db, 'bot_profiles') &&
+      db.prepare('SELECT 1 FROM bot_profiles WHERE id = ?').get(DEFAULT_COMPANION_ID) !== undefined;
+  } finally {
+    db.close();
+  }
+}
+
+export function isDbFreeOfUserData(dbFile: string): boolean {
+  const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
+  try {
+    const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all() as
+      { name: string; sql: string | null }[];
+    const indexes = tables
+      .filter(({ sql }) => sql?.startsWith('CREATE VIRTUAL TABLE'))
+      .map(({ name }) => name);
+    const defaultCompanion = hasOnlyUntouchedDefaultCompanion(db);
+    return (
+      tables.every(
+        ({ name }) =>
+          name.startsWith('sqlite_') ||
+          REPLACEABLE_DB_IGNORED_TABLES.has(name) ||
+          (defaultCompanion && DEFAULT_COMPANION_TABLES.has(name)) ||
+          indexes.some((index) => name === index || name.startsWith(`${index}_`)) ||
+          db.prepare(`SELECT 1 FROM ${quoted(name)} LIMIT 1`).get() === undefined,
+      ) &&
+      !hasCustomTaskTags(db) &&
+      !hasAccountMedia(db)
     );
   } finally {
     db.close();

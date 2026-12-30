@@ -3,13 +3,14 @@ import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
 
-type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | null;
+type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | 'kept' | null;
 type LegacyMigrationStage = 'db' | 'media' | 'dialogues' | 'browser' | null;
 
 export function LegacyMigrationDialog() {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<LegacyMigrationPhase>(null);
   const [stage, setStage] = useState<LegacyMigrationStage>(null);
+  const [startsEmpty, setStartsEmpty] = useState(true);
 
   useEffect(() => {
     let mounted = true;
@@ -19,6 +20,7 @@ export function LegacyMigrationDialog() {
       if (payload && typeof payload.phase === 'string') {
         setPhase(payload.phase);
         setStage(payload.phase === 'running' ? (payload.stage ?? null) : null);
+        setStartsEmpty(payload.startsEmpty ?? true);
       }
     });
     window.electronAPI.legacyMigration
@@ -28,6 +30,7 @@ export function LegacyMigrationDialog() {
         if (state?.phase) {
           setPhase(state.phase);
           setStage(state.phase === 'running' ? (state.stage ?? null) : null);
+          setStartsEmpty(state.startsEmpty ?? true);
         }
       })
       .catch(() => {});
@@ -37,41 +40,37 @@ export function LegacyMigrationDialog() {
     };
   }, []);
 
-  const open = phase === 'confirm' || phase === 'running' || phase === 'failed';
+  const open = phase === 'confirm' || phase === 'running' || phase === 'failed' || phase === 'kept';
   const failed = phase === 'failed';
+  const kept = phase === 'kept';
   const running = phase === 'running';
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const continueRef = useRef<HTMLButtonElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (running) containerRef.current?.focus();
-    else if (failed) (buttonRef.current ?? containerRef.current)?.focus();
-  }, [failed, running]);
+    else if (failed || kept) (buttonRef.current ?? containerRef.current)?.focus();
+  }, [failed, kept, running]);
 
   if (!open) return null;
 
-  const dismissFailed = () => {
-    if (!failed) return;
-    setPhase(null);
+  const answerFailure = (choice: 'retry' | 'continue') => {
+    setPhase(choice === 'retry' ? 'running' : null);
     setStage(null);
-    void window.electronAPI.legacyMigration.confirm();
+    void window.electronAPI.legacyMigration.confirm(choice);
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === 'Tab') {
-      event.preventDefault();
-      ((!running && buttonRef.current) || containerRef.current)?.focus();
-      return;
-    }
-    if (failed && (event.key === 'Escape' || event.key === 'Enter' || event.key === ' ')) {
-      event.preventDefault();
-      dismissFailed();
-    }
+    if (event.key !== 'Tab') return;
+    event.preventDefault();
+    const next = failed && document.activeElement === buttonRef.current ? continueRef : buttonRef;
+    ((!running && next.current) || containerRef.current)?.focus();
   };
 
   const onConfirm = () => {
-    if (phase !== 'confirm') return;
-    setPhase('running');
+    if (phase !== 'confirm' && phase !== 'kept') return;
+    setPhase(phase === 'kept' ? null : 'running');
     void window.electronAPI.legacyMigration.confirm();
   };
 
@@ -86,7 +85,6 @@ export function LegacyMigrationDialog() {
       className="fixed inset-0 z-modal flex items-center justify-center outline-none"
       style={{ background: 'var(--login-bg-base)' }}
       onKeyDown={onKeyDown}
-      onClick={dismissFailed}
     >
       <div
         style={{
@@ -114,7 +112,13 @@ export function LegacyMigrationDialog() {
             textAlign: 'center',
           }}
         >
-          {t(failed ? 'legacyMigration.failedTitle' : 'legacyMigration.title')}
+          {t(
+            kept
+              ? 'legacyMigration.keptTitle'
+              : failed
+                ? 'legacyMigration.failedTitle'
+                : 'legacyMigration.title',
+          )}
         </h2>
         <p
           id="legacy-migration-desc"
@@ -125,19 +129,24 @@ export function LegacyMigrationDialog() {
             color: 'var(--login-callback-body)',
           }}
         >
-          {t(failed ? 'legacyMigration.failedDescription' : 'legacyMigration.description')}
+          {t(
+            kept
+              ? 'legacyMigration.keptDescription'
+              : !failed
+                ? 'legacyMigration.description'
+                : startsEmpty
+                  ? 'legacyMigration.failedDescription'
+                  : 'legacyMigration.failedFilesDescription',
+          )}
         </p>
         <div style={{ flexGrow: 1, minHeight: 24 }} />
         <button
           ref={buttonRef}
           type="button"
+          className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--login-callback-card-bg)]"
           autoFocus
           disabled={running}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (failed) dismissFailed();
-            else onConfirm();
-          }}
+          onClick={() => (failed ? answerFailure('retry') : onConfirm())}
           style={{
             position: 'relative',
             alignSelf: 'center',
@@ -170,11 +179,37 @@ export function LegacyMigrationDialog() {
               </span>
             </>
           ) : failed ? (
-            t('legacyMigration.continueUsing')
+            t('legacyMigration.retry')
           ) : (
             t('legacyMigration.confirm')
           )}
         </button>
+        {failed && (
+          <button
+            ref={continueRef}
+            type="button"
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--login-callback-card-bg)]"
+            onClick={() => answerFailure('continue')}
+            style={{
+              alignSelf: 'center',
+              width: 389,
+              maxWidth: '100%',
+              minHeight: 58,
+              flexShrink: 0,
+              marginTop: 12,
+              borderRadius: 'var(--radius-full)',
+              background: 'transparent',
+              border: '1px solid var(--login-callback-card-border)',
+              color: 'var(--login-callback-title)',
+              fontSize: 'var(--text-16)',
+              fontWeight: 'var(--font-weight-semibold)',
+              padding: '0 46px',
+              cursor: 'pointer',
+            }}
+          >
+            {t('legacyMigration.continueUsing')}
+          </button>
+        )}
       </div>
     </div>
   );

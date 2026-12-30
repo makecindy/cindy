@@ -188,6 +188,9 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(beforeEnsureReady.indexOf('runLegacyUserDataMigrationForUser(user.id)')).toBeGreaterThan(
       dbPassiveGuard,
     );
+    expect(beforeEnsureReady).toMatch(
+      /if \(localDbGetCurrentUserId\(\) !== user\.id && getCurrentDbClientUserId\(\) !== user\.id\) \{\s+await runLegacyUserDataMigrationForUser\(user\.id\);/,
+    );
     expect(beforeEnsureReady.indexOf('adoptLocalProfileDatabase(')).toBeGreaterThan(dbPassiveGuard);
     const adoptionDeps = beforeEnsureReady.indexOf(
       'const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(',

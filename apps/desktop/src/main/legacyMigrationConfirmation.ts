@@ -1,6 +1,6 @@
-export function createLegacyMigrationConfirmation<Frame>() {
+export function createLegacyMigrationConfirmation<Frame, Answer = 'retry' | 'continue'>() {
   const recipients = new Set<Frame>();
-  let pending: { resolve(): void; reject(reason: Error): void } | null = null;
+  let pending: { resolve(answer?: Answer): void; reject(reason: Error): void } | null = null;
   let terminal = false;
   function retire() {
     recipients.clear();
@@ -13,8 +13,8 @@ export function createLegacyMigrationConfirmation<Frame>() {
     retire,
     begin() {
       retire();
-      const gate = Promise.withResolvers<void>();
-      pending = gate;
+      const gate = Promise.withResolvers<Answer | undefined>();
+      pending = { resolve: (answer) => gate.resolve(answer), reject: gate.reject };
       return gate.promise;
     },
     terminal() {
@@ -27,13 +27,13 @@ export function createLegacyMigrationConfirmation<Frame>() {
     forget(frame: Frame) {
       recipients.delete(frame);
     },
-    confirm(frame: Frame): 'accepted' | 'dismissed' | null {
+    confirm(frame: Frame, answer?: Answer): 'accepted' | 'dismissed' | null {
       if (!recipients.has(frame)) return null;
       recipients.clear();
       if (pending) {
         const gate = pending;
         pending = null;
-        gate.resolve();
+        gate.resolve(answer);
         return 'accepted';
       }
       if (!terminal) return null;

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Laptop, ListChecks, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getFirstRunGuideState, openFirstRunGuide, useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
@@ -40,7 +41,7 @@ async function legacyMigrationSettled(stillWanted: () => boolean): Promise<void>
   if (!api) return;
   while (stillWanted()) {
     const phase = (await api.getState().catch(() => null))?.phase ?? null;
-    if (phase !== 'confirm' && phase !== 'running' && phase !== 'failed') return;
+    if (phase !== 'confirm' && phase !== 'running' && phase !== 'failed' && phase !== 'kept') return;
     await new Promise((resolve) => window.setTimeout(resolve, LEGACY_POLL_MS));
   }
 }
@@ -184,6 +185,7 @@ function SetupMigrationWalkthroughBarHost() {
 
 export function SetupMigrationHost() {
   const { mode, dataOwnerId, dataOwnerGeneration, isAuthenticated, isInitializing } = useAuth();
+  const { localDbGateStatus } = useAppShellCover();
   const signedInOwner =
     !isInitializing && ((mode === 'cloud' && isAuthenticated) || mode === 'local') ? dataOwnerId : null;
   const signedInOwnerRef = useRef(signedInOwner);
@@ -191,9 +193,17 @@ export function SetupMigrationHost() {
     signedInOwnerRef.current = signedInOwner;
   }, [signedInOwner]);
   const startupSeen = useRef(false);
+  const startupOfferTimer = useRef<number | null>(null);
   const askedOwners = useRef(new Set<string>());
   const checkedPendingOwners = useRef(new Set<string>());
   const resumeRead = useRef<{ generation: number; result: Promise<SetupMigrationReloadResume | null> } | null>(null);
+
+  useEffect(() => () => {
+    if (startupOfferTimer.current !== null) {
+      window.clearTimeout(startupOfferTimer.current);
+      startupOfferTimer.current = null;
+    }
+  }, [signedInOwner]);
 
   useEffect(() => {
     const api = window.electronAPI?.setupMigration;
@@ -263,7 +273,7 @@ export function SetupMigrationHost() {
         if (!checkedPendingOwners.current.has(signedInOwner)) {
           checkedPendingOwners.current.add(signedInOwner);
           const owner = signedInOwner;
-          const timer = window.setTimeout(() => {
+          startupOfferTimer.current = window.setTimeout(() => {
             void (async () => {
               try {
                 const state = await window.electronAPI?.setupMigration?.state?.();
@@ -276,18 +286,20 @@ export function SetupMigrationHost() {
               }
             })();
           }, SIGN_IN_SETTLE_MS);
-          return () => window.clearTimeout(timer);
+          return;
         }
       }
       return;
     }
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
+    if (localDbGateStatus !== 'ready') return;
     void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
     const timer = window.setTimeout(() => {
       askedOwners.current.add(signedInOwner);
       void (async () => {
         try {
           await legacyMigrationSettled(() => signedInOwnerRef.current === signedInOwner);
+          if (signedInOwnerRef.current !== signedInOwner) return;
           const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.();
           if (!guide?.show || signedInOwnerRef.current !== signedInOwner) return;
           if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
@@ -309,7 +321,7 @@ export function SetupMigrationHost() {
       })();
     }, SIGN_IN_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [isInitializing, signedInOwner]);
+  }, [isInitializing, signedInOwner, localDbGateStatus]);
 
   return (
     <>

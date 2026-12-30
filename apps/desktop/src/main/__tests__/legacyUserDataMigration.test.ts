@@ -132,9 +132,16 @@ function createMemFs() {
     mkdirp: async (dir) => {
       addDir(dir);
     },
+    readFile: async (p) => {
+      const f = files.get(norm(p));
+      if (!f) throw new Error(`ENOENT: ${p}`);
+      return f.content;
+    },
     writeFile: async (p, content) => {
       files.set(norm(p), { content, mtimeMs: 0 });
     },
+    isDatabaseEmpty: async () => false,
+    hasDefaultCompanion: async () => false,
   };
 
   return {
@@ -168,6 +175,7 @@ function makeDeps(
       publish: (p) => phases.push(p),
       publishStage: (s) => stages.push(s),
       waitForConfirm: async () => {},
+      waitForFailureChoice: async () => 'continue',
     },
   };
   return { deps, phases, stages };
@@ -278,6 +286,23 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db'), 'db-new', 200);
     memfs.addFile(path.join(LEGACY, 'unrelated-u1.db'), 'not-mine', 9999);
     memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db-wal'), 'wal', 9999);
+    const { deps } = makeDeps(memfs);
+
+    const result = await runLegacyUserDataMigration('u1', deps);
+
+    expect(result).toMatchObject({ status: 'migrated', sourceDb: 'xdt-maker-new.db' });
+    expect(memfs.read(path.join(USER_DATA, 'cindy-u1.db'))).toBe('db-new');
+  });
+
+  it('只有一个账号且旧库名对不上时仍回退选最新旧库', async () => {
+    const memfs = createMemFs();
+    memfs.addDir(USER_DATA);
+    memfs.addFile(
+      path.join(USER_DATA, 'mToc-unfinished-u1.json'),
+      JSON.stringify({ schemaVersion: 1, db: 'pending', sourceDb: null }),
+    );
+    memfs.addFile(path.join(LEGACY, 'xdt-maker-old.db'), 'db-old', 100);
+    memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db'), 'db-new', 200);
     const { deps } = makeDeps(memfs);
 
     const result = await runLegacyUserDataMigration('u1', deps);
@@ -567,6 +592,7 @@ describe('runLegacyUserDataMigration', () => {
           new Promise<void>((resolve) => {
             releaseConfirm = resolve;
           }),
+        waitForFailureChoice: async () => 'continue',
       },
     });
 
