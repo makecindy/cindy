@@ -564,8 +564,14 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
     return getHostNewMakerDefaults('claude-code');
   }
   const agent = requireAgent(pref.agent);
-  const providerId = pref.providerId === undefined ? undefined : requireString(pref.providerId, 'providerId');
-  if (pref.active !== true && !providerId) throwIpcError('INVALID_PARAMS', 'providerId required');
+  if (pref.providerId !== undefined && typeof pref.providerId !== 'string') {
+    throwIpcError('INVALID_PARAMS', 'providerId must be string');
+  }
+  const rawProviderId = pref.providerId === undefined ? undefined : pref.providerId.trim();
+  if (pref.active !== true && !rawProviderId) throwIpcError('INVALID_PARAMS', 'providerId required');
+  const hasExplicitProviderId = rawProviderId !== undefined;
+  const explicitProviderId = rawProviderId ? rawProviderId : null;
+  const providerId = rawProviderId || undefined;
   const modelId = requireString(pref.modelId, 'modelId');
   if (!modelId) throwIpcError('INVALID_PARAMS', 'modelId required');
   if (pref.effort !== undefined) requireString(pref.effort, 'effort');
@@ -595,8 +601,8 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
       const sameModel = modelId === previous.model;
-      const nextVendorProviderId = providerId !== undefined
-        ? providerId
+      const nextVendorProviderId = hasExplicitProviderId
+        ? explicitProviderId
         : (sameModel ? (previous.providerId ?? null) : null);
       const inheritedPermission =
         previous.permissionMode === undefined && isPersistableDraftPermissionMode(next.permissionMode)
@@ -641,7 +647,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       next.selectedRoute = normalizeBuiltInRoute({
         harness,
         model: modelId,
-        providerId: providerId ?? null,
+        providerId: explicitProviderId,
         effort,
         fastMode: pref.fast,
       });
@@ -664,8 +670,8 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       && next.selectedRoute?.harness === harness
       && (!next.selectedAppDefaultRoute || next.selectedAppDefaultRoute.harness === harness)) {
       const routeSameModel = modelId === next.selectedRoute.model;
-      const routeProviderId = providerId !== undefined
-        ? providerId
+      const routeProviderId = hasExplicitProviderId
+        ? explicitProviderId
         : (routeSameModel ? (next.selectedRoute.providerId ?? null) : null);
       const nextEffort = effort !== undefined
         ? effort

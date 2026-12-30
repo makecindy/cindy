@@ -766,3 +766,187 @@ test('explicit model change on selected built-in harness without selectDraftAgen
   assert.equal(updated.selectedAppDefaultRoute?.model, 'claude-opus-4-6');
   assert.equal(updated.selectedOverlay?.pluginModel, null);
 });
+
+test('mobile official-provider selection with empty providerId updates model, switches same model back to official, and keeps third-party provider on effort-only tuning', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'openrouter',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'claude',
+      providerId: 'openrouter',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedOverlay: {
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'openrouter' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: '',
+    modelId: 'claude-sonnet-4-6',
+    active: true,
+    markModelChoice: false,
+    effort: 'high',
+    fast: true,
+  });
+
+  const afterTune = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterTune.lastByVendor.cc?.model, 'claude-sonnet-4-6');
+  assert.equal(afterTune.lastByVendor.cc?.providerId, 'openrouter');
+  assert.equal(afterTune.lastByVendor.cc?.effort, 'high');
+  assert.equal(afterTune.selectedRoute?.providerId, 'openrouter');
+  assert.equal(afterTune.selectedRoute?.effort, 'high');
+  assert.equal(afterTune.selectedRoute?.fastMode, true);
+  assert.equal(afterTune.selectedAppDefaultRoute?.providerId, 'openrouter');
+  assert.equal(afterTune.selectedAppDefaultRoute?.effort, 'high');
+  assert.equal(afterTune.selectedAppDefaultRoute?.fastMode, true);
+  assert.deepEqual(afterTune.selectedOverlay?.pluginModel, { pluginId: 'plugin-alpha', modelId: 'alpha-1' });
+  assert.equal(Object.prototype.hasOwnProperty.call(afterTune.providerModelMemory ?? {}, 'claude-code:'), false);
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: '',
+    modelId: 'claude-sonnet-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'medium',
+    fast: false,
+    modelGroup: null,
+  });
+
+  const afterSwitchToOfficial = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterSwitchToOfficial.lastByVendor.cc?.model, 'claude-sonnet-4-6');
+  assert.equal(afterSwitchToOfficial.lastByVendor.cc?.providerId ?? null, null);
+  assert.equal(afterSwitchToOfficial.selectedRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(afterSwitchToOfficial.selectedRoute?.providerId ?? null, null);
+  assert.equal(afterSwitchToOfficial.selectedAppDefaultRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(afterSwitchToOfficial.selectedAppDefaultRoute?.providerId ?? null, null);
+  assert.equal(afterSwitchToOfficial.selectedOverlay?.pluginModel, null);
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: '',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'max',
+    fast: true,
+    modelGroup: null,
+  });
+
+  const afterAnotherOfficialModel = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterAnotherOfficialModel.lastByVendor.cc?.model, 'claude-opus-4-6');
+  assert.equal(afterAnotherOfficialModel.lastByVendor.cc?.providerId ?? null, null);
+  assert.equal(afterAnotherOfficialModel.selectedRoute?.model, 'claude-opus-4-6');
+  assert.equal(afterAnotherOfficialModel.selectedRoute?.providerId ?? null, null);
+  assert.equal(afterAnotherOfficialModel.selectedRoute?.effort, 'max');
+  assert.equal(afterAnotherOfficialModel.selectedRoute?.fastMode, true);
+  assert.equal(afterAnotherOfficialModel.selectedAppDefaultRoute?.model, 'claude-opus-4-6');
+  assert.equal(afterAnotherOfficialModel.selectedAppDefaultRoute?.providerId ?? null, null);
+  assert.equal(afterAnotherOfficialModel.selectedAppDefaultRoute?.effort, 'max');
+  assert.equal(afterAnotherOfficialModel.selectedAppDefaultRoute?.fastMode, true);
+});
+
+test('remote desktop pushActiveDraftPref with empty providerId persists official provider and non-active empty providerId still fails', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'codex',
+      providerId: 'openai-custom',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'codex',
+      providerId: 'openai-custom',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedOverlay: {
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'openrouter' },
+      codex: { model: 'gpt-5.4', effort: 'medium', providerId: 'openai-custom' },
+    },
+    modelChosenByVendor: { cc: true, codex: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: '',
+    modelId: 'claude-sonnet-4-6',
+    active: true,
+    markModelChoice: true,
+    selectDraftAgent: true,
+    modelGroup: null,
+    effort: 'high',
+    fast: true,
+  });
+
+  const updated = await getHostNewMakerDraftSnapshot();
+  assert.equal(updated.lastByVendor.cc?.model, 'claude-sonnet-4-6');
+  assert.equal(updated.lastByVendor.cc?.providerId ?? null, null);
+  assert.equal(updated.selectedRoute?.harness, 'claude');
+  assert.equal(updated.selectedRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(updated.selectedRoute?.providerId ?? null, null);
+  assert.equal(updated.selectedRoute?.effort, 'high');
+  assert.equal(updated.selectedRoute?.fastMode, true);
+  assert.equal(updated.selectedAppDefaultRoute?.harness, 'claude');
+  assert.equal(updated.selectedAppDefaultRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(updated.selectedAppDefaultRoute?.providerId ?? null, null);
+  assert.equal(updated.selectedOverlay?.pluginModel, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(updated.providerModelMemory ?? {}, 'claude-code:'), false);
+
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'claude-code',
+      providerId: '',
+      modelId: 'claude-sonnet-4-6',
+      active: false,
+      effort: 'low',
+    }),
+    /providerId required/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'claude-code',
+      providerId: '   ',
+      modelId: 'claude-sonnet-4-6',
+      active: false,
+      effort: 'low',
+    }),
+    /providerId required/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'claude-code',
+      providerId: 123,
+      modelId: 'claude-sonnet-4-6',
+      active: true,
+      markModelChoice: true,
+    }),
+    /providerId must be string/,
+  );
+});
