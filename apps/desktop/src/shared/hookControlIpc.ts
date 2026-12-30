@@ -42,6 +42,15 @@ export const HOOK_CONTROL_EVENT = {
   WORKSPACE_PROVIDER_SOURCE_CHANGED: 'maker:hook-control:workspace-provider-source-changed',
 } as const;
 
+export const HOOK_AUTHORIZATION_OPEN_CHANNEL = 'maker:hook-control:open-authorization';
+export const HOOK_AUTHORIZATION_OPEN_MAX_AGE_MS = 60_000;
+
+export interface HookAuthorizationOpenRequest {
+  provider: 'slack' | 'x';
+  url: string;
+  issuedAt: number;
+}
+
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
 export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
