@@ -24,6 +24,7 @@ import {
   type LocalProfileDataMigrationResult,
 } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
+import { hasPendingLocalProviderKeys } from '../../../desktop/src/main/secrets/localProviderKeyAdoption.js';
 import { readAtomicFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const GUEST_ADOPTION_RECORD_FILE = 'guest-adoption.json';
@@ -156,9 +157,7 @@ export async function adoptHostLocalProfileForCloudOwner(
   if (claim.status === 'claimed' && claim.ownerId !== normalizedOwnerId) {
     return { status: 'claimed-by-other-owner' };
   }
-  if (claim.status === 'unreadable') {
-    return { status: 'failed', error: 'local profile owner marker is unreadable' };
-  }
+  const claimedBySelf = claim.status === 'claimed' && claim.ownerId === normalizedOwnerId;
 
   const sourceDb = localProfileDatabasePath({ userDataDir, dbFilePrefix }, LOCAL_PROFILE_DATA_OWNER_ID);
   const targetDb = localProfileDatabasePath({ userDataDir, dbFilePrefix }, normalizedOwnerId);
@@ -187,19 +186,42 @@ export async function adoptHostLocalProfileForCloudOwner(
     return { status: 'no-local-db' };
   }
 
+  // An unreadable owner marker only matters once we would actually claim or copy local data;
+  // an already-open cloud database must keep starting.
+  if (claim.status === 'unreadable' && !(targetExists && !pendingPublication)) {
+    return { status: 'failed', error: 'local profile owner marker is unreadable' };
+  }
+
+  // Finish provider-key publication that a crash or transient fs error left staged for a
+  // database this owner already published; it never claims or copies anything new.
+  const settleExistingTarget = async (): Promise<HostLocalProfileAdoptionResult | null> => {
+    if (!claimedBySelf || !isWritable(assertWritable)) return null;
+    if (hasPendingLocalProviderKeys(targetDb, normalizedOwnerId)) {
+      const recovered = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
+      if (recovered.status === 'failed') return recovered;
+    }
+    await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
+    return null;
+  };
+
   let replaceEmptyTarget = false;
   if (targetExists && !pendingPublication) {
     if (!sourceExists && !sourceSidecarExists) {
-      if (claim.status === 'claimed' && claim.ownerId === normalizedOwnerId && isWritable(assertWritable)) {
-        await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
-      }
+      const failed = await settleExistingTarget();
+      if (failed) return failed;
       return { status: 'no-local-db' };
     }
-    replaceEmptyTarget = sourceExists && checkDbEmpty(targetDb);
+    // Only an owner that never adopted may replace a schema-only database. A claimed marker
+    // (or a completed record) means adoption already ran: an emptied account must not be
+    // refilled from the retained local snapshot.
+    replaceEmptyTarget =
+      sourceExists &&
+      claim.status === 'unclaimed' &&
+      existingRecord?.status !== 'adopted' &&
+      checkDbEmpty(targetDb);
     if (!replaceEmptyTarget) {
-      if (claim.status === 'claimed' && claim.ownerId === normalizedOwnerId && isWritable(assertWritable)) {
-        await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
-      }
+      const failed = await settleExistingTarget();
+      if (failed) return failed;
       return { status: 'target-exists' };
     }
   }

@@ -615,6 +615,9 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+        // A failed mode write must unwind like a failed open: otherwise the cloud session and
+        // runtime stay committed while app-session.json is still `local`.
+        await deps.persistCloudSessionMode?.();
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { }
         await restoreSessionRecordToPrevious();
@@ -642,7 +645,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         deps.publishAuthChanged();
         throw new HostAccountError(reason, 409);
       }
-      await deps.persistCloudSessionMode?.();
       deps.clearUnavailable();
       deps.resumeOwnerRequests?.();
       deps.clearEvents();

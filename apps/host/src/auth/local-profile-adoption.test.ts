@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import {
   localProfileDatabasePath,
 } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
+import { readPublishedProviderKeyBatch } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
 import { customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createHostAccountSwitcher } from './account-switch.ts';
 import { persistHostSessionMode } from './local-mode.ts';
@@ -560,5 +562,178 @@ test('failed cloud activation from signed-out/local state does not overwrite app
 
   assert.equal(activateCalls, 1);
   assert.equal(persistCloudCalls, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
+});
+
+function localMarkerPath(profileDir: string): string {
+  return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+}
+
+test('an unreadable local owner marker does not block an already-open cloud database', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-bad-marker-');
+  seedLocalProfileData(profileDir);
+  fs.writeFileSync(localMarkerPath(profileDir), '{not json', 'utf8');
+  const existingTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-existing');
+  const db = createBetterSqliteDatabase(existingTarget);
+  try {
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL); INSERT INTO sessions (id, title) VALUES ('cloud-1', 'Existing Cloud');`);
+  } finally {
+    db.close();
+  }
+
+  const existing = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-existing',
+    assertWritable: () => {},
+  });
+  assert.equal(existing.status, 'target-exists');
+  assert.deepEqual(readSessions(existingTarget), [{ id: 'cloud-1', title: 'Existing Cloud' }]);
+
+  const fresh = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-fresh',
+    assertWritable: () => {},
+  });
+  assert.equal(fresh.status, 'failed');
+});
+
+test('an adopted cloud database that was later emptied is not refilled from the retained local snapshot', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-emptied-');
+  seedLocalProfileData(profileDir);
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-emptied',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'adopted');
+
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-emptied');
+  const db = createBetterSqliteDatabase(target);
+  try {
+    db.exec('DELETE FROM sessions;');
+  } finally {
+    db.close();
+  }
+
+  const second = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-emptied',
+    assertWritable: () => {},
+  });
+  assert.equal(second.status, 'target-exists');
+  assert.deepEqual(readSessions(target), []);
+});
+
+test('an already-adopted database resumes provider-key publication that was left staged', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-staged-keys-');
+  seedLocalProfileData(profileDir);
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-keys',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'adopted');
+
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-keys');
+  const batch = readPublishedProviderKeyBatch(target);
+  assert.ok(batch, 'adoption publishes a provider-key batch');
+  const storageKey = customProviderSecretStorageKey('custom-openai', 'pi');
+  const safeDir = path.join(profileDir, 'safe-storage');
+  const destination = path.join(safeDir, `owner_${dataOwnerStorageKey('cloud-keys')}_${storageKey}.enc`);
+  const bytes = fs.readFileSync(destination);
+
+  // Simulate a crash between database publication and key publication.
+  const db = createBetterSqliteDatabase(target, { readonly: true, fileMustExist: true });
+  let fingerprint: string;
+  try {
+    const row = db
+      .prepare('SELECT id, runtimes, auth, created_at, updated_at FROM custom_providers WHERE id = ?')
+      .get('custom-openai');
+    fingerprint = createHash('sha256').update(JSON.stringify(row)).digest('hex');
+  } finally {
+    db.close();
+  }
+  fs.rmSync(destination);
+  const group = path.join(safeDir, `.provider-key-adoption-${dataOwnerStorageKey('cloud-keys')}-${batch}`, fingerprint);
+  fs.mkdirSync(group, { recursive: true });
+  fs.writeFileSync(path.join(group, storageKey), bytes);
+
+  const second = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-keys',
+    assertWritable: () => {},
+  });
+  assert.equal(second.status, 'target-exists');
+  assert.deepEqual(fs.readFileSync(destination), bytes);
+});
+
+test('a failed cloud-mode write after activation unwinds the login and keeps app-session.json local', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-persist-fail-');
+  const sessionPath = path.join(profileDir, 'app-session.json');
+  fs.writeFileSync(sessionPath, JSON.stringify({ activeMode: 'local' }), 'utf8');
+  const records = new Map<string, string>();
+  let disposeCalls = 0;
+  let errorState: string | null = null;
+  const switcher = createHostAccountSwitcher({
+    userDataDir: profileDir,
+    packageRegion: 'global',
+    getDeviceId: () => 'dev-1',
+    openStore: async () => ({
+      read: (key) => records.get(key) ?? null,
+      write: (key, value) => { records.set(key, value); },
+      remove: (key) => { records.delete(key); },
+    }),
+    withVaultLock: (task) => task(),
+    createAuthClient: () => { throw new Error('unexpected auth client'); },
+    isProfileHeld: () => false,
+    isLogoutInFlight: () => false,
+    isLoginCommitSealed: () => false,
+    hasActiveRuntime: () => false,
+    hasRunningTurns: () => false,
+    getCurrentAccount: () => null,
+    readProjectionBoundaryState: () => null,
+    runBoundary: async (steps) => {
+      await steps.beforeDispose?.();
+      await steps.dispose();
+      const result = await steps.afterDispose();
+      return { result, errors: [] };
+    },
+    beforeDispose: async () => {},
+    disposeRuntime: async () => { disposeCalls += 1; },
+    activateRuntime: async () => {},
+    reopenPreviousRuntime: async () => {},
+    commitVolatileCloud: () => {},
+    persistCloudSessionMode: () => { throw new Error('PROFILE_HELD'); },
+    enterErrorState: (reason) => { errorState = reason; },
+    clearUnavailable: () => {},
+    clearEvents: () => {},
+    publishAuthChanged: () => {},
+    commitOwner: async (fn) => fn(async (options) => options.commit()),
+    reconcileOwner: async () => ({ reconciled: true }),
+  });
+
+  await assert.rejects(() => switcher.adoptCompletedLogin({
+    realm: 'global',
+    accountRefreshToken: 'refresh-1',
+    outcome: {
+      status: 'ok',
+      accessToken: 'access-1',
+      refreshToken: 'refresh-1',
+      membership: {
+        id: 'cloud-owner-persist-fail',
+        kind: 'personal',
+        role: 'owner',
+        displayName: 'Cloud User',
+        email: 'cloud@example.test',
+        avatarUrl: null,
+        orgId: null,
+        orgName: null,
+        orgLogoUrl: null,
+      },
+    },
+  }));
+
+  assert.ok(disposeCalls >= 1, 'the activated runtime is disposed');
+  assert.ok(errorState, 'the Host enters its error state instead of staying half-committed');
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
 });
