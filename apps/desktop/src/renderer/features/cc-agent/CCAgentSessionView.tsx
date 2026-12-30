@@ -362,7 +362,7 @@ import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud
 import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
 import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
-import { resolveFastSupported } from '@/lib/providerModels';
+import { resolveFastSupported, resolveProviderModelContextWindow } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
 import {
   createSessionScopedRequestGuard,
@@ -494,6 +494,7 @@ import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { getModelById, getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { resolveContextWindowCatalogRoute, resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { resolveSessionContextWindow } from '../../../shared/sessionContextWindow';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import {
   formatRecentOutputTokenRate,
   formatRunningTokenCount,
@@ -2003,6 +2004,7 @@ function CCAgentSessionContent({
     errorInstanceId,
     errorPersistId,
     liveErrorPersistedRow,
+    liveErrorPersistedRowPending,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -2860,9 +2862,16 @@ function CCAgentSessionContent({
     if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
     return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
+  const compactedRemoteTurn = !agentStatus.isRunning && isPluginEngineKind(session?.agentKind)
+    && remoteConn === 'connected' && remoteSessionActivity?.phase === 'running'
+    && !pendingPermission && !pendingAskUser
+    && messages.findLast((message) =>
+      (message.role === 'user' && message.delivery !== 'steer') ||
+      (message.systemCardType === 'compact' && message.systemCardData?.trigger === 'auto'),
+    )?.systemCardType === 'compact';
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
     pendingPlanReview: Boolean(pendingPlanReview),
-    isRunning: agentStatus.isRunning,
+    isRunning: agentStatus.isRunning || compactedRemoteTurn,
     reconnecting: activeReconnect !== null,
     waitingRemoteStart,
     backgroundTasksActive,
@@ -2880,6 +2889,9 @@ function CCAgentSessionContent({
       : t('ccAgent.agentStatus.waitingWorkflow')
     : waitingRemoteStart ? 'Waiting for remote response'
     : queuedWaiting ? t('newChat.pendingQueue.queued')
+    : compactedRemoteTurn && !backgroundTasksActive
+      ? remoteSessionActivity.workingPhase === 'thinking' ? 'Thinking...'
+        : remoteSessionActivity.workingPhase === 'replying' ? 'Generating...' : 'Working...'
     : remoteResponsePendingStatus(
         agentStatus.status, statusAgentDeviceId, agentStatus.isRunning,
         messages,
@@ -2912,8 +2924,18 @@ function CCAgentSessionContent({
       : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
     : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const livePersistedErrorProviderId = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.errorProviderId
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.errorProviderId
+      : undefined
+    : undefined;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
-    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
+    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null
+    : livePersistedErrorProviderId ?? legacyLiveErrorSourceProviderId;
+  const liveErrorSourceProviderPending = Boolean(error && errorPersistId
+    && errorTailMsg?.clientId !== errorPersistId
+    && liveErrorPersistedRow?.clientId !== errorPersistId
+    && liveErrorPersistedRowPending);
   const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
   const liveUsageLimitRecovery = boundAcpResetAt !== undefined && usageLimitRecovery?.resetAtMs !== boundAcpResetAt
     ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
@@ -2936,6 +2958,24 @@ function CCAgentSessionContent({
     if (!errorTailMsg || errorTailKind !== 'error') return '';
     return remoteErrorMessageForBanner(errorTailMsg.content);
   }, [errorTailKind, errorTailMsg]);
+  const piOllamaContextWindow = useMemo(() => {
+    const reported = agentStatus.contextWindow;
+    if (session?.agentKind !== 'pi' || !session.model) {
+      return reported;
+    }
+    const catalogWindow = resolveProviderModelContextWindow({
+      providers,
+      providerId: MANAGED_OLLAMA_PROVIDER_ID,
+      modelId: session.model,
+      agentKind: 'pi',
+    });
+    if (typeof catalogWindow !== 'number' || !Number.isFinite(catalogWindow) || catalogWindow <= 0) {
+      return reported;
+    }
+    return typeof reported === 'number' && Number.isFinite(reported) && reported > 0
+      ? Math.min(catalogWindow, reported)
+      : catalogWindow;
+  }, [agentStatus.contextWindow, providers, session?.agentKind, session?.model]);
   const sharedTaskRecovery = useSharedTaskRecovery({
     sessionId: sessionId ?? undefined,
     agentDeviceId: session?.agentDeviceId,
@@ -7160,6 +7200,8 @@ function CCAgentSessionContent({
                   modelId={session?.model}
                   pendingModelId={storedAgentSwitchIntent?.model}
                   providerId={session?.providerId}
+                  contextTokens={agentStatus.contextTokens}
+                  contextWindow={piOllamaContextWindow}
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
@@ -7262,12 +7304,15 @@ function CCAgentSessionContent({
                 modelId={session?.model}
                 pendingModelId={storedAgentSwitchIntent?.model}
                 providerId={session?.providerId}
+                contextTokens={agentStatus.contextTokens}
+                contextWindow={piOllamaContextWindow}
                 sessionSource={session?.source}
                 onSwitchToClaudeSubscription={
                   canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderPending={liveErrorSourceProviderPending}
                 errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={

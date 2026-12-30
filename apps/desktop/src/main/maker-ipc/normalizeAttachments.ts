@@ -675,7 +675,11 @@ async function materializePersistedContent(
         const m = await materialize(p);
         if (m) {
           changed = true;
-          out.push({ ...(fl as object), path: m.absPath });
+          out.push({
+            ...(fl as object),
+            path: m.absPath,
+            ...(isManagedImageUrl(m.url) ? { url: m.url } : {}),
+          });
           continue;
         }
       }
