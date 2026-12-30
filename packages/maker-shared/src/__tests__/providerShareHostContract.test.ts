@@ -30,7 +30,7 @@ describe('provider share Host contract', () => {
     ]);
     expect(PROVIDER_SHARE_HOST_READ_ACTIONS).toEqual(['get-visibility', 'get-run-limits']);
     expect(PROVIDER_SHARE_HOST_READ_ACTIONS.every(isProviderShareHostCommandAction)).toBe(true);
-    expect(new Set(PROVIDER_SHARE_HOST_COMMAND_ACTIONS).size).toBe(36);
+    expect(new Set(PROVIDER_SHARE_HOST_COMMAND_ACTIONS).size).toBe(39);
     for (const action of ['export-everything', '', null, undefined, 1]) expect(isProviderShareHostCommandAction(action)).toBe(false);
   });
 

@@ -224,7 +224,10 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
     const instance = createBotImTransport(original, bots, {
       check,
       telegram: (im, config, options) => wireTelegramOrchestrator(im, config, {
-        ...options, supportsChannelTools: false, ambientReplyJudge: ports.ambientReplyJudge,
+        ...options,
+        supportsChannelTools: true,
+        historyMediaToolsAvailable: false,
+        ambientReplyJudge: ports.ambientReplyJudge,
       }),
       discord: (im, config, options) => wireDiscordOrchestrator(im, config, {
         ...options,
@@ -233,7 +236,10 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
             if (!/^\d{17,20}$/.test(app)) throw new Error('Invalid Discord application id');
             return directory(path.join(root, 'im-working-dir', discordWorkingDirectoryLeaf(app, user)));
           },
-          ui: createDiscordUiText(imText).ui, log, supportsChannelTools: false,
+          ui: createDiscordUiText(imText).ui,
+          log,
+          supportsChannelTools: true,
+          historyMediaToolsAvailable: false,
         },
       }),
       feishu: {

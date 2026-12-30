@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
+import { codexEffortDescription } from '@/components/new-chat/EffortQuickMenu';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
 import { MODEL_PROTOCOL_LABEL, MODEL_PROTOCOL_OPTIONS } from '@/lib/modelProtocolLabel';
 import { toast } from '@/lib/toast';
@@ -1026,6 +1027,17 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
+                      {chatAgents.includes('codex') && currentEffort && (() => {
+                        const codexDesc = codexEffortDescription(t, 'codex', shownEfforts, currentEffort);
+                        return codexDesc ? (
+                          <p
+                            data-codex-effort-description
+                            className="mt-1.5 text-11 leading-[1.45] text-[var(--text-secondary)]"
+                          >
+                            {codexDesc}
+                          </p>
+                        ) : null;
+                      })()}
                       {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
@@ -1193,7 +1205,7 @@ export function ModelAdvancedDrawer({
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
                               {t(
-                                `settings.providers.models.advanced.${ctxInvalid ? 'contextInvalid' : ctx.error ? 'contextWriteFailed' : 'contextMixed'}`,
+                                ctxInvalid ? 'settings.providers.models.advanced.contextInvalid' : ctx.errorKey ?? 'settings.providers.models.advanced.contextMixed',
                                 { min: formatExactTokens(minimumContextK * 1000, locale), max: formatExactTokens(maximumContext, locale) },
                               )}
                             </p>
