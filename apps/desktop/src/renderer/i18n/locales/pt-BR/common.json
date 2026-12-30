@@ -12302,6 +12302,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em análise. Visualize ou cancele essa análise primeiro.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Há uma solicitação de remoção em análise para este plugin. Aguarde a conclusão antes de enviar uma nova versão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "Não foi possível confirmar o envio do pacote do plugin. Envie o plugin novamente para repetir o upload.",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "O resultado deste envio ainda não foi confirmado. Verifique nos seus envios se ele já entrou em análise ou tente novamente mais tarde.",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Outra versão deste plugin ainda tem um envio não confirmado. Aguarde a conclusão ou verifique o status desse envio antes de enviar uma nova versão.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador pode publicá-lo novamente.",

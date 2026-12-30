@@ -17,6 +17,7 @@ import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 import type { createPutLocalFile } from '../plugin-publisher/putObjectCore.js';
+import { PluginPublisherPutError } from '../plugin-publisher/putObjectCore.js';
 import { PluginMarketLedger } from '../plugin-market/ledger.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -176,7 +177,16 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
           }
           return released;
         },
-        safeCode, track: trackSubmissions,
+        safeCode(error) {
+          if (error instanceof PluginPublisherPutError) {
+            ports.queryTransport.log.warn('Plugin contribution upload did not complete', {
+              disposition: error.disposition,
+              status: error.status,
+            });
+          }
+          return safeCode(error);
+        },
+        track: trackSubmissions,
         execute(value) {
           background = true;
           return submit(value, assertCaller, scope);

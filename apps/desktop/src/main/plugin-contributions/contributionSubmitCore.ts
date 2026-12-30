@@ -12,6 +12,7 @@ import type { ContributionApi } from './api.js';
 import type { PreparedEntry } from './prepared.js';
 import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import type { putLocalFile } from '../plugin-publisher/putObject.js';
+import { PluginPublisherPutError } from '../plugin-publisher/putObjectCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const pendingCommitSchema = z.object({
@@ -96,6 +97,7 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   assertCurrent();
   const previous = pendingCommits(entry.owner).find(item => item.request.target.ghostId === value.request.target.ghostId);
   if (previous) {
+    value.stage = 'processing';
     const operation = await api.operation(previous.operationId);
     assertCurrent();
     verifyOperation(operation, previous.request, previous.operationId);
@@ -149,8 +151,6 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
           signal: controller.signal, ...(scope && { requestImpl: guardedUploadRequest(assertCurrent) }),
           onBytes: () => { try { assertCurrent(); } catch { controller.abort(); } },
         });
-      } catch (error) {
-        if (!(error instanceof Error) || !('disposition' in error) || error.disposition !== 'commit_same_upload') throw error;
       } finally {
         await handle.close();
       }
@@ -158,7 +158,6 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   }
   assertCurrent();
   const operationId = value.operation!.operationId;
-  value.stage = 'processing';
   if (previous) {
     await assertWrite();
   } else {
@@ -166,6 +165,7 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
     values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
       installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
     writePendingCommits(entry.owner, values);
+    value.stage = 'processing';
     await writer.commit(operationId);
   }
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -244,7 +244,16 @@ export async function admitContributionSubmit(preparedId: string, ports: SubmitA
   submissions.set(preparedId, value);
   ports.track();
   void ports.execute(value).catch(error => {
-    value.errorCode = value.controller.signal.aborted ? 'MUTATION_CANCELLED' : ports.safeCode(error);
+    if (value.controller.signal.aborted) {
+      value.errorCode = 'MUTATION_CANCELLED';
+      return;
+    }
+    const code = ports.safeCode(error);
+    if (value.stage === 'uploading' && error instanceof PluginPublisherPutError) {
+      value.errorCode = 'CONTRIBUTION_UPLOAD_UNCONFIRMED';
+    } else {
+      value.errorCode = value.stage === 'processing' && code === 'INTERNAL' ? 'CONTRIBUTION_RESULT_UNCONFIRMED' : code;
+    }
   }).finally(() => {
     value.stage = 'complete';
     void releasePreparedContribution(preparedId);

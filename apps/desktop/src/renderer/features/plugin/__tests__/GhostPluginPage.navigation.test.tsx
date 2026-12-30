@@ -3059,6 +3059,7 @@ describe('plugin use details and independent author management', () => {
   });
 
   it.each([
+    'CONTRIBUTION_UPLOAD_UNCONFIRMED',
     'CONTRIBUTION_RESULT_UNCONFIRMED',
     'CONTRIBUTION_PENDING_OTHER_PACKAGE',
   ] as const)(
