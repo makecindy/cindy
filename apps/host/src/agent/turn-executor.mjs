@@ -804,6 +804,7 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      const turnInputClientIds = event.type === 'done' ? deps.activeInputClientIds?.(sessionId) ?? [] : [];
       const captureHandoff = prepared && event.type === 'done' && event.turnScope !== 'background'
         && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true;
       const deliveredInputs = captureHandoff
@@ -1013,12 +1014,17 @@ export function createTurnExecutor(deps) {
         }
         void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
         if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
+          const silencedOnPurpose =
+            deps.turnNotificationRegistry.getActiveRecord(sessionId)?.explicitOverride === 'silent';
           const settled = deps.turnNotificationRegistry.settleTurn(
             sessionId,
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
           const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && silencedOnPurpose && turnInputClientIds.length) {
+            void history.markTurnTriggersSilenced(sessionId, turnInputClientIds);
+          }
           if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {

@@ -757,6 +757,20 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     );
   }
 
+  async function markTurnTriggersSilenced(
+    sessionId: string,
+    clientIds: readonly string[],
+  ): Promise<void> {
+    await Promise.all([...new Set(clientIds)].map(clientId => queueDurableWrite(
+      sessionId,
+      `turn-silenced:${sessionId}:${clientId}`,
+      async (ownerScope) => {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, { turnSilenced: true });
+        return patched ? broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope) : false;
+      },
+    ).catch(() => false)));
+  }
+
   let writeChain: Promise<unknown> = Promise.resolve();
   const sessionWriteTails = new Map<string, Promise<unknown>>();
   let unattributedWriteTail: Promise<unknown> | null = null;
@@ -3671,6 +3685,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     markSilentHandoffCompleted,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
+    markTurnTriggersSilenced,
     enqueueDurableWrite,
     drainPersistQueue,
     getHistoryToolName,

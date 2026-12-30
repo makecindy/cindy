@@ -80,6 +80,7 @@ export const {
   markSilentHandoffCompleted,
   isSuccessfulCodexDoneEventData,
   markAutoResumeOutcome,
+  markTurnTriggersSilenced,
   enqueueDurableWrite,
   drainPersistQueue,
   getHistoryToolName,
