@@ -50,7 +50,13 @@ export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: st
       const key = JSON.stringify(['side-chat', deviceId, scope.owner.generation, scope.relayGeneration]);
       void readCompanionTask(key, deviceId, id, invoke, current).then(value => {
         const row = value as RemoteSession | null;
-        if (current() && row?.id === id) {
+        if (!current()) {
+          if (requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
+            requested.delete(id);
+          }
+          return;
+        }
+        if (row?.id === id) {
           remoteSessionStore.updateInBackground(() => remoteSessionStore.addRunningSideChat(deviceId, row));
           if (row.source === 'side-chat' && row.status === 'active' && !row.sideChatPromoted && row.parentSessionId
             && !remoteSessionStore.getSessionDeviceId(id) && !remoteSessionStore.getSessionDeviceId(row.parentSessionId)) {

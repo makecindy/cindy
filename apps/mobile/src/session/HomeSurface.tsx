@@ -1246,11 +1246,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
   }, []);
 
-  useEffect(() => {
-    if (!screenFocused || !homeAppActive) return;
-    return observeUnlistedSideChats(invoke, isCurrentHomeSyncTarget);
-  }, [screenFocused, homeAppActive, accountGeneration, homeRelayRouteGeneration, connectionEpoch, invoke, isCurrentHomeSyncTarget]);
-
   const advanceHomeSyncGeneration = useCallback((deviceId: string) => {
     const next = (homeSyncGenerationByDeviceRef.current.get(deviceId) ?? 0) + 1;
     homeSyncGenerationByDeviceRef.current.set(deviceId, next);
@@ -2698,6 +2693,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
   }), [invoke]);
 
+  const homeSyncTargetKey = useMemo(() => [...homeSyncDeviceIds].sort().join(','), [homeSyncDeviceIds]);
+
   useEffect(() => {
     const expectedAccountGeneration = accountGeneration;
     const selectedDeviceIdAtStart = selectedDeviceIdRef.current;
@@ -2719,6 +2716,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       else if (results.some((result) => !result.superseded)) setError(null);
     });
   }, [accountGeneration, homeSyncDeviceIds, homeSyncRows, hydrateDeviceSessions, reconcileHomeDeviceSyncScope, selectedDeviceId]);
+
+  useEffect(() => {
+    if (!screenFocused || !homeAppActive) return;
+    return observeUnlistedSideChats(invoke, isCurrentHomeSyncTarget);
+  }, [screenFocused, homeAppActive, accountGeneration, homeRelayRouteGeneration, connectionEpoch, selectedDeviceId, homeSyncTargetKey, invoke, isCurrentHomeSyncTarget]);
 
   useEffect(() => {
     const unregisters = homeSyncRows.map((item) =>

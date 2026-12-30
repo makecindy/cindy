@@ -142,7 +142,7 @@ interface DeviceShard {
   sessions: RemoteSession[];
   activeListSubscription?: number;
   pages?: RemoteTaskPages;
-  taskPageToken?: object;
+  sideChatCountEpochs?: Map<string, number>;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -4791,6 +4791,14 @@ export const remoteSessionStore = {
       if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
       ids.add(row.id);
       additions.push(stamp(row, deviceId, shard.deviceName));
+      if (typeof row.sideChatCount === 'number') {
+        let epochs = shard.sideChatCountEpochs;
+        if (!epochs) {
+          epochs = new Map();
+          shard.sideChatCountEpochs = epochs;
+        }
+        epochs.set(row.id, (epochs.get(row.id) ?? 0) + 1);
+      }
     }
     shard.pages = pages;
     if (additions.length) {
@@ -4864,20 +4872,33 @@ export const remoteSessionStore = {
     if (existing && status !== 'all') {
       nextSessions = retainUnqueriedSessions(existing, resolvedDeviceName, nextSessions, status);
     }
+    const nextSideChatCountEpochs = existing?.sideChatCountEpochs
+      ? new Map(existing.sideChatCountEpochs)
+      : new Map<string, number>();
+    const nextSessionIdSet = new Set(nextSessions.map((s) => s.id));
+    for (const id of nextSideChatCountEpochs.keys()) {
+      if (!nextSessionIdSet.has(id)) nextSideChatCountEpochs.delete(id);
+    }
+    for (const raw of rawSessions) {
+      if (typeof raw.sideChatCount === 'number' && nextSessionIdSet.has(raw.id)) {
+        nextSideChatCountEpochs.set(raw.id, (nextSideChatCountEpochs.get(raw.id) ?? 0) + 1);
+      }
+    }
+    const sideChatCountEpochs = nextSideChatCountEpochs.size > 0 ? nextSideChatCountEpochs : undefined;
     if (
       existing
       && existing.deviceName === resolvedDeviceName
       && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
-      existing.taskPageToken = {};
+      existing.sideChatCountEpochs = sideChatCountEpochs;
       if (existing.pages !== pages) {
         existing.pages = pages;
         emit();
       }
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages, taskPageToken: {} });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages, sideChatCountEpochs });
     if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
@@ -4978,6 +4999,7 @@ export const remoteSessionStore = {
       deviceName: currentDeviceName,
       sessions: [...(existing?.sessions ?? []), ...missing.map((s) =>
         stamp({ ...s, cacheSeeded: true }, deviceId, currentDeviceName))],
+      sideChatCountEpochs: existing?.sideChatCountEpochs,
     });
     for (const { id } of missing) {
       if (!sessionMakerActivityEpochs.has(id)) holdInboxSignals(id, deviceId, inboxSignals?.get(id));
@@ -7778,17 +7800,31 @@ export const remoteSessionStore = {
 
   captureSideChatCountGuard(parentId: string): () => boolean {
     const deviceId = sessionDeviceIndex.get(parentId);
-    const page = deviceId && shards.get(deviceId)?.taskPageToken;
+    const epoch = deviceId ? (shards.get(deviceId)?.sideChatCountEpochs?.get(parentId) ?? 0) : 0;
     const count = sessionById(parentId)?.sideChatCount;
-    return () => sessionDeviceIndex.get(parentId) === deviceId
-      && (!deviceId || shards.get(deviceId)?.taskPageToken === page)
-      && sessionById(parentId)?.sideChatCount === count;
+    return () => {
+      const currentDeviceId = sessionDeviceIndex.get(parentId);
+      if (deviceId && currentDeviceId !== deviceId) return false;
+      const currentEpoch = currentDeviceId
+        ? (shards.get(currentDeviceId)?.sideChatCountEpochs?.get(parentId) ?? 0)
+        : 0;
+      return currentEpoch === epoch && sessionById(parentId)?.sideChatCount === count;
+    };
   },
 
   setSideChatCount(deviceId: string, parentId: string, count: number): void {
     const parent = sessionById(parentId);
     if (!parent?.deviceLinkDeviceId || parent.sideChatCount === count
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+    const shard = shards.get(parent.deviceLinkDeviceId);
+    if (shard) {
+      let epochs = shard.sideChatCountEpochs;
+      if (!epochs) {
+        epochs = new Map();
+        shard.sideChatCountEpochs = epochs;
+      }
+      epochs.set(parentId, (epochs.get(parentId) ?? 0) + 1);
+    }
     bumpDeviceSessionListMutationEpoch(parent.deviceLinkDeviceId);
     if (deviceId !== parent.deviceLinkDeviceId) bumpDeviceSessionListMutationEpoch(deviceId);
     this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: count });

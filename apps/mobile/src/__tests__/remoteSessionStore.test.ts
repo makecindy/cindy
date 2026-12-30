@@ -219,6 +219,32 @@ it('retries unlisted running side-chat discovery after a transient read rejectio
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 
+it('retries unlisted running side-chat discovery after a deselected device becomes targeted again', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main')]);
+  const child = session('side-filter', { source: 'side-chat', parentSessionId: 'main' });
+  let targeted = true;
+  const firstRead = Promise.withResolvers<unknown>();
+  const invoke = vi.fn()
+    .mockImplementationOnce(() => firstRead.promise)
+    .mockResolvedValueOnce([child]);
+  const off = observeUnlistedSideChats(invoke, (deviceId) => deviceId === 'dev-1' && targeted);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: 'side-filter', isTurnRunning: true }]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    targeted = false;
+    firstRead.resolve([child]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(runningSideChatIds('dev-1', 'main')).toEqual([]);
+
+    targeted = true;
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main', { title: 'Revisited' })]);
+    await vi.waitFor(() => expect(runningSideChatIds('dev-1', 'main')).toEqual(['side-filter']));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
 it('preserves needs-interaction activity across a batch of unlisted running side chats', async () => {
   remoteSessionStore.clear();
   setMobileAuthOwner('user-1');
