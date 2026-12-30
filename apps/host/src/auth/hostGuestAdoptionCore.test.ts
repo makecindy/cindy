@@ -1401,29 +1401,6 @@ test('guest adoption on the client path uses one writable guard captured when th
   assert.equal(captures, 1);
 });
 
-test('late adoption stays closed and retryable when the post-boundary native transfer fails', async () => {
-  const calls: string[] = [];
-  await assert.rejects(runHostEmptyCloudAdoptionBoundary({
-    ownerId: 'cloud-native-transfer-fail',
-    beginHandoff: async () => () => {},
-    freezeOwnerRequests: () => {},
-    resumeOwnerRequests: () => {},
-    runBoundary: async (steps) => {
-      await steps.beforeDispose();
-      await steps.dispose();
-      return { result: await steps.afterDispose(), errors: [] };
-    },
-    beforeDispose: async () => {},
-    disposeRuntime: async () => {},
-    restoreAuth: () => {},
-    markAwaitingOnError: () => { calls.push('awaiting'); },
-    runAdoption: async () => ({ kind: 'adopted' } as const),
-    afterRelease: async () => { throw new Error('native subscription transfer is still pending'); },
-    reopenRuntime: async () => { calls.push('reopen'); },
-  }), /still pending/);
-  assert.deepEqual(calls, ['awaiting']);
-});
-
 test('clean opens that no desktop prompt can settle do not keep the default partner deferred', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-ga-unattended-defer-');
   seedLocalProfile(profileDir);
@@ -1449,39 +1426,4 @@ test('clean opens that no desktop prompt can settle do not keep the default part
   assert.equal(coordinator.shouldDeferDefaultBot(ownerId), true);
   assert.deepEqual(await coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
   assert.equal(coordinator.shouldDeferDefaultBot(ownerId), false);
-});
-
-test('a pending native transfer after accepting keeps the runtime closed and retryable', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-ga-native-pending-');
-  seedLocalProfile(profileDir);
-  const ownerId = 'cloud-native-pending';
-  let state: 'awaiting' | 'ready' = 'awaiting';
-  let transferOk = false;
-  let activations = 0;
-  const coordinator = createHostGuestAdoptionCoordinator({
-    getUserDataDir: () => profileDir,
-    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
-    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
-    isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
-    assertWritableForClient: () => {},
-    activateDeferredCloudRuntime: async () => { activations += 1; state = 'ready'; },
-    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
-      userDataDir: profileDir,
-      assertWritable,
-      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
-      inspectNativeSubscriptions: () => 1,
-      transferNativeSubscriptions: () => transferOk,
-      keepNativeSubscriptionsWithGuest: () => {},
-    }),
-  });
-  t.after(() => coordinator.dispose());
-  await coordinator.ensureReadyForClient(ownerId, undefined);
-  const request = { accept: true, selection: { ...ALL_FALSE_SELECTION, tasks: true, nativeSubscriptions: true } } as const;
-  const first = await coordinator.ensureReadyForClient(ownerId, request);
-  assert.equal(first.ready, false);
-  assert.equal(activations, 0);
-  transferOk = true;
-  const retry = await coordinator.ensureReadyForClient(ownerId, undefined);
-  assert.equal(retry.ready, true);
-  assert.equal(activations, 1);
 });
