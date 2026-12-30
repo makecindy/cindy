@@ -361,8 +361,10 @@ it.each([
   await applyEdit(file, versions[1]);
   const pending = Promise.withResolvers<ReviewFileDiffData>();
   file.fileDiff.mockImplementationOnce(() => pending.promise);
+  const readsBeforeRefresh = file.fileDiff.mock.calls.length;
   clickRefresh();
   await screen.findByText(loadingLabel());
+  await waitFor(() => expect(file.fileDiff).toHaveBeenCalledTimes(readsBeforeRefresh + 1));
   const changedWhileLoading = screen.queryByRole('button', { name: changedLabel() });
 
   await act(async () => {

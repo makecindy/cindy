@@ -120,6 +120,8 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
   private var relayOnly = false
   private var opened = false, emittedCongested = false, shutdownDone = false
   private var selectedRoute: String?
+  private var selectedPairType: String?
+  private var selectedPairGeneration = 0
 
   init(queue: DispatchQueue, teardownQueue: DispatchQueue, emit: @escaping (String, [String: Any]) -> Void, finish: @escaping (String?) -> Void) {
     self.queue = queue
@@ -357,10 +359,32 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     }
   }
 
-  private func reportRoute(_ route: String) {
-    guard !isClosedState(), selectedRoute != route else { return }
+  private static func formatPairType(_ local: String?, _ remote: String?) -> String? {
+    let valid: Set<String> = ["host", "srflx", "prflx", "relay"]
+    guard let local, let remote, valid.contains(local), valid.contains(remote) else { return nil }
+    return "\(local)-\(remote)"
+  }
+
+  private static func candidateTypeFromSdp(_ sdp: String) -> String? {
+    let parts = sdp.split(separator: " ")
+    guard parts.count >= 8, parts[6] == "typ" else { return nil }
+    return String(parts[7])
+  }
+
+  private func reportRoute(_ route: String, pairType: String? = nil, pairGeneration: Int? = nil) {
+    guard !isClosedState() else { return }
+    let routeChanged = selectedRoute != route
+    let pairChanged = pairType != nil && selectedPairType != pairType
+    let generationChanged = pairGeneration != nil && selectedPairGeneration != pairGeneration
+    guard routeChanged || pairChanged || generationChanged else { return }
     selectedRoute = route
-    if opened { emit("route", ["route": route]) }
+    if let pairType { selectedPairType = pairType }
+    if let pairGeneration { selectedPairGeneration = pairGeneration }
+    if opened {
+      var payload: [String: Any] = ["route": route, "pairGeneration": selectedPairGeneration]
+      if let pair = selectedPairType { payload["pairType"] = pair }
+      emit("route", payload)
+    }
   }
 
   private func reportOpen(_ route: String) {
@@ -373,7 +397,9 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
       reportedBufferedBytes = channel?.bufferedAmount ?? 0
     }
     sendLock.unlock()
-    emit("open", ["route": route])
+    var payload: [String: Any] = ["route": route, "pairGeneration": selectedPairGeneration]
+    if let pair = selectedPairType { payload["pairType"] = pair }
+    emit("open", payload)
   }
 
   func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
@@ -391,10 +417,10 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
             let pair = pairId.flatMap { rows[$0] } ?? rows.values.first {
               $0.type == "candidate-pair" && $0.values["state"] as? String == "succeeded" && $0.values["nominated"] as? Bool == true
             }
-            let turn = ["localCandidateId", "remoteCandidateId"].contains { key in
-              (pair?.values[key] as? String).flatMap { rows[$0] }?.values["candidateType"] as? String == "relay"
-            }
-            session.reportRoute(turn ? "turn" : "direct")
+            let localType = (pair?.values["localCandidateId"] as? String).flatMap { rows[$0]?.values["candidateType"] as? String }
+            let remoteType = (pair?.values["remoteCandidateId"] as? String).flatMap { rows[$0]?.values["candidateType"] as? String }
+            let turn = localType == "relay" || remoteType == "relay"
+            session.reportRoute(turn ? "turn" : "direct", pairType: Self.formatPairType(localType, remoteType))
           }
         }
       case .closing, .closed: self.finish(nil)
@@ -427,11 +453,14 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
 
   func peerConnection(_ connection: RTCPeerConnection, didChangeLocalCandidate local: RTCIceCandidate,
                       remoteCandidate remote: RTCIceCandidate, lastReceivedMs: Int32, changeReason: String) {
-    let isRelay = [local, remote].contains { candidate in
-      let parts = candidate.sdp.split(separator: " ")
-      return parts.count >= 8 && parts[6] == "typ" && parts[7] == "relay"
+    let localType = Self.candidateTypeFromSdp(local.sdp)
+    let remoteType = Self.candidateTypeFromSdp(remote.sdp)
+    let isRelay = localType == "relay" || remoteType == "relay"
+    let pairType = Self.formatPairType(localType, remoteType)
+    withPeer(connection) { session in
+      let pairGeneration = session.selectedPairGeneration + 1
+      session.reportRoute((session.relayOnly || isRelay) ? "turn" : "direct", pairType: pairType, pairGeneration: pairGeneration)
     }
-    withPeer(connection) { $0.reportRoute(($0.relayOnly || isRelay) ? "turn" : "direct") }
   }
 
   func peerConnection(_ connection: RTCPeerConnection, didChange state: RTCIceGatheringState) {
