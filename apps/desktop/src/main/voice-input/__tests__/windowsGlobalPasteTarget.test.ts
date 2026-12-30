@@ -795,6 +795,69 @@ describe('Windows global voice overlay paste target preservation', () => {
     expect(globalModule.getGlobalOverlayPasteTarget()).toBeNull();
   });
 
+  it('keeps verifying an in-flight paste against its own target without overwriting a newer round target', async () => {
+    setPlatform('win32');
+    const desktop = createFakeWin32Desktop({
+      foregroundHwnd: 1001n,
+      canRestoreForeground: false,
+      windowPids: { '1001': 4001, '2002': 4002, '3003': 4003 },
+      imagePaths: {
+        4001: 'C:\\Windows\\System32\\notepad.exe',
+        4002: 'C:\\Users\\demo\\WeChat\\WeChat.exe',
+        4003: 'C:\\Program Files\\Code\\Code.exe',
+      },
+    });
+    await bindWindowsClientToFakeDesktop(desktop);
+
+    let resolveRound1Capture!: (value: WindowsCapturedOverlayTarget | null) => void;
+    mocks.windowsCaptureTarget.mockImplementationOnce(
+      () => new Promise<WindowsCapturedOverlayTarget | null>((resolve) => {
+        resolveRound1Capture = resolve;
+      }),
+    );
+
+    await startWindowsDictationOverlay();
+    desktop.setForegroundWindowHwnd(2002n);
+
+    await mocks.handlers.get('voice-input:global-overlay-close')?.({}, { preservePasteTarget: true });
+    const round1PastePromise = mocks.handlers.get('voice-input:global-paste')?.({}, { text: 'round 1 text' });
+    await flushMicrotasks();
+
+    desktop.setForegroundWindowHwnd(3003n);
+    mocks.windowsListenerOptions.onTrigger?.('start');
+    await flushMicrotasks();
+    const round2Overlay = mocks.createdOverlayWindows[mocks.createdOverlayWindows.length - 1]!;
+    mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: round2Overlay.webContents });
+    await flushMicrotasks();
+    expect(globalModule.getGlobalOverlayPasteTarget()).toMatchObject({
+      hwnd: '3003',
+      pid: 4003,
+      processName: 'Code',
+    });
+
+    resolveRound1Capture({
+      target: { hwnd: '1001', pid: 4001, processName: 'notepad', bundleId: 'notepad' },
+      context: null,
+      frame: null,
+    });
+    const round1Result = await round1PastePromise;
+
+    expect(desktop.setForegroundCalls).toContain(1001n);
+    expect(desktop.pastedToHwnds).toEqual([]);
+    expect(round1Result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+    expect(globalModule.getGlobalOverlayPasteTarget()).toMatchObject({
+      hwnd: '3003',
+      pid: 4003,
+      processName: 'Code',
+    });
+
+    await mocks.handlers.get('voice-input:global-overlay-close')?.({}, { preservePasteTarget: true });
+    const round2Result = await mocks.handlers.get('voice-input:global-paste')?.({}, { text: 'round 2 text' });
+    expect(round2Result).toEqual({ ok: true });
+    expect(desktop.pastedToHwnds).toEqual([3003n]);
+    expect(globalModule.getGlobalOverlayPasteTarget()).toBeNull();
+  });
+
   it('keeps macOS warm-overlay hiding and Linux X11/Wayland target resolution unchanged', async () => {
     setPlatform('darwin');
     mocks.execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string) => void) => {

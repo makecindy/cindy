@@ -3953,14 +3953,13 @@ async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
   }
   try {
     const resolvedTarget = await pendingTargetPromise;
-    if (overlayPasteTargetPromise !== pendingTargetPromise && overlayPasteTarget !== resolvedTarget) {
-      return null;
+    if (overlayPasteTargetPromise === pendingTargetPromise) {
+      overlayPasteTarget = resolvedTarget;
     }
-    overlayPasteTarget = resolvedTarget;
     log.debug(PASTE_DEBUG_TAG, 'resolve target from promise', {
-      target: describePasteTarget(overlayPasteTarget),
+      target: describePasteTarget(resolvedTarget),
     });
-    return overlayPasteTarget;
+    return resolvedTarget;
   } catch (error) {
     log.warn('resolve paste target failed', { error: stringifyError(error) });
     return null;
