@@ -30,6 +30,7 @@ async function harness(options: {
   local?: unknown;
   usable?: string[];
   request?: AccountPreferenceRequest;
+  person?: { name?: string; enterpriseName?: string };
 } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'peer-inbox-holder-'));
   directories.push(dir);
@@ -52,7 +53,9 @@ async function harness(options: {
     init.assertCurrent?.();
     paths.push(route);
     if (route === '/inbox/settings') return { enabled: true, deviceId: 'studio', thisDevice: 'studio', revision: 1, seenAt: null, unseen: 0 };
-    if (route.startsWith('/inbox/messages?box=in')) return { messages: [message], people: { [LIN]: { id: LIN, name: 'Lin' } }, nextBefore: null };
+    if (route.startsWith('/inbox/messages?box=in')) {
+      return { messages: [message], people: { [LIN]: { id: LIN, name: 'Lin', ...options.person } }, nextBefore: null };
+    }
     if (route.startsWith('/inbox/messages?box=out')) return { messages: [], people: {} };
     if (route === '/inbox/contacts') return [];
     if (route.endsWith('/claim')) return { epoch: 1 };
@@ -72,7 +75,7 @@ async function harness(options: {
       isSessionUsable: async sessionId => (options.usable ?? []).includes(sessionId),
       hasPendingInput: async () => false,
       defaultRoute: () => options.route === null ? undefined : options.route ?? ROUTE,
-      taskTitle: name => `Message from ${name}`,
+      taskTitle: name => `Message from {{name}}`.replace('{{name}}', () => name),
       broadcast: () => { broadcasts += 1; },
     },
     request,
@@ -112,6 +115,36 @@ describe('Cindy message inbox holder', () => {
     }]);
     expect((await h.readLocal()).sessions).toEqual({ [MESSAGE]: 'task-new' });
     expect(h.broadcasts()).toBeGreaterThan(0);
+    h.holder.dispose();
+  });
+
+  it('uses the enterprise name for the task title and source while keeping the actor route', async () => {
+    const h = await harness({ person: { name: 'Alice', enterpriseName: 'Acme $&' } });
+    await h.holder.inbox().sync();
+    expect(h.sent).toEqual([expect.objectContaining({
+      route: ROUTE, title: 'Message from Acme $&',
+      sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Acme $&' },
+    })]);
+    h.holder.dispose();
+  });
+
+  it('falls back to the ordinary name when the enterprise name is empty', async () => {
+    const h = await harness({ person: { name: 'Acme $$', enterpriseName: '  ' } });
+    await h.holder.inbox().sync();
+    expect(h.sent).toEqual([expect.objectContaining({
+      route: ROUTE, title: 'Message from Acme $$',
+      sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Acme $$' },
+    })]);
+    h.holder.dispose();
+  });
+
+  it('keeps an empty display name empty while retaining the actor identity', async () => {
+    const h = await harness({ person: { name: '', enterpriseName: '' } });
+    await h.holder.inbox().sync();
+    expect(h.sent).toEqual([expect.objectContaining({
+      route: ROUTE, title: 'Message from ',
+      sourcePlugin: { pluginId: `cindy-peer:${LIN}` },
+    })]);
     h.holder.dispose();
   });
 
