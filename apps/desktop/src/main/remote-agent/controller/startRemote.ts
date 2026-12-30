@@ -785,9 +785,15 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
+  const resolveCodexPath = kind === 'codex' && !hostToolsOnly && deps.codexPath
+    ? () => {
+        try { return deps.codexPath?.(); }
+        catch { return undefined; }
+      }
+    : undefined;
+  const initialCodexPath = resolveCodexPath?.();
+  const readingHttpServers = resolveCodexPath && initialCodexPath
+    ? httpServersForTask(opts, { codexPath: resolveCodexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
@@ -862,9 +868,9 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const relay = codexPath
+  const relay = resolveCodexPath && initialCodexPath
     ? new ExecServerRelay({
-        codexPath,
+        codexPath: resolveCodexPath,
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,

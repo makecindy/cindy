@@ -57,9 +57,7 @@ import {
   setWorkspaceProviderSource,
 } from './workspaceProviderSourceStore.js';
 import {
-  applyIncomingServerWorkspacePrefs,
   clearWorkspacePrefsFor,
-  listWorkspacePrefs,
   markWorkspacePrefsMigrated,
   isSharedPrefsAdopted,
   moveWorkspacePrefsToRenamed,
@@ -179,7 +177,12 @@ import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
 import { inspectOfficialHookSettings } from './store.js';
 import { officialAccountFingerprint } from './accountFingerprint.js';
-import { prefsBindingKey, prefsProjectionTeams, prefsTeamIsCurrent } from './prefsChannelBinding.js';
+import {
+  applyPushedWorkspacePrefs,
+  prefsBindingKey,
+  prefsProjectionTeams,
+  prefsTeamIsCurrent,
+} from './prefsChannelBinding.js';
 
 const log = createLogger('hook-control');
 
@@ -451,8 +454,7 @@ function settleChannelIntoShared(
 function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWorkspacePrefs[]): void {
   try {
     const sourcesBefore = snapshotWorkspaceProviderSources();
-    const rowsBefore = listWorkspacePrefs(channel);
-    applyIncomingServerWorkspacePrefs(channel, prefs);
+    const applied = applyPushedWorkspacePrefs(ensureInstances().manager.snapshot(), channel, prefs);
     applyRetiredProjectNames();
     rebroadcastWorkspaceProviderSources(sourcesBefore);
     remotePrefsSnapshotGenerations.set(
@@ -460,7 +462,7 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
       (remotePrefsSnapshotGenerations.get(channel) ?? 0) + 1,
     );
     markWorkspacePrefsMigrated(channel);
-    settleChannelIntoShared(channel, { before: rowsBefore, server: prefs });
+    settleChannelIntoShared(channel, applied);
   } catch (err) {
     log.warn(
       `local workspace prefs replace (${channel}) failed: ${err instanceof Error ? err.message : String(err)}`,

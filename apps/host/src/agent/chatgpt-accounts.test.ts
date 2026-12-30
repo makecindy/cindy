@@ -264,7 +264,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   fs.writeFileSync(path.join(rgDir, 'rg'), '', { mode: 0o755 });
   const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcpRuntime.close());
-  const codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: codexBinary, config, modelAccess, mcp: mcpRuntime,
+  const codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => codexBinary, config, modelAccess, mcp: mcpRuntime,
     groupStorage: createHostGroupStorage(() => null), publish: () => {}, isProfileHeld });
   t.after(() => codexRuntime.close());
   let graph: ReturnType<typeof createHostAgentGraph>;
@@ -273,7 +273,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     resolveTaskId: (sdkSessionId: string) => graph.maker.listActiveSessions().find(session => session.requestSessionId === sdkSessionId)?.id ?? null } as never);
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
-  graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: claudeBinary, codexBinaryPath: codexBinary, piBinaryPath: piBinary,
+  graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary, piBinaryPath: piBinary,
     codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, profileHoldGeneration: () => holds, providerConfig: config, ...graphPorts } as never);
   t.after(() => graph.maker.shutdown?.());
   t.after(() => graph.piPackages.close());

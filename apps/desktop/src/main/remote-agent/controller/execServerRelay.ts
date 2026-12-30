@@ -43,7 +43,7 @@ const SLOW_PUSH_MS = 2_000;
 const SLOW_FIRST_REPLY_MS = 2_000;
 
 export interface ExecServerRelayDeps {
-  codexPath: string;
+  codexPath: string | (() => string | undefined);
   onLocalProcess?(child: ChildProcessWithoutNullStreams): void;
   cwd: string;
   workspace: ExecutorWorkspace;
@@ -547,11 +547,24 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    let codexPath: string | undefined;
+    try {
+      codexPath = typeof this.deps.codexPath === 'function' ? this.deps.codexPath() : this.deps.codexPath;
+    } catch (error) {
+      this.deps.log?.warn('remote agent: exec-server binary unavailable', { error: String(error) });
+      this.send({ connId, kind: 'close' });
+      return;
+    }
+    if (!codexPath) {
+      this.deps.log?.warn('remote agent: exec-server binary unavailable');
+      this.send({ connId, kind: 'close' });
+      return;
+    }
     const env = { ...(this.deps.env ?? process.env) };
     applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
+      child = spawn(codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
