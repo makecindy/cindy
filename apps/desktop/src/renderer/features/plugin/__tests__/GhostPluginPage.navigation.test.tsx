@@ -3058,6 +3058,66 @@ describe('plugin use details and independent author management', () => {
     expect(screen.queryByRole('region', { name: `${prefix}.publicationProgress` })).toBeNull();
   });
 
+  it.each([
+    'CONTRIBUTION_UPLOAD_UNCONFIRMED',
+    'CONTRIBUTION_RESULT_UNCONFIRMED',
+    'CONTRIBUTION_PENDING_OTHER_PACKAGE',
+  ] as const)(
+    'keeps an inline alert in the publish dialog after %s even when online refresh succeeds',
+    async (code) => {
+      auth.mode = 'cloud';
+      const installed = localAuthorInstallation('1.3.0');
+      window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+      const api = authorApi();
+      const own = await api.detail();
+      own.plugin.latestSubmission = null;
+      const prepared: ContributionTransferView['prepared'] = {
+        preparedId: 'submit-package',
+        instanceId: installed.instanceKey!,
+        pluginId: detail.pluginId,
+        ghostId: detail.ghostId,
+        name: 'Local Author Plugin',
+        description: '',
+        version: '1.3.0',
+        releaseNotes: 'Complete changes',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 100,
+        expiresAt: '2099-01-01T00:00:00Z',
+        preflight: {
+          subject: { authority: 'https://issuer.test', membershipId: 'member-A' },
+          queriedAt: '2026-10-21T00:00:00Z',
+          policyVersion: 2,
+          target: { pluginId: detail.pluginId, ghostId: detail.ghostId, version: '1.3.0', expectedRelease: null },
+          pendingRelease: null,
+          blockers: [],
+          actions: { canSubmit: true },
+        },
+      };
+      api.prepare.mockResolvedValue(prepared);
+      api.submit.mockResolvedValue({
+        localId: prepared.preparedId,
+        prepared,
+        stage: 'complete',
+        errorCode: code,
+        operation: null,
+      });
+      const error = vi.spyOn(toast, 'error').mockReturnValue('submit-error');
+      Object.assign(window.electronAPI, {
+        pluginContributions: { ...api, status: vi.fn(), discard: vi.fn().mockResolvedValue(undefined) },
+      });
+      render(page(`/plugins?ghost=${installed.instanceKey}`));
+      await screen.findByRole('heading', { name: 'Local Author Plugin' });
+      const picker = await openLocalPublishing();
+      const submit = await within(picker).findByRole('button', { name: `${prefix}.submitVersion` });
+      fireEvent.click(submit);
+
+      await waitFor(() => expect(error).toHaveBeenCalledWith(`${prefix}.errors.${code}`));
+      await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(2));
+      const alert = await within(picker).findByRole('alert');
+      expect(alert.textContent).toBe(`${prefix}.errors.${code}`);
+    },
+  );
+
   it.each(['cancelled', 'rejected', 'approved', 'pending'] as const)(
     'hides the installed-version submit action after a %s submission', async reviewStatus => {
       auth.mode = 'cloud';
@@ -3913,4 +3973,53 @@ it.each(['market', 'installed'] as const)('allows history forward out of %s deta
   expect(await screen.findByText('Forward destination')).toBeTruthy();
   expect(router.state.location.pathname).toBe('/origin');
   router.dispose();
+});
+
+it('shows both chat and panel toggle in detail for a plugin with command and tab panel', async () => {
+  const hybrid: InstalledGhost = {
+    manifest: {
+      schemaVersion: 3,
+      id: 'xd-oa',
+      name: 'XD OA Assistant',
+      version: '1.4.1',
+      kind: 'chip',
+      entry: 'main.js',
+      command: 'xdoa',
+      panel: { title: 'OA', html: 'ui/oa.html', position: 'tab' },
+      mainView: { title: 'OA', html: 'ui/oa.html' },
+    },
+    dir: '/plugins/xd-oa',
+    enabled: true,
+    approval: { state: 'approved', revision: 'hybrid-1' },
+  };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [hybrid] });
+  window.electronAPI.ghosts.setupStatus = vi.fn().mockResolvedValue({
+    ready: true, missingGroups: [], reauth: [],
+  });
+  window.electronAPI.pluginMarket.snapshot = async () => ({
+    items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+  });
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'XD OA Assistant' }));
+  const chat = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+  const openPanel = screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' });
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+
+  fireEvent.click(openPanel);
+  expect(await screen.findByTestId('replacement-panel')).toBeTruthy();
+  const closePanel = screen.getByRole('button', { name: 'settings.ghosts.detail.closePanelAction' });
+
+  fireEvent.click(closePanel);
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+  expect(screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' })).toBeTruthy();
+
+  fireEvent.click(chat);
+  await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)?.pendingGhostId).toBe('xd-oa'));
 });

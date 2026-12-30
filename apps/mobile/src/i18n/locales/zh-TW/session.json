@@ -371,6 +371,10 @@
         "title": "上下文用量",
         "unavailable": "暫無上下文資料",
         "estimate": {
+          "acpNote": "僅估算 Cindy 傳送和可見的文字。不含引擎內建提示詞和工具、引擎內部壓縮歷史及實際斷詞。與回報的輸入和上下文總量分開顯示。",
+          "engineUsageUnavailable": "引擎未回報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已按 12 KB 裁剪）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（完整宣告）",
           "title": "文字估算",
           "delivery": "答案交付",
           "host": "Cindy 規則",
@@ -965,6 +969,7 @@
     "REMOTE_AGENT_EXPIRED": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_NOT_FOUND": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_BUSY": "那臺電腦上同時執行的任務太多。先結束一些任務後再試。",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "短時間內建立的共享任務過多。請稍後再試，現有任務仍可繼續使用。",
     "REMOTE_AGENT_DEVICE_LIMIT": "這台裝置保留的遠端任務數已達上限。可歸檔暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。",
     "REMOTE_AGENT_TOTAL_LIMIT": "遠端電腦保留的任務總數已達上限。請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "之前在那台電腦上的對話沒能接上，Agent 會在沒有之前上下文的情況下繼續。",
