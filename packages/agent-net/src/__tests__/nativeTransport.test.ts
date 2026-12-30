@@ -1,7 +1,7 @@
 import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, type MockInstance } from 'vitest';
 import { SendStream } from '@cindy/agent-net-core/node';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
@@ -116,6 +116,7 @@ it.each(['native', 'wasm'] as const)(
     const encode = (message: object) => Buffer.from(JSON.stringify(message) + '\n');
     let socket: AgentNetSocket | undefined;
     let native: NativeTransport | undefined;
+    let attachPeer: MockInstance<AgentNetWebRtcOverlay['attachPeer']> | undefined;
     let connect!: () => void;
     let deliver!: (message: object) => void;
     try {
@@ -180,6 +181,7 @@ it.each(['native', 'wasm'] as const)(
             async destroy() {},
           };
           native = await NativeTransport.create(engine, { ...options, webrtcRuntime: runtime, webrtcRole: 'initiator' }, [], true);
+          attachPeer = vi.spyOn(native.webrtcOverlay!, 'attachPeer');
           connect = () => { id++; opensControl = true; native!.wake(); };
           deliver = message => { incoming.push(encode(message)); native!.wake(); };
           return native;
@@ -231,6 +233,23 @@ it.each(['native', 'wasm'] as const)(
       expect(offers).toHaveLength(3);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(offers).toHaveLength(4);
+      if (mode === 'native') {
+        const [peerId, port] = attachPeer!.mock.lastCall!;
+        expect(peerId).toBe(remote.deviceId);
+        expect(port.isRelayAvailable?.()).toBe(false);
+        uplink.devices = uplink.devices.map(device => ({ ...device, online: true }));
+        uplink.emit('directory');
+        expect(port.isRelayAvailable?.()).toBe(true);
+        const onlineDevices = uplink.devices;
+        uplink.devices = onlineDevices.map(device => ({ ...device, online: false }));
+        uplink.emit('directory');
+        expect(port.isRelayAvailable?.()).toBe(false);
+        uplink.devices = onlineDevices;
+        uplink.emit('directory');
+        expect(port.isRelayAvailable?.()).toBe(true);
+        uplink.emit('close', 1006);
+        expect(port.isRelayAvailable?.()).toBe(false);
+      }
     } finally {
       socket?.close();
       await native?.close();
