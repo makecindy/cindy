@@ -4685,6 +4685,11 @@ export function createTurnRunner(
     void im.setTyping(turn.userId, true).catch(() => {});
   }
 
+  function startTypingAfterOptions<T>(turn: TurnState, options: T): T {
+    startTypingFor(turn);
+    return options;
+  }
+
   function stopTypingFor(turn: TurnState): void {
     if (!turn.typingStarted) return;
     turn.typingStarted = false;
@@ -5582,14 +5587,13 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
-      startTypingFor(turn);
-      const retryAutoReviewSend = buildImAutoReviewSendOptions(
+      const retryAutoReviewSend = startTypingAfterOptions(turn, buildImAutoReviewSendOptions(
         rowId,
         state.makerSession,
         item,
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
-      );
+      ));
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
@@ -6432,6 +6436,7 @@ export function createTurnRunner(
     if (claim.phase !== 'claimed') return false;
     if (phase === 'dispatched') claim.dispatch?.(claim.startedAt);
     claim.phase = phase;
+    if (phase === 'settled') stopTypingFor(item.turn);
     claimedInputs.delete(item);
     return true;
   }
