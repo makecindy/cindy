@@ -4,6 +4,7 @@ import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
 import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from './orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
@@ -54,6 +55,7 @@ import type {
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from './toolResultCompactionTx.js';
@@ -173,6 +175,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return orcaArchiveWorkersByTeam(db, txArgs);
     case 'orca.reconcileInactiveTeamWorkersForLead':
       return orcaReconcileInactiveTeamWorkersForLead(db, txArgs);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(db, txArgs);
     case 'sessions.renameTitles':
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':
@@ -2615,16 +2619,31 @@ function messageRewindUserAfterClear(
   const clientId = expectString(payload.clientId, 'clientId');
   const rewoundAt = expectNumber(payload.rewoundAt, 'rewoundAt');
   const discard = payload.discard === true;
+  const onlySteerUuid = payload.onlySteerUuid === undefined
+    ? undefined
+    : expectString(payload.onlySteerUuid, 'onlySteerUuid');
   const transaction = db.transaction(() => {
-    const changes = db
-      .prepare(
-        "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
-      )
-      .run(rewoundAt, sessionId, clientId).changes;
+    const changes = onlySteerUuid !== undefined
+      ? db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+          )
+          .run(rewoundAt, sessionId, clientId, onlySteerUuid).changes
+      : db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
+          )
+          .run(rewoundAt, sessionId, clientId).changes;
     if (changes > 0 && discard) {
-      db.prepare(
-        "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
-      ).run(sessionId, clientId, rewoundAt);
+      if (onlySteerUuid !== undefined) {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ? AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+        ).run(sessionId, clientId, rewoundAt, onlySteerUuid);
+      } else {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
+        ).run(sessionId, clientId, rewoundAt);
+      }
       db.prepare(
         'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
       ).run(sessionId);
@@ -3218,7 +3237,7 @@ function compactSessionToolResults(
   });
 
   const selectSession = db.prepare(`
-    SELECT id
+    SELECT id, status
       FROM sessions
      WHERE id = ?
        AND status IN ('archived', 'deleted')
@@ -3259,9 +3278,64 @@ function compactSessionToolResults(
   `);
 
   return db.transaction(() => {
-    const session = selectSession.get(sessionId) as { id: string } | undefined;
+    const session = selectSession.get(sessionId) as { id: string; status: string } | undefined;
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+
+    if (session.status === 'archived') {
+      const hasCreatedAt = (
+        db.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>
+      ).some((col) => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? db.prepare(`
+            SELECT rowid, created_at AS createdAt, content
+              FROM messages
+             WHERE session_id = ?
+               AND created_at >= ?
+               AND (created_at > ? OR rowid > ?)
+               AND role = 'tool_result'
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY created_at ASC, rowid ASC
+             LIMIT 100
+          `)
+        : db.prepare(`
+            SELECT rowid, content
+              FROM messages
+             WHERE session_id = ?
+               AND role = 'tool_result'
+               AND rowid > ?
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY rowid ASC
+             LIMIT 100
+          `);
+      const updateArchivedMessage = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = (
+          hasCreatedAt
+            ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+            : selectArchivedBatch.all(session.id, afterRowid)
+        ) as Array<{ rowid: number; createdAt?: number; content: string }>;
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
 
     const summary = summarizeCandidates.get(session.id) as { originalBytes: number };

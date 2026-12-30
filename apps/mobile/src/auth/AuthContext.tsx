@@ -152,6 +152,7 @@ import { clearPersistedRegisteredProjectsCache } from '@/session/registeredProje
 import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
+import { clearPersistedQueueEditLocks } from '@/session/remoteQueueEditLock';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { updateCredentialAccessToken } from '@/remote-desktop/credentialIdentity';
@@ -161,6 +162,7 @@ import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache'
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { clearAllMobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { clearComposerDrafts } from '@/session/composerDraftStore';
+import { clearSyncedComposerDrafts } from '@/session/syncedComposerDraftStore';
 import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
@@ -3231,6 +3233,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearHistoryDisk(),
         clearAllMobileDurableOutbox().catch(() => undefined),
         clearComposerDrafts().catch(() => undefined),
+        clearSyncedComposerDrafts().catch(() => undefined),
         clearPersistedMessageReadingPositions().catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
         clearPersistedDeviceDirectoryCache().catch(() => undefined),
@@ -3241,6 +3244,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearCachedHomeListSnapshot().catch(() => undefined),
         clearProjectIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
+        clearPersistedQueueEditLocks(cleanupAccountKey || undefined).catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
         clearCloudComputerEntryCache().catch(() => undefined),

@@ -941,6 +941,7 @@ export function AgentActionRow({
             filePath: absPath,
             fileName: basename(absPath),
             triggerRef,
+            file: fileCtx,
           });
         } else {
           setLightbox({ kind: 'file', path: absPath, name: basename(absPath) });

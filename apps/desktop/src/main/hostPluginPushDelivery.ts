@@ -110,7 +110,9 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
 }
 
 export function isHostPreferencePush(channel: string) {
-  return channel === 'maker:new-maker-worktree-branch:changed' || channel === 'maker:worker-creation-prefs:apply';
+  return channel === 'maker:new-maker-worktree-branch:changed'
+    || channel === 'maker:worker-creation-prefs:apply'
+    || channel === 'maker:model-favorites:changed';
 }
 
 export function deliverHostPreferencePush<W extends HostPluginPushWindow>(

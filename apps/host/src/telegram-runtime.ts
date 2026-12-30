@@ -305,6 +305,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   const unbind = bindImRuntimePorts({
     companionRoutes: feishuRoutes?.personal,
     maker: () => maker,
+    isExecutionPaused: id => input.isExecutionPaused(id),
     async createSession(options) {
       assertCurrent();
       const id = options.id;
@@ -454,7 +455,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       media: imMedia,
       files: imFiles,
       attach(transport) {
-        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, { ambientReplyJudge: judge, supportsChannelTools: false });
+        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, {
+          ambientReplyJudge: judge,
+          supportsChannelTools: true,
+          historyMediaToolsAvailable: false,
+        });
         return {
           async drain() {
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
@@ -527,7 +532,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             },
             ui: createDiscordUiText(imText).ui,
             log,
-            supportsChannelTools: false,
+            supportsChannelTools: true,
+            historyMediaToolsAvailable: false,
           },
           companionBotId: () => readPersonalChannelChoice('discord', ports.ownerRoot).companionBotId,
         })),
@@ -624,6 +630,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         };
       },
       feishuNotifications: (check: () => void) => feishu?.notifications(() => { personalCurrent(); check(); }) ?? null,
+      personalDiscordIm: (check: () => void) => discord?.personalDiscordIm(() => { personalCurrent(); check(); }) ?? null,
       captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),

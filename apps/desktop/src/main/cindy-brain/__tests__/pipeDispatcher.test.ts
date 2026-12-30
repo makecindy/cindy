@@ -1504,7 +1504,7 @@ it('stops only the selected waiting call and preserves accepted evidence across 
   const db = new Database(':memory:');
   try {
     db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
-    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql', 'utf8'));
+    db.exec(fs.readFileSync('drizzle/0186_plugin_call_records.sql', 'utf8'));
     const client = {
       tx: async (_name:string, raw:unknown) => runPluginCallTransaction(db,raw),
       query: async (sql:string, params:unknown[]) => db.prepare(sql).all(...params),
@@ -1558,7 +1558,7 @@ it('gives exactly one winner when dispatch and stop overlap a blocked commit', a
   const db = new Database(':memory:');
   try {
     db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
-    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql','utf8'));
+    db.exec(fs.readFileSync('drizzle/0186_plugin_call_records.sql','utf8'));
     for (let round=0; round<20; round++) {
       const callId = 'race-'+round;
       const stopFirst = round%2 === 0;
@@ -1614,7 +1614,7 @@ it('fails closed when registration, cancellation or the dispatch commit fails',a
   const db = new Database(':memory:');
   try {
     db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')");
-    db.exec(fs.readFileSync('drizzle/0184_plugin_call_records.sql','utf8'));
+    db.exec(fs.readFileSync('drizzle/0186_plugin_call_records.sql','utf8'));
     db.exec(`
       CREATE TRIGGER reject_registration BEFORE INSERT ON plugin_call_records
         WHEN NEW.call_id='bad' BEGIN SELECT RAISE(ABORT,'write refused'); END;

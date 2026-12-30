@@ -16,6 +16,7 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   configureUserDataDir(process.cwd());
   commitVolatileAppSession('cloud', 'A', true);
   let now = Date.now(), currentSessionToken = initial, remoteIdentityReady = true;
+  const hostDeviceIdentity = { clearRemoteIdentity: () => { remoteIdentityReady = false; } };
   const authRefreshBackoff = new AuthRefreshBackoff(() => now, () => 0);
   const accountUser = { id: 'A' }, runtime = { owner: 'A', state: 'running', detail: '' };
   let account: { authenticated: boolean; realm: string; error?: string } = { authenticated: true, realm: 'global' };
