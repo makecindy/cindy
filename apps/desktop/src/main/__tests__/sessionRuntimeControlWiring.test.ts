@@ -32,6 +32,7 @@ import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory';
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../localDb/contextRebuildQueries';
 import {
   compactOversizedCompanionSession, COMPACT_STILL_TOO_LARGE_MARKER, COMPACT_RECOVERY_FAILED_MARKER,
+  tryCompactOversizedCompanionWithPorts,
 } from '../maker-ipc/companionRequestTooLargeRecovery';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -2235,7 +2236,7 @@ describe('cold companion compaction request ownership', () => {
         getDbClient: () => client, sessions: schema.sessions, eq, readContextRecoverySession: async () => row,
         withSendToSessionLock: (_id: string, run: () => unknown) => run(),
         isBotChatContext: () => true, throwIpcError, errorContentToData,
-        compactOversizedCompanionSession, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
+        compactOversizedCompanionSession, tryCompactOversizedCompanionWithPorts, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
         listMessagesForAgentHandoff, findLatestContextRebuildMeta,
         findLatestUserMessageForRebuild: readRequest,
         contextOverflowRolloverHolder: { prepareUnhealthySession: rebuild },

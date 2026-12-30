@@ -2234,6 +2234,56 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
+  it.each([true, false])('publishes a rename when black cat support is %s', async supportsBlackCat => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
+    const imageFetch = await import('../../../im/publicImageFetch');
+    const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
+    try {
+      const cloudAvatar = 'https://cdn.example/old.png';
+      const cloudSource = 'a'.repeat(64);
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: cloudAvatar, avatarSource: cloudSource };
+      const restored = await restoreCloudAvatar(cloudAvatar);
+      expect(restored).toEqual({ portable: '🤖', fallback: true });
+      if (!('portable' in restored)) throw new Error('Expected a portable fallback');
+      const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
+      const cat = 'cindy://avatar/live/blackcat';
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
+      expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
+
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, name: 'Renamed buddy' });
+      const { api, calls } = fakeApi(() => ({}));
+      const saved = await readCompanionActorProfile(bot.id);
+      expect(saved).toMatchObject({ keepCloudAvatar: false, profile: { avatar: cat } });
+      const publishInput = {
+        actor, ...saved, api, supportsLiveBlackCat: supportsBlackCat, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      };
+      await publishCompanionActorProfile(publishInput);
+      await publishCompanionActorProfile(publishInput);
+      expect(calls).toEqual([{
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar, avatarSource: supportsBlackCat ? null : cloudSource },
+        actorId: undefined,
+      }]);
+      expect(actor).toMatchObject({ name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar });
+      if (supportsBlackCat) await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally { download.mockRestore(); }
+  });
+
+  it('does not retry an unrelated companion profile rejection with the old avatar', async () => {
+    const { publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const actor = { id: 'cloud-actor', name: 'Previous name', avatar: 'https://cdn.example/old.png' };
+    const error = Object.assign(new Error('INVALID_INPUT'), { status: 400, details: [{ path: ['name'], code: 'too_big' }] });
+    const { api, calls } = fakeApi(() => { throw error; });
+    await expect(publishCompanionActorProfile({
+      actor, profile: { id: 'bot-1', displayName: 'New name', avatar: 'cindy://avatar/live/blackcat' }, keepCloudAvatar: false,
+      api, supportsLiveBlackCat: true, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+    })).rejects.toBe(error);
+    expect(actor.name).toBe('Previous name');
+    expect(calls).toHaveLength(1);
+  });
+
   it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
     const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
     const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
@@ -2252,10 +2302,10 @@ describe('Bot canonical Session lifecycle', () => {
       await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
       const { api, calls } = fakeApi(() => ({}));
       const saved = await readCompanionActorProfile(bot.id);
-      const { readCompanionAvatarForUpload } = await import('../../../companionPresetAvatar');
+      const { readLiveBlackCatPortrait } = await import('../../../companionPresetAvatar');
       const uploadAvatar = vi.fn(async () => 'https://cdn.example/cat.png');
       await publishCompanionActorProfile({
-        actor, ...saved, api, assertCurrent() {}, readAvatar: readCompanionAvatarForUpload, uploadAvatar,
+        actor, ...saved, api, assertCurrent() {}, readLivePortrait: readLiveBlackCatPortrait, readAvatar: vi.fn(), uploadAvatar,
       });
       expect(uploadAvatar).toHaveBeenCalledWith({
         buffer: readFileSync(resolve(__dirname, '../../../../../resources/companion-preset-avatars/cindy.png')),

@@ -53,7 +53,7 @@ import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-age
 import { assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
-import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import type { HostAgentLocation } from './agent-location.js';
 import {
@@ -177,7 +177,7 @@ import { applyScheduledRuntimeModelSelection } from '../../../desktop/src/main/m
 import { createScheduledBoundModel } from './scheduledBoundModelCore.js';
 import { readHostModelGroupTaskAccount } from './model-groups.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
-import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { isLocalWorkerAcpExit, workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession, persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
@@ -794,7 +794,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
-    needsSubscriptionAccountHandoff: undefined,
+    needsSubscriptionAccountHandoff: async (sessionId, row) => await activeHostSubscriptionAccounts()?.needsNewSession(sessionId, row) ?? false,
     maker: maker(),
     updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
@@ -1407,13 +1407,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        usesLocalSubscriptionAccounts: providerId => activeHostClaudeAccounts()?.serves(providerId) ?? false,
+        usesLocalSubscriptionAccounts: providerId => activeHostSubscriptionAccounts()?.serves(providerId) ?? false,
         performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap,
           routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           const localSubscriptionAccount = accountChanges
-            ? activeHostClaudeAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
+            ? activeHostSubscriptionAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1583,7 +1583,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!result.ok) throw new Error(result.errorCode);
     },
     setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, captureRouteOwner(), check);
+      const sameOwner = captureRouteOwner();
+      if (!input.builtinSourceOnly && isLocalWorkerAcpExit(input.patch)) {
+        return writeTaskRuntime<EngineKind>(input, sameOwner, check,
+          id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
+      }
+      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, sameOwner, check);
     },
     pendingSwitches,
     agentSwitchDeps,

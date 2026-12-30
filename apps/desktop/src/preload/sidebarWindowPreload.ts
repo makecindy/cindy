@@ -398,6 +398,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<unknown> => ipcRenderer.invoke('media:cache-for-session', params),
   readImageBytes: (params: { url: string }): Promise<{ base64: string; mimeType: string }> =>
     ipcRenderer.invoke('media:read-image-bytes', params),
+  readImagePreviewSize: (params: { url: string }): Promise<{ width: number; height: number }> =>
+    ipcRenderer.invoke('image-cache:preview-size', params),
   readCachedImageAsBase64: (
     params: { url: string },
   ): Promise<{ base64: string; mimeType: string }> =>
@@ -897,6 +899,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAgentsChanged: (cb: (payload: unknown) => void) => onPayload('maker:agents:changed', cb),
     onProvidersChanged: (cb: (payload: unknown, metadata?: unknown) => void) =>
       onPayloadWithMetadata('maker:provider:changed', cb),
+    codexRuntimeRouteGet: (): Promise<{
+      authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth';
+    }> => ipcRenderer.invoke('maker:codex-runtime-route:get'),
+    onCodexRuntimeRouteChanged: (
+      cb: (payload: { authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth' }) => void,
+    ): (() => void) => onPayload('maker:codex-runtime-route-changed', cb),
+    auth: {
+      getState: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
+        ipcRenderer.invoke('maker:auth:get-state', agentKind),
+      triggerLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { mode?: 'browser' | 'device-code' | 'local'; ownerId?: string },
+      ): Promise<unknown> => ipcRenderer.invoke('maker:auth:trigger-login', agentKind, options),
+      cancelLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { releaseOwner?: boolean; ownerId?: string },
+      ): Promise<void> => ipcRenderer.invoke('maker:auth:cancel-login', agentKind, options),
+      onStateChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:state-changed', cb),
+      onLoginProgress: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:login-progress', cb),
+    },
     getCapabilities: (agentKind: string) => ipcRenderer.invoke('maker:get-capabilities', agentKind),
     getModelContextLimit: (target: import('../shared/modelContextLimit').ModelContextLimitTarget) =>
       ipcRenderer.invoke('maker:model-context-limit:get', target),
@@ -1004,6 +1028,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:session-background-tasks:stop', sessionId),
     deleteMessage: (sessionId: string, clientId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:message:delete', sessionId, clientId),
+    listActive: (): Promise<
+      Array<{
+        sessionId: string;
+        agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+        workDir: string;
+        capabilities: unknown;
+        isTurnRunning: boolean;
+      }>
+    > => ipcRenderer.invoke('maker:list-active'),
     resolveInteraction: (requestId: string, decision: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke('maker:resolve-interaction', requestId, decision),
     onTurnChangeSetUpdated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>

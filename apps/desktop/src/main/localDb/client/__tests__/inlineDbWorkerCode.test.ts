@@ -500,4 +500,167 @@ describe('inlineDbWorkerCode lazy loading', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('serves orcaPeerCollab.tx snapshot/delta with stable dbInstanceId and reopen invalidation across bundle and inline workers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-orca-board-worker-'));
+    const transports: WorkerThreadTransport[] = [];
+    try {
+      const drizzleDir = path.join(dir, 'drizzle');
+      writeSmokeDrizzleDir(drizzleDir);
+      const workerScriptPath = await buildDbWorkerBundle(path.join(dir, 'build'));
+      const openTransport = (dbPath: string, mode: 'bundle' | 'inline', label: string) => {
+        const transport = new WorkerThreadTransport({
+          userId: `test-orca-${mode}-${label}`,
+          dbPath,
+          drizzleDir,
+          betterSqliteModulePath: require.resolve('better-sqlite3'),
+          ...(mode === 'inline' ? { useInlineWorker: true } : { workerScriptPath }),
+        });
+        transports.push(transport);
+        return transport;
+      };
+      const seedOrcaSchema = async (transport: WorkerThreadTransport) => {
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS orca_teams (
+            id TEXT PRIMARY KEY,
+            lead_session_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            board_change_seq INTEGER NOT NULL DEFAULT 0,
+            board_epoch INTEGER NOT NULL DEFAULT 1
+          )`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS orca_team_links (
+            id TEXT PRIMARY KEY,
+            team_id TEXT NOT NULL,
+            member_a_session_id TEXT NOT NULL,
+            member_b_session_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision_source TEXT NOT NULL,
+            link_epoch INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          )`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS orca_team_messages (
+            id TEXT PRIMARY KEY,
+            team_id TEXT NOT NULL,
+            sender_session_id TEXT NOT NULL,
+            recipient_session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            channel_kind TEXT NOT NULL,
+            link_epoch INTEGER,
+            message_kind TEXT NOT NULL,
+            expects_reply INTEGER NOT NULL DEFAULT 0,
+            references_json TEXT,
+            assignment_id TEXT,
+            body TEXT NOT NULL,
+            delivery_mode TEXT NOT NULL,
+            delivery_status TEXT NOT NULL,
+            merged_into_message_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            void_notified_at INTEGER,
+            revision INTEGER NOT NULL DEFAULT 1,
+            change_seq INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          )`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            client_id TEXT,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            agent_meta TEXT,
+            rewind_at INTEGER
+          )`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots (
+            session_id TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+          )`,
+        });
+        await transport.send('exec', {
+          sql: `INSERT INTO orca_teams (id, lead_session_id, status, created_at, board_change_seq, board_epoch)
+                VALUES ('tm-w', 'ld-w', 'active', 1000, 0, 1)`,
+        });
+      };
+
+      for (const mode of ['bundle', 'inline'] as const) {
+        const dbPath = path.join(dir, `orca-board-${mode}.db`);
+        createMigratedSmokeDb(dbPath, { smokeName: `orca-${mode}` });
+        const t1 = openTransport(dbPath, mode, 'open1');
+        await seedOrcaSchema(t1);
+        const snap1 = await t1.send('tx', {
+          name: 'orcaPeerCollab.tx',
+          args: {
+            action: 'getBoardSnapshotPage',
+            teamId: 'tm-w',
+            callerSessionId: 'ld-w',
+            callerRole: 'lead',
+            includeLinks: true,
+            includeDisconnectPreview: true,
+            restoredQueueSessionIds: [],
+            checkedQueueSessionIds: [],
+          },
+        }) as { ok: boolean; boardSnapshot?: { dbInstanceId: string; latestSeq: number; teamCreatedAt: number; boardEpoch: number } };
+        expect(snap1.ok).toBe(true);
+        const firstDbInstanceId = snap1.boardSnapshot?.dbInstanceId ?? '';
+        expect(firstDbInstanceId.length).toBeGreaterThan(8);
+        const delta1 = await t1.send('tx', {
+          name: 'orcaPeerCollab.tx',
+          args: {
+            action: 'listBoardDelta',
+            teamId: 'tm-w',
+            callerSessionId: 'ld-w',
+            callerRole: 'lead',
+            afterSeq: snap1.boardSnapshot?.latestSeq ?? 0,
+            expectedDbInstanceId: firstDbInstanceId,
+            expectedTeamCreatedAt: snap1.boardSnapshot?.teamCreatedAt,
+            expectedBoardEpoch: snap1.boardSnapshot?.boardEpoch,
+          },
+        }) as { ok: boolean; boardDelta?: { resetRequired: boolean; dbInstanceId: string } };
+        expect(delta1.ok).toBe(true);
+        expect(delta1.boardDelta?.resetRequired).toBe(false);
+        expect(delta1.boardDelta?.dbInstanceId).toBe(firstDbInstanceId);
+        const seqAfterReads = await t1.send('query', {
+          sql: `SELECT board_change_seq FROM orca_teams WHERE id = 'tm-w'`,
+        }) as Array<{ board_change_seq: number }>;
+        expect(seqAfterReads[0]?.board_change_seq).toBe(0);
+        await t1.close();
+
+        const t2 = openTransport(dbPath, mode, 'open2');
+        const deltaAfterReopen = await t2.send('tx', {
+          name: 'orcaPeerCollab.tx',
+          args: {
+            action: 'listBoardDelta',
+            teamId: 'tm-w',
+            callerSessionId: 'ld-w',
+            callerRole: 'lead',
+            afterSeq: 0,
+            expectedDbInstanceId: firstDbInstanceId,
+            expectedTeamCreatedAt: snap1.boardSnapshot?.teamCreatedAt,
+            expectedBoardEpoch: snap1.boardSnapshot?.boardEpoch,
+          },
+        }) as { ok: boolean; boardDelta?: { resetRequired: boolean; resetReason?: string; dbInstanceId: string } };
+        expect(deltaAfterReopen.ok).toBe(true);
+        expect(deltaAfterReopen.boardDelta?.resetRequired).toBe(true);
+        expect(deltaAfterReopen.boardDelta?.resetReason).toBe('db_instance_changed');
+        expect(deltaAfterReopen.boardDelta?.dbInstanceId).not.toBe(firstDbInstanceId);
+        await t2.close();
+      }
+    } finally {
+      for (const transport of transports) {
+        await transport.close().catch(() => {});
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

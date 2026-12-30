@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { readFile as readMedia } from './cindy-media/blobStore.desktop.js';
 import { LIVE_BLACK_CAT_AVATAR } from '../shared/botAvatarValue.js';
 
 const PRESET_AVATAR_FILES: Readonly<Record<string, string>> = {
@@ -18,8 +17,6 @@ export async function readCompanionPresetAvatar(avatar: string): Promise<Buffer 
   return readFile(path.join(root, PRESET_AVATAR_FILES[key]));
 }
 
-export async function readCompanionAvatarForUpload(url: string) {
-  if (url.startsWith('cindy-media://')) return readMedia(url);
-  const buffer = await readCompanionPresetAvatar(url);
-  return buffer ? { buffer, mimeType: 'image/png' } : null;
+export function readLiveBlackCatPortrait() {
+  return readCompanionPresetAvatar(LIVE_BLACK_CAT_AVATAR);
 }

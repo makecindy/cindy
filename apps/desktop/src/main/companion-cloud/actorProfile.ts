@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { BOT_AVATAR_MAX_BYTES, isCindyBotAvatarValue, isSingleBotAvatarGrapheme } from '../../shared/botAvatarValue.js';
+import { BOT_AVATAR_MAX_BYTES, isSingleBotAvatarGrapheme, LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfiles, botProfileVersions } from '../localDb/schema.js';
-import { CompanionAvatarSyncError, type CompanionApi, type CompanionLog } from './types.js';
+import { CompanionAvatarSyncError, type CompanionLog, withCompanionRequestGuard, type CompanionApi } from './types.js';
+
+const CLOUD_AVATAR_PRESET = /^cindy:\/\/avatar\/preset\/(?:cindy|dash|lizi)$/;
 
 export async function readCompanionActorProfile(botId: string) {
   const [saved] = await getDbClient().drizzle.select({ profile: botProfiles, capabilitiesJson: botProfileVersions.capabilitiesJson })
@@ -32,84 +34,84 @@ export function createAvatarWarning(log: CompanionLog | undefined) {
   };
 }
 
-interface Publication {
+export async function publishCompanionActorProfile(input: {
   warnAvatar?: ReturnType<typeof createAvatarWarning>;
   actor: { id: string; name: string; avatar?: string | null; avatarSource?: string | null };
-  profile: { displayName: string; avatar: string | null };
+  profile: { id: string; displayName: string; avatar: string | null };
   keepCloudAvatar: boolean;
+  supportsLiveBlackCat?: boolean;
   assertCurrent(): void;
   settle?: () => Promise<void>;
   api: CompanionApi;
-  readAvatar(url: string): Promise<{ buffer: Buffer; mimeType: string } | null>;
+  readLivePortrait?: () => Promise<Buffer | undefined>;
+  readAvatar(url: string): Promise<{ buffer: Buffer; mimeType: string }>;
   uploadAvatar(image: { buffer: Buffer; mimeType: string }): Promise<string>;
-}
-
-function portableAvatar(value: string | null) {
-  return !value || isWebAvatar(value) || isSingleBotAvatarGrapheme(value);
-}
-
-async function resolveActorAvatar(input: Publication, guard: () => Promise<void>): Promise<{
-  avatar: string | null;
-  avatarSource: string | null;
-  failure?: CompanionAvatarSyncError | undefined;
-  warning?: { stage: AvatarStage; code: AvatarCode } | undefined;
-}> {
-  const { actor, profile } = input;
-  const current = actor.avatar ?? null;
-  const fallback = portableAvatar(current)
-    ? { avatar: current, avatarSource: actor.avatarSource ?? null }
-    : { avatar: null, avatarSource: null };
-  if (input.keepCloudAvatar) return fallback;
-  const saved = profile.avatar;
-  if (!saved || portableAvatar(saved)) return { avatar: saved || null, avatarSource: null };
-  const managed = saved.startsWith('cindy-media://');
-  if (!managed && !isCindyBotAvatarValue(saved)) return fallback;
-  const avatarSource = createHash('sha256').update(saved).digest('hex');
-  if (actor.avatarSource === avatarSource && isWebAvatar(current)) return fallback;
-  function failed(stage: AvatarStage, error?: unknown) {
-    const code = stage === 'read' || stage === 'validate' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED';
-    const reason = (error as NodeJS.ErrnoException | undefined)?.code;
-    const cancelled = (error instanceof Error && error.name === 'AbortError') || reason === 'ABORT_ERR' || reason === 'ERR_CANCELED';
-    const optionalMissing = stage === 'read' && !managed && reason === 'ENOENT';
-    const diagnostic: AvatarCode = stage === 'read' ? 'AVATAR_READ_FAILED' : code;
-    return {
-      ...fallback,
-      failure: managed ? new CompanionAvatarSyncError(code) : undefined,
-      warning: cancelled || optionalMissing ? undefined : { stage, code: diagnostic },
-    };
-  }
-  await guard();
-  let media;
-  try {
-    media = await input.readAvatar(saved);
-  } catch (error) {
-    return failed('read', error);
-  }
-  if (!media) return managed ? failed('read') : fallback;
-  if (!media.buffer.length || media.buffer.length > BOT_AVATAR_MAX_BYTES ||
-    !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(media.mimeType)) return failed('validate');
-  await guard();
-  let avatar;
-  try {
-    avatar = await input.uploadAvatar(media);
-  } catch (error) {
-    const stage = error instanceof Error && 'stage' in error ? error.stage : undefined;
-    return failed(stage === 'presign' || stage === 'put' ? stage : 'upload', error);
-  }
-  return isWebAvatar(avatar) ? { avatar, avatarSource } : failed('upload');
-}
-
-export async function publishCompanionActorProfile(input: Publication) {
+}) {
   const { actor, profile } = input;
   const guard = async () => {
     await input.settle?.();
     input.assertCurrent();
   };
-  const { avatar, avatarSource: source, failure, warning } = await resolveActorAvatar(input, guard);
+  const publish = async (avatar: string | null, avatarSource: string | null) => {
+    await guard();
+    if (actor.name === profile.displayName && (actor.avatar ?? null) === avatar && (actor.avatarSource ?? null) === avatarSource) return;
+    const data = { name: profile.displayName, avatar, avatarSource };
+    await withCompanionRequestGuard(input.assertCurrent, () => input.api(`/actors/${actor.id}/profile`, 'POST', data));
+    Object.assign(actor, data);
+  };
+  const current = actor.avatar ?? null;
+  const portable = (value: string | null) => !value || isWebAvatar(value) || isSingleBotAvatarGrapheme(value)
+    || CLOUD_AVATAR_PRESET.test(value) || (input.supportsLiveBlackCat && value === LIVE_BLACK_CAT_AVATAR);
+  const fallback = () => portable(current) ? publish(current, actor.avatarSource ?? null) : publish(null, null);
+  const saved = profile.avatar;
+  if (input.keepCloudAvatar) return fallback();
+  if (portable(saved)) return publish(saved || null, null);
+  const portrait = saved === LIVE_BLACK_CAT_AVATAR ? input.readLivePortrait : undefined;
+  if (!saved || (!portrait && !saved.startsWith('cindy-media://'))) return fallback();
+  const source = createHash('sha256').update(saved).digest('hex');
+  if (actor.avatarSource === source && isWebAvatar(current)) return fallback();
+
+  async function fail(stage: AvatarStage, error?: unknown) {
+    await guard();
+    const code = stage === 'read' || stage === 'validate' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED';
+    const reason = (error as NodeJS.ErrnoException | undefined)?.code;
+    const cancelled = (error instanceof Error && error.name === 'AbortError') || reason === 'ABORT_ERR' || reason === 'ERR_CANCELED';
+    if (cancelled || (portrait && stage === 'read' && reason === 'ENOENT')) {
+      if (portrait) return fallback();
+      throw new CompanionAvatarSyncError(code);
+    }
+    input.warnAvatar?.(stage, stage === 'read' ? 'AVATAR_READ_FAILED' : code);
+    if (actor.name !== profile.displayName) {
+      const { profile: latest } = await readCompanionActorProfile(profile.id);
+      if (latest.status === 'active' && latest.displayName === profile.displayName) await fallback();
+    }
+    if (!portrait) throw new CompanionAvatarSyncError(code);
+  }
+
   await guard();
-  if (warning) input.warnAvatar?.(warning.stage, warning.code);
-  if (actor.name === profile.displayName && (actor.avatar ?? null) === avatar && (actor.avatarSource ?? null) === source) return failure;
-  await input.api(`/actors/${actor.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source });
-  Object.assign(actor, { name: profile.displayName, avatar, avatarSource: source });
-  return failure;
+  let media;
+  try {
+    if (portrait) {
+      const buffer = await portrait();
+      if (!buffer) return fallback();
+      media = { buffer, mimeType: 'image/png' };
+    } else {
+      media = await input.readAvatar(saved);
+    }
+  } catch (error) {
+    return fail('read', error);
+  }
+  if (!media.buffer.length || media.buffer.length > BOT_AVATAR_MAX_BYTES ||
+    !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(media.mimeType)) return fail('validate');
+  await guard();
+  let avatar;
+  try {
+    avatar = await input.uploadAvatar(media);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'AVATAR_UPLOAD_FAILED') throw error;
+    const stage = 'stage' in error ? error.stage : undefined;
+    return fail(stage === 'presign' || stage === 'put' ? stage : 'upload', error);
+  }
+  if (!isWebAvatar(avatar)) return fail('upload');
+  await publish(avatar, source);
 }

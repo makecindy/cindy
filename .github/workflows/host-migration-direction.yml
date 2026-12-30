@@ -84,6 +84,8 @@ jobs:
         id: analyze
         if: steps.base.outcome == 'success'
         continue-on-error: true
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
           node scripts/check-host-migration-direction.mjs --base "$COMPARE_BASE" --head HEAD --report-only \
             --json "$RUNNER_TEMP/host-migration-direction.json" | tee "$RUNNER_TEMP/host-migration-direction.txt"
@@ -121,6 +123,9 @@ jobs:
             for pair in $OUTCOMES; do
               if [ "${pair#*=}" != success ]; then unfinished="$unfinished、${pair%%=*}（${pair#*=}）"; fi
             done
+            if grep -q '分析未完成' "$RUNNER_TEMP/host-migration-direction.txt" 2>/dev/null; then
+              unfinished="$unfinished、方向分析（分析未完成，结论不能算数）"
+            fi
             if [ -n "$unfinished" ]; then
               echo "未完成的步骤：${unfinished#、}。原因见对应步骤日志。"
               echo
@@ -133,4 +138,7 @@ jobs:
               echo '方向分析没有输出。'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$unfinished" ]; then
+            echo "::warning title=Host 迁移方向::没跑完：${unfinished#、}。详情见本任务的 Step Summary。"
+          fi
           [ "$block" = false ]

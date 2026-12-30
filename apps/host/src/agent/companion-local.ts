@@ -310,19 +310,19 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       owner.assertCurrent();
       return chain;
     },
-    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void, settle?: () => Promise<void>) => {
+    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void, settle?: () => Promise<void>, supportsLiveBlackCat?: boolean) => {
       const saved = await readCompanionActorProfile(actor.externalId);
       await settle?.();
       assertCurrent();
       if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
-      const failure = await publishCompanionActorProfile({ warnAvatar, actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
-        readAvatar: async url => url.startsWith('cindy-media://') ? hostBlobStore.readFile(url) : null,
+      await publishCompanionActorProfile({ warnAvatar, actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
+        ...(supportsLiveBlackCat ? { supportsLiveBlackCat } : {}),
+        readAvatar: hostBlobStore.readFile,
         uploadAvatar: async image => {
           await settle?.();
           assertCurrent();
           return ports.coordination!.uploadAvatar(image, assertCurrent, settle);
         } });
-      if (failure) throw failure;
     } : undefined,
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),

@@ -4,27 +4,35 @@ import { LIVE_BLACK_CAT_AVATAR } from '../../../shared/botAvatarValue.js';
 import { createAvatarWarning, publishCompanionActorProfile } from '../actorProfile.js';
 import { fakeApi } from './fakes.js';
 
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => {
+  const query = {
+    select: () => query, from: () => query, innerJoin: () => query, where: () => query,
+    limit: () => [{ profile: { displayName: 'New', status: 'active' }, capabilitiesJson: '{}' }],
+  };
+  return { getDbClient: () => ({ drizzle: query }) };
+});
+
+const managed = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
 
 const previous = { avatar: 'https://cdn.example/old.png', avatarSource: 'previous' };
 const uploaded = 'https://cdn.example/new.png';
 
-function fixture(avatar: string | null = LIVE_BLACK_CAT_AVATAR) {
+function fixture(avatar: string | null = managed) {
   const { api } = fakeApi(() => ({}));
   const readAvatar = vi.fn(async () => ({ buffer: Buffer.from('image'), mimeType: 'image/png' }));
   const uploadAvatar = vi.fn(async () => uploaded);
   const actor = { id: 'bot', name: 'Old', ...previous };
   const warn = vi.fn();
-  const input = { warnAvatar: createAvatarWarning({ warn }), actor, profile: { displayName: 'New', avatar }, keepCloudAvatar: false,
+  const input = { warnAvatar: createAvatarWarning({ warn }), actor, profile: { id: 'bot', displayName: 'New', avatar }, keepCloudAvatar: false,
     api, assertCurrent: vi.fn(), readAvatar, uploadAvatar };
   return { ...input, warn, publish: () => publishCompanionActorProfile(input) };
 }
 
 describe('companion actor profile publication', () => {
-  it('uploads a live portrait once and reuses the public URL across renames', async () => {
+  it('uploads a managed portrait once and reuses the public URL across renames', async () => {
     const f = fixture();
     await f.publish();
-    const avatarSource = createHash('sha256').update(LIVE_BLACK_CAT_AVATAR).digest('hex');
+    const avatarSource = createHash('sha256').update(managed).digest('hex');
     expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', avatar: uploaded, avatarSource });
     await f.publish();
     f.profile.displayName = 'Again';
@@ -35,21 +43,43 @@ describe('companion actor profile publication', () => {
     expect(f.uploadAvatar).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['🤖', 'https://cdn.example/avatar.png', null])('publishes %s directly without reading a file', async avatar => {
+  it('uses a static portrait only until live support is advertised', async () => {
+    const f = fixture(LIVE_BLACK_CAT_AVATAR);
+    const readLivePortrait = vi.fn(async () => Buffer.from('image'));
+    const input = { ...f, readLivePortrait };
+    await publishCompanionActorProfile(input);
+    expect(f.actor.avatar).toBe(uploaded);
+    await publishCompanionActorProfile(input);
+    await publishCompanionActorProfile({ ...input, supportsLiveBlackCat: true });
+    expect(f.actor.avatar).toBe(LIVE_BLACK_CAT_AVATAR);
+    expect(readLivePortrait).toHaveBeenCalledTimes(1);
+    expect(f.uploadAvatar).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ENOENT', 'ABORT_ERR'])('keeps the cloud avatar silently on optional portrait %s', async code => {
+    const f = fixture(LIVE_BLACK_CAT_AVATAR);
+    const readLivePortrait = vi.fn().mockRejectedValue(Object.assign(new Error(), { code }));
+    await publishCompanionActorProfile({ ...f, readLivePortrait });
+    expect(f.actor).toMatchObject({ name: 'New', ...previous });
+    expect(f.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['cindy://avatar/preset/cindy', '🤖', 'https://cdn.example/avatar.png', null])('publishes %s directly without reading a file', async avatar => {
     const f = fixture(avatar);
     await f.publish();
     expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', avatar, avatarSource: null });
     expect(f.readAvatar).not.toHaveBeenCalled();
   });
 
-  it.each([LIVE_BLACK_CAT_AVATAR, 'cindy://avatar/preset/cindy', 'cindy://avatar/live/unknown'])(
+  it.each([LIVE_BLACK_CAT_AVATAR, 'cindy://avatar/live/unknown'])(
     'publishes only the rename when the runtime has no resource for %s', async avatar => {
       const f = fixture(avatar);
-      f.readAvatar.mockRejectedValue(new Error('unavailable'));
+
       await f.publish();
       await f.publish();
       expect(f.api).toHaveBeenCalledTimes(1);
       expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', ...previous });
+      expect(f.readAvatar).not.toHaveBeenCalled();
       expect(f.uploadAvatar).not.toHaveBeenCalled();
     },
   );
@@ -64,12 +94,12 @@ describe('companion actor profile publication', () => {
   });
 
   it.each(['missing', 'invalid', 'failed', 'bad-url'])('publishes the rename and retries the avatar after %s', async failure => {
-    const f = fixture('cindy-media://blobs/' + 'a'.repeat(64) + '.png');
+    const f = fixture();
     if (failure === 'missing') f.readAvatar.mockRejectedValueOnce(new Error('missing'));
     if (failure === 'invalid') f.readAvatar.mockResolvedValueOnce({ buffer: Buffer.alloc(0), mimeType: 'text/plain' });
-    if (failure === 'failed') f.uploadAvatar.mockRejectedValueOnce(new Error('upload'));
+    if (failure === 'failed') f.uploadAvatar.mockRejectedValueOnce(new Error('AVATAR_UPLOAD_FAILED'));
     if (failure === 'bad-url') f.uploadAvatar.mockResolvedValueOnce('file:///private/photo.png');
-    expect(await f.publish()).toMatchObject({ message: failure === 'missing' || failure === 'invalid' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED' });
+    await expect(f.publish()).rejects.toMatchObject({ message: failure === 'missing' || failure === 'invalid' ? 'INVALID_AVATAR' : 'AVATAR_UPLOAD_FAILED' });
     expect(f.api).toHaveBeenCalledWith('/actors/bot/profile', 'POST', { name: 'New', ...previous });
     expect(await f.publish()).toBeUndefined();
     expect(f.actor.avatar).toBe(uploaded);
@@ -78,26 +108,24 @@ describe('companion actor profile publication', () => {
   it('limits read diagnostics to a controlled stage and code, and suppresses repeats', async () => {
     const f = fixture();
     f.readAvatar.mockRejectedValue(Object.assign(new Error('/private/photo.png'), { code: 'EACCES' }));
-    expect(await f.publish()).toBeUndefined();
-    await f.publish();
+    await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
+    await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
     expect(f.warn.mock.calls).toEqual([['Companion avatar sync failed', { stage: 'read', code: 'AVATAR_READ_FAILED' }]]);
   });
 
-  it('silently keeps the cloud avatar on optional file absence or cancellation', async () => {
+  it('does not publish a stale rename after a read failure', async () => {
     const f = fixture();
-    f.readAvatar.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOENT' }));
-    f.uploadAvatar.mockRejectedValueOnce(Object.assign(new Error(), { name: 'AbortError' }));
-    expect(await f.publish()).toBeUndefined();
-    expect(await f.publish()).toBeUndefined();
-    expect(f.warn).not.toHaveBeenCalled();
-    expect(f.actor).toMatchObject({ name: 'New', ...previous });
+    f.profile.displayName = 'Stale';
+    f.readAvatar.mockRejectedValueOnce(new Error('missing'));
+    await expect(f.publish()).rejects.toThrow('INVALID_AVATAR');
+    expect(f.api).not.toHaveBeenCalled();
   });
 
   it('does not publish a fallback after losing ownership during upload', async () => {
     const f = fixture();
     f.uploadAvatar.mockImplementationOnce(async () => {
       f.assertCurrent.mockImplementation(() => { throw new Error('OWNER_CHANGED'); });
-      throw new Error('upload');
+      throw new Error('AVATAR_UPLOAD_FAILED');
     });
     await expect(f.publish()).rejects.toThrow('OWNER_CHANGED');
     expect(f.api).not.toHaveBeenCalled();
