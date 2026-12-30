@@ -114,6 +114,14 @@ type TaskMenuDialog =
 
 const skipSubscription = () => () => {};
 
+export function isUnlandedCreationPreview(session: Pick<Session, 'id' | 'deviceLinkDeviceId'>): boolean {
+  const deviceId = session.deviceLinkDeviceId;
+  if (!deviceId) return false;
+  const preview = remoteProjectsStore.getCreationPreview(session.id);
+  if (!preview || preview.handedOff || preview.row.deviceLinkDeviceId !== deviceId) return false;
+  return !remoteProjectsStore.getDeviceSessions(deviceId).some(row => row.id === session.id);
+}
+
 export function SessionTaskMenu(props: Props) {
   const [dialog, setDialog] = useState<TaskMenuDialog | null>(null);
   if (!props.open && !dialog) return null;
@@ -171,13 +179,7 @@ function ActiveSessionTaskMenu({
   const guest = peer?.role === 'host';
   const previewOnly = useSyncExternalStore(
     open && session.deviceLinkDeviceId ? remoteProjectsStore.subscribe : skipSubscription,
-    () => {
-      const deviceId = session.deviceLinkDeviceId;
-      if (!deviceId) return false;
-      const preview = remoteProjectsStore.getCreationPreview(session.id);
-      if (!preview || preview.handedOff || preview.row.deviceLinkDeviceId !== deviceId) return false;
-      return !remoteProjectsStore.getDeviceSessions(deviceId).some(row => row.id === session.id);
-    },
+    () => isUnlandedCreationPreview(session),
   );
   const [sharing, setSharing] = useState<SharedTaskHostState | null>(null);
   const [copying, setCopying] = useState(false);
@@ -292,6 +294,7 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
+  const metadataActionsBlocked = ownerActionsBlocked || previewOnly;
   const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttention(session.orcaRole === 'lead').get(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
@@ -334,6 +337,7 @@ function ActiveSessionTaskMenu({
     !archived &&
     !empty &&
     !pluginPage &&
+    !previewOnly &&
     !alreadyUnreadOrBusy &&
     !(session.deviceLinkDeviceId && writeBlocked);
   const handleMarkUnread = () => {
@@ -343,7 +347,7 @@ function ActiveSessionTaskMenu({
     });
   };
   const canSnooze =
-    snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
+    snoozeAction && !archived && (!metadataActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest && !previewOnly));
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
@@ -413,7 +417,7 @@ function ActiveSessionTaskMenu({
   };
   const handleOpenSideChat = () => {
     const key = `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
-    if (ownerActionsBlocked || openingSideChatKeys.has(key)) return;
+    if (metadataActionsBlocked || openingSideChatKeys.has(key)) return;
     suppressCloseAutoFocusRef.current = true;
     openingSideChatKeys.add(key);
     void import('@/features/right-sidebar/lib/openSideChatTab')
@@ -478,7 +482,7 @@ function ActiveSessionTaskMenu({
           {!guest && (
             <>
               {!teammateTask && !empty && (!archived || pinned) &&
-                item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
+                item(pinned ? 'unpin' : 'pin', onPin, metadataActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
                   onEscapeKeyDown={handleEscapeKeyDown}
@@ -489,7 +493,7 @@ function ActiveSessionTaskMenu({
                 />
               )}
               {canMarkUnread && item('markAsUnread', handleMarkUnread, false)}
-              {item('rename', handleRenameSelect, ownerActionsBlocked)}
+              {item('rename', handleRenameSelect, metadataActionsBlocked)}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
@@ -587,7 +591,7 @@ function ActiveSessionTaskMenu({
                 <TaskMoveSubmenu
                   onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
-                  disabled={ownerActionsBlocked}
+                  disabled={metadataActionsBlocked}
                   localProjects={move}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
                   onContinueElsewhere={
@@ -605,13 +609,13 @@ function ActiveSessionTaskMenu({
                   {showSideChat && (
                     <DropdownMenuItem
                       className={MENU_ITEM_CLASS}
-                      disabled={ownerActionsBlocked}
+                      disabled={metadataActionsBlocked}
                       onSelect={handleOpenSideChat}
                     >
                       {t('chat.sideChat.title')}
                     </DropdownMenuItem>
                   )}
-                  {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
+                  {!previewOnly && item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
@@ -634,8 +638,8 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived || handledCompleted
-              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
-              : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
+              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, metadataActionsBlocked && !(allowUnarchiveWhenWriteBlocked && !guest && !previewOnly))
+              : !empty && item('archived', onArchive, metadataActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest && !previewOnly))}
             {item('delete', onDelete, ownerActionsBlocked && !allowDeleteWhenWriteBlocked)}
           </div>
         )}

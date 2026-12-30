@@ -741,7 +741,8 @@
         },
         "estimateNote": "Los montos se estiman a partir de los precios unitarios locales y no reflejan la factura real del proveedor.",
         "moreAria": "Otras acciones para {{name}}",
-        "statusRunning_many": "Activo · Tareas {{count}} en ejecución"
+        "statusRunning_many": "Activo · Tareas {{count}} en ejecución",
+        "statusPendingAcceptance": "Pendiente"
       },
       "removeConfirm": {
         "title": "¿Quitar el uso compartido con {{name}}?",
@@ -971,7 +972,10 @@
       "rejectedTitle": "Solicitud de compartir rechazada",
       "rejectedBody": "{{name}} se negó a compartir {{provider}}",
       "reshareTitle": "Nueva solicitud de uso",
-      "reshareBody": "{{name}} quiere usar tu {{provider}} compartido a través del grupo de equipos de {{owner}}"
+      "reshareBody": "{{name}} quiere usar tu {{provider}} compartido a través del grupo de equipos de {{owner}}",
+      "invitationTitle": "{{name}} te invitó a usar {{provider}}",
+      "invitationMultipleTitle": "{{count}} proveedores remotos esperan ser activados",
+      "invitationBody": "Haz clic para abrir Configuración → Proveedores de modelos y activarlo"
     },
     "runLimits": {
       "title": "Límites de tarea remota",
@@ -1030,6 +1034,56 @@
       "updated": "Actualizado {{time}}",
       "usageTitle": "Detalles de uso",
       "allowUsageDescription": "Cuando está habilitado, todos los que usan este proveedor compartido pueden ver los nombres para mostrar del que comparte y de todos los demás usuarios y el historial de uso detallado."
+    },
+    "custody": {
+      "title": "Gestión en la consola empresarial",
+      "rowTitle": "Gestionar en la consola empresarial",
+      "disabledHint": "Al activarlo, solo tú podrás gestionar esta compartición en la consola por defecto. Puedes añadir miembros de la organización directamente o invitar a colegas como colaboradores.",
+      "activeSummaryEmpty": "Sin colaboradores añadidos · Solo sincroniza el saldo restante local",
+      "activeSummaryOne": "Colaborador: {{name}} · Solo sincroniza el saldo restante local",
+      "activeSummaryMany": "Colaboradores: {{name}} ({{count}} en total) · Solo sincroniza el saldo restante local",
+      "remoteOnlyHint": "Activa o desactiva la gestión en «{{deviceName}}».",
+      "openConsole": "Abrir consola empresarial",
+      "enableFailed": "No se pudo activar la gestión. Inténtalo de nuevo.",
+      "disableFailed": "No se pudo detener la gestión. Inténtalo de nuevo.",
+      "openConsoleFailed": "No se pudo abrir la consola empresarial. Inténtalo de nuevo.",
+      "stopConfirm": {
+        "title": "¿Detener la gestión en consola empresarial para «{{provider}}»?",
+        "description": "Los colaboradores perderán el acceso y se borrará la instantánea de disponibilidad en la consola. Los miembros actuales permanecerán. Si ya no vas a usar este equipo, elimina primero a los miembros.",
+        "confirm": "Detener gestión"
+      },
+      "legacyDisabledHint": "La gestión en la consola empresarial no está disponible en el modo de conexión actual. Permite las conexiones compatibles.",
+      "legacyDisabledActiveHint": "Las conexiones compatibles están desactivadas en el modo actual, por lo que no se pueden añadir nuevos miembros ni crear nuevos enlaces. Detén la gestión o permite las conexiones compatibles.",
+      "legacyDisabledError": "Este modo de conexión bloquea la gestión en la consola empresarial y los enlaces compatibles para proveedores gestionados. Permite primero las conexiones compatibles.",
+      "desktopDeviceRequired": "Activa la gestión desde un ordenador de escritorio registrado.",
+      "featureDisabled": "La gestión en la consola empresarial no está activada para esta organización.",
+      "alreadyStopped": "La gestión en la consola empresarial ya está detenida.",
+      "rateLimited": "Demasiadas solicitudes. Inténtalo más tarde.",
+      "permissionDenied": "No tienes permiso para cambiar este ajuste de gestión.",
+      "unavailable": "El servicio de gestión no está disponible ahora mismo. Inténtalo de nuevo.",
+      "loadFailed": "No se pudo cargar el estado de la gestión en la consola empresarial.",
+      "retry": "Reintentar",
+      "existingMembersHint": "{{count}} usuarios existentes no se verán afectados y aparecerán juntos en tu lista de administración."
+    },
+    "invitation": {
+      "title": "{{name}} te invitó a usar {{provider}}. ¿Activarlo?",
+      "factAutoRoute": "Al activarlo aparecerá en la lista de modelos y podrá seleccionarse automáticamente; puedes salir en cualquier momento",
+      "factAutoRouteDetail": "Si lo omites ahora, permanecerá desactivado hasta que lo actives en Configuración → Proveedores de modelos.",
+      "ownerPausedHint": "Esta compartición está en pausa. Una vez activada, estará disponible en cuanto se reanude.",
+      "decline": "Rechazar",
+      "later": "Ahora no",
+      "enable": "Activar",
+      "pendingBadge": "Pendiente",
+      "detailHeading": "Aún no activado",
+      "detailDescription": "Desactivado por defecto hasta activarlo: no aparecerá en la lista de modelos ni se elegirá automáticamente. Al activarlo, las tareas se ejecutarán en el ordenador de {{name}}, y las conversaciones y archivos leídos por la IA pasarán y se guardarán allí.",
+      "donePausedTitle": "{{provider}} de {{name}} activado",
+      "donePausedDescription": "Esta compartición está en pausa. Aparecerá en la lista de modelos en cuanto se reanude.",
+      "enabledToast": "{{provider}} de {{name}} activado",
+      "enabledPausedToast": "{{provider}} de {{name}} activado; disponible cuando se reanude",
+      "declinedToast": "Invitación a {{provider}} de {{name}} rechazada",
+      "toastMultiple": "Hay {{count}} proveedores remotos esperando activación",
+      "toastAction": "Revisar",
+      "revokedToast": "Esta invitación ya no está disponible."
     }
   },
   "providerGroup": {
@@ -12248,6 +12302,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Hay otra versión en revisión. Consulta o cancela esa revisión primero.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Hay una solicitud de retirada en revisión para este complemento. Espera a que finalice antes de enviar una nueva versión.",
           "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "El resultado de este envío aún no se ha confirmado. Comprueba en tus envíos si ya entró en revisión o vuelve a intentarlo más tarde.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Otra versión de este complemento todavía tiene un envío sin confirmar. Espera a que termine o comprueba su estado antes de enviar una versión nueva.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por un administrador. Solo un administrador puede volver a publicarlo.",
           "PLUGIN_REVIEW_REQUIRED": "Aún no hay ninguna versión aprobada, así que no se puede publicar.",
           "PLUGIN_REVIEW_FINAL": "Esta versión ya se revisó, así que no se puede cancelar su revisión.",
@@ -21126,6 +21182,7 @@
       "inputItemLimit": "La solicitud contiene demasiados elementos de entrada. Crea una tarea con solo los datos necesarios para continuar.",
       "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "piContextWindowEstimate": "Según la estimación local, incluir los resultados de las herramientas podría superar el límite de contexto del modelo. Por eso, esta solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
+      "piContextWindowBudget": "Tras acortar los resultados de las herramientas, la comprobación local estima que esta solicitud requiere {{estimatedInput, number}} tokens. Hay {{availableInput, number}} tokens disponibles para la entrada ({{contextWindow, number}} en total, con {{outputReserve, number}} reservados para la salida). La solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
@@ -21783,6 +21840,10 @@
           "freeSpace": "Espacio libre"
         },
         "estimate": {
+          "acpNote": "Estimación del texto enviado por Cindy y visible. Excluye las instrucciones y herramientas del motor, el historial interno comprimido y la tokenización real. Se muestra por separado de la entrada y el contexto informados.",
+          "engineUsageUnavailable": "Uso del contexto del motor no disponible",
+          "mcpTrimmed": "≈ {{tokens}} tokens (recorte de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declaraciones completas)",
           "title": "Estimaciones de texto",
           "delivery": "Presentación de respuestas",
           "host": "Instrucciones de Cindy",
@@ -24357,6 +24418,11 @@
     "persistent": "Persistente"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "La selección del modelo de Pi requiere confirmación porque su ventana de contexto es más pequeña",
+      "highContextUsage": "La selección del modelo de Pi se bloqueó porque esta tarea ya está usando la mayor parte de su ventana de contexto. Compacta el contexto y vuelve a intentarlo.",
+      "windowUnconfirmed": "La selección del modelo de Pi requiere confirmación porque no se pudo verificar la ventana de contexto. Confirma el cambio en la tarea y vuelve a intentarlo."
+    },
     "feishuConfirm": "Confirmar el envío de futuros resultados a {{name}}",
     "feishuUnavailable": "Los resultados quedan en este equipo. Comprueba la conexión de Feishu y el chat vinculado.",
     "feishuConfirmChanged": "El plan o su vínculo ha cambiado. Vuelve a abrir los detalles.",
@@ -26874,7 +26940,7 @@
       "ccBinaryMissingTitle": "El componente de Claude Code no está listo",
       "ccBinaryMissingDescription": "El componente de Claude Code aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "codexBinaryMissingTitle": "El componente de Codex no está listo",
-      "codexBinaryMissingDescription": "El componente de Codex aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o revisa la conexión de Codex en Configuración → Proveedores.",
+      "codexBinaryMissingDescription": "El componente de Codex aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "piBinaryMissingTitle": "El componente de Pi no está listo",
       "piBinaryMissingDescription": "El componente de Pi aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o abre Configuración → Acerca de para administrar o restaurar Pi.",
       "goToSettings": "Abrir configuración",
