@@ -191,7 +191,7 @@ export default {
       assert.equal(await paneStatus('running').count(), 1);
       const localTint = await tint('report');
       assert.notEqual(localTint, 'error');
-      await page.evaluate(() => window.__openFailedRemoteCopy('report'));
+      await page.evaluate(() => window.__openRemoteCopy('report', 'error'));
       await paneStatus('error').waitFor();
       await failedFrame.waitFor();
       assert.equal(await tint('report'), localTint, 'The local copy keeps its own status');
@@ -202,6 +202,12 @@ export default {
       await open('selected');
       assert.equal(await failedFrame.count(), 0, 'The opened remote copy was viewed');
       assert.notEqual(await reminder('report'), null, 'Opening the remote copy leaves the local reminder');
+      await page.evaluate(() => window.__openRemoteCopy('report', 'running'));
+      await paneStatus('running').waitFor();
+      await failRun('run-4');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await paneStatus('running').count(), 1, 'A local scheduled failure does not mark the remote pane');
+      assert.equal(await failedFrame.count(), 0);
     }
   },
 };

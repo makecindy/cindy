@@ -12,6 +12,7 @@ import {
   releaseManualUnreadHold,
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { noteSessionCompletedAway } from '@/lib/strongReminder';
 import {
   clearCompletedSchedulerOwnedRunForNewActivity,
@@ -245,7 +246,12 @@ export function useSessionRunningStatus(
             else addSessionAttention(sessionId, 'done');
           }
           if (!wasViewedInForeground && !ownedNow && !hasTerminalError && !isRunning) {
-            if (wasActiveAtCompletion && !stillPending) noteSessionCompletedAway(sessionId);
+            if (wasActiveAtCompletion && !stillPending) {
+              noteSessionCompletedAway({
+                id: sessionId,
+                deviceLinkDeviceId: getStickySessionDeviceId(sessionId),
+              });
+            }
             onSessionDoneRef.current?.(sessionId);
           }
         }, QUEUE_DEBOUNCE_MS);

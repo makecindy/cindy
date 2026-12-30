@@ -1,10 +1,11 @@
 import type { CSSProperties } from 'react';
 
-import { useRemindersSeen, type ReminderSession } from '@/lib/sessionReminderSeen';
+import { useRemindersSeen } from '@/lib/sessionReminderSeen';
 import {
   isSessionReminderKind,
   useReminderFlash,
   useStrongReminderEnabled,
+  type ReminderSession,
 } from '@/lib/strongReminder';
 import type { SidebarRightStatusKind } from './sidebarRightStatus';
 

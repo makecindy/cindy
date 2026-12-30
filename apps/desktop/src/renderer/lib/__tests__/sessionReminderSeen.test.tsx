@@ -99,8 +99,16 @@ function setLocalActivity(turnStartedAt: number, pendingRequestKeys: string[]): 
   });
 }
 
-function Probe({ kind, focusedPane }: { kind: string; focusedPane: boolean }) {
-  return <output>{useSessionReminderTone(task, kind, focusedPane) ?? 'none'}</output>;
+function Probe({
+  session = task,
+  kind,
+  focusedPane,
+}: {
+  session?: { id: string; deviceLinkDeviceId?: string };
+  kind: string;
+  focusedPane: boolean;
+}) {
+  return <output>{useSessionReminderTone(session, kind, focusedPane) ?? 'none'}</output>;
 }
 
 function RowProbe({ kind }: { kind: 'awaiting' | 'error' }) {
@@ -159,12 +167,26 @@ describe('useSessionReminderTone', () => {
   it('outlines the open task when it completes in a background window', () => {
     const view = render(<Probe kind="time" focusedPane />);
     setWindowFocused(false);
-    act(() => noteSessionCompletedAway('task'));
+    act(() => noteSessionCompletedAway(task));
     expect(view.container.textContent).toBe('done');
     setWindowFocused(true);
     expect(view.container.textContent).toBe('none');
     setWindowFocused(false);
     expect(view.container.textContent).toBe('none');
+  });
+
+  it('keeps a background completion on the device where it happened', () => {
+    mocks.openedDevice = 'device';
+    setWindowFocused(false);
+    act(() => noteSessionCompletedAway(task));
+    const remote = render(<Probe session={remoteTask} kind="time" focusedPane />);
+    expect(remote.container.textContent).toBe('none');
+    setWindowFocused(true);
+    remote.unmount();
+    mocks.openedDevice = undefined;
+    setWindowFocused(false);
+    const local = render(<Probe kind="time" focusedPane />);
+    expect(local.container.textContent).toBe('done');
   });
 
   it('stays silent and drops pending reminders when turned off', () => {

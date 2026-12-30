@@ -3,7 +3,7 @@ import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list'
 
 import {
   useRemoteProjectSessionById,
-  useRemoteScheduleIndex,
+  useRemoteSessionScheduleInfo,
   useStickyRemoteSessionDeviceId,
 } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -24,10 +24,7 @@ import {
 } from '@/lib/strongReminder';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
-import {
-  useAutomationScheduleSessionInfo,
-  usePublishedAutomationScheduleSessionIndex,
-} from './hooks/useAutomationScheduleSessionIndex';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import {
   mergeOrcaLeadAttentionKind,
@@ -47,7 +44,7 @@ import { useSidebarIssueConfirm } from './sidebar/useSidebarIssueConfirm';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { sessionReminderProps } from './sidebar/useSessionRowHighlight';
 
-function useSidebarRowInputs(session: Session): { running: boolean; notified: boolean } {
+function useLocalRowInputs(session: Session): { running: boolean; notified: boolean } {
   const sessions = useMemo(() => [session], [session]);
   const statuses = useSyncExternalStore(
     makerChatStore.subscribeAll,
@@ -61,17 +58,16 @@ function useSidebarRowInputs(session: Session): { running: boolean; notified: bo
   const notifications = useSessionAttentionSnapshot();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const scheduleIndex = usePublishedAutomationScheduleSessionIndex();
-  const remoteScheduleIndex = useRemoteScheduleIndex();
   const unreadPluginPageIds = useUnreadPluginPageIds(sessions);
   const notificationIds = useMemo(
     () =>
       collectSidebarNotificationIds({
         notifications,
         orcaLeadWorkerAttention,
-        scheduleIndexes: [scheduleIndex, remoteScheduleIndex],
+        scheduleIndexes: [scheduleIndex],
         unreadPluginPageIds,
       }),
-    [notifications, orcaLeadWorkerAttention, scheduleIndex, remoteScheduleIndex, unreadPluginPageIds],
+    [notifications, orcaLeadWorkerAttention, scheduleIndex, unreadPluginPageIds],
   );
   return {
     running: displayRunningSessionIds.has(session.id),
@@ -84,8 +80,10 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
   const ownAttentionKind = useSessionAttentionKind(session.id, deviceId);
   const workerAttentionKind = useOrcaLeadWorkerAttention().get(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, workerAttentionKind);
-  const { running, notified } = useSidebarRowInputs(session);
-  const scheduleInfo = useAutomationScheduleSessionInfo(session.id);
+  const { running, notified } = useLocalRowInputs(session);
+  const localSchedule = usePublishedAutomationScheduleSessionIndex().get(session.id);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, deviceId ?? null);
+  const scheduleInfo = deviceId ? remoteSchedule : localSchedule;
   const { mode: taskListMode } = useTaskListMode();
   const worktreeCreation = useWorktreeCreation(deviceId ? undefined : session.id);
   const cindyMakeActivity = useCindyMakeActivity(session);

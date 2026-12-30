@@ -1,5 +1,9 @@
 import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
+import type { Session } from './ccAgent.types';
+
+export type ReminderSession = Pick<Session, 'id' | 'deviceLinkDeviceId'>;
 export type SessionReminderKind = 'done' | 'awaiting' | 'error';
 
 export const STRONG_REMINDER_STORAGE_KEY = 'notifications.strongReminderEnabled';
@@ -8,7 +12,7 @@ export const STRONG_REMINDER_FLASH_MS = 2_700;
 const enabledListeners = new Set<() => void>();
 const completedAwayListeners = new Set<() => void>();
 const lastTones = new Map<string, { tone: string | null; changedAt: number }>();
-let completedAwaySessionIds: ReadonlySet<string> = new Set();
+let completedAwayRows: ReadonlySet<string> = new Set();
 
 function readEnabled(): boolean {
   try {
@@ -54,8 +58,8 @@ export function subscribeWindowFocus(listener: () => void): () => void {
 }
 
 function replaceCompletedAway(next: ReadonlySet<string>): void {
-  if (next.size === 0 && completedAwaySessionIds.size === 0) return;
-  completedAwaySessionIds = next;
+  if (next.size === 0 && completedAwayRows.size === 0) return;
+  completedAwayRows = next;
   for (const listener of completedAwayListeners) listener();
 }
 
@@ -71,14 +75,16 @@ export function useStrongReminderEnabled(): boolean {
   return useSyncExternalStore(subscribeEnabled, () => enabledSnapshot);
 }
 
-export function noteSessionCompletedAway(sessionId: string): void {
-  if (!enabledSnapshot || completedAwaySessionIds.has(sessionId)) return;
-  replaceCompletedAway(new Set([...completedAwaySessionIds, sessionId]));
+export function noteSessionCompletedAway(session: ReminderSession): void {
+  const row = sessionRowKey(session);
+  if (!enabledSnapshot || completedAwayRows.has(row)) return;
+  replaceCompletedAway(new Set([...completedAwayRows, row]));
 }
 
-export function clearSessionCompletedAway(sessionId: string): void {
-  if (!completedAwaySessionIds.has(sessionId)) return;
-  replaceCompletedAway(new Set([...completedAwaySessionIds].filter((id) => id !== sessionId)));
+export function clearSessionCompletedAway(session: ReminderSession): void {
+  const row = sessionRowKey(session);
+  if (!completedAwayRows.has(row)) return;
+  replaceCompletedAway(new Set([...completedAwayRows].filter((item) => item !== row)));
 }
 
 export function isSessionReminderKind(kind: string | null): kind is SessionReminderKind {
@@ -113,9 +119,10 @@ export function useReminderFlash(
   return elapsed;
 }
 
-export function useSessionCompletedAway(sessionId: string): boolean {
+export function useSessionCompletedAway(session: ReminderSession): boolean {
+  const row = sessionRowKey(session);
   return useSyncExternalStore(
     subscribeCompletedAway,
-    useCallback(() => completedAwaySessionIds.has(sessionId), [sessionId]),
+    useCallback(() => completedAwayRows.has(row), [row]),
   );
 }

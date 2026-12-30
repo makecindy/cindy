@@ -6,6 +6,7 @@ import {
 } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import { subscribeAllWorkerProjections } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { listOrcaLeadWorkerSignals } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import {
   remoteProjectsStore,
   useStickyRemoteSessionDeviceId,
@@ -24,10 +25,9 @@ import {
   subscribeWindowFocus,
   useSessionCompletedAway,
   useStrongReminderEnabled,
+  type ReminderSession,
   type SessionReminderKind,
 } from './strongReminder';
-
-export type ReminderSession = Pick<Session, 'id' | 'deviceLinkDeviceId'>;
 
 interface SeenReminder {
   session: ReminderSession;
@@ -38,10 +38,6 @@ interface SeenReminder {
 const seenReminders = new Map<string, SeenReminder>();
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | null = null;
-
-function reminderKey(session: ReminderSession): string {
-  return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
-}
 
 function currentActivity(session: ReminderSession): ReadonlySet<string> {
   const { id, deviceLinkDeviceId } = session;
@@ -113,7 +109,7 @@ function watchActivity(): void {
 }
 
 export function markReminderSeen(session: ReminderSession, kind: SessionReminderKind): void {
-  const key = reminderKey(session);
+  const key = sessionRowKey(session);
   const previous = seenReminders.get(key);
   if (previous?.kinds.has(kind)) return;
   seenReminders.set(key, {
@@ -126,7 +122,7 @@ export function markReminderSeen(session: ReminderSession, kind: SessionReminder
 }
 
 export function forgetReminderSeen(session: ReminderSession): void {
-  if (seenReminders.delete(reminderKey(session))) seenChanged();
+  if (seenReminders.delete(sessionRowKey(session))) seenChanged();
 }
 
 function subscribeSeen(listener: () => void): () => void {
@@ -140,7 +136,7 @@ export function useRemindersSeen(sessions: readonly ReminderSession[], kind: str
     () =>
       isSessionReminderKind(kind) &&
       sessions.length > 0 &&
-      sessions.every((session) => seenReminders.get(reminderKey(session))?.kinds.has(kind) === true),
+      sessions.every((session) => seenReminders.get(sessionRowKey(session))?.kinds.has(kind) === true),
   );
 }
 
@@ -165,7 +161,7 @@ export function useSessionReminderTone(
   focusedPane: boolean,
 ): SessionReminderKind | null {
   const enabled = useStrongReminderEnabled();
-  const completedAway = useSessionCompletedAway(session.id);
+  const completedAway = useSessionCompletedAway(session);
   const viewed = useReminderViewed(session, kind, focusedPane);
   const seen = useRemindersSeen([session], kind);
   const { id, deviceLinkDeviceId } = session;
@@ -174,8 +170,10 @@ export function useSessionReminderTone(
     if (kind === 'running') forgetReminderSeen({ id, deviceLinkDeviceId });
   }, [deviceLinkDeviceId, id, kind]);
   useEffect(() => {
-    if (completedAway && (viewed || kind === 'running')) clearSessionCompletedAway(id);
-  }, [completedAway, id, kind, viewed]);
+    if (completedAway && (viewed || kind === 'running')) {
+      clearSessionCompletedAway({ id, deviceLinkDeviceId });
+    }
+  }, [completedAway, deviceLinkDeviceId, id, kind, viewed]);
 
   if (!enabled || viewed) return null;
   if (isSessionReminderKind(kind) && !seen) return kind;

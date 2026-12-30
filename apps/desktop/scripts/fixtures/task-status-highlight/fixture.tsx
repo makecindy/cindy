@@ -30,7 +30,7 @@ const fixtureWindow = window as unknown as {
   __startFixtureTask: (id: string) => void;
   __setFixtureWorkerQuestion: (id: string, pending: boolean) => void;
   __failFixtureTask: (id: string) => void;
-  __openFailedRemoteCopy: (id: string) => void;
+  __openRemoteCopy: (id: string, phase: 'error' | 'running') => void;
   __openFixtureTask: (id: string | null) => void;
 };
 
@@ -91,10 +91,10 @@ fixtureWindow.__setFixtureWorkerQuestion = (id, orcaHasPendingQuestion) =>
   remoteProjectsStore.applyPatch(remoteDevice, id, { orcaHasPendingQuestion });
 
 fixtureWindow.__failFixtureTask = (id) => addSessionAttention(id, 'error');
-fixtureWindow.__openFailedRemoteCopy = (id) => {
+fixtureWindow.__openRemoteCopy = (id, phase) => {
   remoteProjectsStore.setDeviceSessions('fixture-laptop', 'Laptop', [remoteRow(id, '生成周报初稿', {})]);
   applyRemoteSessionActivity('fixture-laptop', {
-    sessionId: id, phase: 'error', attention: true, compactDetail: '', lastActivityAtMs: Date.now(),
+    sessionId: id, phase, attention: phase === 'error', compactDetail: '', lastActivityAtMs: Date.now(),
   });
 };
 
