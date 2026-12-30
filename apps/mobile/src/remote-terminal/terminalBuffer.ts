@@ -319,6 +319,11 @@ export class AnsiTerminalBuffer {
     this.pendingEscape = '';
     this.controlString = null;
     this.style = { ...DEFAULT_STYLE };
+    if (this.lines.length === 0) {
+      this.lines.push({ id: this.nextLineId++, cells: [] });
+    }
+    this.cursorRow = this.lines.length - 1;
+    this.cursorCol = 0;
   }
 
   resetAll(): void {

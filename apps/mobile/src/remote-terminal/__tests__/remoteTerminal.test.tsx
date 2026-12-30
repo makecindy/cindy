@@ -667,6 +667,39 @@ describe('RemoteTerminalScreen', () => {
     expect(terminalWrites()).toEqual([]);
   });
 
+  it('appends idle notice and replacement output after the last row even when CSI A moved the cursor upward', async () => {
+    const sessionId = 'term_bg_cursor_up';
+    await mountRunningSession(sessionId);
+    await pushOutput(sessionId, 1, 'line one\r\nline two\r\nline three\x1b[2A');
+
+    mocks.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockResolvedValueOnce(replacementTerminal(sessionId, 1))
+      .mockResolvedValueOnce({
+        version: 1,
+        sessionId,
+        generation: 'gen-2',
+        cursor: 1,
+        chunks: [{ seq: 1, data: 'fresh$ ' }],
+        resetRequired: false,
+        truncated: false,
+        hasMore: false,
+        droppedBytes: 0,
+        exit: null,
+      });
+
+    await disconnectHost();
+    await act(async () => {});
+
+    expect(Array.from(renderedRows(), (row) => row.textContent)).toEqual([
+      'line one',
+      'line two',
+      'line three',
+      '— remoteTerminal.closedIdle —',
+      'fresh$ ',
+    ]);
+  });
+
   it('keeps original output without idle notice when reattaching to the same terminal', async () => {
     const sessionId = 'term_bg_reattach';
     await mountRunningSession(sessionId);
