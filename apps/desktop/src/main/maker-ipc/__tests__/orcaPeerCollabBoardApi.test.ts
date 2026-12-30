@@ -5982,6 +5982,230 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
       (h.rawDb.prepare(`SELECT status, link_epoch FROM orca_team_links WHERE team_id = ?`).get(teamId) as { status: string; link_epoch: number }),
     ).toEqual({ status: 'disconnected', link_epoch: 2 });
   });
+
+  it('7.04: reverse-queries direct peer corrections on demand with SQL visibility pushdown, team/channel isolation, invalidated body/error masking, and zero writes', async () => {
+    const h = createDesktopBoardApiHarness({ accountScopeId: 'owner-704' });
+    disposers.push(() => h.dispose());
+    seedTeam(h.rawDb, 'team-704', 'lead-704', [
+      { workerId: 'w704-a', sessionId: 's704-a', label: 'A' },
+      { workerId: 'w704-b', sessionId: 's704-b', label: 'B' },
+      { workerId: 'w704-c', sessionId: 's704-c', label: 'C' },
+    ]);
+    seedTeam(h.rawDb, 'team-704-other', 'lead-704-other', [
+      { workerId: 'w704-x', sessionId: 's704-x', label: 'X' },
+      { workerId: 'w704-y', sessionId: 's704-y', label: 'Y' },
+    ]);
+    await h.ipc.setTeamLinks({
+      teamId: 'team-704',
+      actor: 'user',
+      changes: [
+        { memberASessionId: 's704-a', memberBSessionId: 's704-b', action: 'connect' },
+        { memberASessionId: 's704-b', memberBSessionId: 's704-c', action: 'connect' },
+      ],
+    });
+    await h.ipc.setTeamLinks({
+      teamId: 'team-704-other',
+      actor: 'user',
+      changes: [{ memberASessionId: 's704-x', memberBSessionId: 's704-y', action: 'connect' }],
+    });
+
+    const orig = await h.hub.sendPeerMessage({
+      senderSessionId: 's704-a',
+      recipientSessionId: 's704-b',
+      requestId: 'req-704-orig',
+      body: 'ORIG_FACT_V1',
+    });
+    expect(orig.ok).toBe(true);
+    if (!orig.ok) throw new Error('orig failed');
+    await h.finishTurn('s704-b');
+
+    const longBody = `LONG_CORR_PREFIX_${'Z'.repeat(600)}`;
+    const corrAB = await h.hub.sendPeerMessage({
+      senderSessionId: 's704-a',
+      recipientSessionId: 's704-b',
+      requestId: 'req-704-corr-ab',
+      messageKind: 'correction',
+      correctsMessageId: orig.message.id,
+      body: longBody,
+    });
+    expect(corrAB.ok).toBe(true);
+    if (!corrAB.ok) throw new Error('corrAB failed');
+    await h.finishTurn('s704-b');
+
+    const corrCBId = 'corr-704-c-to-b';
+    h.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, references_json, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES (?, 'team-704', 's704-c', 's704-b', 'req-704-corr-cb', 'peer', 1, 'correction', 0, ?, 'THIRD_PARTY_C_TO_B_SECRET', 'queue', 'accepted', 1, 49, ?, ?)`,
+      )
+      .run(
+        corrCBId,
+        JSON.stringify({ correctsMessageId: orig.message.id }),
+        corrAB.message.createdAt + 1000,
+        corrAB.message.createdAt + 1000,
+      );
+
+    h.busySessions.add('s704-b');
+    const corrCancelled = await h.hub.sendPeerMessage({
+      senderSessionId: 's704-a',
+      recipientSessionId: 's704-b',
+      requestId: 'req-704-corr-cancel',
+      messageKind: 'correction',
+      correctsMessageId: orig.message.id,
+      body: 'CANCELLED_CORR_BODY_SECRET',
+    });
+    expect(corrCancelled.ok).toBe(true);
+    if (!corrCancelled.ok) throw new Error('corrCancelled failed');
+    const cancelRes = await h.hub.cancelPeerQueuedMessage({
+      callerSessionId: 's704-a',
+      targetSessionId: 's704-b',
+      messageId: corrCancelled.message.id,
+    });
+    expect(cancelRes.ok).toBe(true);
+    h.rawDb
+      .prepare(`UPDATE orca_team_messages SET error_message = ? WHERE id = ?`)
+      .run('CANCELLED_ERR_SECRET_LEAK', corrCancelled.message.id);
+
+    h.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, references_json, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'peer', 1, 'correction', 0, ?, ?, 'queue', 'accepted', 1, 50, ?, ?)`,
+      )
+      .run(
+        'corr-other-team',
+        'team-704-other',
+        's704-x',
+        's704-y',
+        'req-other-team',
+        JSON.stringify({ correctsMessageId: orig.message.id }),
+        'CROSS_TEAM_SECRET',
+        Date.now() + 10,
+        Date.now() + 10,
+      );
+    h.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, references_json, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'lead_report', NULL, 'report', 0, ?, ?, 'queue', 'recorded', 1, 51, ?, ?)`,
+      )
+      .run(
+        'report-craft-ref',
+        'team-704',
+        's704-a',
+        'lead-704',
+        'req-report-craft',
+        JSON.stringify({ correctsMessageId: orig.message.id }),
+        'REPORT_SHOULD_NOT_MIX',
+        Date.now() + 11,
+        Date.now() + 11,
+      );
+
+    const origInvalidated = await h.hub.sendPeerMessage({
+      senderSessionId: 's704-a',
+      recipientSessionId: 's704-b',
+      requestId: 'req-704-orig-inv',
+      body: 'INVALID_ORIG_BODY_SECRET',
+    });
+    expect(origInvalidated.ok).toBe(true);
+    if (!origInvalidated.ok) throw new Error('origInvalidated failed');
+    const corrOnInvalid = await h.hub.sendPeerMessage({
+      senderSessionId: 's704-a',
+      recipientSessionId: 's704-b',
+      requestId: 'req-704-corr-on-inv',
+      messageKind: 'correction',
+      correctsMessageId: origInvalidated.message.id,
+      body: 'VALID_CORR_ON_INVALID_ORIG',
+    });
+    expect(corrOnInvalid.ok).toBe(true);
+    if (!corrOnInvalid.ok) throw new Error('corrOnInvalid failed');
+    await h.hub.cancelPeerQueuedMessage({
+      callerSessionId: 's704-a',
+      targetSessionId: 's704-b',
+      messageId: origInvalidated.message.id,
+    });
+    h.rawDb
+      .prepare(`UPDATE orca_team_messages SET error_message = ? WHERE id = ?`)
+      .run('INVALID_ORIG_ERR_SECRET', origInvalidated.message.id);
+
+    const changesBefore = (h.rawDb.prepare('SELECT total_changes() AS c').get() as { c: number }).c;
+
+    const leadDetail = await h.ipc.getMessageDetail({
+      teamId: 'team-704',
+      messageId: orig.message.id,
+      callerSessionId: 'lead-704',
+      callerRole: 'lead',
+    });
+    expect(leadDetail.ok).toBe(true);
+    if (!leadDetail.ok) throw new Error('leadDetail failed');
+    expect([...leadDetail.corrections.map((c) => c.id)].sort()).toEqual(
+      [corrAB.message.id, corrCancelled.message.id, corrCBId].sort(),
+    );
+    expect(leadDetail.corrections[leadDetail.corrections.length - 1]!.id).toBe(corrCBId);
+    const abEntry = leadDetail.corrections.find((c) => c.id === corrAB.message.id)!;
+    expect(abEntry.bodyTruncated).toBe(true);
+    expect(abEntry.summary.length).toBeLessThanOrEqual(280);
+    const cancelledEntry = leadDetail.corrections.find((c) => c.id === corrCancelled.message.id)!;
+    expect(cancelledEntry.deliveryStatus).toBe('cancelled');
+    expect(cancelledEntry.summary).toBe('');
+    expect(cancelledEntry.bodyTruncated).toBe(false);
+    expect(cancelledEntry.errorMessage).toBeNull();
+
+    const workerADetail = await h.ipc.getMessageDetail({
+      teamId: 'team-704',
+      messageId: orig.message.id,
+      callerSessionId: 's704-a',
+      callerRole: 'worker',
+    });
+    expect(workerADetail.ok).toBe(true);
+    if (!workerADetail.ok) throw new Error('workerADetail failed');
+    expect([...workerADetail.corrections.map((c) => c.id)].sort()).toEqual(
+      [corrAB.message.id, corrCancelled.message.id].sort(),
+    );
+    expect(JSON.stringify(workerADetail)).not.toContain('THIRD_PARTY_C_TO_B_SECRET');
+    expect(JSON.stringify(workerADetail)).not.toContain('CANCELLED_CORR_BODY_SECRET');
+    expect(JSON.stringify(workerADetail)).not.toContain('CANCELLED_ERR_SECRET_LEAK');
+
+    const workerBDetail = await h.ipc.getMessageDetail({
+      teamId: 'team-704',
+      messageId: orig.message.id,
+      callerSessionId: 's704-b',
+      callerRole: 'worker',
+    });
+    expect(workerBDetail.ok).toBe(true);
+    if (!workerBDetail.ok) throw new Error('workerBDetail failed');
+    expect([...workerBDetail.corrections.map((c) => c.id)].sort()).toEqual(
+      [corrAB.message.id, corrCancelled.message.id, corrCBId].sort(),
+    );
+
+    const workerCDetail = await h.ipc.getMessageDetail({
+      teamId: 'team-704',
+      messageId: orig.message.id,
+      callerSessionId: 's704-c',
+      callerRole: 'worker',
+    });
+    expect(workerCDetail.ok).toBe(false);
+    if (workerCDetail.ok) throw new Error('expected workerCDetail denied');
+    expect(workerCDetail.errorCode).toBe('NOT_AUTHORIZED');
+
+    const invDetail = await h.ipc.getMessageDetail({
+      teamId: 'team-704',
+      messageId: origInvalidated.message.id,
+      callerSessionId: 's704-a',
+      callerRole: 'worker',
+    });
+    expect(invDetail.ok).toBe(true);
+    if (!invDetail.ok) throw new Error('invDetail failed');
+    expect(invDetail.message.deliveryStatus).toBe('cancelled');
+    expect(invDetail.message.body).toBe('');
+    expect(invDetail.message.summary).toBe('');
+    expect(invDetail.message.errorMessage).toBeNull();
+    expect(invDetail.corrections.map((c) => c.id)).toEqual([corrOnInvalid.message.id]);
+    expect(invDetail.corrections[0]!.summary).toBe('VALID_CORR_ON_INVALID_ORIG');
+    expect(JSON.stringify(invDetail)).not.toContain('INVALID_ORIG_BODY_SECRET');
+    expect(JSON.stringify(invDetail)).not.toContain('INVALID_ORIG_ERR_SECRET');
+
+    const changesAfter = (h.rawDb.prepare('SELECT total_changes() AS c').get() as { c: number }).c;
+    expect(changesAfter).toBe(changesBefore);
+  });
 });
 
 function insertRowDirect(

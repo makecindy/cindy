@@ -681,6 +681,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     get advanceTeamDisableEpoch() { return rawDeps.store.advanceTeamDisableEpoch; },
     get getBoardSnapshotPage() { return rawDeps.store.getBoardSnapshotPage; },
     get listBoardDelta() { return rawDeps.store.listBoardDelta; },
+    get listDirectPeerCorrections() { return rawDeps.store.listDirectPeerCorrections; },
     get recordLeadAssignmentSettlement() { return rawDeps.store.recordLeadAssignmentSettlement; },
     get getLeadAssignmentSettlements() { return rawDeps.store.getLeadAssignmentSettlements; },
     get getLeadAssignmentReportCoverage() { return rawDeps.store.getLeadAssignmentReportCoverage; },
@@ -6721,7 +6722,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       deliveryStatus: rec.deliveryStatus,
       mergedIntoMessageId: rec.mergedIntoMessageId,
       errorCode: rec.errorCode,
-      errorMessage: rec.errorMessage,
+      errorMessage: invalidated ? null : rec.errorMessage,
       voidNotifiedAt: rec.voidNotifiedAt,
       revision: rec.revision,
       changeSeq: rec.changeSeq,
@@ -7231,18 +7232,46 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           corrections.push(toBoardMessageSummary({ ...corr, body: formatted.summary }, formatted.truncated));
         }
       }
-    } else if (msg.adoptedMessageIds.length > 0) {
-      const adoptedRows = await deps.store.getMessagesByIds({
-        teamId: params.teamId,
-        messageIds: msg.adoptedMessageIds,
-        includeBody: true,
-      });
-      for (const adopted of adoptedRows) {
-        if (!msg.adoptedMessageIds.includes(adopted.id) || !canViewRecord(adopted)) continue;
-        const formatted = isInvalidatedPeerMessageStatus(adopted.deliveryStatus)
-          ? { summary: '', truncated: false }
-          : formatBoardSummary(adopted.body, 280);
-        adoptedMessages.push(toBoardMessageSummary({ ...adopted, body: formatted.summary }, formatted.truncated));
+    } else {
+      if (msg.adoptedMessageIds.length > 0) {
+        const adoptedRows = await deps.store.getMessagesByIds({
+          teamId: params.teamId,
+          messageIds: msg.adoptedMessageIds,
+          includeBody: true,
+        });
+        for (const adopted of adoptedRows) {
+          if (!msg.adoptedMessageIds.includes(adopted.id) || !canViewRecord(adopted)) continue;
+          const formatted = isInvalidatedPeerMessageStatus(adopted.deliveryStatus)
+            ? { summary: '', truncated: false }
+            : formatBoardSummary(adopted.body, 280);
+          adoptedMessages.push(toBoardMessageSummary({ ...adopted, body: formatted.summary }, formatted.truncated));
+        }
+      }
+      if (msg.channelKind === 'peer' && deps.store.listDirectPeerCorrections) {
+        const direct = await deps.store.listDirectPeerCorrections({
+          teamId: params.teamId,
+          targetMessageId: msg.id,
+          callerSessionId: params.callerSessionId,
+          callerRole: params.callerRole,
+          summaryMaxChars: 280,
+        });
+        const seenCorrectionIds = new Set<string>();
+        for (const corr of direct.messages) {
+          if (
+            seenCorrectionIds.has(corr.id)
+            || corr.teamId !== params.teamId
+            || corr.channelKind !== 'peer'
+            || corr.messageKind !== 'correction'
+            || corr.correctsMessageId !== msg.id
+            || !canViewRecord(corr)
+          ) {
+            continue;
+          }
+          seenCorrectionIds.add(corr.id);
+          corrections.push(
+            toBoardMessageSummary(corr, Boolean(direct.bodyTruncatedById[corr.id])),
+          );
+        }
       }
     }
     return {

@@ -497,6 +497,14 @@ export type OrcaPeerCollabTxArgs =
       limit?: number;
       summaryMaxChars?: number;
       includeLinks?: boolean;
+    }
+  | {
+      action: 'listDirectPeerCorrections';
+      teamId: string;
+      targetMessageId: string;
+      callerSessionId: string;
+      callerRole: 'lead' | 'worker';
+      summaryMaxChars?: number;
     };
 
 export type OrcaPeerCollabTxResult =
@@ -523,6 +531,7 @@ export type OrcaPeerCollabTxResult =
       claimedIds?: string[];
       claimedMessages?: OrcaTeamMessageRecord[];
       messages?: OrcaTeamMessageRecord[];
+      bodyTruncatedById?: Record<string, boolean>;
       adoptedMessages?: OrcaTeamMessageRecord[];
       correctionsByAdoptedId?: Record<string, OrcaTeamMessageRecord[]>;
       closedByNoticeQuestionIds?: string[];
@@ -4843,6 +4852,70 @@ export function runOrcaPeerCollabTransaction(
       if (error instanceof RollbackResultError) return error.payload;
       throw error;
     }
+  }
+
+  if (args.action === 'listDirectPeerCorrections') {
+    const targetId = typeof args.targetMessageId === 'string' ? args.targetMessageId.trim() : '';
+    if (!targetId) {
+      return { ok: true, messages: [], bodyTruncatedById: {} };
+    }
+    const summaryMaxChars =
+      typeof args.summaryMaxChars === 'number' && Number.isFinite(args.summaryMaxChars)
+        ? Math.min(Math.max(Math.floor(args.summaryMaxChars), 16), 2000)
+        : 280;
+    const sqlSliceLimit = summaryMaxChars * 2 + 16;
+    const conditions = [
+      'team_id = ?',
+      `channel_kind = 'peer'`,
+      `message_kind = 'correction'`,
+      'references_json IS NOT NULL',
+      `json_extract(references_json, '$.correctsMessageId') = ?`,
+    ];
+    const queryParams: unknown[] = [args.teamId, targetId];
+    if (args.callerRole !== 'lead') {
+      conditions.push('(sender_session_id = ? OR recipient_session_id = ?)');
+      queryParams.push(args.callerSessionId, args.callerSessionId);
+    }
+    const rows = db
+      .prepare(
+        `SELECT
+           id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind,
+           link_epoch, message_kind, expects_reply, references_json, assignment_id,
+           CASE
+             WHEN delivery_status IN ('cancelled', 'merged', 'voided_disconnected') THEN ''
+             ELSE substr(body, 1, ${sqlSliceLimit})
+           END AS body,
+           CASE
+             WHEN delivery_status IN ('cancelled', 'merged', 'voided_disconnected') THEN 0
+             ELSE length(body)
+           END AS body_length,
+           delivery_mode, delivery_status, merged_into_message_id, error_code,
+           CASE
+             WHEN delivery_status IN ('cancelled', 'merged', 'voided_disconnected') THEN NULL
+             ELSE error_message
+           END AS error_message,
+           void_notified_at, revision, change_seq, created_at, updated_at
+         FROM orca_team_messages
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(...queryParams) as Record<string, unknown>[];
+    const bodyTruncatedById: Record<string, boolean> = {};
+    const messages = rows.map((row) => {
+      const rec = toMessageRecord(row);
+      if (rec.body.length > 0) {
+        const { summary, truncated } = formatBoundedSummaryWithTruncation(
+          rec.body,
+          summaryMaxChars,
+          Number(row.body_length ?? 0),
+          sqlSliceLimit,
+        );
+        if (truncated) bodyTruncatedById[rec.id] = true;
+        return { ...rec, body: summary };
+      }
+      return rec;
+    });
+    return { ok: true, messages, bodyTruncatedById };
   }
 
   throw new Error('Unknown orcaPeerCollab transaction action');

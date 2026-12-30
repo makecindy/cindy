@@ -385,6 +385,13 @@ export interface OrcaPeerCollabStore {
     summaryMaxChars?: number;
     includeLinks?: boolean;
   }): Promise<{ ok: true; data: OrcaBoardDeltaTxData } | { ok: false; errorCode: string; message: string }>;
+  listDirectPeerCorrections?(params: {
+    teamId: string;
+    targetMessageId: string;
+    callerSessionId: string;
+    callerRole: 'lead' | 'worker';
+    summaryMaxChars?: number;
+  }): Promise<{ messages: OrcaTeamMessageRecord[]; bodyTruncatedById: Record<string, boolean> }>;
 }
 
 export function createOrcaPeerCollabStore(
@@ -878,6 +885,27 @@ export function createOrcaPeerCollabStore(
         return { ok: false, errorCode: 'INTERNAL_ERROR', message: 'Missing board delta payload' };
       }
       return { ok: true, data: res.boardDelta };
+    },
+    listDirectPeerCorrections: async (params) => {
+      const res = await runTx({
+        action: 'listDirectPeerCorrections',
+        teamId: params.teamId,
+        targetMessageId: params.targetMessageId,
+        callerSessionId: params.callerSessionId,
+        callerRole: params.callerRole,
+        ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
+      });
+      if (!res.ok || !Array.isArray(res.messages)) {
+        throw new Error(
+          res.ok
+            ? 'Failed to list direct Orca peer corrections'
+            : (res.message || res.errorCode || 'Failed to list direct Orca peer corrections'),
+        );
+      }
+      return {
+        messages: res.messages,
+        bodyTruncatedById: res.bodyTruncatedById ?? {},
+      };
     },
     recordLeadAssignmentSettlement: async (params) => {
       const res = await runTx({
