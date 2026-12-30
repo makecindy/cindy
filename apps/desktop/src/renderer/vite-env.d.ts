@@ -3813,6 +3813,7 @@ interface ElectronAPI {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
+        | { type: 'device-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
@@ -3843,6 +3844,7 @@ interface ElectronAPI {
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
     | { type: 'provider-share-join'; link: string }
+    | { type: 'device-share-join'; link: string }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
@@ -5032,6 +5034,7 @@ interface ElectronAPI {
     ): Promise<import('../shared/providerGroup').ProviderGroupCommandResult<C>>;
     onChanged(cb: (event: { providerId: string }) => void): () => void;
   };
+  deviceShare: import('../shared/deviceShare').DeviceShareApi;
   deviceLink: {
     openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<import('../shared/remoteWebPage').RemoteWebPage>;
     cloudComputerEntry(): Promise<unknown>;

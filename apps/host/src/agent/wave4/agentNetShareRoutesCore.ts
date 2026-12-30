@@ -199,9 +199,11 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     if (pinned && (pinned.v !== target.v || pinned.server !== target.server || pinned.networkId !== target.networkId
       || pinned.rootPublicKey !== target.rootPublicKey || pinned.hostDeviceId !== target.hostDeviceId || pinned.region !== target.region))
       throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-    if (ownsRoute(target))
+    if (ownsRoute(target)) {
+      if (kind === 'device-share') throw new Error('DEVICE_SHARE_SELF_JOIN');
       throw kind === 'shared-task' ? new Error('SHARED_TASK_SELF_JOIN')
         : createIpcError('PROVIDER_SHARE_SELF', 'This provider belongs to your own account');
+    }
     return { route: target, invitation };
   }
   function linkFor(target: AgentNetSharingRoute, invitation: string) {
