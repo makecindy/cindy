@@ -6019,3 +6019,350 @@ test('Host restores per-assignment queued-report withdrawal protection across re
     }
   });
 });
+
+test('Host closure notices require confirmed handoff evidence across unconfirmed prep rows, queued dequeue, uncertain isolation, canonical retry, screen clear, and restart', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-orca-pr4-closure-'));
+    cleanupPaths.push(profileDir);
+    const ownerId = `orca-pr4-closure-${randomUUID().slice(0, 8)}`;
+    const teamId = 'team-h-closure-handoff';
+    const leadSid = 'lead-h-closure';
+    const wA = 'w-h-cl-a';
+    const wA2 = 'w-h-cl-a2';
+    const wB = 'w-h-cl-b';
+    const wC = 'w-h-cl-c';
+    const wD = 'w-h-cl-d';
+    const wE = 'w-h-cl-e';
+    const wF = 'w-h-cl-f';
+    let qPrepNoreplyId = '';
+    let qPrepArchivedId = '';
+    let qPrepHotoffId = '';
+    let qQueuedId = '';
+    let qUncertainId = '';
+    let qRewoundId = '';
+
+    const h1 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      seedTeam(h1.rawDb, teamId, leadSid, [
+        { workerId: 'w-a', sessionId: wA, label: 'Alice' },
+        { workerId: 'w-a2', sessionId: wA2, label: 'Alice2' },
+        { workerId: 'w-b', sessionId: wB, label: 'Bob' },
+        { workerId: 'w-c', sessionId: wC, label: 'Carol' },
+        { workerId: 'w-d', sessionId: wD, label: 'Dave' },
+        { workerId: 'w-e', sessionId: wE, label: 'Eve' },
+        { workerId: 'w-f', sessionId: wF, label: 'Frank' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [
+          { memberASessionId: wA, memberBSessionId: wB, action: 'connect' },
+          { memberASessionId: wA, memberBSessionId: wC, action: 'connect' },
+          { memberASessionId: wA, memberBSessionId: wD, action: 'connect' },
+          { memberASessionId: wA2, memberBSessionId: wE, action: 'connect' },
+          { memberASessionId: wA2, memberBSessionId: wF, action: 'connect' },
+        ],
+      });
+
+      const sendReq = async (recipientSessionId, requestId, assignmentId) => {
+        const res = await h1.hub.sendPeerMessage({
+          senderSessionId: wA,
+          recipientSessionId,
+          requestId,
+          messageKind: 'request',
+          expectsReply: true,
+          assignmentId,
+          body: `Question ${requestId}`,
+        });
+        assert.equal(res.ok, true);
+        await settleUntil(
+          () => (h1.deliveredTurns.get(recipientSessionId) ?? []).some((t) => t.clientId === res.message.id),
+          `peer question ${requestId} delivered to ${recipientSessionId}`,
+        );
+        return res.message.id;
+      };
+
+      qPrepNoreplyId = await sendReq(wB, 'hcl-prep-noreply', 'asgn-prep-noreply');
+      await h1.finishTurn(wB, 'No reply for prep noreply');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qPrepNoreplyId}`),
+        'initial noreply delivered',
+      );
+      await h1.finishTurn(wA, 'Ack initial noreply');
+      h1.rawDb
+        .prepare(`UPDATE messages SET agent_meta = NULL WHERE session_id = ? AND client_id = ?`)
+        .run(wA, `orca-peer-noreply:${qPrepNoreplyId}`);
+
+      qPrepArchivedId = await sendReq(wC, 'hcl-prep-archived', 'asgn-prep-archived');
+      await h1.finishTurn(wC, 'No reply before archive');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qPrepArchivedId}`),
+        'archived prep baseline',
+      );
+      await h1.finishTurn(wA, 'Ack archived baseline');
+      h1.rawDb
+        .prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ?`)
+        .run(wA, `orca-peer-noreply:${qPrepArchivedId}`);
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+           VALUES (?, ?, ?, 'user', ?, ?)`,
+        )
+        .run(`msg-prep-arch-${qPrepArchivedId}`, wA, `orca-peer-archived:${qPrepArchivedId}`, 'prep archived', Date.now());
+
+      qPrepHotoffId = await sendReq(wD, 'hcl-prep-hotoff', 'asgn-prep-hotoff');
+      await h1.finishTurn(wD, 'No reply before hotoff');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qPrepHotoffId}`),
+        'hotoff prep baseline',
+      );
+      await h1.finishTurn(wA, 'Ack hotoff baseline');
+      h1.rawDb
+        .prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ?`)
+        .run(wA, `orca-peer-noreply:${qPrepHotoffId}`);
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+           VALUES (?, ?, ?, 'user', ?, ?)`,
+        )
+        .run(`msg-prep-hot-${qPrepHotoffId}`, wA, `orca-peer-hotoff:${qPrepHotoffId}`, 'prep hotoff', Date.now());
+
+      qRewoundId = await sendReq(wB, 'hcl-rewound', 'asgn-rewound');
+      await h1.finishTurn(wB, 'No reply rewound');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qRewoundId}`),
+        'rewound baseline',
+      );
+      await h1.finishTurn(wA, 'Ack rewound baseline');
+      while (
+        h1.maker.getSession(leadSid)?.isTurnRunning()
+        || h1.coordinator.getQueueControlSnapshot(leadSid).pendingQueue.length > 0
+      ) {
+        if (h1.maker.getSession(leadSid)?.isTurnRunning()) {
+          await h1.finishTurn(leadSid, 'Ack lead setup');
+        } else {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+      h1.rawDb
+        .prepare(`UPDATE messages SET agent_meta = NULL, rewind_at = ? WHERE session_id = ? AND client_id = ?`)
+        .run(Date.now(), wA, `orca-peer-noreply:${qRewoundId}`);
+    } finally {
+      await h1.closeWithoutDelete();
+    }
+
+    const readWaitGraph = async () => {
+      const res = await getCurrentDbClientSnapshot().client.tx('orcaPeerCollab.tx', {
+        action: 'listTeamPeerGraph',
+        teamId,
+        mode: 'wait',
+      });
+      assert.equal(res.ok, true);
+      return res;
+    };
+
+    const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const waitGraph = await readWaitGraph();
+      const closedIds = new Set(waitGraph.closedByNoticeQuestionIds ?? []);
+      const uncertainIds = new Set(waitGraph.uncertainByNoticeQuestionIds ?? []);
+      const openIds = new Set(waitGraph.messages.map((m) => m.id));
+
+      for (const prepId of [qPrepNoreplyId, qPrepArchivedId, qPrepHotoffId]) {
+        assert.equal(closedIds.has(prepId), false);
+        assert.equal(openIds.has(prepId), true);
+        assert.equal(uncertainIds.has(prepId), true);
+      }
+      assert.equal(closedIds.has(qRewoundId), false);
+      assert.equal(uncertainIds.has(qRewoundId), false);
+      assert.equal(openIds.has(qRewoundId), true);
+
+      const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId });
+      for (const prepId of [qPrepNoreplyId, qPrepArchivedId, qPrepHotoffId, qRewoundId]) {
+        assert.equal(rec.notifiedWaitKeys.includes(prepId), false);
+      }
+      assert.equal((h2.deliveredTurns.get(wA) ?? []).length, 0);
+
+      const evalAfterCrash = await h2.hub.evaluateWorkerTurnPeerState({
+        sessionId: wA,
+        deliveredTurn: null,
+        finalText: 'Checking uncertain closure wait',
+        status: 'done',
+      });
+      assert.equal(evalAfterCrash.uncertainLeadAssignmentIds.includes('asgn-prep-noreply'), true);
+      assert.equal(evalAfterCrash.waitingLeadAssignmentIds.includes('asgn-prep-noreply'), true);
+      assert.equal(evalAfterCrash.uncertainLeadAssignmentIds.includes('asgn-prep-archived'), true);
+      assert.equal(evalAfterCrash.uncertainLeadAssignmentIds.includes('asgn-prep-hotoff'), true);
+
+      await h2.makeBusy(wA2);
+      const qQueued = await h2.hub.sendPeerMessage({
+        senderSessionId: wA2,
+        recipientSessionId: wE,
+        requestId: 'hcl-queued-closure',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'asgn-queued-closure',
+        body: 'Queued closure notice test',
+      });
+      assert.equal(qQueued.ok, true);
+      qQueuedId = qQueued.message.id;
+      await settleUntil(
+        () => (h2.deliveredTurns.get(wE) ?? []).some((t) => t.clientId === qQueuedId),
+        'queued question delivered to Eve',
+      );
+      await h2.finishTurn(wE, 'Eve ends without replying while Alice2 is busy');
+      await settleUntil(
+        () => h2.coordinator.hasPendingQueueItem(wA2, `orca-peer-noreply:${qQueuedId}`),
+        'queued closure notice present in Alice2 queue',
+      );
+
+      const waitWhileQueued = await readWaitGraph();
+      assert.equal((waitWhileQueued.closedByNoticeQuestionIds ?? []).includes(qQueuedId), false);
+      assert.equal(waitWhileQueued.messages.some((m) => m.id === qQueuedId), true);
+
+      await h2.finishTurn(wA2, 'Alice2 finishes busy turn');
+      await settleUntil(
+        () => (h2.deliveredTurns.get(wA2) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qQueuedId}`),
+        'queued closure notice dequeued and dispatched to Alice2',
+      );
+      await h2.finishTurn(wA2, 'Alice2 handled queued closure notice');
+
+      const waitAfterDequeue = await readWaitGraph();
+      assert.equal((waitAfterDequeue.closedByNoticeQuestionIds ?? []).includes(qQueuedId), true);
+      assert.equal(waitAfterDequeue.messages.some((m) => m.id === qQueuedId), false);
+
+      const clearBoundaryMs = Date.now() - 1_000;
+      h2.rawDb
+        .prepare(`UPDATE messages SET created_at = created_at - 10000 WHERE session_id = ?`)
+        .run(wA2);
+      h2.rawDb
+        .prepare(`UPDATE sessions SET cleared_at = ? WHERE id = ?`)
+        .run(clearBoundaryMs, wA2);
+    } finally {
+      await h2.closeWithoutDelete();
+    }
+
+    let failUncertainNoticeOnce = false;
+    const h3 = await openRealHostOrcaEnv({
+      profileDir,
+      ownerId,
+      onSessionSend: async (sid, payload, sendOpts) => {
+        const text = typeof payload === 'string' ? payload : String(payload?.content ?? '');
+        if (sid === wA2 && failUncertainNoticeOnce && text.includes(`missing_message_ids: ${qUncertainId}`)) {
+          failUncertainNoticeOnce = false;
+          await sendOpts.onAccepted?.(sendOpts.signal);
+          sendOpts.onDispatching?.();
+          sendOpts.onProviderDispatch?.();
+          throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+            name: 'TurnDispatchUnconfirmedError',
+            code: 'TURN_DISPATCH_UNCONFIRMED',
+          });
+        }
+        return undefined;
+      },
+    });
+    try {
+      const waitAfterClear = await readWaitGraph();
+      assert.equal((waitAfterClear.closedByNoticeQuestionIds ?? []).includes(qQueuedId), true);
+      assert.equal(waitAfterClear.messages.some((m) => m.id === qQueuedId), false);
+      const recAfterClear = await h3.hub.recoverPeerCollabOnStartup({ teamId });
+      assert.equal(recAfterClear.notifiedWaitKeys.includes(qQueuedId), false);
+      assert.equal(
+        (h3.deliveredTurns.get(wA2) ?? []).filter((t) => t.clientId === `orca-peer-noreply:${qQueuedId}`).length,
+        0,
+      );
+      h3.rawDb.prepare(`UPDATE sessions SET cleared_at = NULL WHERE id = ?`).run(wA2);
+
+      await h3.makeBusy(wA2);
+      const qUnc = await h3.hub.sendPeerMessage({
+        senderSessionId: wA2,
+        recipientSessionId: wF,
+        requestId: 'hcl-uncertain-closure',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'asgn-uncertain-closure',
+        body: 'Uncertain queued closure notice test',
+      });
+      assert.equal(qUnc.ok, true);
+      qUncertainId = qUnc.message.id;
+      await settleUntil(
+        () => (h3.deliveredTurns.get(wF) ?? []).some((t) => t.clientId === qUncertainId),
+        'uncertain question delivered to Frank',
+      );
+      await h3.finishTurn(wF, 'Frank ends without replying for uncertain notice');
+      await settleUntil(
+        () => h3.coordinator.hasPendingQueueItem(wA2, `orca-peer-noreply:${qUncertainId}`),
+        'uncertain closure notice queued',
+      );
+      h3.coordinator.enqueue(wA2, {
+        clientId: 'user-after-uncertain-closure',
+        text: 'Follow-up normal user input behind uncertain closure notice',
+        persistedContent: 'Follow-up normal user input behind uncertain closure notice',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp/orca-pr4-host',
+        chatMessage: {
+          clientId: 'user-after-uncertain-closure',
+          role: 'user',
+          content: 'Follow-up normal user input behind uncertain closure notice',
+          createdAt: new Date().toISOString(),
+        },
+        createOpts: {
+          agentKind: 'claude-code',
+          workingDir: '/tmp/orca-pr4-host',
+          model: 'claude-sonnet-4-6',
+          permissionMode: 'default',
+        },
+      });
+      failUncertainNoticeOnce = true;
+      await h3.finishTurn(wA2, 'Alice2 finishes busy turn before uncertain closure notice');
+      await settleUntil(
+        () => (h3.deliveredTurns.get(wA2) ?? []).some((t) => t.clientId === 'user-after-uncertain-closure'),
+        'normal user input behind uncertain closure notice still drains',
+      );
+      await h3.finishTurn(wA2, 'Alice2 finishes normal user input');
+
+      const waitUnc = await readWaitGraph();
+      assert.equal((waitUnc.closedByNoticeQuestionIds ?? []).includes(qUncertainId), false);
+      assert.equal(waitUnc.messages.some((m) => m.id === qUncertainId), true);
+      assert.equal((waitUnc.uncertainByNoticeQuestionIds ?? []).includes(qUncertainId), true);
+    } finally {
+      await h3.closeWithoutDelete();
+    }
+
+    const h4 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const recAfterUnc = await h4.hub.recoverPeerCollabOnStartup({ teamId });
+      assert.equal(recAfterUnc.notifiedWaitKeys.includes(qUncertainId), false);
+      assert.equal((h4.deliveredTurns.get(wA2) ?? []).length, 0);
+      const waitStillUnc = await readWaitGraph();
+      assert.equal((waitStillUnc.closedByNoticeQuestionIds ?? []).includes(qUncertainId), false);
+      assert.equal(waitStillUnc.messages.some((m) => m.id === qUncertainId), true);
+
+      h4.rawDb
+        .prepare(
+          `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+           VALUES (?, ?, ?, 'user', ?, ?)`,
+        )
+        .run('msg-retry-closure-1', wA, 'retry-closure-1', 'retried closure notice', Date.now());
+      await h4.hub.confirmPeerMessageDelivered({
+        sessionId: wA,
+        mode: 'turn',
+        item: {
+          clientId: 'retry-closure-1',
+          content: 'retried closure notice',
+          createdAt: new Date().toISOString(),
+          origin: { kind: 'orca' },
+          retrySourceClientId: `orca-peer-noreply:${qPrepNoreplyId}`,
+        },
+      });
+      const waitAfterCanonicalRetry = await readWaitGraph();
+      assert.equal((waitAfterCanonicalRetry.closedByNoticeQuestionIds ?? []).includes(qPrepNoreplyId), true);
+      assert.equal((waitAfterCanonicalRetry.uncertainByNoticeQuestionIds ?? []).includes(qPrepNoreplyId), false);
+      assert.equal(waitAfterCanonicalRetry.messages.some((m) => m.id === qPrepNoreplyId), false);
+    } finally {
+      await h4.closeWithoutDelete();
+    }
+  });
+});

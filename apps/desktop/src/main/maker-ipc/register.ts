@@ -577,7 +577,7 @@ import {
   getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
   isOrcaPeerDeliveryItem,
-  resolveOrcaReviewNoticeClientId,
+  resolveOrcaPeerHostNoticeClientId,
   shouldTouchInputActivity,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
@@ -27200,7 +27200,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
       if (
-        (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null)
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
         && orcaPeerCollabHubForEvents
       ) {
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'steer' }).catch(() => undefined);
@@ -27213,7 +27213,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onPeerDeliveryUncertain: async (sessionId, item) => {
       if (
-        (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null)
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
         && orcaPeerCollabHubForEvents
       ) {
         await orcaPeerCollabHubForEvents
@@ -27310,7 +27310,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       void settleTaskActionInput(item).catch(() => undefined);
       if (
-        (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null)
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
         && orcaPeerCollabHubForEvents
       ) {
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'turn' }).catch(() => undefined);

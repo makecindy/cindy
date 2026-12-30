@@ -245,6 +245,7 @@ export interface OrcaPeerCollabStore {
     links: OrcaTeamLinkRecord[];
     messages: OrcaTeamMessageRecord[];
     closedByNoticeQuestionIds?: string[];
+    uncertainByNoticeQuestionIds?: string[];
   }>;
   getMessagesByIds(params: {
     teamId: string;
@@ -566,6 +567,9 @@ export function createOrcaPeerCollabStore(
             links: res.links ?? [],
             messages: res.messages ?? [],
             ...(res.closedByNoticeQuestionIds ? { closedByNoticeQuestionIds: res.closedByNoticeQuestionIds } : {}),
+            ...(res.uncertainByNoticeQuestionIds
+              ? { uncertainByNoticeQuestionIds: res.uncertainByNoticeQuestionIds }
+              : {}),
           }
         : { links: [], messages: [] };
     },

@@ -205,7 +205,7 @@ import {
   isUncertainPeerDeliveryItem,
   isUncertainPeerSteerItem,
   normalizeAgentInputClearBoundaryMs,
-  resolveOrcaReviewNoticeClientId,
+  resolveOrcaPeerHostNoticeClientId,
   stripUncertainPeerSteerState,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
@@ -2217,7 +2217,7 @@ export class AgentInputCoordinator {
   }
 
   private isIsolatableUncertainItem(item: AgentInputQueuedMessage | null | undefined): boolean {
-    return isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null;
+    return isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null;
   }
 
   private collectIsolatableUncertainClientIds(
@@ -2226,7 +2226,7 @@ export class AgentInputCoordinator {
   ): void {
     this.collectPeerItemClientIds(item, out);
     if (!item) return;
-    const reviewClientId = resolveOrcaReviewNoticeClientId(item);
+    const reviewClientId = resolveOrcaPeerHostNoticeClientId(item);
     if (reviewClientId) {
       out.add(item.clientId);
       out.add(reviewClientId);
@@ -10344,7 +10344,7 @@ export class AgentInputCoordinator {
         this.emit(sessionId);
         const uncertainPeerHead =
           deliveryUncertain
-          && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaReviewNoticeClientId(member) !== null);
+          && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
         if (
           !uncertainPeerHead &&
           !stopRequested &&
@@ -10372,7 +10372,7 @@ export class AgentInputCoordinator {
           }
         } else {
           for (const member of items) {
-            if (isOrcaPeerDeliveryItem(member) || resolveOrcaReviewNoticeClientId(member) !== null) {
+            if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
               await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
             }
           }
@@ -10429,7 +10429,7 @@ export class AgentInputCoordinator {
       this.emit(sessionId);
       const uncertainPeerTurn =
         deliveryUncertain
-        && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaReviewNoticeClientId(member) !== null);
+        && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
       if (switchingProvider) {
         this.notifyUsageLimitedTurnError(sessionId, head, errorMessage(err), { waitForSharedProvider: true });
       }
@@ -10458,7 +10458,7 @@ export class AgentInputCoordinator {
       }
       if (uncertainPeerTurn) {
         for (const member of items) {
-          if (isOrcaPeerDeliveryItem(member) || resolveOrcaReviewNoticeClientId(member) !== null) {
+          if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
             await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
           }
         }

@@ -5,7 +5,13 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { isOrcaPeerDeliveryItem, resolveOrcaReviewNoticeClientId, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import {
+  isOrcaPeerDeliveryItem,
+  resolveOrcaPeerClosureNoticeClientId,
+  resolveOrcaPeerHostNoticeClientId,
+  resolveOrcaReviewNoticeClientId,
+  type AgentInputQueuedMessage,
+} from '../../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -388,12 +394,12 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
         { persistUserMessage: { clientId: item.clientId } } as never,
         { kind: 'session-dispatch', dispatched: true, source: 'test' },
       );
-      if (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await hub.confirmPeerMessageDelivered({ sessionId: sid, item, mode: 'turn' });
       }
     },
     onSteerAccepted: async (sid, item) => {
-      if (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await hub.confirmPeerMessageDelivered({ sessionId: sid, item, mode: 'steer' });
       }
     },
@@ -401,7 +407,7 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
       await hub.markPeerMessageUncertain({ sessionId: sid, item });
     },
     onPeerDeliveryUncertain: async (sid, item) => {
-      if (isOrcaPeerDeliveryItem(item) || resolveOrcaReviewNoticeClientId(item) !== null) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await hub.markPeerMessageUncertain({
           sessionId: sid,
           item,
@@ -7850,6 +7856,309 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(disabledCoverageReads).toBe(0);
     } finally {
       await hOff.dispose(true);
+    }
+  });
+
+  it('closure notices require confirmed handoff evidence across prep rows, queued dequeue, uncertain isolation, canonical retry, screen clear, and restart', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr4-closure-handoff-'));
+    const dbPath = path.join(tempDir, 'closure.db');
+    const teamId = 'team-d-closure-handoff';
+    const leadSid = 'lead-d-closure';
+    const wA = 'w-d-cl-a';
+    const wA2 = 'w-d-cl-a2';
+    const wB = 'w-d-cl-b';
+    const wC = 'w-d-cl-c';
+    const wD = 'w-d-cl-d';
+    const wE = 'w-d-cl-e';
+    const wF = 'w-d-cl-f';
+
+    const makeClosureLineageItem = (
+      clientId: string,
+      extra: Partial<AgentInputQueuedMessage> = {},
+    ): AgentInputQueuedMessage => ({
+      clientId,
+      text: clientId,
+      persistedContent: clientId,
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr4',
+      chatMessage: { clientId, role: 'user', content: clientId, createdAt: new Date().toISOString() },
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr4',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
+      },
+      ...extra,
+    });
+    const spoofNonOrca = makeClosureLineageItem('user-spoof-1', {
+      retrySourceClientId: 'orca-peer-noreply:q1',
+    });
+    const spoofContinue = makeClosureLineageItem('cont-spoof-1', {
+      origin: { kind: 'orca', senderLabel: 'Orca Host' },
+      originalSyntheticTrigger: 'continue',
+      retrySourceClientId: 'orca-peer-noreply:q1',
+    });
+    const validRetry = makeClosureLineageItem('retry-valid-1', {
+      origin: { kind: 'orca', senderLabel: 'Orca Host' },
+      retrySourceClientId: 'orca-peer-archived:q1',
+    });
+    expect(resolveOrcaPeerClosureNoticeClientId(spoofNonOrca)).toBeNull();
+    expect(resolveOrcaPeerHostNoticeClientId(spoofNonOrca)).toBeNull();
+    expect(resolveOrcaPeerClosureNoticeClientId(spoofContinue)).toBeNull();
+    expect(resolveOrcaPeerHostNoticeClientId(spoofContinue)).toBeNull();
+    expect(resolveOrcaPeerClosureNoticeClientId(validRetry)).toBe('orca-peer-archived:q1');
+    expect(resolveOrcaPeerHostNoticeClientId(validRetry)).toBe('orca-peer-archived:q1');
+
+    let qPrepNoreplyId = '';
+    let qPrepArchivedId = '';
+    let qPrepHotoffId = '';
+    let qRewoundId = '';
+    let qQueuedId = '';
+    let qUncertainId = '';
+
+    const h1 = createDesktopPr4Harness({ dbPath });
+    try {
+      seedTeam(h1.rawDb, teamId, leadSid, [
+        { workerId: 'w-a', sessionId: wA, label: 'Alice' },
+        { workerId: 'w-a2', sessionId: wA2, label: 'Alice2' },
+        { workerId: 'w-b', sessionId: wB, label: 'Bob' },
+        { workerId: 'w-c', sessionId: wC, label: 'Carol' },
+        { workerId: 'w-d', sessionId: wD, label: 'Dave' },
+        { workerId: 'w-e', sessionId: wE, label: 'Eve' },
+        { workerId: 'w-f', sessionId: wF, label: 'Frank' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [
+          { memberASessionId: wA, memberBSessionId: wB, action: 'connect' },
+          { memberASessionId: wA, memberBSessionId: wC, action: 'connect' },
+          { memberASessionId: wA, memberBSessionId: wD, action: 'connect' },
+          { memberASessionId: wA2, memberBSessionId: wE, action: 'connect' },
+          { memberASessionId: wA2, memberBSessionId: wF, action: 'connect' },
+        ],
+      });
+
+      const sendReq = async (recipientSessionId: string, requestId: string, assignmentId: string) => {
+        const res = await h1.hub.sendPeerMessage({
+          senderSessionId: wA,
+          recipientSessionId,
+          requestId,
+          messageKind: 'request',
+          expectsReply: true,
+          assignmentId,
+          body: `Desktop Q ${requestId}`,
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok) throw new Error(`sendReq failed: ${requestId}`);
+        return res.message.id;
+      };
+
+      qPrepNoreplyId = await sendReq(wB, 'dcl-prep-noreply', 'dasgn-prep-noreply');
+      qPrepArchivedId = await sendReq(wC, 'dcl-prep-archived', 'dasgn-prep-archived');
+      qPrepHotoffId = await sendReq(wD, 'dcl-prep-hotoff', 'dasgn-prep-hotoff');
+      qRewoundId = await sendReq(wB, 'dcl-rewound', 'dasgn-rewound');
+
+      const insertPrepRow = (id: string, clientId: string, rewindAt: number | null = null) => {
+        h1.rawDb
+          .prepare(
+            `INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
+             VALUES (?, ?, ?, 'user', ?, ?, ?)`,
+          )
+          .run(id, wA, clientId, `prep ${clientId}`, Date.now(), rewindAt);
+      };
+      insertPrepRow('dmsg-prep-noreply', `orca-peer-noreply:${qPrepNoreplyId}`);
+      insertPrepRow('dmsg-prep-archived', `orca-peer-archived:${qPrepArchivedId}`);
+      insertPrepRow('dmsg-prep-hotoff', `orca-peer-hotoff:${qPrepHotoffId}`);
+      insertPrepRow('dmsg-rewound', `orca-peer-noreply:${qRewoundId}`, Date.now());
+    } finally {
+      await h1.dispose(false);
+    }
+
+    const h2 = createDesktopPr4Harness({ dbPath });
+    try {
+      const waitGraph = await h2.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      const closedIds = new Set(waitGraph.closedByNoticeQuestionIds ?? []);
+      const uncertainIds = new Set(waitGraph.uncertainByNoticeQuestionIds ?? []);
+      const openIds = new Set(waitGraph.messages.map((m) => m.id));
+
+      for (const prepId of [qPrepNoreplyId, qPrepArchivedId, qPrepHotoffId]) {
+        expect(closedIds.has(prepId)).toBe(false);
+        expect(openIds.has(prepId)).toBe(true);
+        expect(uncertainIds.has(prepId)).toBe(true);
+      }
+      expect(closedIds.has(qRewoundId)).toBe(false);
+      expect(uncertainIds.has(qRewoundId)).toBe(false);
+      expect(openIds.has(qRewoundId)).toBe(true);
+
+      const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId });
+      for (const prepId of [qPrepNoreplyId, qPrepArchivedId, qPrepHotoffId, qRewoundId]) {
+        expect(rec.notifiedWaitKeys).not.toContain(prepId);
+      }
+      expect(h2.deliveredTurns.get(wA)?.length ?? 0).toBe(0);
+
+      const evalCrash = await h2.hub.evaluateWorkerTurnPeerState({
+        sessionId: wA,
+        deliveredTurn: null,
+        finalText: 'Evaluating uncertain closure state',
+        status: 'done',
+      });
+      expect(evalCrash.uncertainLeadAssignmentIds).toContain('dasgn-prep-noreply');
+      expect(evalCrash.waitingLeadAssignmentIds).toContain('dasgn-prep-noreply');
+      expect(evalCrash.uncertainLeadAssignmentIds).toContain('dasgn-prep-archived');
+      expect(evalCrash.uncertainLeadAssignmentIds).toContain('dasgn-prep-hotoff');
+
+      h2.busySessions.add(wA2);
+      const qQueued = await h2.hub.sendPeerMessage({
+        senderSessionId: wA2,
+        recipientSessionId: wE,
+        requestId: 'dcl-queued',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'dasgn-queued',
+        body: 'Desktop queued closure notice test',
+      });
+      expect(qQueued.ok).toBe(true);
+      if (!qQueued.ok) throw new Error('expected qQueued ok');
+      qQueuedId = qQueued.message.id;
+
+      await h2.completeTurn(wE, 'Eve finishes without replying');
+      await settleUntil(
+        () => h2.coordinator.hasPendingQueueItem(wA2, `orca-peer-noreply:${qQueuedId}`),
+        'desktop queued closure notice present',
+      );
+      const waitWhileQueued = await h2.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      expect(waitWhileQueued.closedByNoticeQuestionIds ?? []).not.toContain(qQueuedId);
+      expect(waitWhileQueued.messages.some((m) => m.id === qQueuedId)).toBe(true);
+
+      h2.finishLeadTurn(wA2);
+      await settleUntil(
+        () => (h2.deliveredTurns.get(wA2) ?? []).some((t) => t.clientId === `orca-peer-noreply:${qQueuedId}`),
+        'desktop queued closure notice dequeued and dispatched',
+      );
+      const waitAfterDequeue = await h2.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      expect(waitAfterDequeue.closedByNoticeQuestionIds ?? []).toContain(qQueuedId);
+      expect(waitAfterDequeue.messages.some((m) => m.id === qQueuedId)).toBe(false);
+
+      h2.rawDb
+        .prepare(`UPDATE messages SET created_at = created_at - 10000 WHERE session_id = ?`)
+        .run(wA2);
+      h2.rawDb
+        .prepare(`UPDATE sessions SET cleared_at = ? WHERE id = ?`)
+        .run(Date.now() - 1_000, wA2);
+    } finally {
+      await h2.dispose(false);
+    }
+
+    let failUncertainClosureOnce = false;
+    const h3 = createDesktopPr4Harness({
+      dbPath,
+      onSendToAgentOverride: async (sid, cid, _text, persistPrepRow) => {
+        if (sid === wA2 && failUncertainClosureOnce && cid === `orca-peer-noreply:${qUncertainId}`) {
+          failUncertainClosureOnce = false;
+          await persistPrepRow();
+          throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+            name: 'TurnDispatchUnconfirmedError',
+            code: 'TURN_DISPATCH_UNCONFIRMED',
+          });
+        }
+        return null;
+      },
+    });
+    try {
+      const waitAfterClear = await h3.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      expect(waitAfterClear.closedByNoticeQuestionIds ?? []).toContain(qQueuedId);
+      expect(waitAfterClear.messages.some((m) => m.id === qQueuedId)).toBe(false);
+      const recAfterClear = await h3.hub.recoverPeerCollabOnStartup({ teamId });
+      expect(recAfterClear.notifiedWaitKeys).not.toContain(qQueuedId);
+      expect(
+        (h3.deliveredTurns.get(wA2) ?? []).filter((t) => t.clientId === `orca-peer-noreply:${qQueuedId}`).length,
+      ).toBe(0);
+
+      h3.busySessions.add(wA2);
+      const qUnc = await h3.hub.sendPeerMessage({
+        senderSessionId: wA2,
+        recipientSessionId: wF,
+        requestId: 'dcl-uncertain',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'dasgn-uncertain',
+        body: 'Desktop uncertain closure notice test',
+      });
+      expect(qUnc.ok).toBe(true);
+      if (!qUnc.ok) throw new Error('expected qUnc ok');
+      qUncertainId = qUnc.message.id;
+
+      await h3.completeTurn(wF, 'Frank finishes without replying for uncertain desktop notice');
+      await settleUntil(
+        () => h3.coordinator.hasPendingQueueItem(wA2, `orca-peer-noreply:${qUncertainId}`),
+        'desktop uncertain closure notice queued',
+      );
+      h3.coordinator.enqueue(wA2, {
+        clientId: 'd-user-after-uncertain-closure',
+        text: 'Normal desktop user input after uncertain closure notice',
+        persistedContent: 'Normal desktop user input after uncertain closure notice',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp/orca-pr4',
+        chatMessage: {
+          clientId: 'd-user-after-uncertain-closure',
+          role: 'user',
+          content: 'Normal desktop user input after uncertain closure notice',
+          createdAt: new Date().toISOString(),
+        },
+        createOpts: {
+          agentKind: 'claude-code',
+          workingDir: '/tmp/orca-pr4',
+          model: 'claude-sonnet-4-6',
+          permissionMode: 'default',
+        },
+      });
+      failUncertainClosureOnce = true;
+      h3.finishLeadTurn(wA2);
+      await settleUntil(
+        () => (h3.deliveredTurns.get(wA2) ?? []).some((t) => t.clientId === 'd-user-after-uncertain-closure'),
+        'normal desktop user input behind uncertain closure notice drains',
+      );
+
+      const waitUnc = await h3.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      expect(waitUnc.closedByNoticeQuestionIds ?? []).not.toContain(qUncertainId);
+      expect(waitUnc.messages.some((m) => m.id === qUncertainId)).toBe(true);
+      expect(waitUnc.uncertainByNoticeQuestionIds ?? []).toContain(qUncertainId);
+    } finally {
+      await h3.dispose(false);
+    }
+
+    const h4 = createDesktopPr4Harness({ dbPath });
+    try {
+      const recAfterUnc = await h4.hub.recoverPeerCollabOnStartup({ teamId });
+      expect(recAfterUnc.notifiedWaitKeys).not.toContain(qUncertainId);
+      expect(h4.deliveredTurns.get(wA2)?.length ?? 0).toBe(0);
+
+      h4.rawDb
+        .prepare(
+          `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+           VALUES (?, ?, ?, 'user', ?, ?)`,
+        )
+        .run('dmsg-retry-closure-1', wA, 'd-retry-closure-1', 'retried closure notice', Date.now());
+      await h4.hub.confirmPeerMessageDelivered({
+        sessionId: wA,
+        mode: 'turn',
+        item: makeClosureLineageItem('d-retry-closure-1', {
+          origin: { kind: 'orca', senderLabel: 'Orca Host' },
+          retrySourceClientId: `orca-peer-noreply:${qPrepNoreplyId}`,
+        }),
+      });
+      const waitAfterRetry = await h4.store.listTeamPeerGraph({ teamId, mode: 'wait' });
+      expect(waitAfterRetry.closedByNoticeQuestionIds ?? []).toContain(qPrepNoreplyId);
+      expect(waitAfterRetry.uncertainByNoticeQuestionIds ?? []).not.toContain(qPrepNoreplyId);
+      expect(waitAfterRetry.messages.some((m) => m.id === qPrepNoreplyId)).toBe(false);
+    } finally {
+      await h4.dispose(true);
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

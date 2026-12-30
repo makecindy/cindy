@@ -380,6 +380,7 @@ export type OrcaPeerCollabTxResult =
       adoptedMessages?: OrcaTeamMessageRecord[];
       correctionsByAdoptedId?: Record<string, OrcaTeamMessageRecord[]>;
       closedByNoticeQuestionIds?: string[];
+      uncertainByNoticeQuestionIds?: string[];
       teamIds?: string[];
       leadAssignmentSettlement?: OrcaLeadAssignmentSettlementState | null;
       leadAssignmentSettlements?: Record<string, OrcaLeadAssignmentSettlementState>;
@@ -2985,7 +2986,41 @@ export function runOrcaPeerCollabTransaction(
       ];
       const noticeRows = db
         .prepare(
-          `SELECT DISTINCT m.session_id, m.client_id
+          `SELECT DISTINCT
+             m.session_id,
+             m.client_id AS actual_client_id,
+             CASE
+               WHEN m.client_id LIKE 'orca-peer-noreply:%'
+                 OR m.client_id LIKE 'orca-peer-archived:%'
+                 OR m.client_id LIKE 'orca-peer-hotoff:%'
+                 THEN m.client_id
+               ELSE json_extract(m.agent_meta, '$.peerCanonicalClientId')
+             END AS client_id,
+             CASE
+               WHEN json_valid(m.agent_meta) AND (
+                 (
+                   (
+                     m.client_id LIKE 'orca-peer-noreply:%'
+                     OR m.client_id LIKE 'orca-peer-archived:%'
+                     OR m.client_id LIKE 'orca-peer-hotoff:%'
+                   )
+                   AND (
+                     json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
+                     OR (json_extract(m.agent_meta, '$.delivery') = 'steer' AND m.rewind_at IS NULL)
+                   )
+                 )
+                 OR (
+                   (
+                     json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
+                     OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-archived:%'
+                     OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-hotoff:%'
+                   )
+                   AND json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
+                 )
+               )
+               THEN 1
+               ELSE 0
+             END AS is_confirmed
            FROM messages m
            WHERE m.session_id IN (
              SELECT session_id FROM orca_workers WHERE team_id = ?
@@ -2993,22 +3028,62 @@ export function runOrcaPeerCollabTransaction(
              SELECT DISTINCT sender_session_id FROM orca_team_messages WHERE team_id = ? AND channel_kind = 'peer'
            )
              AND m.role = 'user'
-             AND m.rewind_at IS NULL
              AND (
-               m.client_id LIKE 'orca-peer-noreply:%'
-               OR m.client_id LIKE 'orca-peer-archived:%'
-               OR m.client_id LIKE 'orca-peer-hotoff:%'
+               (
+                 json_valid(m.agent_meta)
+                 AND (
+                   (
+                     (
+                       m.client_id LIKE 'orca-peer-noreply:%'
+                       OR m.client_id LIKE 'orca-peer-archived:%'
+                       OR m.client_id LIKE 'orca-peer-hotoff:%'
+                     )
+                     AND (
+                       json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
+                       OR (json_extract(m.agent_meta, '$.delivery') = 'steer' AND m.rewind_at IS NULL)
+                     )
+                   )
+                   OR (
+                     (
+                       json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-noreply:%'
+                       OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-archived:%'
+                       OR json_extract(m.agent_meta, '$.peerCanonicalClientId') LIKE 'orca-peer-hotoff:%'
+                     )
+                     AND json_extract(m.agent_meta, '$.peerHandoffConfirmed') = 1
+                   )
+                 )
+               )
+               OR (
+                 m.rewind_at IS NULL
+                 AND COALESCE(m.created_at <= (SELECT cleared_at FROM sessions WHERE id = m.session_id), 0) = 0
+                 AND (
+                   m.client_id LIKE 'orca-peer-noreply:%'
+                   OR m.client_id LIKE 'orca-peer-archived:%'
+                   OR m.client_id LIKE 'orca-peer-hotoff:%'
+                 )
+               )
              )`,
         )
-        .all(args.teamId, args.teamId) as Array<{ session_id: string; client_id: string }>;
+        .all(args.teamId, args.teamId) as Array<{
+          session_id: string;
+          actual_client_id: string;
+          client_id: string;
+          is_confirmed: number;
+        }>;
 
       const excludedNotices = new Set(normalizeIdList(args.excludeNoticeClientIds));
       const closedEntries: Array<{ s: string; q: string }> = [];
       const seenClosedEntry = new Set<string>();
+      const uncertainEntries: Array<{ s: string; q: string }> = [];
+      const seenUncertainEntry = new Set<string>();
       for (const row of noticeRows) {
         const sid = String(row.session_id);
+        const actualCid = String(row.actual_client_id);
         const cid = String(row.client_id);
-        if (excludedNotices.has(cid)) continue;
+        if (excludedNotices.has(cid) || excludedNotices.has(actualCid)) continue;
+        const confirmed = Number(row.is_confirmed) === 1;
+        const targetEntries = confirmed ? closedEntries : uncertainEntries;
+        const seenSet = confirmed ? seenClosedEntry : seenUncertainEntry;
         for (const prefix of closurePrefixes) {
           if (!cid.startsWith(prefix)) continue;
           const rest = cid.slice(prefix.length).split(':')[0] ?? '';
@@ -3016,34 +3091,39 @@ export function runOrcaPeerCollabTransaction(
             const qId = rawQ.trim();
             if (!qId) continue;
             const key = `${sid}\u0000${qId}`;
-            if (seenClosedEntry.has(key)) continue;
-            seenClosedEntry.add(key);
-            closedEntries.push({ s: sid, q: qId });
+            if (seenSet.has(key)) continue;
+            seenSet.add(key);
+            targetEntries.push({ s: sid, q: qId });
           }
           break;
         }
       }
 
-      const closedEntriesJson = JSON.stringify(closedEntries);
-      const closedCanonicalRows = closedEntries.length > 0
-        ? (db
-            .prepare(
-              `WITH alias_map(src_id, canon_id) AS (
-                 SELECT id, COALESCE(merged_into_message_id, id)
-                 FROM orca_team_messages
-                 WHERE team_id = ? AND channel_kind = 'peer'
-               )
-               SELECT DISTINCT q.id AS q_id
-               FROM json_each(?) ce
-               LEFT JOIN alias_map am ON am.src_id = json_extract(ce.value, '$.q')
-               JOIN orca_team_messages q ON q.id = COALESCE(am.canon_id, json_extract(ce.value, '$.q'))
-               WHERE q.team_id = ?
-                 AND q.channel_kind = 'peer'
-                 AND q.sender_session_id = json_extract(ce.value, '$.s')`,
-            )
-            .all(args.teamId, closedEntriesJson, args.teamId) as Array<{ q_id: string }>)
-        : [];
-      const closedByNoticeQuestionIds = closedCanonicalRows.map((row) => String(row.q_id));
+      const resolveNoticeQuestionIds = (entries: Array<{ s: string; q: string }>): string[] => {
+        if (entries.length === 0) return [];
+        const rows = db
+          .prepare(
+            `WITH alias_map(src_id, canon_id) AS (
+               SELECT id, COALESCE(merged_into_message_id, id)
+               FROM orca_team_messages
+               WHERE team_id = ? AND channel_kind = 'peer'
+             )
+             SELECT DISTINCT q.id AS q_id
+             FROM json_each(?) ce
+             LEFT JOIN alias_map am ON am.src_id = json_extract(ce.value, '$.q')
+             JOIN orca_team_messages q ON q.id = COALESCE(am.canon_id, json_extract(ce.value, '$.q'))
+             WHERE q.team_id = ?
+               AND q.channel_kind = 'peer'
+               AND q.sender_session_id = json_extract(ce.value, '$.s')`,
+          )
+          .all(args.teamId, JSON.stringify(entries), args.teamId) as Array<{ q_id: string }>;
+        return rows.map((row) => String(row.q_id));
+      };
+      const closedByNoticeQuestionIds = resolveNoticeQuestionIds(closedEntries);
+      const closedByNoticeSet = new Set(closedByNoticeQuestionIds);
+      const uncertainByNoticeQuestionIds = resolveNoticeQuestionIds(uncertainEntries).filter(
+        (qId) => !closedByNoticeSet.has(qId),
+      );
       const closedByNoticeJson = JSON.stringify(closedByNoticeQuestionIds);
       const includeIds = normalizeIdList(args.includeMessageIds);
       const includeIdsJson = JSON.stringify(includeIds);
@@ -3156,6 +3236,7 @@ export function runOrcaPeerCollabTransaction(
         links: linkRows.map(toLinkRecord),
         messages: messageRows.map(toMessageRecord),
         closedByNoticeQuestionIds,
+        uncertainByNoticeQuestionIds,
       };
     }
 
