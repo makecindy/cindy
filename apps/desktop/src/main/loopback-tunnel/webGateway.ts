@@ -137,7 +137,9 @@ export function createWebGateways(ports: WebGatewayPorts) {
     [...gateways.values()].filter((gateway) => gateway.deviceId === deviceId).sort((a, b) => a.lastUsed - b.lastUsed);
 
   async function authorize(deviceId: string, sessionId: string, address: WebTunnelAddress, pluginPreview: boolean): Promise<WebTunnelAuthorizeReply> {
-    const request = { action: 'authorize', sessionId, ...address, ...(pluginPreview ? { pluginPreview: true } : {}) } as const;
+    const request: WebTunnelRequest = {
+      action: 'authorize', sessionId, ...address, ...(pluginPreview ? { pluginPreview: true as const } : {}),
+    };
     const reply = parseWebTunnelAuthorizeReply(await call(deviceId, request).catch(async (error: unknown) => {
       const oldest = pagesOf(deviceId)[0];
       if (!oldest || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_LIMIT') throw error;

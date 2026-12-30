@@ -10281,6 +10281,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           }
         : {};
       if (!isCurrentLiveIngress(remoteIngress)) return;
+      if (push.channel === PLUGIN_PREVIEW_OPEN_CHANNEL) {
+        if (!isSidebarWindow() && !isSecondaryWindow()) handleRemotePreviewPush(raw, localOwnerStamp);
+        return;
+      }
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
@@ -10322,10 +10326,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             };
           }
         }
-        return;
-      }
-      if (push.channel === PLUGIN_PREVIEW_OPEN_CHANNEL) {
-        if (!isSidebarWindow() && !isSecondaryWindow()) handleRemotePreviewPush(raw, localOwnerStamp);
         return;
       }
       if (push.channel === SESSION_SYNC_CHANNEL
