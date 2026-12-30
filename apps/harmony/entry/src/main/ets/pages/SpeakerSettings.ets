@@ -18,7 +18,7 @@ export struct SpeakerSettings {
   aboutToDisappear():void { this.page?.close();this.page=undefined; }
 
   private start():void {
-    this.page=this.speaker?.begin();
+    this.page=this.speaker?.begin(()=>this.start());
     this.enrolling=false;
     this.unavailable=false;
     this.recording=false;

@@ -7183,6 +7183,61 @@ test('group invitations, roles and reactions stay bound to the current group ide
   assert.throws(()=>c.actions.groupChoices(room));
 });
 
+test('foreground reloads only the open speaker settings page and never resumes a recording',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('speaker-foreground');
+  app.companions=null;
+  let profile={enabled:true,level:'standard'}, reads=0, recordings=0, stops=0;
+  const clip=Promise.withResolvers();
+  app.native={speaker:{
+    abiList:'arm64-v8a',
+    async read(){reads++;return profile;},
+    async write(owner,value){assert.equal(owner,'room-user');profile=value;},
+    async ensureModels(){return [{}];},
+    record(context,session){recordings++;session.cancel=()=>{stops++;};return clip.promise;}
+  }};
+  let page, loaded;
+  const start=()=>{
+    page=app.settings.speaker.begin(start);
+    loaded=page.run('load');
+  };
+  start();
+  await loaded;
+  const initial=page;
+  app.background();
+  app.foreground();
+  app.foreground();
+  await loaded;
+  assert.notEqual(page,initial);
+  assert.equal(reads,2);
+  assert.equal((await page.run('toggle','off')).enabled,false);
+  assert.equal((await page.run('level','strict')).level,'strict');
+  const recording=page.run('record');
+  app.background();
+  assert.equal(stops,1);
+  app.foreground();
+  assert.equal((await loaded).clips,0);
+  clip.resolve(new ArrayBuffer(64000));
+  await assert.rejects(recording,/cancelled/);
+  assert.equal(recordings,1);
+  assert.equal((await page.run('delete')).enrolled,false);
+  const closed=page;
+  app.background();
+  page.close();
+  app.foreground();
+  assert.equal(page,closed);
+  assert.equal(reads,3);
+  start();
+  await loaded;
+  const previous=page;
+  app.background();
+  app.authEpoch++;
+  app.foreground();
+  assert.equal(page,previous);
+  await assert.rejects(page.run('delete'),/cancelled/);
+  assert.equal(reads,4);
+});
+
 test('dictation resets the speaker notice after each rejection and clears it on cancel or completion',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('dictation-speaker-notice',async()=>assert.fail());

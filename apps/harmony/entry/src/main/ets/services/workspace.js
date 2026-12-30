@@ -3811,7 +3811,7 @@ export class Workspace {
   setBackgrounded(backgrounded) {
     if (this.backgrounded === backgrounded) return;
     this.backgrounded = backgrounded;
-    if (backgrounded) this.settings.speaker.cancel();
+    this.settings.speaker.setBackgrounded(backgrounded);
     if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
     const version = this.version;
     const watch = this.taskWatch;

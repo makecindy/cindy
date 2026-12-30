@@ -49,14 +49,28 @@ export class SpeakerFilter {
   cancel() {
     const session=this.page;
     this.page=undefined;
+    this.resumePage=undefined;
     session?.cancel?.();
     session?.clips.splice(0);
   }
-  begin() {
+  setBackgrounded(backgrounded) {
+    if (backgrounded) {
+      const resume=this.page?.resume;
+      this.cancel();
+      this.resumePage=resume;
+    } else {
+      const resume=this.resumePage;
+      this.resumePage=undefined;
+      resume?.();
+    }
+  }
+  begin(reopen) {
     this.cancel();
     const app=this.app, port=app.native.speaker, owner=app.session?.id, epoch=app.authEpoch;
-    const session={clips:[],guard:()=>{
-      if (!owner || this.page!==session || app.session?.id!==owner || app.authEpoch!==epoch || app.backgrounded) throw Error('cancelled');
+    const current=()=>owner && app.session?.id===owner && app.authEpoch===epoch && !app.backgrounded;
+    const resume=()=>{if (current()) reopen?.();};
+    const session={clips:[],resume,guard:()=>{
+      if (this.page!==session || !current()) throw Error('cancelled');
     }};
     this.page=session;
     const save=async value=>{
@@ -74,7 +88,7 @@ export class SpeakerFilter {
       canToggle:!!session.profile && (!!session.models || session.profile.enabled),
       level:session.profile?.level || 'standard',clips:session.clips.length});
     return {
-      close:()=>{ if (this.page===session) this.cancel(); },
+      close:()=>{ if (this.page===session || this.resumePage===resume) this.cancel(); },
       stop:()=>session.finish?.(),
       run:async (action,value,started)=>{
         session.guard();

@@ -14,5 +14,5 @@ export interface SpeakerPage {
 }
 export class SpeakerFilter {
   supported():boolean;
-  begin():SpeakerPage;
+  begin(reopen?:()=>void):SpeakerPage;
 }
