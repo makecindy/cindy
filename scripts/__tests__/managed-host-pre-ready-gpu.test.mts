@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -58,6 +58,38 @@ function buildElectronArgs(appDir: string): string[] {
   return args;
 }
 
+async function runElectronAsync(
+  binary: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs = 45_000,
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(binary, [...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error(`Electron process timed out after ${timeoutMs}ms\n${stderr}`));
+    }, timeoutMs);
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+}
+
 interface ElectronProbeResult {
   initialIsReady: boolean;
   afterAwaitIsReady: boolean;
@@ -71,7 +103,7 @@ interface ElectronProbeResult {
   windowOpened: boolean;
 }
 
-function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: string, profileDir: string) => void): ElectronProbeResult {
+async function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: string, profileDir: string) => void): Promise<ElectronProbeResult> {
   assert.ok(electronBinary, 'Real Electron binary must be installed for pre-ready GPU verification');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-gpu-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -130,9 +162,8 @@ function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: stri
       '    userDataDirs: dirs,',
       '    appVersion: app.getVersion(),',
       '  });',
-      '  await new Promise((resolve) => setTimeout(resolve, 300));',
+      '  await Promise.all([new Promise((resolve) => setTimeout(resolve, 300)), app.whenReady()]);',
       '  const afterAwaitIsReady = app.isReady();',
-      '  await app.whenReady();',
       '  let windowOpened = false;',
       '  if (openWindow) {',
       '    const win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: { contextIsolation: true } });',
@@ -168,12 +199,7 @@ function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: stri
   };
   delete env.ELECTRON_RUN_AS_NODE;
 
-  const run = spawnSync(
-    electronBinary,
-    buildElectronArgs(appDir),
-    { env, encoding: 'utf8', timeout: 45_000 },
-  );
-  if (run.error) throw run.error;
+  const run = await runElectronAsync(electronBinary, buildElectronArgs(appDir), env, 45_000);
   assert.equal(run.status, 0, `Electron exited with ${run.status}: ${run.stderr}`);
   return JSON.parse(fs.readFileSync(resultFile, 'utf8')) as ElectronProbeResult;
 }
@@ -185,8 +211,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     assert.ok(electronBinary, 'CINDY_REQUIRE_REAL_ELECTRON=1 requires Electron binary');
   }
 
-  await t.test('用户关过硬件加速（主目录）：await 后仍能正常启动并关闭硬件加速', (st) => {
-    const res = runRealElectronPreReadyProbe(st, (appData, profileDir) => {
+  await t.test('用户关过硬件加速（主目录）：await 后仍能正常启动并关闭硬件加速', async (st) => {
+    const res = await runRealElectronPreReadyProbe(st, (appData, profileDir) => {
       if (process.platform !== 'linux') {
         prepareAttachedClientDataDir({
           appDataDir: appData,
@@ -209,8 +235,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     assert.equal(res.windowOpened, openWindowInTest);
   });
 
-  await t.test('显卡崩溃后自动关掉（gpu-crash-loop 同版本）：await 后正常关闭硬件加速', (st) => {
-    const res = runRealElectronPreReadyProbe(st, (_appData, profileDir) => {
+  await t.test('显卡崩溃后自动关掉（gpu-crash-loop 同版本）：await 后正常关闭硬件加速', async (st) => {
+    const res = await runRealElectronPreReadyProbe(st, (_appData, profileDir) => {
       fs.writeFileSync(
         path.join(profileDir, GPU_RENDERING_POLICY_FILE),
         JSON.stringify({
@@ -230,9 +256,9 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     assert.match(res.gpuFeatureStatus.gpu_compositing ?? '', /^(disabled|unavailable)_/);
   });
 
-  await t.test('仅窗口目录（attachedClientData.root）有策略：主目录无策略时仍提前关闭硬件加速', (st) => {
+  await t.test('仅窗口目录（attachedClientData.root）有策略：主目录无策略时仍提前关闭硬件加速', async (st) => {
     if (process.platform === 'linux') return;
-    const res = runRealElectronPreReadyProbe(st, (appData, profileDir) => {
+    const res = await runRealElectronPreReadyProbe(st, (appData, profileDir) => {
       const layout = prepareAttachedClientDataDir({
         appDataDir: appData,
         profileDir,
@@ -252,8 +278,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     assert.match(res.gpuFeatureStatus.gpu_compositing ?? '', /^(disabled|unavailable)_/);
   });
 
-  await t.test('两处目录都没有设置：macOS 上 SkiaGraphite 在 await 后仍保持 disabled_off', (st) => {
-    const res = runRealElectronPreReadyProbe(st, () => {});
+  await t.test('两处目录都没有设置：macOS 上 SkiaGraphite 在 await 后仍保持 disabled_off', async (st) => {
+    const res = await runRealElectronPreReadyProbe(st, () => {});
     assert.equal(res.afterAwaitIsReady, true);
     assert.equal(res.gpuPolicy.hardwareAccelerationDisabled, false);
     if (process.platform === 'darwin') {
@@ -263,8 +289,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     }
   });
 
-  await t.test('策略文件损坏或不可读：按没有设置处理，不阻塞启动', (st) => {
-    const res = runRealElectronPreReadyProbe(st, (_appData, profileDir) => {
+  await t.test('策略文件损坏或不可读：按没有设置处理，不阻塞启动', async (st) => {
+    const res = await runRealElectronPreReadyProbe(st, (_appData, profileDir) => {
       fs.writeFileSync(path.join(profileDir, GPU_RENDERING_POLICY_FILE), '{corrupt-json');
     });
     assert.equal(res.afterAwaitIsReady, true);
@@ -394,12 +420,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const run = spawnSync(
-        electronBinary,
-        buildElectronArgs(appDir),
-        { env, encoding: 'utf8', timeout: 45_000 },
-      );
-      if (run.error) throw run.error;
+      const run = await runElectronAsync(electronBinary, buildElectronArgs(appDir), env, 45_000);
       assert.equal(run.status, 0, `Run ${runNum} failed (${run.status}): ${run.stderr}`);
       assert.doesNotMatch(run.stderr, /Simple Cache Backend: wrong file structure on disk/);
       const res = JSON.parse(fs.readFileSync(resultFile, 'utf8')) as {

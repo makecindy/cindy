@@ -584,20 +584,24 @@ describe('gpuRenderingPolicy', () => {
   });
 
   it('ignores symlinked CindyClient root when peeking attached client dir', () => {
-    if (process.platform === 'win32') return;
     const appData = mkTempDir();
     const profileDir = path.join(appData, 'CindyGlobal');
     const outside = mkTempDir();
     fs.mkdirSync(profileDir, { recursive: true });
-    fs.symlinkSync(outside, path.join(appData, 'CindyClient'));
+    fs.symlinkSync(
+      outside,
+      path.join(appData, 'CindyClient'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
 
     expect(
       peekAttachedClientDataRoot({
         appDataDir: appData,
         profileDir,
         region: 'global',
-        platform: 'darwin',
-        sameDirectoryCutover: true,
+        platform: process.platform,
+        sameDirectoryCutover: process.platform !== 'linux',
+        ...(process.platform === 'linux' ? { unattendedService: true as const } : {}),
       }),
     ).toBeNull();
   });
