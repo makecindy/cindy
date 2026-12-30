@@ -177,7 +177,7 @@ import { applyScheduledRuntimeModelSelection } from '../../../desktop/src/main/m
 import { createScheduledBoundModel } from './scheduledBoundModelCore.js';
 import { readHostModelGroupTaskAccount } from './model-groups.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
-import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { isLocalWorkerAcpExit, workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession, persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
@@ -1583,7 +1583,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!result.ok) throw new Error(result.errorCode);
     },
     setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, captureRouteOwner(), check);
+      const sameOwner = captureRouteOwner();
+      if (!input.builtinSourceOnly && isLocalWorkerAcpExit(input.patch)) {
+        return writeTaskRuntime<EngineKind>(input, sameOwner, check,
+          id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
+      }
+      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, sameOwner, check);
     },
     pendingSwitches,
     agentSwitchDeps,
