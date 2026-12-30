@@ -8,6 +8,7 @@ import { splitGroupStore } from '../../../src/renderer/features/cc-agent/splitGr
 import { SessionCard } from '../../../src/renderer/features/cc-agent/sidebar/SessionCard';
 import { SessionItem } from '../../../src/renderer/features/cc-agent/sidebar/SessionItem';
 import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
+import { applyRemoteSessionActivity } from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import {
   addSessionAttention,
@@ -28,6 +29,8 @@ const fixtureWindow = window as unknown as {
   __clearFixtureAttention: (id: string) => void;
   __startFixtureTask: (id: string) => void;
   __setFixtureWorkerQuestion: (id: string, pending: boolean) => void;
+  __failFixtureTask: (id: string) => void;
+  __openFailedRemoteCopy: (id: string) => void;
   __openFixtureTask: (id: string | null) => void;
 };
 
@@ -86,6 +89,14 @@ const remoteLeads = remoteProjectsStore
   .filter((session) => session.id === 'remote-lead');
 fixtureWindow.__setFixtureWorkerQuestion = (id, orcaHasPendingQuestion) =>
   remoteProjectsStore.applyPatch(remoteDevice, id, { orcaHasPendingQuestion });
+
+fixtureWindow.__failFixtureTask = (id) => addSessionAttention(id, 'error');
+fixtureWindow.__openFailedRemoteCopy = (id) => {
+  remoteProjectsStore.setDeviceSessions('fixture-laptop', 'Laptop', [remoteRow(id, '生成周报初稿', {})]);
+  applyRemoteSessionActivity('fixture-laptop', {
+    sessionId: id, phase: 'error', attention: true, compactDetail: '', lastActivityAtMs: Date.now(),
+  });
+};
 
 if (ctx.case === 'strong' || ctx.case === 'list' || ctx.case === 'viewed') setStrongReminderEnabled(true);
 const showPanes = ctx.case !== 'list';

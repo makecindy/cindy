@@ -108,12 +108,30 @@ export default {
         const style = getComputedStyle(element, '::before');
         return { name: style.animationName, count: style.animationIterationCount };
       });
-      assert.deepEqual(motion, { name: 'session-reminder-flash', count: '3' }, 'The flash is finite');
+      assert.deepEqual(motion, { name: 'session-reminder-flash-awaiting', count: '3' }, 'The flash is finite');
       await page.emulateMedia({ reducedMotion: 'reduce' });
       const reduced = await row('review').evaluate((element) => getComputedStyle(element, '::before').animationName);
       assert.equal(reduced, 'none', 'Reduced motion keeps a static outline');
     }
     await ui.capture('finished');
+    if (strong && ui.case !== 'viewed') {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const flashing = (id, name) => page.waitForFunction(([session, animation]) => {
+        const playing = document.getAnimations()
+          .filter((item) => item.playState === 'running' && item.animationName?.startsWith('session-reminder-flash'));
+        const element = document.querySelector(`aside [data-session-id="${session}"]`);
+        if (animation === null) return playing.length === 0;
+        return playing.some((item) => item.effect.target === element && item.animationName === animation);
+      }, [id, name]);
+      await flashing('review', null);
+      await page.evaluate(() => window.__failFixtureTask('review'));
+      await flashing('review', 'session-reminder-flash-error');
+      if (await frames.count()) {
+        const frame = page.locator('.session-reminder-frame[data-session-tint="error"]');
+        assert.equal(await frame.evaluate((element) => element.getAnimations()[0]?.playState), 'running',
+          'A pane flashes again when its reminder kind changes');
+      }
+    }
     if (ui.case === 'viewed') {
       await page.bringToFront();
       const open = async (id) => {
@@ -170,6 +188,13 @@ export default {
       await open('selected');
       assert.equal(await tint('remote-lead'), 'awaiting');
       assert.equal(await reminder('remote-lead'), null, 'Answering one of two questions is not a new reminder');
+      assert.equal(await paneStatus('running').count(), 1);
+      const localTint = await tint('report');
+      assert.notEqual(localTint, 'error');
+      await page.evaluate(() => window.__openFailedRemoteCopy('report'));
+      await paneStatus('error').waitFor();
+      await failedFrame.waitFor();
+      assert.equal(await tint('report'), localTint, 'The local copy keeps its own status');
     }
   },
 };

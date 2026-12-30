@@ -2,8 +2,9 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 
 import {
-  useRemoteProjectSessions,
+  useRemoteProjectSessionById,
   useRemoteScheduleIndex,
+  useStickyRemoteSessionDeviceId,
 } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -43,6 +44,7 @@ import {
 } from './sidebar/sidebarRightStatus';
 import { useCindyMakeActivity } from './sidebar/useCindyMakeActivity';
 import { useSidebarIssueConfirm } from './sidebar/useSidebarIssueConfirm';
+import { sessionRowKey } from './sidebar/sessionRowKey';
 import { sessionReminderProps } from './sidebar/useSessionRowHighlight';
 
 function useSidebarRowInputs(session: Session): { running: boolean; notified: boolean } {
@@ -124,7 +126,17 @@ function useSessionPaneStatus(session: Session): SidebarRightStatusKind {
   );
 }
 
-export function SplitPaneStatusIndicator({ session }: { session: Session }) {
+function useConversationSession(
+  sessionId: string,
+  listed: Session | undefined,
+): Session | undefined {
+  const deviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const remote = useRemoteProjectSessionById(sessionId);
+  if (!deviceId || listed?.deviceLinkDeviceId === deviceId) return listed;
+  return remote?.deviceLinkDeviceId === deviceId ? remote : undefined;
+}
+
+function PaneStatusIndicator({ session }: { session: Session }) {
   const kind = useSessionPaneStatus(session);
   if (kind === 'time') return null;
   return (
@@ -132,7 +144,12 @@ export function SplitPaneStatusIndicator({ session }: { session: Session }) {
   );
 }
 
-export function SessionReminderFrame({
+export function SplitPaneStatusIndicator({ session: listed }: { session: Session }) {
+  const session = useConversationSession(listed.id, listed);
+  return session ? <PaneStatusIndicator key={sessionRowKey(session)} session={session} /> : null;
+}
+
+function ConversationReminderFrame({
   session,
   focusedPane,
 }: {
@@ -141,7 +158,7 @@ export function SessionReminderFrame({
 }) {
   const kind = useSessionPaneStatus(session);
   const tone = useSessionReminderTone(session, kind, focusedPane);
-  const flashElapsedMs = useReminderFlash(`pane:${session.id}`, tone);
+  const flashElapsedMs = useReminderFlash(`pane:${sessionRowKey(session)}`, tone);
   if (!tone) return null;
   return (
     <div
@@ -153,13 +170,32 @@ export function SessionReminderFrame({
   );
 }
 
+export function SessionReminderFrame({
+  session: listed,
+  focusedPane,
+}: {
+  session: Session;
+  focusedPane: boolean;
+}) {
+  const session = useConversationSession(listed.id, listed);
+  return session ? (
+    <ConversationReminderFrame
+      key={sessionRowKey(session)}
+      session={session}
+      focusedPane={focusedPane}
+    />
+  ) : null;
+}
+
 function SingleSessionReminderContent({ sessionId }: { sessionId: string }) {
   const { sessions } = useCCSessions({ includeArchived: 'all' });
-  const remoteSessions = useRemoteProjectSessions();
-  const session =
-    sessions.find((item) => item.id === sessionId) ??
-    remoteSessions.find((item) => item.id === sessionId);
-  return session ? <SessionReminderFrame key={sessionId} session={session} focusedPane /> : null;
+  const session = useConversationSession(
+    sessionId,
+    sessions.find((item) => item.id === sessionId),
+  );
+  return session ? (
+    <ConversationReminderFrame key={sessionRowKey(session)} session={session} focusedPane />
+  ) : null;
 }
 
 export function SingleSessionReminder({ sessionId }: { sessionId: string }) {

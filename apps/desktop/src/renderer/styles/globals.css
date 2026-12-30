@@ -1580,12 +1580,15 @@ body.resizing-pane [data-ghost-webview] {
 }
 [data-session-tint='awaiting'] {
   --session-tint-color: var(--card-status-awaiting);
+  --session-reminder-animation: session-reminder-flash-awaiting;
 }
 [data-session-tint='error'] {
   --session-tint-color: var(--card-status-error);
+  --session-reminder-animation: session-reminder-flash-error;
 }
 [data-session-tint='done'] {
   --session-tint-color: var(--card-status-done);
+  --session-reminder-animation: session-reminder-flash-done;
 }
 .session-row-tint[data-session-tint] {
   isolation: isolate;
@@ -1607,9 +1610,17 @@ body.resizing-pane [data-ghost-webview] {
 }
 .session-row-tint[data-session-reminder='flash']::before,
 .session-reminder-frame[data-session-reminder='flash'] {
-  animation: session-reminder-flash 0.9s ease-in-out var(--session-reminder-delay, 0ms) 3;
+  animation: var(--session-reminder-animation) 0.9s ease-in-out var(--session-reminder-delay, 0ms) 3;
 }
-@keyframes session-reminder-flash {
+@keyframes session-reminder-flash-awaiting {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.1; }
+}
+@keyframes session-reminder-flash-error {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.1; }
+}
+@keyframes session-reminder-flash-done {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.1; }
 }
