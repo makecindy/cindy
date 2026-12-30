@@ -211,22 +211,17 @@ async function connectViaSocks5(proxy, destHost, destPort) {
   socket.setNoDelay(true);
   const reader = createSocketReader(socket);
 
-  let timedOut = false;
   const timer = setTimeout(() => {
-    timedOut = true;
-    const err = fail('CONNECT ' + authority + ' timed out');
-    reader.fail(err);
-    socket.destroy(err);
+    reader.fail(Object.assign(fail('CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    socket.destroy();
   }, UPSTREAM_CONNECT_TIMEOUT_MS);
   if (timer.unref) timer.unref();
 
   const onError = (err) => {
-    reader.fail(timedOut ? fail('CONNECT ' + authority + ' timed out') : fail('unreachable: ' + err.message, err));
+    reader.fail(fail('unreachable: ' + err.message, err));
   };
   const onClose = () => {
-    reader.fail(timedOut
-      ? fail('CONNECT ' + authority + ' timed out')
-      : fail('closed the connection during the SOCKS5 handshake'));
+    reader.fail(fail('closed the connection during the SOCKS5 handshake'));
   };
   socket.on('error', onError);
   socket.on('close', onClose);
@@ -258,7 +253,11 @@ async function connectViaSocks5(proxy, destHost, destPort) {
 
     const head = await reader.read(4);
     if (head[0] !== 0x05) throw fail('returned non-SOCKS5 reply version 0x' + head[0].toString(16));
-    if (head[1] !== 0x00) throw fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+    if (head[1] !== 0x00) {
+      const err = fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+      if (head[1] === 0x05) err.code = 'ECONNREFUSED';
+      throw err;
+    }
     const atyp = head[3];
     let addrLen;
     if (atyp === 0x01) addrLen = 4;
