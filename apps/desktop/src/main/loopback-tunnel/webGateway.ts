@@ -72,16 +72,17 @@ interface GatewayStart {
   sessionId: string;
   address: WebTunnelAddress;
   grantId: string;
+  pluginPreview: boolean;
   linked?: { pages: LinkedPages; embedded: boolean };
 }
 
-function parseTarget(raw: unknown): { deviceId: string; sessionId: string; address: WebTunnelAddress; path: string } {
+function parseTarget(raw: unknown): { deviceId: string; sessionId: string; address: WebTunnelAddress; path: string; pluginPreview: boolean } {
   const value = raw as Partial<RemoteWebPageTarget> | null;
   const address = webTunnelAddress(value?.url);
   if (!value || !address || ![value.deviceId, value.sessionId].every((id) => typeof id === 'string' && ID.test(id)))
     throw new WebGatewayError('INVALID_TARGET', 'not a local web address of a remote task');
   const url = new URL(value.url!);
-  return { deviceId: value.deviceId!, sessionId: value.sessionId!, address, path: url.pathname + url.search + url.hash };
+  return { deviceId: value.deviceId!, sessionId: value.sessionId!, address, path: url.pathname + url.search + url.hash, pluginPreview: value.pluginPreview === true };
 }
 
 function escapeHtml(text: string): string {
@@ -135,8 +136,8 @@ export function createWebGateways(ports: WebGatewayPorts) {
   const pagesOf = (deviceId: string) =>
     [...gateways.values()].filter((gateway) => gateway.deviceId === deviceId).sort((a, b) => a.lastUsed - b.lastUsed);
 
-  async function authorize(deviceId: string, sessionId: string, address: WebTunnelAddress): Promise<WebTunnelAuthorizeReply> {
-    const request = { action: 'authorize', sessionId, ...address } as const;
+  async function authorize(deviceId: string, sessionId: string, address: WebTunnelAddress, pluginPreview: boolean): Promise<WebTunnelAuthorizeReply> {
+    const request = { action: 'authorize', sessionId, ...address, ...(pluginPreview ? { pluginPreview: true } : {}) } as const;
     const reply = parseWebTunnelAuthorizeReply(await call(deviceId, request).catch(async (error: unknown) => {
       const oldest = pagesOf(deviceId)[0];
       if (!oldest || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_LIMIT') throw error;
@@ -144,10 +145,13 @@ export function createWebGateways(ports: WebGatewayPorts) {
       return call(deviceId, request);
     }));
     if (!reply) throw new WebGatewayError('LINK_FAILED', 'unexpected authorize reply');
+    if (pluginPreview && !reply.linkedOrigins) {
+      throw new WebGatewayError('CHANNEL_NOT_ALLOWED', 'the other computer does not offer plugin previews');
+    }
     return reply;
   }
 
-  async function start({ key, owner, deviceId, sessionId, address, grantId: firstGrant, linked }: GatewayStart): Promise<Gateway> {
+  async function start({ key, owner, deviceId, sessionId, address, grantId: firstGrant, pluginPreview, linked }: GatewayStart): Promise<Gateway> {
     const cookie = createGatewayCookie();
     const tokens = new Map<string, { path: string; expires: number }>();
     const upgraded = new Set<Duplex>();
@@ -176,7 +180,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
 
     const renewGrant = (stale: string): Promise<string> => {
       if (grantId !== stale) return Promise.resolve(grantId);
-      renewing ??= authorize(deviceId, sessionId, address)
+      renewing ??= authorize(deviceId, sessionId, address, pluginPreview)
         .then((reply) => { grantId = reply.grantId; return grantId; })
         .finally(() => { renewing = null; });
       return renewing;
@@ -351,24 +355,24 @@ export function createWebGateways(ports: WebGatewayPorts) {
 
   async function open(raw: unknown): Promise<RemoteWebPage> {
     const target = parseTarget(raw);
-    const { deviceId, sessionId, address } = target;
+    const { deviceId, sessionId, address, pluginPreview } = target;
     const owner = ports.owner();
     if (!owner) throw new WebGatewayError('WEB_TUNNEL_UNAVAILABLE', 'signed out');
     ports.assertTarget(deviceId);
-    const { grantId, linkedOrigins = [] } = await authorize(deviceId, sessionId, address);
-    const pageKey = [owner, deviceId, sessionId, address.host, address.port, ...linkedOrigins];
+    const { grantId, linkedOrigins = [] } = await authorize(deviceId, sessionId, address, pluginPreview);
+    const pageKey = [owner, deviceId, sessionId, address.host, address.port, pluginPreview, ...linkedOrigins];
     const key = JSON.stringify(pageKey);
     const embedded: Array<Pick<GatewayStart, 'key' | 'address' | 'grantId'>> = [];
     for (const origin of linkedOrigins) {
       const part = webTunnelAddress(origin)!;
-      embedded.push({ key: JSON.stringify([...pageKey, { embedded: origin }]), address: part, grantId: (await authorize(deviceId, sessionId, part)).grantId });
+      embedded.push({ key: JSON.stringify([...pageKey, { embedded: origin }]), address: part, grantId: (await authorize(deviceId, sessionId, part, pluginPreview)).grantId });
     }
     let gateway = gateways.get(key);
     if (gateway) {
       gateway.setGrant(grantId);
       for (const part of embedded) gateways.get(part.key)?.setGrant(part.grantId);
     } else {
-      const page: GatewayStart = { key, owner, deviceId, sessionId, address, grantId };
+      const page: GatewayStart = { key, owner, deviceId, sessionId, address, grantId, pluginPreview };
       const run = starting.get(key)
         ?? (embedded.length ? startLinked(page, embedded) : start(page)).finally(() => starting.delete(key));
       starting.set(key, run);

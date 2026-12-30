@@ -77,7 +77,7 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -10324,6 +10324,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         }
         return;
       }
+      if (push.channel === PLUGIN_PREVIEW_OPEN_CHANNEL) {
+        if (!isSidebarWindow() && !isSecondaryWindow()) handleRemotePreviewPush(raw, localOwnerStamp);
+        return;
+      }
       if (push.channel === SESSION_SYNC_CHANNEL
         && (!inboundSid || remoteProjectsStore.getSessionDeviceId(inboundSid) !== push.deviceId)) return;
       const inboundHasPersistId =
@@ -10923,15 +10927,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     },
     'ghosts-preview-open',
   );
-
-  if (!isSidebarWindow() && !isSecondaryWindow()) {
-    bindOptionalIpc(
-      window.electronAPI.deviceLink?.onRemotePush,
-      window.electronAPI.deviceLink,
-      handleRemotePreviewPush,
-      'ghosts-remote-preview-open',
-    );
-  }
 
   bindOptionalIpc(
     window.electronAPI.ghosts?.onTaskViewOpen,

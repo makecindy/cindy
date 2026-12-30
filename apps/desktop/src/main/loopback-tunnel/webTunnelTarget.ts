@@ -61,7 +61,7 @@ interface Grant extends WebTunnelAddress {
   controller: string;
   sessionId: string;
   lastUsed: number;
-  preview: boolean;
+  readonly preview: boolean;
 }
 
 interface PendingAuthorization { controller: string; sessionId: string; cancelled: boolean }
@@ -171,28 +171,29 @@ export function createWebTunnelTarget(ports: WebTunnelTargetPorts) {
     endGrant(spare!, 'replaced');
   }
 
-  async function authorize(controller: string, sessionId: string, address: WebTunnelAddress): Promise<WebTunnelAuthorizeReply> {
+  async function authorize(controller: string, sessionId: string, address: WebTunnelAddress, preview: boolean): Promise<WebTunnelAuthorizeReply> {
     const entry: PendingAuthorization = { controller, sessionId, cancelled: false };
     pending.add(entry);
     try {
-      const preview = ports.preview?.(sessionId, address) ?? null;
-      await assertTask(sessionId, preview !== null);
+      await assertTask(sessionId, preview);
+      if (preview && !ports.preview?.(sessionId, address)) fail('WEB_TUNNEL_CLOSED', 'the plugin no longer offers this page');
       if (!preview && !(await ports.mentions(sessionId, address))) fail('WEB_TUNNEL_NOT_IN_TASK', 'the task never showed this address');
       assertPort(address.port);
       const probe = await connect(address, { data() {}, end() {} });
       probe.destroy();
       if (entry.cancelled) fail('WEB_TUNNEL_CLOSED', 'access ended');
+      const registration = preview ? ports.preview?.(sessionId, address) : null;
+      if (preview && !registration) fail('WEB_TUNNEL_CLOSED', 'the plugin no longer offers this page');
       const known = [...grants.values()].find((grant) => grant.controller === controller && grant.sessionId === sessionId
-        && grant.host === address.host && grant.port === address.port);
-      const linked = preview?.linkedOrigins.length ? { linkedOrigins: [...preview.linkedOrigins] } : {};
+        && grant.host === address.host && grant.port === address.port && grant.preview === preview);
+      const linked = registration ? { linkedOrigins: [...registration.linkedOrigins] } : {};
       if (known) {
         known.lastUsed = now();
-        known.preview = preview !== null;
         return { grantId: known.id, ...linked };
       }
       makeRoom(controller);
       const grant: Grant = {
-        ...address, id: randomBytes(18).toString('base64url'), controller, sessionId, lastUsed: now(), preview: preview !== null,
+        ...address, id: randomBytes(18).toString('base64url'), controller, sessionId, lastUsed: now(), preview,
       };
       grants.set(grant.id, grant);
       ensureSweep();
@@ -235,7 +236,7 @@ export function createWebTunnelTarget(ports: WebTunnelTargetPorts) {
       const request = parseWebTunnelRequest(raw);
       if (!request) return fail('WEB_TUNNEL_INVALID', 'invalid request');
       switch (request.action) {
-        case 'authorize': return authorize(controller, request.sessionId, { host: request.host, port: request.port });
+        case 'authorize': return authorize(controller, request.sessionId, { host: request.host, port: request.port }, request.pluginPreview === true);
         case 'open': return open(controller, request.grantId, request.tunnelId);
         case 'read': {
           const reply = await streams.read(controller, request.tunnelId, request.offset);

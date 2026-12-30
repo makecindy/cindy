@@ -394,6 +394,7 @@ describe('a plugin preview that spans several local addresses', () => {
     const content = http.createServer((req, res) => {
       seen.push({ url: req.url!, headers: req.headers });
       if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Referrer-Policy', 'unsafe-url');
       res.end('game');
     });
     content.listen(0, '127.0.0.1');
@@ -401,7 +402,7 @@ describe('a plugin preview that spans several local addresses', () => {
     sites.push(content);
     const contentUrl = `http://127.0.0.1:${(content.address() as AddressInfo).port}`;
     previews.note({ sessionId: TASK, url: siteUrl + path, linkedOrigins: [contentUrl, ...also], isCurrent: () => enabled });
-    const opened = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: siteUrl + path });
+    const opened = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: siteUrl + path, pluginPreview: true });
     const entry = await request(opened.url);
     const cookie = entry.headers['set-cookie']![0]!.split(';')[0]!;
     const { origin } = new URL(opened.url);
@@ -429,6 +430,8 @@ describe('a plugin preview that spans several local addresses', () => {
     expect(new URL(game).hostname).toMatch(/^cindy-[0-9a-f]{16}\.localhost$/);
     expect(game).not.toBe(page.origin);
     await expect(request(`${game}/index.html`, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).resolves.toMatchObject({ status: 200, body: 'game' });
+    expect((await request(`${game}/index.html`)).headers['referrer-policy']).toBe('no-referrer');
+    expect((await visit(page.origin, page.cookie, '/studio')).headers['referrer-policy']).toBe('no-referrer');
     expect(page.seen[0]!.headers).toMatchObject({ host: new URL(page.contentUrl).host, 'x-cindy-linked-origins': JSON.stringify(origins) });
   });
 
@@ -461,7 +464,10 @@ describe('a plugin preview that spans several local addresses', () => {
     const page = await openLinked();
     const game = (await page.linked())[page.contentUrl]!;
     to = `${page.contentUrl}/feed?game=1`;
-    expect((await visit(page.origin, page.cookie, '/feed')).headers.location).toBe(`${game}/feed?game=1`);
+    expect((await visit(page.origin, page.cookie, '/feed')).headers).toMatchObject({
+      location: `${game}/feed?game=1`,
+      'referrer-policy': 'no-referrer',
+    });
     to = 'http://127.0.0.1:1/';
     expect((await visit(page.origin, page.cookie, '/feed')).status).toBe(502);
   });
@@ -510,7 +516,7 @@ describe('a plugin preview that spans several local addresses', () => {
   it('keeps the same addresses when reopened, so an open page is not reloaded', async () => {
     const first = await openLinked();
     const before = await first.linked();
-    const again = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: `${siteUrl}/studio` });
+    const again = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: `${siteUrl}/studio`, pluginPreview: true });
     expect(again.pageUrl).toBe(first.pageUrl);
     expect(again.url).not.toBe(first.url);
     expect(await first.linked()).toEqual(before);

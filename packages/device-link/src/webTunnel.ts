@@ -13,7 +13,7 @@ export type WebTunnelHost = 'localhost' | '127.0.0.1';
 export interface WebTunnelAddress { host: WebTunnelHost; port: number }
 
 export type WebTunnelRequest =
-  | { action: 'authorize'; sessionId: string; host: WebTunnelHost; port: number }
+  | { action: 'authorize'; sessionId: string; host: WebTunnelHost; port: number; pluginPreview?: true }
   | { action: 'open'; grantId: string; tunnelId: string }
   | { action: 'write'; tunnelId: string; seq: number; data: string }
   | { action: 'read'; tunnelId: string; offset: number }
@@ -90,7 +90,9 @@ export function parseWebTunnelRequest(value: unknown): WebTunnelRequest | null {
   switch (root.action) {
     case 'authorize':
       return typeof root.sessionId === 'string' && SESSION_ID.test(root.sessionId) && isHost(root.host) && isPort(root.port)
-        ? { action: 'authorize', sessionId: root.sessionId, host: root.host, port: root.port } : null;
+        && (root.pluginPreview === undefined || root.pluginPreview === true)
+        ? { action: 'authorize', sessionId: root.sessionId, host: root.host, port: root.port,
+            ...(root.pluginPreview === true ? { pluginPreview: true as const } : {}) } : null;
     case 'release': return isSshTunnelId(root.grantId) ? { action: 'release', grantId: root.grantId } : null;
     case 'open':
       return isSshTunnelId(root.grantId) && isSshTunnelId(root.tunnelId)
@@ -112,7 +114,7 @@ export function parseWebTunnelAuthorizeReply(value: unknown): WebTunnelAuthorize
   const root = record(value);
   if (!root || !isSshTunnelId(root.grantId)) return null;
   const linkedOrigins = parseWebTunnelLinkedOrigins(root.linkedOrigins);
-  return { grantId: root.grantId, ...(linkedOrigins?.length ? { linkedOrigins } : {}) };
+  return { grantId: root.grantId, ...(linkedOrigins ? { linkedOrigins } : {}) };
 }
 
 export function webTunnelErrorCode(message: unknown): WebTunnelErrorCode | null {

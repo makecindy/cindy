@@ -6481,6 +6481,22 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   it.each([
+    ['a retry', { retrySourceClientId: 'original' }, true],
+    ['an automatic owner continuation', { retrySourceClientId: 'original', autoResume: true, originalSyntheticTrigger: 'continue' }, true],
+    ['an automatic turn without a source input', { autoResume: true }, false],
+    ['a plugin continuation', { retrySourceClientId: 'original', sourcePlugin: { pluginId: 'plugin' } }, false],
+  ] as const)('routes a preview to the accepted source computer for %s', async (_label, patch, expected) => {
+    const h = createHarness(), sid = 'preview-input';
+    const sourceDevice = { deviceId: 'desktop1', platform: 'desktop' } as const;
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('input', 'Continue', { sourceDevice, autoReviewUserText: 'Show the preview', ...patch }));
+    await flush();
+    expect(h.coordinator.getActiveOwnerInputDevice(sid, true)).toEqual(expected ? sourceDevice : undefined);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.coordinator.getActiveOwnerInputDevice(sid, true)).toBeUndefined();
+  });
+
+  it.each([
     [{ sourceDevice: { deviceId: 'phone1', platform: 'mobile' } }, { kind: 'mobile', device: { deviceId: 'phone1', platform: 'mobile' } }],
     [{ sourceDevice: { deviceId: 'desktop1', platform: 'desktop' } }, null],
     [{ sharedTaskAuthor: { sharedTaskId: 't', sessionId: 'phone-input', memberId: 'm', accountId: 'guest', displayName: 'G' } }, { kind: 'guest' }],

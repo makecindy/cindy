@@ -4,6 +4,7 @@ export interface RemoteWebPageTarget {
   deviceId: string;
   sessionId: string;
   url: string;
+  pluginPreview?: true;
 }
 
 export interface RemoteWebPage {

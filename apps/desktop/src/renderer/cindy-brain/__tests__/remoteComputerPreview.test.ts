@@ -33,7 +33,7 @@ afterEach(() => vi.unstubAllGlobals());
 it('opens a preview started from this computer like a local one', async () => {
   handleRemotePreviewPush(push());
   await flush();
-  expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'studio', sessionId: 'task-1', url });
+  expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'studio', sessionId: 'task-1', url, pluginPreview: true });
   expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-1', 'http://cindy-1.localhost:5/open', {
     instanceId: 'taptap-play', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 2 },
     reuseExisting: true, slot: 'studio', pauseWhenHidden: true, pageUrl: 'http://cindy-1.localhost:5/page',
@@ -46,6 +46,14 @@ it('opens a public page directly', async () => {
   await flush();
   expect(openWebPage).not.toHaveBeenCalled();
   expect(sidebar.open.mock.calls[0]![1]).toBe('https://demo.example.dev/');
+});
+
+it.each(['localhost', '127.0.0.1', '127.0.0.2', '[::1]', 'preview.localhost'])('does not open an untunnelled HTTPS preview at %s', async (host) => {
+  handleRemotePreviewPush(push({ payload: { ...event, preview: { url: `https://${host}:4310/` } } }));
+  await flush();
+  expect(openWebPage).not.toHaveBeenCalled();
+  expect(sidebar.open).not.toHaveBeenCalled();
+  expect(getToastSnapshot().filter(({ variant }) => variant === 'error')).toHaveLength(1);
 });
 
 it('explains a page that cannot be reached instead of opening a local address', async () => {

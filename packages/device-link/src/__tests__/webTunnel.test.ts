@@ -30,6 +30,9 @@ describe('web tunnel wire format', () => {
   it('parses the shared examples and refuses every other host, port or shape', () => {
     for (const { input, expected } of WEB_TUNNEL_EXAMPLES.request.valid) expect(parseWebTunnelRequest(input)).toEqual(expected);
     for (const input of WEB_TUNNEL_EXAMPLES.request.invalid) expect(parseWebTunnelRequest(input), JSON.stringify(input)).toBeNull();
+    expect(parseWebTunnelRequest({ ...AUTHORIZE[0], pluginPreview: true })).toEqual({ ...AUTHORIZE[0], pluginPreview: true });
+    expect(parseWebTunnelRequest({ ...AUTHORIZE[0], pluginPreview: false })).toBeNull();
+    expect(parseWebTunnelAuthorizeReply({ grantId, linkedOrigins: [] })).toEqual({ grantId, linkedOrigins: [] });
     expect(parseWebTunnelAuthorizeReply({ grantId, later: true })).toEqual({ grantId });
     expect(parseWebTunnelAuthorizeReply({ grantId: '../x' })).toBeNull();
     const linkedOrigins = ['http://127.0.0.1:8792', 'http://localhost'];

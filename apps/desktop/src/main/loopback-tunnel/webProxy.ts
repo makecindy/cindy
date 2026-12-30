@@ -165,13 +165,14 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
   }
 
   function responseHeaders(res: http.IncomingMessage, requestUrl: string): string[] | null {
-    const headers: string[] = [];
+    const linked = route().linkedOrigins !== undefined;
+    const headers: string[] = linked ? ['Referrer-Policy', 'no-referrer'] : [];
     const named = new Set((res.headers.connection ?? '').toLowerCase().split(',').map((name) => name.trim()));
     for (let i = 0; i < res.rawHeaders.length; i += 2) {
       const name = res.rawHeaders[i]!;
       const key = name.toLowerCase();
       const value = res.rawHeaders[i + 1]!;
-      if (HOP_BY_HOP.has(key) || named.has(key) || key === 'strict-transport-security') continue;
+      if (HOP_BY_HOP.has(key) || named.has(key) || key === 'strict-transport-security' || (linked && key === 'referrer-policy')) continue;
       if (key === 'location') {
         const moved = location(value, requestUrl);
         if (moved === null) return null;

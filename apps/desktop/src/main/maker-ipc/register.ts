@@ -27628,7 +27628,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
-  setTurnInputDeviceReader(sessionId => inputCoordinator.getActiveOwnerInputDevice(sessionId));
+  setTurnInputDeviceReader(sessionId => inputCoordinator.getActiveOwnerInputDevice(sessionId, true));
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

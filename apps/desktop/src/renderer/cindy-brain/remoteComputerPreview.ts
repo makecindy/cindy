@@ -12,6 +12,7 @@ import { openPluginPreviewInSidebar } from '@/features/right-sidebar/lib/openInS
 import { i18n } from '@/i18n';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { toast } from '@/lib/toast';
+import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import { readRemoteCardIdentity } from './useRemoteCardIdentity';
 
 export interface RemoteComputerPreview {
@@ -38,11 +39,11 @@ export async function openRemoteComputerPreview(target: RemoteComputerPreview): 
   let page: { url: string; pageUrl?: string } = { url: preview.url };
   if (webTunnelAddress(preview.url)) {
     try {
-      page = await window.electronAPI.deviceLink.openWebPage({ deviceId, sessionId, url: preview.url });
+      page = await window.electronAPI.deviceLink.openWebPage({ deviceId, sessionId, url: preview.url, pluginPreview: true });
     } catch (error) {
       return { status: 'failed', message: remoteWebPageFailure(error, deviceId, i18n.t) };
     }
-  } else if (!preview.url.startsWith('https://')) {
+  } else if (classifyRemotePluginPreviewUrl(preview.url) !== 'external') {
     return { status: 'failed', message: i18n.t('chat.remoteFile.previewFailed') };
   }
   if (!isCurrent()) return { status: 'skipped' };

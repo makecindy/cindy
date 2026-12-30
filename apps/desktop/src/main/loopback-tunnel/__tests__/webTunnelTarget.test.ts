@@ -93,13 +93,29 @@ describe('web tunnel access', () => {
     expect(await code(authorize(5173, LAPTOP, '192.0.2.10'))).toBe('WEB_TUNNEL_INVALID');
   });
 
+  it('keeps task and plugin grants independent at the same address', async () => {
+    const taskGrant = await authorize();
+    await open(taskGrant, 1);
+    previewed.set('localhost:5173', []);
+    const previewGrant = await target.handle(LAPTOP, {
+      action: 'authorize', sessionId: TASK, host: 'localhost', port: 5173, pluginPreview: true,
+    }) as { grantId: string };
+    expect(previewGrant).toEqual({ grantId: expect.any(String), linkedOrigins: [] });
+    expect(previewGrant.grantId).not.toBe(taskGrant);
+    expect(await authorize()).toBe(taskGrant);
+    await open(previewGrant.grantId, 2);
+    previewed.clear();
+    expect(await code(open(previewGrant.grantId, 3))).toBe('WEB_TUNNEL_CLOSED');
+    expect(await code(open(taskGrant, 4))).toBe('ok');
+  });
+
   it('opens an address a plugin is previewing, also for a task on another host, until the plugin withdraws it', async () => {
     listening.add('127.0.0.1:8792');
     tasks.set('ssh', { open: true, runsElsewhere: true });
     const request = { action: 'authorize', sessionId: 'ssh', host: 'localhost', port: 8792 };
     expect(await code(target.handle(LAPTOP, request))).toBe('WEB_TUNNEL_RUNS_ELSEWHERE');
     previewed.set('localhost:8792', ['http://127.0.0.1:8793']);
-    const reply = await target.handle(LAPTOP, request) as { grantId: string };
+    const reply = await target.handle(LAPTOP, { ...request, pluginPreview: true }) as { grantId: string };
     expect(reply).toEqual({ grantId: expect.any(String), linkedOrigins: ['http://127.0.0.1:8793'] });
     await expect(open(reply.grantId)).resolves.toEqual({ tunnelId: id(1) });
     previewed.clear();
@@ -107,7 +123,7 @@ describe('web tunnel access', () => {
     expect(connections.at(-1)!.destroyed).toBe(true);
     previewed.set('localhost:18800', []);
     own.add(18800);
-    expect(await code(authorize(18800))).toBe('WEB_TUNNEL_PORT_BLOCKED');
+    expect(await code(target.handle(LAPTOP, { ...request, port: 18800, sessionId: TASK, pluginPreview: true }))).toBe('WEB_TUNNEL_PORT_BLOCKED');
   });
 
   it('refuses ports that belong to Cindy, also when Cindy takes the port later', async () => {

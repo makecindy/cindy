@@ -385,7 +385,7 @@ describe('remote plugin cards', () => {
     await dispatchGhostCardAction('preview-card', 'open_phone');
     await vi.advanceTimersByTimeAsync(3_000);
 
-    expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'host', sessionId: 'session', url: studio });
+    expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'host', sessionId: 'session', url: studio, pluginPreview: true });
     expect(openRemotePreview).toHaveBeenCalledTimes(route === 'phone page' ? 1 : 0);
     if (route === 'tunnel') {
       expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('session', page.url, {
