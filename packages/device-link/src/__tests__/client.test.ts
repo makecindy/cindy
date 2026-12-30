@@ -15249,6 +15249,164 @@ describe('host-triggered recovery of previously reliable links', () => {
     }
   });
 
+  describe('reopening a link the host lost without an offline notice', () => {
+    async function reopenFixture(limits: { transportMaxRetryAttempts?: number } = {}) {
+      const relay = new MemoryRelay();
+      const sockets = vi.spyOn(relay, 'makeWebSocket');
+      const timing = { transportRetryIntervalMs: 2000, ...limits };
+      const host = makeRelayClient(relay, 'host', timing);
+      const mac = makeRelayClient(relay, 'mac', timing);
+      const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+      let accepting = true;
+      const heldOpens: Array<() => void> = [];
+      host.onFrame(env => {
+        const { src, id } = env;
+        if (!src || !id) return;
+        if (env.kind === 'link-open') {
+          const accept = () => { host.sendLinkAccept(src, id, { appVersion: '1', allowlistHash: 'hash' }); };
+          if (accepting) accept(); else heldOpens.push(accept);
+        }
+        if (env.kind === 'invoke') host.sendInvokeResult(src, id, { ok: true, result: 'ok' });
+      });
+      const open = async () => {
+        const opening = mac.openLink('host', { controllerName: 'Mac', protocolVersion: 1, appVersion: '1' });
+        await pump();
+        await opening;
+      };
+      const push = (bytes: number) => mac.sendPush('host', 'device-link:voice:dictionary:sync-state', { data: 'x'.repeat(bytes) });
+      const dropHostUnseen = async () => {
+        relay.disconnect('host');
+        await vi.advanceTimersByTimeAsync(50);
+        await pump();
+      };
+      const pushFrames = () => (relay.deliveredTo.get('host') ?? []).filter(env =>
+        env.src === 'mac' && env.kind === 'push' && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL).length;
+      host.start();
+      mac.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await pump();
+      await open();
+      return {
+        relay, mac, sockets, pump, open, push, dropHostUnseen, pushFrames,
+        holdOpens: () => { accepting = false; },
+        releaseOpens: () => { accepting = true; for (const accept of heldOpens.splice(0)) accept(); },
+        stop: () => { host.stop(); mac.stop(); sockets.mockRestore(); },
+      };
+    }
+
+    it.each([
+      ['a lost large push', [190 * 1024]],
+      ['a lost large push behind a small one', [200, 190 * 1024]],
+      ['two lost large pushes', [190 * 1024, 190 * 1024]],
+    ] as const)('delivers %s before queued reads expire behind it', async (_name, sizes) => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        const socketsBefore = f.sockets.mock.calls.length;
+        for (const bytes of sizes) f.push(bytes);
+        await f.open();
+        const channels = ['maker:provider:list', 'maker:get-capabilities', 'maker:model-catalog:read', 'maker:remote-resources:manifest',
+          'local-db:sessions:list'];
+        const outcomes = Promise.all(channels.map(channel => f.mac.invoke('host', { channel, args: [] }, 12_000, { background: true })
+          .then(() => 'ok', (error: DeviceLinkError) => error.code)));
+        for (let second = 0; second < 13; second++) {
+          await vi.advanceTimersByTimeAsync(1000);
+          await f.pump();
+        }
+        await expect(outcomes).resolves.toEqual(channels.map(() => 'ok'));
+        expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('does not give up on the link early when no resend is left', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture({ transportMaxRetryAttempts: 1 });
+      try {
+        await f.dropHostUnseen();
+        const socketsBefore = f.sockets.mock.calls.length;
+        f.push(190 * 1024);
+        await f.pump();
+        await f.open();
+        const route = vi.spyOn(f.relay, 'route');
+        await vi.advanceTimersByTimeAsync(5000);
+        await f.pump();
+        expect(route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'link-close')).toEqual([]);
+        expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+        route.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('confirms the reopened link before resending the lost push', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        f.push(190 * 1024);
+        await f.pump();
+        const route = vi.spyOn(f.relay, 'route');
+        await f.open();
+        await vi.advanceTimersByTimeAsync(2100);
+        await f.pump();
+        const channels = route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'push')
+          .map(([, , env]) => (env.payload as { channel?: string }).channel === DEVICE_LINK_TRANSPORT_ACK_CHANNEL ? 'confirm' : 'push');
+        expect(channels[0]).toBe('confirm');
+        expect(channels).toContain('push');
+        route.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('repairs a lost push once however often the link is reopened', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        f.push(190 * 1024);
+        await f.pump();
+        const written = f.pushFrames();
+        expect(written).toBeGreaterThan(0);
+        const dropAll = () => { for (let i = 0; i < written; i++) f.relay.dropNext((src, env) => src === 'mac' && env.kind === 'push'
+          && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL); };
+        const dropped = vi.spyOn(f.relay, 'route');
+        const writes = () => dropped.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'push'
+          && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL).length;
+        dropAll();
+        for (let i = 0; i < 5; i++) {
+          await f.open();
+          await vi.advanceTimersByTimeAsync(2100);
+        }
+        expect(writes()).toBe(written);
+        dropped.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it.each(['delivered', 'small', 'written after the reopen'] as const)('does not resend a push that is %s', async (mode) => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        const bytes = mode === 'small' ? 8 * 1024 : 190 * 1024;
+        if (mode !== 'delivered') await f.dropHostUnseen();
+        if (mode === 'written after the reopen') f.holdOpens();
+        else f.push(bytes);
+        await f.pump();
+        const opening = f.open();
+        if (mode === 'written after the reopen') {
+          await f.pump();
+          f.push(bytes);
+          await f.pump();
+          f.releaseOpens();
+        }
+        const before = f.pushFrames();
+        await f.pump();
+        await opening;
+        await vi.advanceTimersByTimeAsync(mode === 'small' ? 500 : 5000);
+        await f.pump();
+        expect(before).toBeGreaterThan(0);
+        expect(f.pushFrames()).toBe(before);
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+  });
+
   it('clears a lost large head push and replays lost invokes immediately when recovering after relayPeerWentOffline on the same remote stream', async () => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
