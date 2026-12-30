@@ -594,6 +594,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       const alreadyChosen = next.modelChosenByVendor?.[vendor] === true;
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
+      const sameModel = modelId === previous.model;
+      const nextVendorProviderId = providerId !== undefined
+        ? providerId
+        : (sameModel ? (previous.providerId ?? null) : null);
       const inheritedPermission =
         previous.permissionMode === undefined && isPersistableDraftPermissionMode(next.permissionMode)
           ? resolveVendorPermissionMode(vendor, next.permissionMode)
@@ -602,7 +606,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
         ...next.lastByVendor,
         [vendor]: {
           ...previous,
-          ...(keepsChoice ? {} : { model: modelId, providerId: providerId ?? null }),
+          ...(keepsChoice ? {} : { model: modelId, providerId: nextVendorProviderId }),
           effort: effort !== undefined && !keepsEffort ? effort : previous.effort,
           ...(inheritedPermission ? { permissionMode: inheritedPermission } : {}),
         },
@@ -659,17 +663,30 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       && next.selectedAppDefaultRoute?.harness !== 'acp'
       && next.selectedRoute?.harness === harness
       && (!next.selectedAppDefaultRoute || next.selectedAppDefaultRoute.harness === harness)) {
-      const nextEffort = effort !== undefined ? effort : next.effortByModel[modelId];
-      const nextFast = pref.fast !== undefined ? pref.fast : next.fastModeByModel[modelId];
+      const routeSameModel = modelId === next.selectedRoute.model;
+      const routeProviderId = providerId !== undefined
+        ? providerId
+        : (routeSameModel ? (next.selectedRoute.providerId ?? null) : null);
+      const nextEffort = effort !== undefined
+        ? effort
+        : (routeSameModel ? next.selectedRoute.effort : next.effortByModel[modelId]);
+      const nextFast = pref.fast !== undefined
+        ? pref.fast
+        : (routeSameModel ? next.selectedRoute.fastMode : next.fastModeByModel[modelId]);
       const nextRoute = normalizeBuiltInRoute({
         harness,
         model: modelId,
-        providerId: providerId ?? null,
+        providerId: routeProviderId,
         ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
         ...(nextFast !== undefined ? { fastMode: nextFast } : {}),
       });
       if (nextRoute) {
+        const modelOrProviderChanged = !routeSameModel
+          || (nextRoute.providerId ?? null) !== (next.selectedRoute.providerId ?? null);
         next.selectedRoute = nextRoute;
+        if (modelOrProviderChanged && next.selectedOverlay) {
+          next.selectedOverlay = { ...next.selectedOverlay, pluginModel: null };
+        }
         if (next.selectedAppDefaultRoute) {
           next.selectedAppDefaultRoute = {
             ...nextRoute,

@@ -659,3 +659,110 @@ test('model updates without selectDraftAgent leave routes untouched for other ha
   assert.equal(afterPluginEngine.selectedAppDefaultRoute?.harness, 'acp');
   assert.equal(afterPluginEngine.selectedAppDefaultRoute?.model, 'gemini-3-pro');
 });
+
+test('same-model effort or fast tuning without providerId preserves providerId and pluginModel overlay across lastByVendor and both routes', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'openrouter',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'claude',
+      providerId: 'openrouter',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedOverlay: {
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'openrouter' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    modelId: 'claude-sonnet-4-6',
+    active: true,
+    effort: 'high',
+  });
+
+  const afterEffort = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterEffort.lastByVendor.cc?.providerId, 'openrouter');
+  assert.equal(afterEffort.selectedRoute?.providerId, 'openrouter');
+  assert.equal(afterEffort.selectedRoute?.effort, 'high');
+  assert.equal(afterEffort.selectedAppDefaultRoute?.providerId, 'openrouter');
+  assert.equal(afterEffort.selectedAppDefaultRoute?.effort, 'high');
+  assert.deepEqual(afterEffort.selectedOverlay?.pluginModel, { pluginId: 'plugin-alpha', modelId: 'alpha-1' });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    modelId: 'claude-sonnet-4-6',
+    active: true,
+    markModelChoice: true,
+    fast: true,
+  });
+
+  const afterFast = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterFast.lastByVendor.cc?.providerId, 'openrouter');
+  assert.equal(afterFast.selectedRoute?.providerId, 'openrouter');
+  assert.equal(afterFast.selectedRoute?.effort, 'high');
+  assert.equal(afterFast.selectedRoute?.fastMode, true);
+  assert.equal(afterFast.selectedAppDefaultRoute?.providerId, 'openrouter');
+  assert.equal(afterFast.selectedAppDefaultRoute?.fastMode, true);
+  assert.deepEqual(afterFast.selectedOverlay?.pluginModel, { pluginId: 'plugin-alpha', modelId: 'alpha-1' });
+});
+
+test('explicit model change on selected built-in harness without selectDraftAgent clears imported selectedOverlay.pluginModel', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedOverlay: {
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'openrouter',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'high',
+  });
+
+  const updated = await getHostNewMakerDraftSnapshot();
+  assert.equal(updated.selectedRoute?.model, 'claude-opus-4-6');
+  assert.equal(updated.selectedRoute?.providerId, 'openrouter');
+  assert.equal(updated.selectedAppDefaultRoute?.model, 'claude-opus-4-6');
+  assert.equal(updated.selectedOverlay?.pluginModel, null);
+});
