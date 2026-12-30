@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { McpAppSdkCache } from '../mcpApps.js';
+import { McpAppSdkCache, MCP_APP_HTML_CACHE_MIN_CHARS } from '../mcpApps.js';
 import { mcpAppSdkCacheText } from '../mcpAppSdkCache.js';
 const parserLoads = vi.hoisted(() => ({ count: 0 }));
 vi.mock('parse5', async original => { parserLoads.count++; return original(); });
@@ -389,6 +389,82 @@ describe('remote SDK cache negotiation', () => {
     const send = vi.fn(async (_request: Record<string, unknown>) => doc);
     await cache.open(owner, 'host', input, send, () => {});
     expect(send.mock.calls[0][0].sdkCacheHashes).not.toContain(offered[0]);
+  });
+});
+
+describe('page HTML reuse', () => {
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+  const page = (seed: string) => `<p>${seed}</p>`.padEnd(MCP_APP_HTML_CACHE_MIN_CHARS, ' ');
+  const reply = (html: string, extra: Record<string, unknown> = {}) => ({ viewId: 'one', html, csp: '', prefersBorder: true, ...extra });
+  const input = { op: 'open', clientId: 'card' };
+
+  it('downloads a page once per host and restores it from the reference', async () => {
+    const cache = new McpAppSdkCache(hash);
+    const owner = {};
+    const html = page('mivo');
+    const first = vi.fn(async (_request: Record<string, unknown>) => reply(html));
+    await cache.open(owner, 'host', input, first, () => {});
+    expect(first).toHaveBeenCalledExactlyOnceWith({ ...input, sdkCacheHashes: [] });
+    const second = vi.fn(async (_request: Record<string, unknown>) => reply('', { viewId: 'two', htmlRef: hash(html) }));
+    await expect(cache.open(owner, 'host', { ...input, clientId: 'other' }, second, () => {})).resolves.toEqual(reply(html, { viewId: 'two' }));
+    expect(second.mock.calls[0][0].htmlCacheHashes).toEqual([hash(html)]);
+    const elsewhere = vi.fn(async (_request: Record<string, unknown>) => reply(html));
+    await cache.open(owner, 'other-host', input, elsewhere, () => {});
+    expect(elsewhere.mock.calls[0][0]).not.toHaveProperty('htmlCacheHashes');
+    await cache.open({}, 'host', input, elsewhere, () => {});
+    expect(elsewhere.mock.calls[1][0]).not.toHaveProperty('htmlCacheHashes');
+  });
+
+  it('restores the page and the SDK together', async () => {
+    const cache = new McpAppSdkCache(hash);
+    const owner = {};
+    const html = page('both');
+    const sdk = { source: 'sdk' };
+    await cache.open(owner, 'host', input, async () => reply(html, { sdk }), () => {});
+    await expect(cache.open(owner, 'host', input, async request => reply('', {
+      htmlRef: (request.htmlCacheHashes as string[])[0], sdkRef: (request.sdkCacheHashes as string[])[0],
+    }), () => {})).resolves.toEqual(reply(html, { sdk }));
+  });
+
+  it('never offers page hashes to the strict session operation or for small pages', async () => {
+    const cache = new McpAppSdkCache(hash);
+    const owner = {};
+    await cache.open(owner, 'host', input, async () => reply('<p>small'), () => {});
+    const send = vi.fn(async (_request: Record<string, unknown>) => reply(page('large')));
+    await cache.open(owner, 'host', input, send, () => {});
+    expect(send.mock.calls[0][0]).not.toHaveProperty('htmlCacheHashes');
+    await cache.open(owner, 'host', { op: 'open-session' }, send, () => {});
+    expect(send.mock.calls[1][0]).toEqual({ op: 'open-session', sdkCacheHashes: [] });
+  });
+
+  it('reopens once without offers when the host returns an unknown page reference', async () => {
+    const cache = new McpAppSdkCache(hash);
+    const owner = {};
+    const html = page('known');
+    await cache.open(owner, 'host', input, async () => reply(html), () => {});
+    let opens = 0;
+    const send = vi.fn(async (request: Record<string, unknown>) => request.op === 'teardown' ? {} :
+      ++opens === 1 ? reply('', { htmlRef: 'f'.repeat(64) }) : reply(page('fresh'), { viewId: 'two' }));
+    await expect(cache.open(owner, 'host', { ...input, htmlCacheHashes: ['0'.repeat(64)] }, send, () => {}))
+      .resolves.toEqual(reply(page('fresh'), { viewId: 'two' }));
+    expect(send.mock.calls.map(([request]) => request.op)).toEqual(['open', 'teardown', 'open']);
+    expect(send.mock.calls[0][0].htmlCacheHashes).toEqual([hash(html)]);
+    expect(send.mock.calls[2][0]).toEqual({ ...input, sdkCacheHashes: [] });
+    const stubborn = vi.fn(async (request: Record<string, unknown>) => request.op === 'teardown' ? {} : reply('', { htmlRef: 'f'.repeat(64) }));
+    await expect(cache.open(owner, 'host', input, stubborn, () => {})).rejects.toThrow('MCP_APP_INVALID_DOCUMENT');
+    expect(stubborn.mock.calls.map(([request]) => request.op)).toEqual(['open', 'teardown', 'open', 'teardown']);
+  });
+
+  it('bounds retained pages by total size and keeps the most recently used', async () => {
+    const cache = new McpAppSdkCache(hash);
+    const owner = {};
+    const large = (seed: string) => seed.padEnd(1.5 * 1024 * 1024, ' ');
+    for (const seed of ['a', 'b']) await cache.open(owner, 'host', input, async () => reply(large(seed)), () => {});
+    await cache.open(owner, 'host', input, async () => reply('', { htmlRef: hash(large('a')) }), () => {});
+    await cache.open(owner, 'host', input, async () => reply(large('c')), () => {});
+    const send = vi.fn(async (_request: Record<string, unknown>) => reply('<p>end'));
+    await cache.open(owner, 'host', input, send, () => {});
+    expect(send.mock.calls[0][0].htmlCacheHashes).toEqual([hash(large('a')), hash(large('c'))]);
   });
 });
 

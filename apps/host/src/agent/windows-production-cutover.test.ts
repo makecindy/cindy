@@ -11,6 +11,7 @@ import {
 } from '@cindy/maker-core/handover-gate';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
 import { verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-production-cutover.js';
 
@@ -317,3 +318,24 @@ test('changed account contents cannot reuse an older reboot fingerprint', inPlac
   await assert.rejects(f.launch(), reboot);
   f.unchanged();
 });
+
+test('only a finished clean shutdown lets Windows replace the installed files, not a lost or running Host',
+  { skip: process.platform !== 'win32' && 'reads the receipt through Windows physical paths' }, async t => {
+    const f = fixture(t);
+    const recorded = () => replacementStopPorts(f.profile).cleanExitRecorded();
+    await f.prepare();
+    assert.equal(recorded(), false);
+    const first = await f.launch();
+    try {
+      assert.equal(recorded(), false);
+      await first.finishCleanShutdown();
+    } finally { await first.closeAfterShutdown(first.release); }
+    assert.equal(recorded(), true);
+    const lost = await f.launch();
+    try {
+      assert.equal(recorded(), false);
+      f.state.lock.abort(new AdmissionError('HANDOVER_UNVERIFIED'));
+      await lost.finishCleanShutdown();
+    } finally { await lost.closeAfterShutdown(lost.release); }
+    assert.equal(recorded(), false);
+  });

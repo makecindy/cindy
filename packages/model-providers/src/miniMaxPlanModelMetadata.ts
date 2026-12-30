@@ -61,6 +61,22 @@ export function isMiniMaxPlanDeepSeekFlash(
   return modelId === 'DeepSeek-Flash' && isChinaPlanRoute(oauth, route);
 }
 
+export function isMiniMaxChinaPlanModel(modelId: string): boolean {
+  return chinaPlanModels.has(modelId);
+}
+
+export function stripLegacyMiniMaxPlanMetadata(metadata: ModelMetadata): ModelMetadata {
+  if (metadata.contextWindow !== LEGACY_METERED_CONTEXT_WINDOW || metadata.supportsImageInput !== false) return metadata;
+  const {
+    name,
+    contextWindow: _contextWindow,
+    supportsImageInput: _supportsImageInput,
+    ...overrides
+  } = metadata;
+  if (Object.keys(overrides).length > 0) return metadata;
+  return name !== undefined ? { name } : {};
+}
+
 export function isLegacyMiniMaxPlanSeed(
   agent: AgentKind,
   oauth: OAuthProviderDescriptor | undefined,

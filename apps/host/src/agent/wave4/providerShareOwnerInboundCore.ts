@@ -131,6 +131,9 @@ export interface OwnerInboundNormalPorts {
   pluginRemoteUse: OwnerInboundPluginRemoteUse;
   builtin?: HostBuiltinRemoteHosting | null;
   startGuestHosted?: RemoteAgentHostDeps['startHosted'];
+  groupRelay?: RemoteAgentHostDeps['groupRelay'];
+  sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
+  canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
   managedSkills?: RemoteAgentHostDeps['managedSkills'];
   now?: () => number;
 }
@@ -800,6 +803,43 @@ export function createProviderShareOwnerInboundCore(
     }
     : undefined;
 
+  const groupRelay: RemoteAgentHostDeps['groupRelay'] = normal.groupRelay ? (() => {
+    const base = normal.groupRelay!;
+    const active = () => !isHeld() && normal.current() && resolveActiveSession() !== null;
+    const requireActive = () => { if (!active()) unavailable('Shared provider group relay is unavailable'); };
+    return {
+      plan: async input => {
+        if (isHeld() || !normal.current()) return { kind: 'unavailable' };
+        const pinned = resolveActiveSession();
+        if (!pinned) return { kind: 'unavailable' };
+        const result = await base.plan(input);
+        if (!isHeld() && normal.current() && isPinnedCurrent(pinned)) return result;
+        if (result && result.kind !== 'unavailable') { try { result.load?.release(); } catch {} }
+        return { kind: 'unavailable' };
+      },
+      connect: device => { requireActive(); return base.connect(device); },
+      ...(base.bindFastPolicy ? { bindFastPolicy: async input => { requireActive(); await base.bindFastPolicy!(input); requireActive(); } } : {}),
+      ...(base.canSwitchMemberAccount ? { canSwitchMemberAccount: async input => active() && await base.canSwitchMemberAccount!(input) === true && active() } : {}),
+      ...(base.isMemberAllowed ? { isMemberAllowed: (providerId, memberKey) => active() && base.isMemberAllowed!(providerId, memberKey) } : {}),
+      ...(base.isSwitchMemberCurrent ? { isSwitchMemberCurrent: (providerId, member, reshareKey) => active() && base.isSwitchMemberCurrent!(providerId, member, reshareKey) } : {}),
+      ...(base.noteReshareDenied ? { noteReshareDenied: (device, key) => { requireActive(); base.noteReshareDenied!(device, key); } } : {}),
+      noteStartFailure: (providerId, member, error, model) => active() && base.noteStartFailure(providerId, member, error, model),
+      noteRunFailure: (providerId, member, error, model) => active() && base.noteRunFailure(providerId, member, error, model),
+      trackRun: (providerId, memberKey) => { requireActive(); return base.trackRun(providerId, memberKey); },
+      forget: async (device, key) => { if (active()) await base.forget(device, key); },
+    };
+  })() : undefined;
+
+  const canSwitchLocalAccount: RemoteAgentHostDeps['canSwitchLocalAccount'] = normal.canSwitchLocalAccount
+    ? async input => {
+      if (isHeld() || !normal.current()) return false;
+      const pinned = resolveActiveSession();
+      if (!pinned) return false;
+      const ok = await normal.canSwitchLocalAccount!(input);
+      return ok === true && !isHeld() && normal.current() && isPinnedCurrent(pinned);
+    }
+    : undefined;
+
   const remoteAgentHostDeps = {
     ...(normal.builtin ? {
       isAgentAvailable: (kind: RemoteAgentKind) => normal.builtin!.isAgentAvailable(kind),
@@ -824,6 +864,8 @@ export function createProviderShareOwnerInboundCore(
     bindGuestProviderRoute,
     captureGuestExecution,
     reshare,
+    ...(groupRelay ? { groupRelay } : {}),
+    ...(canSwitchLocalAccount ? { canSwitchLocalAccount } : {}),
   } satisfies Pick<
     RemoteAgentHostDeps,
     | 'isAgentAvailable'
@@ -838,6 +880,8 @@ export function createProviderShareOwnerInboundCore(
     | 'bindGuestProviderRoute'
     | 'captureGuestExecution'
     | 'reshare'
+    | 'groupRelay'
+    | 'canSwitchLocalAccount'
     | 'bindOwnerProviderRoute'
     | 'ownerModelAllowed'
     | 'readHostedSessionProvider'
@@ -858,12 +902,46 @@ export function createProviderShareOwnerInboundCore(
         void host.abortAll(reason);
       },
       abortControllers: match => host.abortControllers(match),
-      purgeControllers: (match, requireComplete) => host.purgeControllers(match, requireComplete),
+      purgeControllers: async (match, requireComplete) => {
+        normal.refuseWhileHeld();
+        normal.assertCurrent();
+        const pinned = resolveActiveSession();
+        if (!pinned) unavailable();
+        const writable = pinned.session.captureWritable();
+        writable();
+        const guard = () => {
+          normal.refuseWhileHeld();
+          normal.assertCurrent();
+          if (isHeld() || !isPinnedCurrent(pinned) || !ready(writable)) expired();
+        };
+        const guardedMatch = (controller: string) => {
+          guard();
+          return match(controller);
+        };
+        await host.purgeControllers(guardedMatch, requireComplete, guard);
+        guard();
+      },
       abortReshare: (match, reshareKey) => host.abortReshare(match, reshareKey),
       revalidateModelAccess: () => host.revalidateModelAccess(),
       activeControllers: () => host.activeControllers(),
       limitUsage: () => host.limitUsage(),
       turnRunningControllers: () => host.turnRunningControllers(),
+      ...(normal.sharedGroupStatus ? {
+        sharedGroupStatus: async (providerId, guestController) => {
+          if (isHeld() || !normal.current()) return null;
+          const pinned = resolveActiveSession();
+          if (!pinned) return null;
+          if (guestController !== undefined) {
+            if (!isProviderSharePeer(guestController)) return null;
+            const access = ownedGuestAccess(pinned, guestController);
+            if (!access || access.providerId !== providerId) return null;
+          }
+          const result = await normal.sharedGroupStatus!(providerId, guestController);
+          if (isHeld() || !normal.current() || !isPinnedCurrent(pinned)) return null;
+          if (guestController !== undefined && ownedGuestAccess(pinned, guestController)?.providerId !== providerId) return null;
+          return result;
+        },
+      } : {}),
     };
   }
 

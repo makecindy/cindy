@@ -54,8 +54,14 @@ function setup(overrides: { allowed?: boolean; visible?: boolean; ownerCurrent?:
       },
       wechat: vi.fn(async () => ({
         getState: () => ({ phase: 'connected', bound: true }),
-        getChannelSettings: vi.fn(() => ({ version: 1, workingDir: '/Users/owner/wechat', workingDirAvailable: true, companionBotId: 'bot-2' })),
-        setCompanion: vi.fn(async () => ({ version: 1, workingDir: '/Users/owner/wechat', workingDirAvailable: true, companionBotId: 'bot-1' })),
+        getChannelSettings: vi.fn(() => ({
+          version: 1, workingDir: '/Users/owner/wechat', workingDirAvailable: true, companionBotId: 'bot-2',
+          syncDesktopReplies: true, longTaskProcessingNotice: false,
+        })),
+        setCompanion: vi.fn(async () => ({
+          version: 1, workingDir: '/Users/owner/wechat', workingDirAvailable: true, companionBotId: 'bot-1',
+          syncDesktopReplies: true, longTaskProcessingNotice: false,
+        })),
         unbind: vi.fn(), cancelAuthorization: vi.fn(),
       })),
       x: { summary: vi.fn(() => ({ available: true, enabled: true, connected: true, companionBotId: 'bot-2' })), setCompanion: vi.fn() },
@@ -351,6 +357,11 @@ it('limits messaging-platform operations to this teammate and keeps the WeChat f
   expect(await call('channels.wechat.unbind')).toMatchObject({ ok: false, code: 'PRECONDITION_FAILED' });
   const wechat = await call('channels.wechat.get');
   expect(wechat).toMatchObject({ ok: true, value: { channelSettings: { companionBotId: 'bot-2', workingDir: null } } });
+  expect(wechat).not.toMatchObject({ ok: true, value: { channelSettings: { syncDesktopReplies: true } } });
+  expect(wechat).not.toMatchObject({ ok: true, value: { channelSettings: { longTaskProcessingNotice: false } } });
+  const unassigned = await call('channels.wechat.setCompanion', { assign: false }, 'bot-2');
+  expect(unassigned).toMatchObject({ ok: true, value: { channelSettings: { companionBotId: 'bot-1', workingDir: null } } });
+  expect(unassigned).not.toMatchObject({ ok: true, value: { channelSettings: { longTaskProcessingNotice: false } } });
   expect(await call('channels.x.setCompanion', { assign: false, expectedBotId: 'bot-2' })).toMatchObject({ ok: false, code: 'PRECONDITION_FAILED' });
   expect(deps.channels.x.setCompanion).not.toHaveBeenCalled();
   expect(await call('channels.im.add', { token: 'x' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });

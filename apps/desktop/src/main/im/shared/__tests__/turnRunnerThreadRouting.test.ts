@@ -481,6 +481,38 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
   });
 
+  it('飞书私聊话题沿用私聊接管，回复仍发往当前根消息', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', threadScoped: false }, fakeRepo, fakeCards);
+    mocks.bindingGet.mockImplementation((id: { userId: string; scopeKey?: string }) =>
+      id.userId === 'ou_owner' && !id.scopeKey ? 'desktop-sess-1' : null);
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status: 'active' }] }) }),
+    });
+    const stream = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stream);
+    const scopeKey = 'feishu-root:om_top:oc_chat';
+    await runner.runAgentTurn({
+      botContextId: 'T1', userId: 'ou_owner', userMessageId: 'om_top', text: 'hello', attachments: [], scopeKey,
+    });
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+    const h = harnesses.get('desktop-sess-1')!;
+    expect(h.send).toHaveBeenCalledTimes(1);
+    h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+    await vi.waitFor(() => expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith(
+      'ou_owner', undefined, expect.objectContaining({ threadTs: scopeKey }),
+    ));
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(1));
+    mocks.slackIm.startStreamingText.mockClear();
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
+    h.emit({ type: 'text', turnOrigin, data: { text: 'daily report', isFinal: true } });
+    h.emit({ type: 'done', turnOrigin, data: {} });
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(2));
+    expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith(
+      'ou_owner', undefined, { threadTs: undefined },
+    );
+  });
+
   it('binding(identity+scopeKey)命中 → attached 路由到 desktop session', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) => (id.scopeKey === '300.3' ? 'desktop-sess-1' : null),

@@ -220,6 +220,20 @@ it('reports a failed first page as unavailable', async () => {
   } finally { await hook.unmount(); }
 });
 
+it('carries the attachment type of indexed attachment-only prompts', async () => {
+  const read = vi.fn<Input['readNavIndex']>().mockResolvedValueOnce({
+    entries: [{
+      id: 'image', sender: { createdAt: new Date(13).toISOString() }, isOwn: true,
+      preview: 'photo.png', attachmentKind: 'image',
+    }],
+    hasMore: false, nextCursor: null, clearedAtMs: null,
+  });
+  const hook = await mount(read, { deviceId: 'attachment-device' });
+  try {
+    expect(hook.value.indexedQuestions?.[0]).toMatchObject({ clientId: 'image', preview: 'photo.png', attachmentKind: 'image' });
+  } finally { await hook.unmount(); }
+});
+
 it('leaves no error for a device that has no question index', async () => {
   const read = vi.fn<Input['readNavIndex']>().mockRejectedValue({ code: 'CHANNEL_NOT_ALLOWED', message: 'private' });
   const hook = await mount(read, { deviceId: 'legacy-device' });

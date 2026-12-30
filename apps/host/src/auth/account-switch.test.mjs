@@ -28,6 +28,7 @@ import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefre
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { OwnerDatabaseError } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
+import { markProfileHold, runHostRequest } from '../agent/profile-hold.ts';
 import { reconcileHostSkillProjectionOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
 import { serializeHostSession } from './device-identity.mjs';
 import { createHostAccountSwitcher, RUNNING_TURNS_CONFIRMATION_REQUIRED } from './account-switch.ts';
@@ -461,6 +462,30 @@ test('desktop-held gate (⑥): refuses switch and sync with 0 auth calls & 0 wri
 
   assert.deepEqual(h.authCalls, [], 'no auth-server call may leave while profile is held');
   assert.deepEqual([...h.records.entries()], [...beforeRecords.entries()], 'no store write while held');
+});
+
+test('a switch that waited for the account service across a hold leaves the active account alone, and a new one goes through', async (t) => {
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let waits = true;
+  const h = await createSwitchHarness(t, { onRefresh: async (token) => {
+    if (waits) { entered.resolve(); await resume.promise; }
+    return { accessToken: 'acc-b', refreshToken: `${token}-next`, membership: makeMembership('owner-b') };
+  } });
+  const active = () => [h.getCurrentAccount().ownerId, h.store.read(AUTH_SESSION_KEY)];
+  const before = active();
+  const old = assert.rejects(runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })),
+    { code: 'PRECONDITION_FAILED', reason: 'HOST_REQUEST_INTERRUPTED' });
+  await entered.promise;
+  h.setHeld(true);
+  markProfileHold();
+  h.setHeld(false);
+  waits = false;
+  resume.resolve();
+  await old;
+  assert.deepEqual(active(), before);
+  assert.equal(readAuthAccountVaultFromStore(h.store).resources[h.keyB].refreshToken, 'ref-b-1-next', 'the rotated credential is kept');
+  assert.deepEqual(await runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })), { switched: true });
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
 });
 
 test('running turns without interruptConfirmed are refused with fixed code; with interruptConfirmed switch proceeds', async (t) => {

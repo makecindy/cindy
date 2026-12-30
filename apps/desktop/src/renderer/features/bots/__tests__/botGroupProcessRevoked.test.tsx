@@ -83,4 +83,59 @@ describe('BotGroupProcess revocation gating', () => {
     expect(invoke).toHaveBeenCalled();
     view.unmount();
   });
+
+  it('reloads a cached settled process after access is restored', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner', 1);
+    const subscribe = vi.fn(async () => ({ ok: true }));
+    const unsubscribe = vi.fn(async () => ({ ok: true }));
+    const invoke = vi.fn(async () => [
+      { clientId: 'src', role: 'user', content: 'Request' },
+      { clientId: 'ans', role: 'assistant', content: 'Done', agentMeta: { turnCompleted: true } },
+      { clientId: 'next', role: 'assistant', content: 'Next turn' },
+    ]);
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: {
+          subscribe,
+          unsubscribe,
+          invoke,
+          onRemotePush: () => () => {},
+          onPeerLinkReset: () => () => {},
+          onResponsivenessChanged: () => () => {},
+          onPresenceChanged: () => () => {},
+          onStatusChanged: () => () => {},
+        },
+      },
+    });
+    const element = (
+      <BotGroupProcess
+        process={{ groupId: 'g1', executionId: 'cached-test', sessionId: 'lane', clientId: 'src', deviceId: 'peer-mac' }}
+        member={{ botId: 'b1', name: 'Bot', isOwned: true } as never}
+      />
+    );
+    const first = render(element);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    const view = render(element);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).not.toContain('chat.teammateProcess.unavailable');
+
+    await act(async () => {
+      revokedDevicesStore.markRevoked('peer-mac');
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(view.container.textContent).toContain('chat.teammateProcess.unavailable');
+
+    await act(async () => {
+      revokedDevicesStore.clearRevoked('peer-mac');
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).not.toContain('chat.teammateProcess.unavailable');
+    view.unmount();
+  });
 });

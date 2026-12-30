@@ -10,15 +10,21 @@ export type RecoveryWitness = Readonly<{
   binding: string;
 }>;
 
-export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot';
+export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot' | 'exit-unadopted';
 
 export class ManagedStartFailure extends Error {
   readonly kind: ManagedStartFailureKind;
   readonly exitCode?: number;
 
   constructor(kind: ManagedStartFailureKind, exitCode?: number, cause?: unknown) {
-    super(kind === 'spawn-not-started' ? 'MANAGED_START_NOT_SPAWNED' : 'MANAGED_START_REBOOT_REQUIRED',
-      cause !== undefined ? { cause } : undefined);
+    super(
+      kind === 'spawn-not-started'
+        ? 'MANAGED_START_NOT_SPAWNED'
+        : kind === 'exit-reboot'
+          ? 'MANAGED_START_REBOOT_REQUIRED'
+          : 'MANAGED_START_EXITED_UNADOPTED',
+      cause !== undefined ? { cause } : undefined,
+    );
     this.name = 'ManagedStartFailure';
     this.kind = kind;
     this.exitCode = exitCode;
@@ -31,6 +37,10 @@ export function spawnNotStartedError(cause?: unknown): ManagedStartFailure {
 
 export function exitRebootError(exitCode = 75): ManagedStartFailure {
   return new ManagedStartFailure('exit-reboot', exitCode);
+}
+
+export function exitUnadoptedError(exitCode: number): ManagedStartFailure {
+  return new ManagedStartFailure('exit-unadopted', exitCode);
 }
 
 export function isManagedStartFailure(error: unknown): error is ManagedStartFailure {
@@ -105,6 +115,7 @@ export function evaluateFirstStartRollback(input: {
   readonly expectedWitnessBoot: string;
   readonly expectedFingerprint: string | null;
   readonly witness: WitnessSnapshot | null;
+  readonly linuxTargetSealed?: boolean;
 }): 'retry' | 'reboot' | 'block' {
   if (input.adopted || input.hostState !== 'absent' || input.endpointPresent || input.ledgerStage !== 'OFFLINE') {
     return 'block';
@@ -118,8 +129,18 @@ export function evaluateFirstStartRollback(input: {
     if (input.platform === 'win32' && witness.clean !== null) return 'block';
     return 'retry';
   }
+  if (input.failure.kind === 'exit-unadopted') {
+    if (input.platform !== 'linux' || input.expectedFingerprint !== null || input.linuxTargetSealed !== false ||
+      input.failure.exitCode === undefined || input.failure.exitCode === 0) {
+      return 'block';
+    }
+    return 'retry';
+  }
   if (input.failure.kind === 'exit-reboot') {
-    if (input.platform === 'linux' || input.failure.exitCode !== 75) return 'block';
+    if (input.failure.exitCode !== 75) return 'block';
+    if (input.platform === 'linux') {
+      return input.expectedFingerprint === null && input.linuxTargetSealed === false ? 'reboot' : 'block';
+    }
     const witness = input.witness;
     if (!witness || !input.expectedFingerprint || !HEX64.test(input.expectedFingerprint)) return 'block';
     if (witness.scope !== input.expectedScope || witness.machine !== input.machine ||
@@ -159,7 +180,7 @@ export function evaluateAdoptedReboot(input: {
     return { allow: true, recovery: { boot: witness.boot, fingerprint: witness.fingerprint, binding: input.expectedBinding } };
   }
   const existing = input.existingCheckpoint;
-  if (input.platform === 'win32' && existing && existing.started === true && existing.recovery &&
+  if ((input.platform === 'win32' || input.platform === 'darwin') && existing && existing.started === true && existing.recovery &&
     existing.id === input.transport.id && existing.boot === input.transport.boot &&
     existing.owner === input.transport.owner && existing.generation === input.transport.generation &&
     existing.recovery.boot === witness.boot && existing.recovery.fingerprint === witness.fingerprint &&

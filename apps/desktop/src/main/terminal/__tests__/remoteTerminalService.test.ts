@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import {
   DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  REMOTE_TERMINAL_IDLE_TIMEOUT_MS,
   REMOTE_TERMINAL_MAX_INPUT_BYTES,
   remoteTerminalPushDataChunks,
   type RemoteTerminalOpenReply,
@@ -540,5 +541,101 @@ describe('RemoteTerminalHostService', () => {
       ]);
     }
     service.closeAll('closed');
+  });
+
+  it('keeps active outputting sessions alive without pings and reaps after 10 minutes of silence', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+    const pushes: RemoteTerminalPushPayload[] = [];
+    const sendPush = (_ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => {
+      pushes.push(payload);
+    };
+
+    const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
+    const pty = harness.spawned[0]!;
+
+    expect(REMOTE_TERMINAL_IDLE_TIMEOUT_MS).toBe(10 * 60_000);
+
+    for (let step = 0; step < 4; step += 1) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      pty.__triggerData(`step-${step}\r\n`);
+    }
+    expect(pty.__killed).toBe(false);
+    expect(service.activeSessionCount()).toBe(1);
+    expect(pushes.some((p) => p.event.type === 'closed')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const reattached = (await service.handleInvoke(
+      'phone-a',
+      { op: 'open', sessionId: opened.sessionId },
+      sendPush,
+    )) as RemoteTerminalOpenReply;
+    expect(reattached.reattached).toBe(true);
+    expect(reattached.generation).toBe(opened.generation);
+
+    const readReply = (await service.handleInvoke(
+      'phone-a',
+      { op: 'read', sessionId: opened.sessionId, cursor: 0, generation: opened.generation },
+      sendPush,
+    )) as RemoteTerminalReadReply;
+    expect(readReply.chunks.map((c) => c.data).join('')).toContain('step-3');
+
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(pty.__killed).toBe(false);
+    expect(service.activeSessionCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(pty.__killed).toBe(true);
+    expect(service.activeSessionCount()).toBe(0);
+    expect(
+      pushes.some(
+        (p) =>
+          p.sessionId === opened.sessionId &&
+          p.event.type === 'closed' &&
+          p.event.reason === 'idle-timeout',
+      ),
+    ).toBe(true);
+  });
+
+  it('refreshes custom idle timer on pty output and closes once output stops', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      idleTimeoutMs: 10_000,
+    });
+    const pushes: RemoteTerminalPushPayload[] = [];
+    const sendPush = (_ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => {
+      pushes.push(payload);
+    };
+
+    const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
+    const pty = harness.spawned[0]!;
+
+    for (let step = 0; step < 5; step += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      pty.__triggerData('.');
+    }
+    expect(pty.__killed).toBe(false);
+    expect(service.activeSessionCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(pty.__killed).toBe(true);
+    expect(service.activeSessionCount()).toBe(0);
+    expect(
+      pushes.some(
+        (p) =>
+          p.sessionId === opened.sessionId &&
+          p.event.type === 'closed' &&
+          p.event.reason === 'idle-timeout',
+      ),
+    ).toBe(true);
   });
 });

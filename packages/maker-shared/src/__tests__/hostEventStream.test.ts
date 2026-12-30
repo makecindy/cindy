@@ -91,6 +91,27 @@ describe('Host event transport', () => {
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
 
+  it('forwards document-bound GitHub release progress prompts and drops malformed progress frames', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    const progress = {
+      instanceId: 'install:11111111-1111-1111-1111-111111111111',
+      progress: { phase: 'downloading', loaded: 10, total: 100, percent: 10 },
+      document: 'doc-1',
+    };
+    h.frame({ type: 'host_prompt', channel: 'ghosts:github-release:progress', payload: progress });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'ghosts:github-release:progress', payload: progress },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'ghosts:github-release:progress', payload: { instanceId: 'local:demo', document: 'doc-1' } });
+    await tick();
+    expect(h.events).toHaveLength(2);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
+
   it('forwards document-bound plugin window opens and drops the stream on an open without its original window', async () => {
     const h = harness(true);
     h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
@@ -99,6 +120,7 @@ describe('Host event transport', () => {
     const preview = { ghostId: 'ask-demo', name: 'Ask', sessionId: 'session-1', url: 'https://example.test/', document: 'doc-1' };
     h.frame({ type: 'host_prompt', channel: 'ghosts:schedule-draft', payload: draft });
     h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: view });
+    h.frame({ type: 'host_prompt', channel: 'plugin-ui:action', payload: view });
     h.frame({ type: 'host_prompt', channel: 'ghosts:preview-open', payload: preview });
     const screen = { document: 'doc-1', key: 'session', requestId: 'id', request: { op: 'screens' } };
     h.frame({ type: 'host_prompt', channel: 'ghosts:live-screen-view', payload: screen });
@@ -107,13 +129,14 @@ describe('Host event transport', () => {
     expect(h.events).toEqual([
       { type: 'plugin_push', channel: 'ghosts:schedule-draft', payload: draft },
       { type: 'plugin_push', channel: 'ghosts:task-view-open', payload: view },
+      { type: 'plugin_push', channel: 'plugin-ui:action', payload: view },
       { type: 'plugin_push', channel: 'ghosts:preview-open', payload: preview },
       { type: 'plugin_push', channel: 'ghosts:live-screen-view', payload: screen },
       { seq: 11, type: 'done' },
     ]);
     h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: { instanceId: 'ask-demo', sessionId: 'session-1' } });
     await tick();
-    expect(h.events).toHaveLength(5);
+    expect(h.events).toHaveLength(6);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
 

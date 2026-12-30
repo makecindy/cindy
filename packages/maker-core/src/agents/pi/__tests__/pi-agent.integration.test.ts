@@ -2538,6 +2538,104 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('compacts mid-turn for a 30k working limit at 90% when reported usage exceeds 27k but body estimates stay under 20k', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-30k-budget-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_200));
+    const model = 'local-30k-model';
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, id) => id === model ? 30_000 : null;
+    deps.runtimeConfig.piAutoCompactThresholdPct = 90;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'local-30k', name: 'Local 30K', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_30K_TEST_KEY',
+        models: [{ id: model, name: 'Local 30K Model', reasoning: false, contextWindow: 128_000 }],
+      }],
+      env: { CINDY_PI_30K_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'local-30k', workingDir,
+        model, providerId: 'local-30k', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 18_000), chatCompletionsStreamBody('ok', model, 24_000));
+      await sendCompletedTurn(handle, 'EARLY_30K_CANARY ' + 'first message '.repeat(1_200));
+      await sendCompletedTurn(handle, 'second message '.repeat(2_000));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read_30k', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 28_041, completion_tokens: 636, total_tokens: 28_677 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read30k', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_30K_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the fixture');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_30K_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_30K_CANARY');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses dispatched model limits when MODEL_REQUEST_CONTROL routes an openai-completions request to a larger context with a 1k output cap', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-routed-output-limit-'));
+    const selectedModel = 'selected-32k-8k';
+    const routedModel = 'routed-128k-1k';
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: 'routed-completions', name: 'Routed Completions', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_ROUTED_LIMIT_KEY',
+        models: [
+          { id: selectedModel, name: 'Selected 32K', reasoning: false, contextWindow: 32_768, maxTokens: 8_192 },
+          { id: routedModel, name: 'Routed 128K 1K', reasoning: false, contextWindow: 128_000, maxTokens: 1_024 },
+        ],
+      }],
+      env: { CINDY_PI_ROUTED_LIMIT_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'routed-output-limit', workingDir,
+        model: selectedModel, providerId: 'routed-completions', permissionMode: 'bypassPermissions',
+      });
+      const truncated = [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: 'partial routed answer' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+          usage: { prompt_tokens: 32_256, completion_tokens: 1_024, total_tokens: 33_280 } },
+      ].map((chunk) => `data: ${JSON.stringify({ id: 'routed1k', object: 'chat.completion.chunk', created: 1, model: routedModel, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(truncated);
+      const eventsPromise = (async () => {
+        const collected: Array<{ type: string; data?: unknown }> = [];
+        for await (const event of handle!.events()) {
+          collected.push(event);
+          if (event.type === 'done') return collected;
+        }
+        return collected;
+      })();
+      await handle.send({ type: 'user', content: 'Write a long answer.' }, {
+        [MODEL_REQUEST_CONTROL]: async (input) => input.phase === 'select'
+          ? { route: { providerId: 'routed-completions', model: routedModel } }
+          : {},
+      });
+      const events = await eventsPromise;
+      const terminalError = events.find((event) => event.type === 'error')?.data;
+      expect(terminalError).toMatchObject({
+        reason: 'output-limit',
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024 },
+      });
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
     'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));
@@ -5292,6 +5390,33 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it.each([false, true])('auto mode: confirms an approved write with queued Worker input (%s)', { timeout: 60_000 }, async queued => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-queued-worker-'));
+    const marker = path.join(workingDir, 'hello.txt');
+    const sessionId = `worker-queued-${queued}`;
+    try {
+      writeFileSync(marker, 'ok');
+      scriptedResponses.length = 0;
+      scriptedResponses.push(
+        anthropicToolUseBody('bash', { command: 'printf done > hello.txt' }),
+        anthropicStreamBody('finished'),
+      );
+      const deps = buildDeps();
+      deps.reviewAutoPermissionAction = Object.assign(async () => ({ verdict: 'allow' as const }), {
+        hasQueuedWorkerUserInput: (id: string) => id === sessionId && queued,
+      });
+      const { resolverTools, finalText } = await runPermissionTurn({
+        sessionId, workingDir, permissionMode: 'auto', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(queued ? ['bash'] : []);
+      expect(readFileSync(marker, 'utf8')).toBe(queued ? 'ok' : 'done');
+      expect(finalText).toContain('finished');
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+      scriptedResponses.length = 0;
+    }
+  });
 
   it(
     'auto mode: an automatic review block is not reported as a user rejection',

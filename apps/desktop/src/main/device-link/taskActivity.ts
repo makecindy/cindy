@@ -7,6 +7,7 @@ import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
@@ -97,6 +98,7 @@ export function projectHostTaskActivity(
   const interrupted = [...options.interrupted ?? [], ...options.awaitingAnswer ?? []];
   const waiting = candidates.filter(row => row.phase === 'needs-interaction');
   const interruptedIds = new Set(interrupted.map(task => task.sessionId));
+  const attentionIds = new Set(interruptedIds);
   for (const row of waiting) interruptedIds.delete(row.sessionId);
   const first = candidates[0];
   const interruptedFirst = first?.phase !== 'needs-interaction' ? interrupted[0] : undefined;
@@ -106,7 +108,7 @@ export function projectHostTaskActivity(
   const waitingCount = waiting.length + interruptedIds.size;
   const interruptedSources = new Set(interrupted.flatMap(task => task.interruptions.map(([id]) => id)));
   const unreadCount = candidates.filter(row => !interruptedSources.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
-  const runningCount = candidates.filter((row) => row.phase === 'running').length;
+  const runningCount = candidates.filter((row) => row.phase === 'running' && !attentionIds.has(row.sessionId)).length;
   const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
     ? candidates.find((row) => row.phase === 'running')
     : undefined;
@@ -203,7 +205,10 @@ export function createTaskActivityPublisher(
     active = online;
     if (online && !disposed) {
       schedule();
-      heartbeat = setInterval(schedule, 60_000);
+      heartbeat = setInterval(() => {
+        markMainLoopOperation('timer:task-activity');
+        schedule();
+      }, 60_000);
       heartbeat.unref?.();
     }
   };

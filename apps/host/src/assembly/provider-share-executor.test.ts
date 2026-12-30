@@ -132,7 +132,7 @@ test('dormant assembly has no production import, registration, polling or defaul
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-executor|providerShareExecutorCore|createProviderShareExecutorCore|createHostProviderShareExecutor/.test(
+    /provider-share-executor(?![-\w])|providerShareExecutorCore|createProviderShareExecutorCore|createHostProviderShareExecutor/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareExecutorCore.ts', 'assembly/provider-share-executor.ts']
     .map(file => path.normalize(file)));

@@ -41,6 +41,7 @@ import {
   HOST_REFRESH_REPLACEMENT_RETRY_LIMIT,
 } from './refresh.mjs';
 import { assertHostSessionRegion } from './region-policy.ts';
+import { assertRequestCurrent } from '../agent/profile-hold.ts';
 
 export const RUNNING_TURNS_CONFIRMATION_REQUIRED = 'RUNNING_TURNS_CONFIRMATION_REQUIRED';
 
@@ -106,6 +107,7 @@ export interface HostAccountSwitcherDeps {
     realm: AuthRegion;
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
+  readonly persistCloudSessionMode?: () => Promise<void> | void;
   readonly enterErrorState: (reason: HostStartFailureReason) => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
@@ -613,6 +615,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+        await deps.persistCloudSessionMode?.();
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { }
         await restoreSessionRecordToPrevious();
@@ -690,6 +693,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       if (commitPhase?.kind === 'committed-next') {
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+          await deps.persistCloudSessionMode?.();
           deps.clearUnavailable();
           outcome = { kind: 'success' };
         } catch (openError) {
@@ -754,6 +758,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         const store = await deps.openStore();
         const previousSessionRaw = store.read(AUTH_SESSION_KEY);
         const { pair, realm } = await preflightTargetAccount(store, parsedKey, current?.ownerId ?? null);
+        assertRequestCurrent();
 
         await commitAndActivateAccount({
           store,

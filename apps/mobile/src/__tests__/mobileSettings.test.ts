@@ -39,7 +39,7 @@ describe('mobile settings overview', () => {
     expect(source).toContain('const paneLayout = useSessionPaneLayout();');
     expect(source).toContain('const split = paneLayout.persistent;');
     const splitBranch = source.slice(source.indexOf('if (split) {'), source.indexOf('function CategoryPage'));
-    expect(splitBranch).toContain('<Stack.Screen options={{ headerShown: false }} />');
+    expect(splitBranch).toContain('<Stack.Screen options={HEADER_HIDDEN_OPTIONS} />');
     expect(splitBranch).toContain('width: paneLayout.sidebarWidth');
     expect(splitBranch).toContain('<SettingsPaneProvider value>');
     expect(splitBranch).toContain('<CategoryPage category={selectedCategory} key={selectedCategory} />');

@@ -127,10 +127,13 @@ export async function readOnDevices(
     op: SchedulerRemoteOp;
     args: unknown[];
     map?: (data: unknown, deviceIds: readonly string[]) => unknown;
+    paginate?: (rows: unknown[]) => { data: unknown[]; page: object };
   },
   localExtras: Record<string, unknown> = {},
 ): Promise<SchedulerToolResult> {
   const map = remote.map ?? ((data: unknown) => data);
+  const present = (data: unknown) =>
+    remote.paginate && Array.isArray(data) ? remote.paginate(data) : { data };
   const readLocal = async (groupId = "local"): Promise<SchedulerRemoteResult> => {
     try {
       const deviceIds = ["local", groupId];
@@ -146,7 +149,7 @@ export async function readOnDevices(
     return result.ok
       ? buildJsonResult({
           ok: true,
-          data: result.data,
+          ...present(result.data),
           scope: "local",
           ...localExtras,
         })
@@ -205,7 +208,7 @@ export async function readOnDevices(
                   }),
                 );
           return result.ok
-            ? { ...target, ok: true, data: result.data }
+            ? { ...target, ok: true, ...present(result.data) }
             : {
                 ...target,
                 ok: false,

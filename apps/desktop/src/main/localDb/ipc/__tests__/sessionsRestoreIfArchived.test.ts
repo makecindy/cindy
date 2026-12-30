@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import { messages, sessions } from '../../schema';
 import * as trustedRenderer from '../../../security/trustedAppRenderer.js';
+import * as previews from '../../../../shared/markdownPreviewText.js';
+import { readRecentMainLoopOperations } from '../../../diagnostics/eventLoopLagMonitorCore.js';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 
 type SessionRouteLockMock = SessionRouteLock &
@@ -511,6 +513,109 @@ describe('bounded reconciliation read', () => {
     await expect(batch({}, ['target'])).rejects.toThrow();
     await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, Array.from({ length: 33 }, () => 'target')))).rejects.toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('large session list recovery', () => {
+  it('lets pending callbacks run while formatting cold previews after the list query', async () => {
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, status, source, created_at, updated_at, list_preview, list_preview_role, list_message_count, im_channel)
+      VALUES (?, ?, 'desktop', 1, ?, ?, 'assistant', 1, '')`);
+    for (let i = 0; i < 1037; i++) {
+      insert.run(`restore-${i}`, i < 1000 ? 'active' : 'archived', i + 2,
+        `**Task ${i}**\n\n| File | Status |\n| --- | --- |\n` + '| src/main.ts | **Ready** |\n'.repeat(15));
+    }
+    const list = h.handlers.get('local-db:sessions:list')!;
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let atCallback = 0;
+    let operations: string[] = [];
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 1) setImmediate(() => {
+        atCallback = formatted;
+        operations = readRecentMainLoopOperations();
+      });
+      return render(text, options);
+    });
+    try {
+      const active = await list({}, 1000, 'active') as Array<{ preview: string }>;
+      expect(active).toHaveLength(1000);
+      expect(active[0].preview).toContain('Task 999');
+      expect(active[999].preview).toContain('Task 0');
+      expect(formatted).toBe(1000);
+      expect(atCallback).toBeGreaterThan(0);
+      expect(atCallback).toBeLessThan(formatted);
+      expect(operations).toContain('sessions:list:preview');
+      expect(await list({}, 1000, 'archived')).toHaveLength(38);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['refresh', 'shared', 'cached', 'page'])('keeps a mute written during preview preparation (%s)', async mode => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const insert = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, created_at, updated_at, list_preview, list_preview_role, list_message_count, im_channel)
+      VALUES (?, 1, ?, ?, 'assistant', 1, '')`);
+    for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**${mode} ${i}**`);
+    const channel = 'local-db:sessions:list';
+    const list = h.handlers.get(channel)!;
+    const update = h.handlers.get('local-db:sessions:update')!;
+    type Row = { id: string; notificationsMuted: boolean };
+    const read = async (): Promise<Row[]> => {
+      if (mode !== 'page') return await list({}, 200, 'active', { fresh: mode === 'refresh' }) as Row[];
+      const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+        list({}, 200, 'active', { taskPage: true })) as { sessions: Row[] };
+      return result.sessions;
+    };
+    const mute = async () => {
+      await update({}, 'task-100', { notificationsMuted: true });
+      return read();
+    };
+    let afterWrite: Promise<Row[]> | undefined;
+    const scheduleWrite = () => setImmediate(() => { afterWrite = mute(); });
+    if (mode === 'cached') {
+      await read();
+      scheduleWrite();
+    }
+    const render = previews.markdownPreviewText;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementationOnce((text, options) => {
+      if (mode !== 'cached') scheduleWrite();
+      return render(text, options);
+    });
+    try {
+      const initial = await read();
+      expect(afterWrite).toBeDefined();
+      const next = await afterWrite!;
+      expect([initial, next].map(rows => rows.find(row => row.id === 'task-100')?.notificationsMuted))
+        .toEqual([true, true]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rejects a stale owner during cold preview backfill on a remote page', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    h.captureOwner = true;
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id, created_at, updated_at) VALUES (?, 1, ?)");
+    const message = h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, 2)");
+    for (let i = 0; i < 200; i++) {
+      const id = `remote-${i}`;
+      insert.run(id, i);
+      message.run(id, id, id, JSON.stringify(`**Remote task ${i}**`));
+    }
+    const render = previews.markdownPreviewText;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementationOnce((text, options) => {
+      setImmediate(() => { h.ownerCurrent = false; });
+      return render(text, options);
+    });
+    try {
+      const channel = 'local-db:sessions:list';
+      await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+        h.handlers.get(channel)!({}, 200, 'active', { taskPage: true }))).rejects.toThrow('PRECONDITION_FAILED');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

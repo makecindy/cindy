@@ -13,7 +13,7 @@ import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost }
 import { signPackagedWindowsBinaries } from '../../apps/desktop/forge-windows-signing.ts';
 import { build as viteBuild } from 'vite';
 import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { coldStartVerifier, checksumPin, treeObserverHeaderMatches } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
+import { coldStartVerifier, checksumPin, treeObserverHeaderMatches, verifyHostRelease } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
 import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
@@ -88,6 +88,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   fs.writeFileSync(join(root, 'bin', 'host.mjs'), 'throw Error("fixture must not run")');
   fs.writeFileSync(join(root, 'release.json'), JSON.stringify(release));
   const observer = join(root, 'resources', 'native', 'cindy-tree-observer');
+  if (platform !== 'linux') fs.writeFileSync(join(root, 'bin', 'electron-codec.cjs'), 'credential helper fixture');
   if (platform !== 'win32') {
     fs.mkdirSync(path.dirname(observer), { recursive: true });
     fs.writeFileSync(observer, observerHeader(platform, arch), { mode: 0o755 });
@@ -159,6 +160,26 @@ for (const platform of ['darwin', 'win32', 'linux'] as const) {
     await assert.rejects(f.verify());
   });
 }
+
+test('the Mac app carries the Host without its credential helper while the release keeps it', async t => {
+  const mac = await fixture(t, 'darwin', 'arm64');
+  await mac.stage();
+  const helper = join('bin', 'electron-codec.cjs');
+  assert.ok(fs.existsSync(join(mac.root, helper)));
+  assert.equal(fs.existsSync(join(mac.installed, helper)), false);
+  assert.deepEqual(fs.readFileSync(join(mac.installed, 'SHA256SUMS.json')), fs.readFileSync(join(mac.root, 'SHA256SUMS.json')));
+  (await mac.verify())();
+  await verifyHostRelease(fs, mac.root, mac.target, mac.build.pin);
+  await assert.rejects(verifyHostRelease(fs, mac.installed, mac.target, mac.build.pin));
+  fs.copyFileSync(join(mac.root, helper), join(mac.installed, helper));
+  await assert.rejects(mac.verify());
+
+  const windows = await fixture(t, 'win32', 'x64');
+  await windows.stage();
+  assert.ok(fs.existsSync(join(windows.installed, helper)));
+  fs.unlinkSync(join(windows.installed, helper));
+  await assert.rejects(windows.verify());
+});
 
 test('unselected, new, remote, development, custom and reset launches cannot start retirement', async t => {
   const f = await fixture(t);
@@ -350,7 +371,7 @@ test('offline preflight reports layout only and rejects a changed installed cand
   const ok = check();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
-  const original = f.bundle().toString();
+  const original = f.bundle().entry.toString();
   await f.pack(original.replace(commit, 'c'.repeat(40)) + '\n// ' + commit);
   const wrong = check();
   assert.equal(wrong.status, 1);
@@ -403,11 +424,15 @@ test('late Windows signature sweep preserves only the top-level Host and the dae
 test('bundling rejects unrelated, split, overwritten and ambiguous Desktop release pins', async t => {
   const f = await fixture(t);
   const { sha256, modules } = f.build.pin;
-  const code = f.bundle().toString();
+  const code = f.bundle().entry.toString();
   await f.pack(code, 'other.js');
   await assert.rejects(f.stage(), /Desktop release pin/);
   assert.equal(fs.existsSync(f.installed), false);
   const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
+  const extraArg = code.replace(/(\.record)\)/, '$1,0)');
+  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)/, 'function $1($2)');
+  assert.notEqual(extraArg, code);
+  assert.notEqual(fewerParams, code);
   for (const bad of [
     decoy, 'throw Error("never run"); //' + sha256,
     code.replace(sha256, '0'.repeat(64)) + decoy,
@@ -418,9 +443,119 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
     code.replace('sha256:', 'other:0,sha256:'),
     code.replace('.sourceCommit===', '.unrelated==='),
     code.replace(/([\w$]+)=\{sha256:[^}]*}/, '$&;$1.commit="changed";'),
+    extraArg,
+    fewerParams,
     'const a="' + sha256 + '",b="' + commit + '",c="' + modules + '";',
   ]) {
     await assert.rejects(stageManagedHost(f.build, f.resources, f.target, () => Buffer.from(bad)), /Desktop release pin/);
     assert.equal(fs.existsSync(f.installed), false);
+  }
+});
+
+test('split main entry wrapper resolves local chunks for bundling and offline preflight and rejects unsafe wrappers', async t => {
+  const f = await fixture(t);
+  const archive = join(f.resources, 'app.asar');
+  const appDir = join(path.dirname(f.resources), '..', 'split-app');
+  const buildDir = join(appDir, '.vite', 'build');
+  fs.mkdirSync(buildDir, { recursive: true });
+  const mainChunk = await compileEntry(f.build.pin, true);
+  async function packSplit(files: Record<string, string>) {
+    fs.rmSync(buildDir, { recursive: true, force: true });
+    fs.mkdirSync(buildDir, { recursive: true });
+    fs.writeFileSync(join(appDir, 'package.json'), JSON.stringify({ main: '.vite/build/index.js' }));
+    for (const [name, content] of Object.entries(files)) {
+      const dest = join(buildDir, name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, content);
+    }
+    uncache(archive);
+    await finished(await createPackage(appDir, archive));
+  }
+  const wrapper = '"use strict";require("./windows-temp-startup-fixture.js");require("./index-fixture.js");require("electron");require("node:fs");require("original-fs");';
+  await packSplit({
+    'index.js': wrapper,
+    'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+    'index-fixture.js': mainChunk,
+  });
+  await f.stage();
+  const ok = offlineCheck(f);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
+
+  fs.rmSync(f.installed, { recursive: true, force: true });
+  const badChunk = mainChunk.replace(commit, 'b'.repeat(40));
+  const invalidCases: Record<string, Record<string, string>> = {
+    'chained sibling alongside valid launch': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': '"use strict";require("./nested.js");',
+      'nested.js': badChunk,
+      'index-fixture.js': mainChunk,
+    },
+    'wrong commit in split chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+      'index-fixture.js': badChunk,
+    },
+    'extra arg in split chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+      'index-fixture.js': mainChunk.replace(/(\.record)\)/, '$1,0)'),
+    },
+    'duplicate launch across required chunks': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': mainChunk,
+      'index-fixture.js': mainChunk,
+    },
+    'conditional require wrapper': {
+      'index.js': '"use strict";if(false)require("./index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'try-catch require wrapper': {
+      'index.js': '"use strict";try{require("./index-fixture.js");}catch{}',
+      'index-fixture.js': mainChunk,
+    },
+    'parent traversal require': {
+      'index.js': '"use strict";require("../index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'nested traversal require': {
+      'index.js': '"use strict";require("./sub/../../index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'bare specifier traversal alongside valid local chunk': {
+      'index.js': 'require("phantom/../../.vite/build/uninspected.js");require("./index-fixture.js");',
+      'uninspected.js': 'const = ;',
+      'index-fixture.js': mainChunk,
+    },
+    'backslash traversal require': {
+      'index.js': '"use strict";require("./sub\\\\index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'absolute require': {
+      'index.js': '"use strict";require("/index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'no local chunks': {
+      'index.js': '"use strict";require("electron");require("node:fs");',
+      'index-fixture.js': mainChunk,
+    },
+    'syntax error in sibling chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'function broken(',
+      'index-fixture.js': mainChunk,
+    },
+    'chained wrapper rejected': {
+      'index.js': '"use strict";require("./hop.js");',
+      'hop.js': '"use strict";require("./index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+  };
+  for (const [label, files] of Object.entries(invalidCases)) {
+    await packSplit(files);
+    await assert.rejects(f.stage(), /Desktop release pin/, label);
+    assert.equal(fs.existsSync(f.installed), false, label);
+    const offline = offlineCheck(f);
+    assert.equal(offline.status, 1, label);
+    assert.match(offline.stderr, /Desktop release pin/, label);
   }
 });

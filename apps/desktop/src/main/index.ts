@@ -3,9 +3,10 @@ import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
+import './loopback-tunnel/ownLoopbackPorts.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
-import { app, dialog, protocol, utilityProcess } from 'electron';
+import { app, dialog, protocol, safeStorage, utilityProcess } from 'electron';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -25,15 +26,25 @@ import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
+  ensureAttachedClientDataDirs,
   prepareAttachedClientDataDir,
+  resolveAttachedClientDataPlan,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
+import {
+  formatWindowDataCopyErrorCode,
+  runAttachedWindowDataStartupCopy,
+  stripHandoverResultArg,
+} from './attachedWindowDataCopyCore.js';
+import { promptAttachedWindowDataCopyFailure } from './attachedWindowDataCopyPrompt.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
+import { desktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
@@ -69,6 +80,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -80,6 +92,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
   const instanceConfig = initializeInstanceConfig();
@@ -133,7 +146,6 @@ async function startDesktop(): Promise<void> {
       ? 'SharedArrayBuffer,AllowWgcScreenCapturer,AllowWgcScreenZeroHz'
       : 'SharedArrayBuffer',
   );
-  app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/');
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
@@ -173,7 +185,10 @@ async function startDesktop(): Promise<void> {
         const check = await verify();
         expectedRelease = check.release;
         return check;
-      }, result, handover.record);
+      }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
+        await app.whenReady();
+        safeStorage.isEncryptionAvailable();
+      }));
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }
@@ -212,15 +227,67 @@ async function startDesktop(): Promise<void> {
         app.setPath('userData', linuxTarget);
       } else {
         handover.checking('attached-client-directory');
-        attachedClientData = prepareAttachedClientDataDir({
+        const attachedInput = {
           appDataDir: app.getPath('appData'),
           profileDir: businessProfile,
           region: CURRENT_CINDY_REGION,
           platform: process.platform,
           sameDirectoryCutover: !service,
-          ...(service ? { unattendedService: true } : {}),
+          ...(service ? { unattendedService: true as const } : {}),
           expectedScope: attachedScope ?? cutoverScope(businessProfile),
-        });
+        };
+        if (!service) {
+          const plan = resolveAttachedClientDataPlan(attachedInput);
+          if (plan) {
+            let copyOutcome: 'continue' | 'relaunch' | 'abort' = 'continue';
+            try {
+              copyOutcome = await runAttachedWindowDataStartupCopy({
+                plan,
+                platform: process.platform,
+                isCloudGuest: () => isUnattendedCloudGuest(),
+                onWarn: (message, error) => {
+                  stderr.write(`[cindy] ${message}: code=${formatWindowDataCopyErrorCode(error)}\n`);
+                },
+                prepareDialog: async () => {
+                  let promptDir: string;
+                  try {
+                    promptDir = originalFs.mkdtempSync(path.join(plan.parent, `.${plan.name}.prompt-${process.pid}-`));
+                  } catch {
+                    promptDir = originalFs.mkdtempSync(path.join(os.tmpdir(), `cindy-window-copy-prompt-${process.pid}-`));
+                  }
+                  app.setPath('userData', promptDir);
+                  app.setPath('sessionData', path.join(promptDir, 'session'));
+                  app.setPath('crashDumps', path.join(promptDir, 'Crashpad'));
+                  await app.whenReady();
+                  return () => originalFs.rmSync(promptDir, { recursive: true, force: true });
+                },
+                promptChoice: async () => {
+                  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+                  return promptAttachedWindowDataCopyFailure(dialog, t);
+                },
+                createEmptyTarget: () => {
+                  ensureAttachedClientDataDirs(plan, process.platform);
+                },
+              });
+            } catch (error) {
+              if (error instanceof AdmissionError) throw error;
+              const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+              await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
+              app.exit(1);
+              return;
+            }
+            if (copyOutcome === 'relaunch') {
+              app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
+              app.exit(0);
+              return;
+            }
+            if (copyOutcome === 'abort') {
+              app.exit(0);
+              return;
+            }
+          }
+        }
+        attachedClientData = prepareAttachedClientDataDir(attachedInput);
         if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
           earlyGpuPolicy = configureGpu(false, attachedClientData.root);
         }
@@ -475,6 +542,7 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);

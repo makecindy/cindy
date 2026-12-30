@@ -199,6 +199,12 @@ export interface InteractiveCardSpec {
   body: string;
   buttons: InteractiveCardButton[];
   buttonLayout?: 'row' | 'list';
+  verbatim?: InteractiveCardVerbatim;
+}
+
+export interface InteractiveCardVerbatim {
+  text: string;
+  full: string;
 }
 
 export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';
@@ -250,6 +256,7 @@ export interface SendFileResult {
     | 'UPLOAD_FAIL'
     | 'SEND_FAIL'
     | 'DELIVERY_UNKNOWN'
+    | 'FILE_ACCESS_DENIED'
     | 'SEND_REJECTED'
     | `SEND_REJECTED:${number}`;
   messageId?: string;

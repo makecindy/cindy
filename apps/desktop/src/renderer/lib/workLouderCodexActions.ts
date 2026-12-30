@@ -9,9 +9,12 @@ export type WorkLouderCodexActionHandler = InputDeviceActionHandler;
 
 let bridged = false;
 
-export function subscribeWorkLouderCodexAction(handler: InputDeviceActionHandler): () => void {
+export function subscribeWorkLouderCodexAction(
+  handler: InputDeviceActionHandler,
+  options?: { card?: boolean },
+): () => void {
   ensureCodexMicroBridge();
-  return subscribeInputDeviceAction(handler);
+  return subscribeInputDeviceAction(handler, options);
 }
 
 function ensureCodexMicroBridge(): void {

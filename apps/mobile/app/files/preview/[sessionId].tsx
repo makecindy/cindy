@@ -46,7 +46,7 @@ import { adaptTextFilePreviewResult, fetchRemoteAbsFileToMedia, fetchRemoteAbsFi
 import { pdfPreviewsInline } from '@/session/pdfSystemOpen';
 import { formatByteSize, isHtmlFilePreviewCandidate } from '@/session/filePreview';
 import { joinRemotePath } from '@/session/htmlLocalResources';
-import { decodeGzipBase64Text, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { decodeGzipBase64Text, mergePathIntoComposerDraftAfterSyncLoad, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { appendQuote, truncateQuoteText } from '@/session/chatQuoteStore';
 import { getCachedListingSync, storeCachedListing, getCachedPreviewText, storeCachedPreviewText } from '@/session/fileBrowserCache';
 import { exportRemoteFile, exportRemoteFileToUrl, type ExportedRemoteFile } from '@/session/fileBrowserExport';
@@ -72,6 +72,8 @@ import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { PreviewNavigationContext } from '@/session/PreviewNavigation';
 import { PreviewPager, usePreviewPager } from '@/session/PreviewPager';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { useVideoPreviewChrome } from '@/session/useVideoPreviewChrome';
+import type { VideoPreviewOptions } from '@/session/VideoPreviewControls';
 import { isIosUnplayableWebm, videoCompatForPlatform } from '@/session/videoCompat';
 import {
   createTransferProgressMeter,
@@ -672,16 +674,42 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     await sharing.shareAsync(localUri, { mimeType: mime });
   }, [showNotice, t]);
 
+  const sendToSessionScopeRef = useRef({ sessionId, deviceId, focused: screenFocused, seq: 0 });
+  sendToSessionScopeRef.current.sessionId = sessionId;
+  sendToSessionScopeRef.current.deviceId = deviceId;
+  sendToSessionScopeRef.current.focused = screenFocused;
+  useFocusEffect(useCallback(() => () => {
+    sendToSessionScopeRef.current.focused = false;
+    sendToSessionScopeRef.current.seq += 1;
+  }, []));
+
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath);
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      item.relPath,
+      'file',
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [deviceId, router, sessionId]);
 
@@ -979,7 +1007,7 @@ function FilePreviewPage({
     paddingLeft: insets.left,
     paddingRight: insets.right,
   };
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const shareSource = useRef<ExportedRemoteFile | undefined>(undefined);
   const avKind = avKindFor(item.relPath);
   let content;
@@ -1005,7 +1033,7 @@ function FilePreviewPage({
   } else if (avKind) {
     if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
-      <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage shareSource={shareSource} videoPreview={videoChrome.preview} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
@@ -1048,10 +1076,11 @@ function FilePreviewPage({
   return (
     <View style={styles.textPage}>
       <View style={[styles.textPage, !(item.previewKind === 'pdf' && PDF_PREVIEWS_INLINE) && contentPadding]}>{content}</View>
-      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome || htmlBrowserActions.notice) ? (
+      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome.visible || htmlBrowserActions.notice) ? (
         <HtmlBrowserChrome
         document
         {...htmlBrowserActions}
+        onMenuOpenChange={avKind === 'video' ? videoChrome.onMenuOpenChange : undefined}
         onShare={avKind === 'video' ? () => onDownload(shareSource.current) : htmlBrowserActions.onShare}
         title={item.name}
         path={absolutePathOf(item.relPath)}
@@ -1068,7 +1097,7 @@ function FilePreviewPage({
 
 function AvPreviewPage({
   shareSource,
-  onControlsVisible,
+  videoPreview,
   active,
   exportToMedia,
   item,
@@ -1082,7 +1111,7 @@ function AvPreviewPage({
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
   shareSource: React.RefObject<ExportedRemoteFile | undefined>;
-  onControlsVisible(visible: boolean): void;
+  videoPreview: VideoPreviewOptions;
   onDownload(): void;
   visible: boolean;
   workdir: string;
@@ -1258,7 +1287,7 @@ function AvPreviewPage({
       <NativeVideoPlayer
         key={`${url}:${playbackEpoch}`}
         style={StyleSheet.absoluteFill}
-        preview={{ onControlsVisible }}
+        preview={videoPreview}
         onError={handleNativePlaybackError}
         testID="filePreview.avPlayer"
         url={url}
@@ -1539,7 +1568,10 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable && !ready.truncated) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
+        if (cacheable && !ready.truncated) {
+          const sizeBytes = isAbsolutePathShape(item.relPath) ? item.sizeBytes : res.data.size ?? item.sizeBytes;
+          storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, sizeBytes);
+        }
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
@@ -1640,6 +1672,7 @@ function TextPreviewPage({
             key={state.pages.file.uri}
             name={item.relPath}
             pages={state.pages}
+            initialLine={targetLine}
             rendered={showRendered && richKind && richKind !== 'html' ? richKind : undefined}
             showSource={() => setRichView('source')}
             onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}

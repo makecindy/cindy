@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createProjectIconCache,
   PROJECT_ICON_FAILURE_BACKOFF_MS,
+  PROJECT_ICON_REMOTE_CONCURRENCY,
   type CachedRemoteAutoIconEntry,
 } from '../projectIconCache.js';
 import { PROJECT_AUTO_ICON_HIT_TTL_MS, PROJECT_AUTO_ICON_MISS_TTL_MS } from '../projectAutomaticIconExpiry.js';
@@ -275,5 +276,49 @@ describe('createProjectIconCache', () => {
     await h.cache.clearDevice('mac-1');
     expect(await h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: 'local:/a', fetch: false })).toBeNull();
     expect((await h.cache.resolveAutoIcon({ deviceId: 'mac-2', projectKey: 'local:/b', fetch: false }))?.image).toBeTruthy();
+  });
+
+  it('limits remote reads per device and lets other devices proceed', async () => {
+    const h = createHarness();
+    const releases: (() => void)[] = [];
+    const active = new Map<string, number>();
+    let peak = 0;
+    h.fetchRemoteAutoIcon.mockImplementation((deviceId: string) => new Promise((resolve, reject) => {
+      active.set(deviceId, (active.get(deviceId) ?? 0) + 1);
+      peak = Math.max(peak, active.get(deviceId)!);
+      const index = releases.length;
+      releases.push(() => {
+        active.set(deviceId, active.get(deviceId)! - 1);
+        if (index % 2) reject(new Error('BACKPRESSURE'));
+        else resolve({ image: PNG_DATA_URL, source: 'local', kind: 'local', candidate: false });
+      });
+    }));
+    const reads = Array.from({ length: 7 }, (_, index) =>
+      h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: `local:/${index}`, fetch: true }));
+    await vi.waitFor(() => expect(releases).toHaveLength(PROJECT_ICON_REMOTE_CONCURRENCY));
+    const other = h.cache.resolveAutoIcon({ deviceId: 'mac-2', projectKey: 'local:/other', fetch: true });
+    await vi.waitFor(() => expect(h.fetchRemoteAutoIcon.mock.calls.at(-1)?.[0]).toBe('mac-2'));
+    for (let index = 0; index < 8; index += 1) {
+      await vi.waitFor(() => expect(releases.length).toBeGreaterThan(index));
+      releases[index]!();
+    }
+    await Promise.all([...reads, other]);
+    expect(peak).toBe(PROJECT_ICON_REMOTE_CONCURRENCY);
+    expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(8);
+  });
+
+  it('drops queued remote reads after the device is cleared', async () => {
+    const h = createHarness();
+    const releases: (() => void)[] = [];
+    h.fetchRemoteAutoIcon.mockImplementation(() => new Promise((resolve) => {
+      releases.push(() => resolve({ image: PNG_DATA_URL, source: 'local', kind: 'local', candidate: false }));
+    }));
+    const reads = Array.from({ length: 5 }, (_, index) =>
+      h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: `local:/${index}`, fetch: true }));
+    await vi.waitFor(() => expect(releases).toHaveLength(PROJECT_ICON_REMOTE_CONCURRENCY));
+    await h.cache.clearDevice('mac-1');
+    releases.forEach((release) => release());
+    expect(await Promise.all(reads)).toEqual([null, null, null, null, null]);
+    expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(PROJECT_ICON_REMOTE_CONCURRENCY);
   });
 });

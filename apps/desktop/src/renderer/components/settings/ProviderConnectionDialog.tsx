@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, pickModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -63,7 +63,10 @@ import {
   type RuntimeKeys,
 } from '@/lib/customProviders';
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
-import type { CodexImageGenerationRestartPolicy } from '@/../shared/customProviderUpdate';
+import type {
+  CodexImageGenerationRestartPolicy,
+  CustomProviderUpdateOptions,
+} from '@/../shared/customProviderUpdate';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
 import {
@@ -156,6 +159,17 @@ const TAB_META: Record<
 
 const PI_DEFAULT_WIRE: ProviderWireProtocol = 'openai-chat';
 
+function providerUrlErrorKey(authMode: CustomProviderAuthMode, baseUrl: string, modelsUrl?: string) {
+  if (areProviderRequestUrlsAllowed(authMode, baseUrl, modelsUrl)) return null;
+  for (const value of modelsUrl?.trim() ? [baseUrl, modelsUrl] : [baseUrl]) {
+    const url = URL.parse(value);
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return 'settings.providers.custom.errors.baseUrlInvalid';
+    }
+  }
+  return 'settings.providers.custom.errors.noAuthLoopbackOnly';
+}
+
 function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return PI_DEFAULT_WIRE;
@@ -214,6 +228,7 @@ interface ImageGenerationReloadConfirmation {
   config: CustomProviderConfig;
   keys: RuntimeKeys;
   busyCount: number;
+  mergeExistingHeaderAgents?: AgentKind[];
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
@@ -320,6 +335,18 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
     piCatalogProviderId: undefined,
     supportsImageGeneration: false,
   };
+}
+
+function runtimeHasHiddenSavedHeaders(
+  rf: Pick<RuntimeFields, 'headersState'>,
+  savedRuntime: CustomProviderConfig['runtimes'][DialogAgentKind] | undefined,
+  authMode: CustomProviderAuthMode,
+): boolean {
+  return (
+    authMode === 'apiKey' &&
+    rf.headersState === 'configured' &&
+    !(savedRuntime?.headers && Object.keys(savedRuntime.headers).length > 0)
+  );
 }
 
 function runtimeHasUnsavedProtocolChoice(
@@ -1152,7 +1179,10 @@ export function ProviderConnectionDialog({
             ...prev[agent].models.filter(m => m.id.trim()).map(model => {
               const fresh = catalog.models!.find(m => m.id === model.id);
               return fresh ? { ...model,
-                discoveredMetadata: fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
+                discoveredMetadata: fresh.nativeApiInferred
+                  ? mergeDiscoveredModelMetadata({ nativeApi: model.discoveredMetadata?.nativeApi },
+                    fresh.discoveredMetadata ?? {}, { openRouterCatalog: false, nativeApiInferred: true })
+                  : fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
                 discoveredCost: fresh.discoveredCost,
                 discoveredSource: fresh.discoveredSource,
                 discoverySnapshotId: fresh.discoverySnapshotId,
@@ -1533,8 +1563,9 @@ export function ProviderConnectionDialog({
       return;
     }
     const { baseUrl, wireProtocol: probeWireProtocol, requestPath: probeRequestPath } = probeRoute;
-    if (!areProviderRequestUrlsAllowed(authMode, baseUrl)) {
-      toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
+    const urlError = providerUrlErrorKey(authMode, baseUrl);
+    if (urlError) {
+      toast.error(t(urlError));
       return;
     }
     const headers: Record<string, string> = {};
@@ -1545,6 +1576,14 @@ export function ProviderConnectionDialog({
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
+    const reuseSavedHeaders = Boolean(
+      editing &&
+      initial?.id &&
+      savedBaseline &&
+      runtimeHasHiddenSavedHeaders(rf, initial.runtimes[agent], authMode) &&
+      baseUrl.trim() === savedBaseline.baseUrl.trim() &&
+      modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
+    );
     const canSendApiKey =
       authMode !== 'apiKey' ||
       !savedBaseline ||
@@ -1575,6 +1614,10 @@ export function ProviderConnectionDialog({
           ? { kind: 'saved', providerId: initial!.id, agent }
           : {
               kind: 'adhoc',
+              ...(reuseSavedHeaders ? {
+                savedProviderId: initial!.id,
+                ...(rf.modelsUrl.trim() ? { savedModelsUrl: rf.modelsUrl.trim() } : {}),
+              } : {}),
               ...(requestId ? { requestId, ...(automatic ? { strategy: 'auto' as const } : {}) } : {}),
               spec: {
                 agent,
@@ -1645,7 +1688,7 @@ export function ProviderConnectionDialog({
         ...(useSaved ? {} : { modelId: firstModel }) } }));
       if (ipc?.message) toast.error(ipc.message);
     }
-  }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
+  }, [activeTab, authMode, editing, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
 
   const anyFetching = fetchingModels['claude-code'] || fetchingModels.codex || fetchingModels.pi;
 
@@ -1671,9 +1714,12 @@ export function ProviderConnectionDialog({
       toast.error(t('settings.providers.custom.fetch.needBaseUrl'));
       return;
     }
-    if (!matchesEndpointTemplate(agent, rf) || !areProviderRequestUrlsAllowed(authMode, baseUrl, rf.modelsUrl)) {
+    const urlError = matchesEndpointTemplate(agent, rf)
+      ? providerUrlErrorKey(authMode, baseUrl, rf.modelsUrl)
+      : 'settings.providers.custom.errors.baseUrlInvalid';
+    if (urlError) {
       showFetchError();
-      toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
+      toast.error(t(urlError));
       return;
     }
     const headers: Record<string, string> = {};
@@ -1733,6 +1779,7 @@ export function ProviderConnectionDialog({
             discoverySnapshotId: m.discoverySnapshotId,
             opaqueModelId: m.opaqueModelId,
             nameExplicit: m.nameExplicit,
+            ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
             ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(agent === 'pi' && m.piApi ? { piApi: m.piApi } : {}),
@@ -1751,8 +1798,7 @@ export function ProviderConnectionDialog({
         const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
           baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
         );
-        const sameCatalog = reuseSaved && openRouterCatalog &&
-          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
+        const sameCatalog = reuseSaved && openRouterCatalog;
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1768,7 +1814,8 @@ export function ProviderConnectionDialog({
               name: cur?.name || m.name,
               discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
                 m.discoveredMetadata ?? { contextWindow: m.contextWindow },
-                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined,
+                  nativeApiInferred: m.nativeApiInferred }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -1855,6 +1902,7 @@ export function ProviderConnectionDialog({
         opaqueModelId: m.opaqueModelId || latest?.opaqueModelId,
         nameExplicit: latest?.nameExplicit ?? m.nameExplicit,
         ...(latest?.listedUpstream ? { listedUpstream: true as const } : {}),
+        ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
         ...(interfaceId ? { interfaceId } : {}),
         ...(api ? { api } : {}),
         ...(picker.agent === 'pi' && piApi ? { piApi } : {}),
@@ -1881,6 +1929,7 @@ export function ProviderConnectionDialog({
           discoverySnapshotId: m.discoverySnapshotId,
           opaqueModelId: m.opaqueModelId,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           nameExplicit: m.nameExplicit,
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
@@ -1941,6 +1990,7 @@ export function ProviderConnectionDialog({
     }
     const runtimes: CustomProviderConfig['runtimes'] = {};
     const keys: RuntimeKeys = {};
+    const mergeExistingHeaderAgents: AgentKind[] = [];
     for (const a of VISIBLE_AGENTS) {
       const rf = rt[a];
       if (simpleAdding && activeTab === 'pi' && !rt.pi.catalogPresetId && a !== 'pi'
@@ -1971,9 +2021,10 @@ export function ProviderConnectionDialog({
         reportFieldError(`${a}:baseUrl`, t('settings.providers.custom.errors.baseUrlInvalid'));
         return;
       }
-      if (!areProviderRequestUrlsAllowed(authMode, rf.baseUrl, rf.modelsUrl)) {
+      const urlError = providerUrlErrorKey(authMode, rf.baseUrl, rf.modelsUrl);
+      if (urlError) {
         setActiveTab(a);
-        reportFieldError(`${a}:baseUrl`, t('settings.providers.custom.errors.baseUrlInvalid'));
+        reportFieldError(`${a}:baseUrl`, t(urlError));
         return;
       }
       if (!matchesEndpointTemplate(a, rf)) {
@@ -1983,6 +2034,9 @@ export function ProviderConnectionDialog({
       }
       const models = modelsAfterProviderEndpointEdit(rf.models, rf.modelRouteBaseUrl, rf.baseUrl)
         .map((m) => ({
+          ...pickModelMetadata(m),
+          ...(m.supportsUltrafastMode !== undefined ? { supportsUltrafastMode: m.supportsUltrafastMode } : {}),
+          ...(m.thinkingToggle !== undefined ? { thinkingToggle: m.thinkingToggle } : {}),
           id: m.id.trim(),
           name: m.name.trim(),
           mode: m.mode,
@@ -1996,6 +2050,7 @@ export function ProviderConnectionDialog({
           opaqueModelId: m.opaqueModelId,
           nameExplicit: m.nameExplicit,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(a === 'pi' && m.piApi ? { piApi: m.piApi } : {}),
@@ -2043,6 +2098,19 @@ export function ProviderConnectionDialog({
       const baseUrl = endpointTemplate?.includes('{')
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
+      const savedRuntime = initial?.runtimes[a];
+      const endpointUnchanged =
+        savedRuntime != null &&
+        baseUrl === savedRuntime.baseUrl.trim() &&
+        rf.modelsUrl.trim() === (savedRuntime.modelsUrl ?? '').trim();
+      if (
+        editing &&
+        runtimeHasHiddenSavedHeaders(rf, savedRuntime, authMode) &&
+        endpointUnchanged &&
+        Object.keys(savedHeaders).length > 0
+      ) {
+        mergeExistingHeaderAgents.push(a);
+      }
       const savedClaude = initial?.runtimes['claude-code'];
       runtimes[a] = {
         baseUrl,
@@ -2186,9 +2254,18 @@ export function ProviderConnectionDialog({
     setSaving(true);
     try {
       if (editing) {
-        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings' });
+        const updateOptions: CustomProviderUpdateOptions = {
+          source: 'manual-settings',
+          ...(mergeExistingHeaderAgents.length > 0 ? { mergeExistingHeaderAgents } : {}),
+        };
+        const result = await api.updateCustomProvider(config, keys, updateOptions);
         if (result?.ok === false) {
-          setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
+          setImageGenerationReloadConfirmation({
+            config,
+            keys,
+            busyCount: result.busyCount,
+            ...(mergeExistingHeaderAgents.length > 0 ? { mergeExistingHeaderAgents } : {}),
+          });
           savingRef.current = false;
           setSaving(false);
           return;
@@ -2244,9 +2321,12 @@ export function ProviderConnectionDialog({
       savingRef.current = true;
       setSaving(true);
       try {
-        const options = {
-          source: 'manual-settings' as const,
+        const options: CustomProviderUpdateOptions = {
+          source: 'manual-settings',
           codexImageGenerationRestartPolicy: policy,
+          ...(editing && pending.mergeExistingHeaderAgents?.length
+            ? { mergeExistingHeaderAgents: pending.mergeExistingHeaderAgents }
+            : {}),
         };
         const result = editing
           ? await api.updateCustomProvider(pending.config, pending.keys, options)

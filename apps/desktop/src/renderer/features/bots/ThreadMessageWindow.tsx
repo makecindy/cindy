@@ -22,13 +22,12 @@ function measureFullWindow(container: HTMLElement | null, scroller: HTMLElement 
   return { measurements, offset: Math.max(0, offset ?? 0) };
 }
 
-function rowIndexForSelectionNode(container: HTMLElement | null, node: Node | null): number | null {
+function rowKeyForSelectionNode(container: HTMLElement | null, node: Node | null): string | null {
   if (!container || !node || !container.contains(node)) return null;
   const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
-  const row = element?.closest<HTMLElement>('[data-thread-window-row][data-index]');
+  const row = element?.closest<HTMLElement>('[data-thread-window-row]');
   if (!row || !container.contains(row)) return null;
-  const parsed = Number(row.dataset.index);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  return row.dataset.threadWindowRow || null;
 }
 
 const ThreadWindowContent = memo(function ThreadWindowContent({ index, renderItem }: {
@@ -48,7 +47,7 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
   onLocated: (messageId: string, target: HTMLElement) => boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [selectionBounds, setSelectionBounds] = useState<[number, number] | null>(null);
+  const [selectionRows, setSelectionRows] = useState<[string, string] | null>(null);
   const [scrollMargin, setScrollMargin] = useState<number>();
   const virtualized = items.length > WINDOW_THRESHOLD;
   const retained = useMemo(() => {
@@ -56,13 +55,18 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
     items.forEach((item, index) => {
       if (item.keepMounted || (focus?.personalMention && item.messageId === focus.messageId)) indices.add(index);
     });
-    if (selectionBounds) {
-      const start = Math.max(0, Math.min(selectionBounds[0], items.length - 1));
-      const end = Math.max(start, Math.min(selectionBounds[1], items.length - 1));
-      for (let index = start; index <= end; index += 1) indices.add(index);
+    if (selectionRows) {
+      const selected = selectionRows
+        .map(key => items.findIndex(item => item.key === key))
+        .filter(index => index >= 0);
+      if (selected.length) {
+        const start = Math.min(...selected);
+        const end = Math.max(...selected);
+        for (let index = start; index <= end; index += 1) indices.add(index);
+      }
     }
     return [...indices];
-  }, [items, focus, selectionBounds]);
+  }, [items, focus, selectionRows]);
   const rangeExtractor = useCallback((range: Range) => sharing
     ? Array.from({ length: range.count }, (_, index) => index)
     : [...new Set([...defaultRangeExtractor(range), ...retained])].sort((a, b) => a - b), [sharing, retained]);
@@ -93,29 +97,30 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
     if (scroller) setScrollMargin(parseFloat(getComputedStyle(scroller).paddingTop) || 0);
   }, [scrollRef]);
   useEffect(() => {
-    if (!virtualized || !viewportVisible) {
-      setSelectionBounds(null);
+    if (!viewportVisible) {
+      setSelectionRows(previous => (previous === null ? previous : null));
       return;
     }
     const onSelection = () => {
       const selection = document.getSelection();
       if (!selection || selection.isCollapsed) {
-        setSelectionBounds(previous => (previous === null ? previous : null));
+        setSelectionRows(previous => (previous === null ? previous : null));
         return;
       }
-      const anchor = rowIndexForSelectionNode(containerRef.current, selection.anchorNode);
-      const focusNodeIndex = rowIndexForSelectionNode(containerRef.current, selection.focusNode);
-      if (anchor === null && focusNodeIndex === null) {
-        setSelectionBounds(previous => (previous === null ? previous : null));
+      const anchor = rowKeyForSelectionNode(containerRef.current, selection.anchorNode);
+      const focusKey = rowKeyForSelectionNode(containerRef.current, selection.focusNode);
+      if (anchor === null && focusKey === null) {
+        setSelectionRows(previous => (previous === null ? previous : null));
         return;
       }
-      const start = Math.min(anchor ?? focusNodeIndex!, focusNodeIndex ?? anchor!);
-      const end = Math.max(anchor ?? focusNodeIndex!, focusNodeIndex ?? anchor!);
-      setSelectionBounds(previous => (previous && previous[0] === start && previous[1] === end ? previous : [start, end]));
+      const first = anchor ?? focusKey!;
+      const second = focusKey ?? anchor!;
+      setSelectionRows(previous => (previous && previous[0] === first && previous[1] === second ? previous : [first, second]));
     };
     document.addEventListener('selectionchange', onSelection);
+    onSelection();
     return () => document.removeEventListener('selectionchange', onSelection);
-  }, [virtualized, viewportVisible]);
+  }, [viewportVisible]);
 
   const located = useRef<number | null>(null);
   const focusIndex = focus ? items.findIndex(item => item.messageId === focus.messageId) : -1;

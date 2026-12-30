@@ -193,9 +193,10 @@ test('createWave4Wiring hands the deletion port with its own store to both signe
     async verifyRetirement() {}, async fenceDatabases() {},
   }, true);
   try {
-    Object.assign(owner, { admission: occupancy.admission });
+    Object.assign(owner, { admission: occupancy.admission, getWorktreeLifecycle: () => ({}) });
     startup();
     assert.equal(bindings.length, 1);
+    assert.equal(typeof bindings[0]!.worktrees?.prepare, 'function');
     const admission = bindings[0]!.capture();
     admission('new-task');
     bindings[0]!.sessionCreated('new-task');

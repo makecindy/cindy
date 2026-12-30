@@ -156,14 +156,18 @@ export class PrivacyScreen {
     const timeoutMs = this.options.confirmTimeoutMs ?? PRIVACY_CONFIRM_TIMEOUT_MS;
     let confirmTimer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let masks: BrowserWindow[] = [];
     try {
       resumeInput = await this.suspendInput();
       if (generation !== this.generation || !this.monitor) return;
       await this.monitor.confirm();
       if (generation !== this.generation || window.isDestroyed()) return;
+      masks = this.windows.filter((candidate) => !candidate.isDestroyed());
       window.setFocusable(true);
-      window.setIgnoreMouseEvents(false);
-      app.focus({ steal: true });
+      for (const mask of masks) {
+        if (!mask.isDestroyed()) mask.setIgnoreMouseEvents(false);
+      }
+      if (process.platform !== 'win32') app.focus({ steal: true });
       window.focus();
       window.once('closed', cancelDialog);
       if (timeoutMs > 0) {
@@ -208,7 +212,6 @@ export class PrivacyScreen {
       if (generation === this.generation) {
         try {
           if (!window.isDestroyed()) {
-            window.setIgnoreMouseEvents(true);
             window.setFocusable(false);
             configureMacPrivacyMask(window, this.lowered);
           }
@@ -217,6 +220,15 @@ export class PrivacyScreen {
           if (generation === this.generation) {
             this.confirming = false;
             await this.monitor?.resume();
+          }
+          if (generation === this.generation && !this.confirming && !this.holdingInput) {
+            const taskbar = windowsTaskbarWorkaround();
+            for (const mask of masks) {
+              if (!mask.isDestroyed()) {
+                mask.setIgnoreMouseEvents(true);
+                if (taskbar) mask.setOpacity(1);
+              }
+            }
           }
         } catch {
           if (generation === this.generation) {
@@ -278,18 +290,34 @@ export class PrivacyScreen {
         });
       const windowsShell = process.platform === 'win32' ? await loadWindowsTaskbarNative() : null;
       if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      const ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
-      if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
-        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      const { monitor } = await this.watch(generation, ids);
-      if (!current() || generation !== this.generation) {
-        monitor.stop();
-        throw new Error('DESKTOP_LEASE_EXPIRED');
+      let monitor: PrivacyInputMonitor | undefined;
+      let ids: number[] = [];
+      for (let pass = 0; ; pass++) {
+        await this.reconcileMacMasks(generation, html, windowGeneration, taskbar, created);
+        if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (this.windows.some((window) => window.isDestroyed()))
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
+        if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        const watched = await this.watch(generation, ids);
+        if (!current() || !watched.current() || generation !== this.generation) {
+          watched.monitor.stop();
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+        if (this.windows.some((window) => window.isDestroyed())) {
+          watched.monitor.stop();
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        }
+        if (this.macCoverageCurrent()) {
+          monitor = watched.monitor;
+          break;
+        }
+        this.inputGeneration++;
+        void Promise.resolve(watched.monitor.stop()).catch(() => {});
+        if (pass >= MAX_MASK_LAYOUT_PASSES) throw new Error('DESKTOP_DISPLAY_BUSY');
       }
-      if (this.windows.some((window) => window.isDestroyed())) {
-        monitor.stop();
-        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      }
+      if (!monitor) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       this.monitor = monitor;
       this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
@@ -325,6 +353,52 @@ export class PrivacyScreen {
       }
       throw error;
     }
+  }
+  private async reconcileMacMasks(
+    generation: number,
+    html: string,
+    windowGeneration: number,
+    taskbar: boolean,
+    created: BrowserWindow[],
+  ): Promise<void> {
+    if (!this.macSession) return;
+    for (let pass = 0; ; pass++) {
+      const displays = screen.getAllDisplays();
+      for (const window of [...this.windows]) {
+        const id = this.maskDisplays.get(window);
+        if (!window.isDestroyed() && displays.some((display) => display.id === id)) continue;
+        this.retire(window);
+        const index = created.indexOf(window);
+        if (index >= 0) created.splice(index, 1);
+      }
+      const covered = new Set(
+        this.windows
+          .filter((window) => !window.isDestroyed())
+          .map((window) => this.maskDisplays.get(window)),
+      );
+      const missing = displays.filter((display) => !covered.has(display.id));
+      if (!missing.length) return;
+      if (pass >= MAX_MASK_LAYOUT_PASSES) throw new Error('DESKTOP_DISPLAY_BUSY');
+      for (const display of missing) {
+        await this.createMask(display, html, windowGeneration, taskbar, (window) => {
+          created.push(window);
+          if (generation === this.generation) this.windows.push(window);
+        });
+        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
+    }
+  }
+  private macCoverageCurrent(): boolean {
+    if (!this.macSession) return true;
+    const displays = screen.getAllDisplays();
+    if (!displays.length) return false;
+    for (const display of displays)
+      if (!this.windows.some((window) =>
+        !window.isDestroyed() && this.maskDisplays.get(window) === display.id)) return false;
+    return this.windows.every((window) => {
+      const id = this.maskDisplays.get(window);
+      return !window.isDestroyed() && displays.some((display) => display.id === id);
+    });
   }
   private sessionPartition(): Electron.Session {
     const partition = session.fromPartition('cindy-desktop-privacy', { cache: false });

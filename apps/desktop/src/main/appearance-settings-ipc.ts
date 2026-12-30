@@ -160,16 +160,19 @@ export function registerAppearanceSettingsIpc(): void {
       schedule();
     });
   };
+  const attached = isHostClientMode();
   wallpaperPlaylist.onChanged(() => {
-    schedule();
+    if (!attached) schedule();
     broadcast(readAppearanceSettings());
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && isTrustedAppearanceSettingsReadWindow(win))
         win.webContents.send('appearance-settings:wallpaper-playlist-changed');
     }
   });
-  if (wallpaperPlaylist.read().trigger === 'startup') advance('startup');
-  else schedule();
+  if (!attached) {
+    if (wallpaperPlaylist.read().trigger === 'startup') advance('startup');
+    else schedule();
+  }
 
   ipcMain.handle('appearance-settings:wallpaper-playlist', async (event, action: PlaylistAction) => {
     assertTrustedAppRendererEvent(event);

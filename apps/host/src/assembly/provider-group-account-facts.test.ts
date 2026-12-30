@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { accountOwnerPrefix, defaultPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -14,7 +14,8 @@ import type { SubscriptionAccountChange, HostSubscriptionAccountFactsSource,
   SubscriptionAccountFactsOwner } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { hostProviderGroupAccountFacts, hostProviderGroupAccountFactsReaders } from './provider-group-account-facts.ts';
+import { hostProviderGroupAccountFactsReaders } from './provider-group-account-facts.ts';
+import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.ts';
 import { createHostProviderGroupStore, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.ts';
 import type { HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
@@ -56,12 +57,19 @@ async function fixture(t: TestContext) {
   };
   const changes: SubscriptionAccountChange['reason'][] = [];
   const record = { owners: [] as SubscriptionAccountFactsOwner[], built: [] as HostSubscriptionAccountFactsSource[], listeners: 0, closed: 0 };
-  const real = hostProviderGroupAccountFacts({
-    providerConfig: () => ({ claudeNative }),
+  const ports = createHostProviderGroupAccountPorts({
+    services: {
+      profileDir: profile,
+      taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false, assertWritable() {} },
+      eventHub: { publish() {}, subscribe: () => () => {} } as unknown as HostProviderGroupAccountPortsDeps['services']['eventHub'],
+    },
+    providerConfig: () => ({ claudeNative, codexAccounts: { codexAccountState: () => assert.fail('no codex read in an anthropic pool') } }),
     maker: () => ({ readAgentAccountRateLimits: async () => assert.fail('no codex read in an anthropic pool') }),
-    codexHome: () => path.join(tmp, 'codex-home'),
-    signingIn: () => false,
+    remoteProviderAccess: () => null,
+    remoteModelAccess: () => null,
   });
+  cleanup.after(() => ports.accounts.close());
+  const real = ports.accountFacts;
   const factory = (owner: SubscriptionAccountFactsOwner): HostSubscriptionAccountFactsSource => {
     record.owners.push(owner);
     const source = real(owner);
@@ -132,6 +140,7 @@ test('an explicit account switch notice during a read voids it too', async t => 
 test('during a hold the facts are refused and nothing is read; after the hold they are read again', async t => {
   const f = await fixture(t);
   assert.equal(await f.below(), true);
+  assert.equal((await f.pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, undefined, 'the production ports never report a sign-in, so only the hold refuses');
   f.state.held = true;
   f.state.hold++;
   await assert.rejects(f.pool.accountFacts.facts('anthropic', f.accountId, ok), /PRECONDITION_FAILED|unavailable/i);
@@ -208,4 +217,46 @@ test('the readers use the provider-config Claude CLI and only the maker rate lim
   await readers.claude.readClaudeCliPlanUsage('/c');
   await readers.codexRateLimits.readRateLimits('openai-2');
   assert.deepEqual(calls, ['status /c', 'usage /c', 'codex openai-2']);
+});
+
+test('the production ports read a legacy Codex account through the provider-config Codex state, and refuse it while provider-config is not loaded', async t => {
+  const cleanup = lifoCleanup(t);
+  const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-account-ports-')));
+  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
+  fs.mkdirSync(profile, { recursive: true });
+  configureAppDataDir(tmp);
+  configureHostOwner({ userDataDir: profile, ownerId: `owner-${randomUUID()}` });
+  cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
+  const accountId = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+  await updatePool('openai', () => ({ ...defaultPool(), strategy: 'order', accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: accountId }],
+    legacyCodexAccounts: { 'codex-work': accountId } }));
+  const asked: string[] = [];
+  let config: ReturnType<HostProviderGroupAccountPortsDeps['providerConfig']> = null;
+  const ports = createHostProviderGroupAccountPorts({
+    services: {
+      profileDir: profile,
+      taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false, assertWritable() {} },
+      eventHub: { publish() {}, subscribe: () => () => {} } as unknown as HostProviderGroupAccountPortsDeps['services']['eventHub'],
+    },
+    providerConfig: () => config,
+    maker: () => null,
+    remoteProviderAccess: () => null,
+    remoteModelAccess: () => null,
+  });
+  cleanup.after(() => ports.accounts.close());
+  const facts = ports.accountFacts({ owner: activeOwnerScopeKey, held: () => false, holdGeneration: () => 0 });
+  cleanup.after(() => facts.close());
+  const unloaded = await facts.facts('openai', accountId, ok);
+  assert.equal(unloaded?.authenticated, false);
+  assert.equal(unloaded?.unavailable, true, 'without provider-config the legacy account is unavailable, never assumed signed in');
+  config = {
+    claudeNative: { refreshClaudeCliLoginStatus: async () => assert.fail('no Claude read'), readClaudeCliPlanUsage: async () => assert.fail('no Claude read') },
+    codexAccounts: { codexAccountState: providerId => { asked.push(providerId); return { authenticated: false }; } },
+  };
+  facts.invalidate('openai', accountId, 'login');
+  const signedOut = await facts.facts('openai', accountId, ok);
+  assert.deepEqual(asked, ['codex-work'], 'the loaded provider-config answers for the imported Codex connection');
+  assert.equal(signedOut?.authenticated, false);
+  assert.notEqual(signedOut?.unavailable, true, 'a signed-out connection is a known state, not an unavailable one');
 });

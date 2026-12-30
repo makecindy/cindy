@@ -26,7 +26,7 @@ export const HOST_SHARE_ATTRIBUTION_NOTES = {
   account: 'account 默认取当前账号作用域键与 O/provider-usage-by-party.json（与桌面 currentProviderPartyUsageStore 同一路径），边界未定时为空，读写都停。',
   session: 'session() 每个会话注册时捕获一次，钉住当时的账号；事件里的本人／分组归因沿用桌面 recordSessionProviderPartyUsage，远端执行与别人的代理会话不在本机记账。记账失败一律交给必填的 recordFailed，不吞掉也不重试：会话用量已按累计回执折成增量，重试可能重复计量。',
   views: 'ownerState.partyUsage 给属主视图，insights() 给 owner-access 的 usage 与 partyUsage，policy 给属主额度、成员额度和运行限额；三者读同一个 party 实例和同代分享用量读口。',
-  reporter: 'groupReporter() 复用桌面分组报量器，只在调用时创建（计时器随之创建），钉住当时的账号：只报本机作为成员在别人分组里实际用的 group 行，发出前再核账号；换号后旧报量器读行即拒绝、收不到新账号的通知，切换包须在换号时 dispose。',
+  reporter: 'groupReporter() 复用桌面分组报量器，只在调用时创建（计时器随之创建），钉住当时的账号：只报本机作为成员在别人分组里实际用的 group 行，发出前再核账号；换号后旧报量器读行即拒绝、收不到新账号的通知，新报量器也收不到旧账号迟到的通知，切换包须在换号时 dispose。',
 } as const;
 
 const PARTY_USAGE_FILE = 'provider-usage-by-party.json';
@@ -105,7 +105,7 @@ export interface HostGroupUsageReporterDeps
 
 export function createHostShareAttribution(deps: HostShareAttributionDeps) {
   const account = deps.account ?? hostPartyUsageAccount;
-  const reporters = new Set<{ readonly assertCurrent: Check; readonly reporter: ProviderGroupUsageReporter }>();
+  const reporters = new Set<{ readonly account: string; readonly reporter: ProviderGroupUsageReporter }>();
   const party = createSharePartyUsage({
     writer: deps.writer,
     scope() {
@@ -117,16 +117,9 @@ export function createHostShareAttribution(deps: HostShareAttributionDeps) {
     account: deps.grant.writes(deps.writer),
     open: (file, options) => createProviderPartyUsageStore(file, options),
     inspect: inspectPartyUsageFile,
-    groupUsageChanged(owner, day) {
+    groupUsageChanged(owner, day, savedFor) {
       deps.groupUsageChanged?.(owner, day);
-      for (const entry of reporters) {
-        try {
-          entry.assertCurrent();
-        } catch {
-          continue;
-        }
-        entry.reporter.notify(owner, day);
-      }
+      for (const entry of reporters) if (entry.account === savedFor) entry.reporter.notify(owner, day);
     },
   });
 
@@ -141,7 +134,7 @@ export function createHostShareAttribution(deps: HostShareAttributionDeps) {
         await input.send(owner, report, view.assertCurrent);
       },
     });
-    const entry = { assertCurrent: view.assertCurrent, reporter };
+    const entry = { account: view.account, reporter };
     reporters.add(entry);
     return {
       notify: (owner, day) => reporter.notify(owner, day),

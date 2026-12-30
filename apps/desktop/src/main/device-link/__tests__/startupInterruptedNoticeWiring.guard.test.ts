@@ -16,3 +16,10 @@ it('uploads startup question waits to the phone through the same projection as t
   expect(service).toContain('interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer');
   expect(service).toContain('setStartupInterruptedTasks?.(enabled ? activity.tasks : [], enabled ? activity.awaitingAnswer : [])');
 });
+
+it('counts Leads with running Workers through the same overview in the foreground and the upload', () => {
+  const service = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  const island = readFileSync(new URL('../../agent-island/service.ts', import.meta.url), 'utf8');
+  expect(service).toContain('projectHostTaskActivity(remoteControlEnabled ? island.getPhoneTaskOverview() : []');
+  expect(island).toContain('projectHostTaskActivity(this.getPhoneTaskOverview(), {');
+});

@@ -3,6 +3,7 @@ import { activeCompanionCloud } from '../../companion-cloud/runtime.js';
 import type { DbClient } from '../client/DbClient.js';
 import { searchConversations, type ConversationSearchHostScope } from '../conversationSearch.js';
 import { sessionToCamel } from '../mapper.js';
+import { readSessionListWithPreviews } from '../sessionQueries.js';
 import { withSyncReadBatch } from '../../readBatchScope.js';
 import { botProfiles, botSessionLinks, sessions } from '../schema.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -17,14 +18,19 @@ export interface SearchCompanionHistoryOptions {
 
 export async function readCompanionHistory(owner: Owner, botId: string) {
   owner.assertCurrent();
-  const rows = await owner.client.drizzle.select({ session: sessions })
-    .from(botSessionLinks).innerJoin(sessions, eq(botSessionLinks.sessionId, sessions.id))
-    .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
-    .orderBy(desc(botSessionLinks.archivedAt)).all();
+  const history = await readSessionListWithPreviews(async () => {
+    const rows = await owner.client.drizzle.select({ session: sessions })
+      .from(botSessionLinks).innerJoin(sessions, eq(botSessionLinks.sessionId, sessions.id))
+      .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
+      .orderBy(desc(botSessionLinks.archivedAt)).all();
+    return rows.map(({ session }) => ({
+      session, messageCount: 0, latestMessageExtract: null, latestMessageRole: null,
+    }));
+  }, () => owner.assertCurrent());
   owner.assertCurrent();
   return withSyncReadBatch(() =>
-    rows.map(({ session }) => sessionToCamel({
-      ...session, messageCount: 0, latestMessageContent: null, latestMessageRole: null,
+    history.map(({ session, preparedPreview }) => sessionToCamel({
+      ...session, messageCount: 0, preparedPreview,
     })),
   );
 }
