@@ -637,15 +637,18 @@ export function buildUserProvider(
       const wire = m.route?.wireProtocol ?? rt.wireProtocol ?? defaultWireProtocol(agent);
       const automaticApi = !m.api && !m.piApi && !m.route;
       const presetModelApi = presetModel?.api ?? presetModel?.piApi;
+      const presetFallbackApi = automaticApi
+        ? (sameRoute && !m.interfaceUnavailable ? presetModelApi : undefined) ?? presetApi
+        : undefined;
       const imported = !(m.route?.requestPath ?? rt.requestPath)
         ? providerModelRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl,
-            m.api ?? (agent === 'pi' ? m.piApi ?? wire : wire),
+            m.api ?? (agent === 'pi' ? m.piApi ?? presetFallbackApi ?? wire : presetFallbackApi ?? wire),
             automaticApi)
           ?? (hasDeclaredProviderInterface(m, agent, rt.catalogPresetId, resolvedBaseUrl, options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry)
             ? providerPresetModelRecord(rt.catalogPresetId, m.id, undefined, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
           ?? (sameRoute && presetModelApi && (m.api === presetModelApi || (automaticApi && !m.interfaceUnavailable))
             ? providerPresetModelRecord(preset?.id, m.id, presetModelApi, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
-          ?? providerModelGenerationRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? wire, followsPreset ? preset?.id : undefined)
+          ?? providerModelGenerationRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? presetFallbackApi ?? wire, followsPreset ? preset?.id : undefined)
         : undefined;
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
       const discoveredApi = m.discoveredMetadata?.nativeApi;

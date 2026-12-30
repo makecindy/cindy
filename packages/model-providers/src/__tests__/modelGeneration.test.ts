@@ -597,4 +597,30 @@ describe('dated model snapshot inheritance', () => {
       expect(laterMmddSnapshot.models[agent]![0]!.reasoningRequired, `mmdd/${agent}`).toBe(true);
     }
   });
+
+  it.each([
+    { presetId: 'mistral', modelId: 'deepseek-v4-1-flash-1214', expectedApi: 'mistral-conversations' },
+    { presetId: 'mistral', modelId: 'deepseek-v4-1-flash-0901', expectedApi: 'mistral-conversations' },
+    { presetId: 'google-vertex', modelId: 'gemini-2.5-pro-1214', expectedApi: 'google-vertex' },
+    { presetId: 'azure-openai-responses', modelId: 'gpt-5.4-1214', expectedApi: 'azure-openai-responses' },
+  ])('preserves preset-native API $expectedApi for unlisted dated snapshot $modelId on $presetId', ({ presetId, modelId, expectedApi }) => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === presetId)!;
+    const provider = buildUserProvider({
+      id: `fixture-${presetId}`,
+      name: preset.name,
+      runtimes: Object.fromEntries(
+        (['claude-code', 'codex', 'pi'] as const).map(agent => [agent, {
+          ...preset.runtimes[agent]!,
+          catalogPresetId: presetId,
+          models: [{ id: modelId, name: modelId }],
+        }]),
+      ),
+    }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = provider.models[agent]![0]!;
+      expect(model.api, `${presetId}/${agent}`).toBe(expectedApi);
+      if (agent === 'pi') expect(model.piApi, `${presetId}/pi`).toBe(expectedApi);
+    }
+  });
 });
