@@ -6,7 +6,6 @@ import path from 'node:path';
 
 import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
-import { matchesPreferredPluginEngine } from './pluginEngineSelection.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
@@ -264,7 +263,7 @@ export function pickPluginEngineRoute(
   const usable = views.filter(isPluginEngineUsable);
   if (usable.length === 0) return null;
 
-  let chosen = usable.find(view => matchesPreferredPluginEngine(preferred, view));
+  let chosen = preferred && usable.find(preferred);
   if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
     chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
   }

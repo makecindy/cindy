@@ -353,6 +353,60 @@ describe('import discovery limits', () => {
     }
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)
+  ('keeps the Voight public catalog distinct from %s account inventory', async agent => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'voight')!;
+    const runtime = preset.runtimes[agent]!;
+    const request = spec({ agent, ...runtime });
+    for (const ids of [[], ['qwen/public-model']]) {
+      const fetcher = vi.fn(async () => Response.json({
+        object: 'list', data: ids.map(id => ({ id })),
+      }));
+      const result = await fetchProviderModels(request, fetcher);
+      expect(result).toMatchObject({ ok: true, complete: false, models: ids.map(id => ({ id })) });
+      expect(result.models).toHaveLength(ids.length);
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(runtime.modelsUrl, expect.anything());
+    }
+  });
+
+  it('rejects failed, malformed and filtered Voight listings without accepting an empty account inventory', async () => {
+    const origin = 'https://gateway.voight.xyz';
+    const request = spec({ agent: 'pi', baseUrl: origin + '/v1', modelsUrl: origin + '/v1/models' });
+    for (const body of [
+      { object: 'list', data: [], error: { message: 'unavailable' } },
+      { object: 'list', data: [], error_code: 401 },
+      { object: 'list', data: [{}] },
+      { data: [] },
+    ]) {
+      expect(await fetchProviderModels(request, async () => Response.json(body)))
+        .toMatchObject({ ok: false, status: 200 });
+    }
+    expect(await fetchProviderModels(request, async () => Response.json({ error: 'invalid key' }, { status: 401 })))
+      .toMatchObject({ ok: false, status: 401 });
+    const filteredUrl = origin + '/v1/models?filter=chat';
+    const filtered = vi.fn(async () => Response.json({ object: 'list', data: [] }));
+    expect(await fetchProviderModels({ ...request, modelsUrl: filteredUrl }, filtered)).toMatchObject({ ok: false });
+    expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
+  });
+
+  it('applies Voight catalog semantics to the requested origin after rejecting a cross-origin override', async () => {
+    const official = 'https://gateway.voight.xyz/v1/models';
+    const custom = 'https://tenant.gateway.voight.xyz/v1/models';
+    const fetcher = vi.fn(async (_url: unknown) => Response.json({ object: 'list', data: [] }));
+    expect(await fetchProviderModels(spec({
+      agent: 'pi', baseUrl: 'https://gateway.voight.xyz/v1', modelsUrl: custom,
+    }), fetcher)).toMatchObject({ ok: true, complete: false, models: [] });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(official, expect.anything());
+
+    fetcher.mockClear();
+    expect(await fetchProviderModels(spec({
+      agent: 'pi', baseUrl: 'https://tenant.gateway.voight.xyz/v1', modelsUrl: official,
+    }), fetcher)).toMatchObject({ ok: false });
+    expect(fetcher).toHaveBeenNthCalledWith(1, custom, expect.anything());
+    expect(fetcher.mock.calls.every(([url]) => new URL(String(url)).origin === 'https://tenant.gateway.voight.xyz'))
+      .toBe(true);
+  });
+
   it('distinguishes an empty OpenHubs account inventory from HTTP 200 business failures', async () => {
     const request = spec({ agent: 'pi', baseUrl: 'https://openhubs.zhidemai.com/v1',
       modelsUrl: 'https://openhubs.zhidemai.com/v1/models', wireProtocol: 'openai-chat', allowEmpty: true });

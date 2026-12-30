@@ -125,7 +125,8 @@ import {
   type InteractionTouchLayout,
 } from '@/session/interactionTouchLayout';
 import { remoteSessionStore, useRemoteDeviceIdentity, useSessionInputProjection, useSessionRunStatus } from '@/session/remoteSessionStore';
-import type { PendingInteraction } from '@/session/types';
+import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
+import type { PendingInteraction, RemoteMessage } from '@/session/types';
 import { fontWeight, iconStroke, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, radius, spacing, typeScale } from '@/theme/tokens';
 import { contentToPreview } from '@/utils/contentPreview';
@@ -255,37 +256,62 @@ function InteractionPanelContent({
     setClosingAllAsync(true);
     onError(null);
     const decision = buildAskUserQuestionDecision({});
+    const batch = remoteSessionStore.beginInteractionBatchSource(sessionId, deviceId);
+    const isBatchCurrent = () => batch.isCurrent();
     try {
-      for (const entry of closeableAsyncAskItems) {
+      for (const original of closeableAsyncAskItems) {
+        if (!isBatchCurrent()) break;
+        let isCurrent = isBatchCurrent;
+        const entry = remoteSessionStore.findBulkDismissTarget(sessionId, deviceId, original);
+        if (!entry) continue;
         const reqId = readRequestId(entry);
         if (!reqId) continue;
         const isRetained = entry.retainedDraft === true;
         const isEntryStillVisible = () =>
-          remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(entry);
-        if (isRetained && !isEntryStillVisible()) continue;
+          remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(entry);
         const optimistic = !isRetained;
-        if (optimistic) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
+        if (optimistic) isCurrent = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
         try {
+          let ordinaryAccepted = false;
           if (isRetained) {
+            let persistedAskRow: RemoteMessage | undefined;
             await asyncQuestionNeedsSupplement(
               () => maker.resolveInteraction(reqId, decision),
               async () => {
-                if (!isEntryStillVisible() || !entry.persistId) return undefined;
+                if (!isBatchCurrent() || !isEntryStillVisible() || !entry.persistId) return undefined;
                 const rows = await maker.aroundMessagesByClientId(sessionId, entry.persistId, { radius: 0 });
-                return rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user')?.content;
+                if (!isBatchCurrent()) return undefined;
+                const match = rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user');
+                persistedAskRow = match;
+                return match?.content;
               },
               reqId,
             );
+            if (!isBatchCurrent()) break;
             if (!isEntryStillVisible()) continue;
             remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
+            if (persistedAskRow) findRemoteHistoryView(deviceId, sessionId)?.invalidate();
           } else {
-            await resolveInteractionResilient(maker, sessionId, reqId, decision);
+            await resolveInteractionResilient(maker, sessionId, reqId, decision, {
+              isCurrent,
+              onAccepted: () => { ordinaryAccepted = true; },
+            });
+            if (!isBatchCurrent()) break;
+            if (!isCurrent()) continue;
           }
           remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
           clearAskUserDraft(reqId);
-          if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
+          if (optimistic) {
+            remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, {
+              kind: 'confirmed',
+              accepted: ordinaryAccepted ? { deviceId, item: entry, decision } : undefined,
+            });
+          }
         } catch (err) {
-          if (isRetained && !isEntryStillVisible()) continue;
+          if (!isBatchCurrent()) break;
+          if (optimistic) {
+            if (!isCurrent()) continue;
+          } else if (!isEntryStillVisible()) continue;
           if (optimistic) {
             remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'restore', item: entry });
           }
@@ -294,9 +320,10 @@ function InteractionPanelContent({
         }
       }
     } finally {
+      batch.close();
       setClosingAllAsync(false);
     }
-  }, [closeableAsyncAskItems, closingAllAsync, maker, onError, sessionId, t]);
+  }, [closeableAsyncAskItems, closingAllAsync, deviceId, maker, onError, sessionId, t]);
   const [localActiveRequestId, setLocalActiveRequestId] = useState<string | null>(null);
   const activeRequestId = controlledActiveRequestId !== undefined
     ? controlledActiveRequestId
@@ -717,24 +744,34 @@ function InteractionItem({
     onError(null);
     const itemSnapshot = item;
     const current = () => !item.retainedDraft || (
-      remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
+      remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
+    let active = current;
     if (optimisticDismiss) {
-      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+      active = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
         item: itemSnapshot,
         decision,
       });
     }
     try {
       let retainedDraftUsedSupplement = false;
+      let retainedResolvedLocally = false;
+      let ordinaryResolvedLocally = false;
+      let retainedPersistedAskRow: RemoteMessage | undefined;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
-          () => maker.resolveInteraction(currentRequestId, decision),
+          async () => {
+            const receipt = await maker.resolveInteraction(currentRequestId, decision);
+            if (receipt && receipt.accepted === true) retainedResolvedLocally = true;
+            return receipt;
+          },
           async () => {
             if (!current() || !item.persistId) return undefined;
             const rows = await maker.aroundMessagesByClientId(sessionId, item.persistId, { radius: 0 });
-            return rows.find((row) => row.clientId === item.persistId && row.role === 'ask_user')?.content;
+            const match = rows.find((row) => row.clientId === item.persistId && row.role === 'ask_user');
+            retainedPersistedAskRow = match;
+            return match?.content;
           }, currentRequestId,
         );
         if (!current()) return;
@@ -752,9 +789,9 @@ function InteractionItem({
           queued.text = text;
           const steered = inputProjection.queuePaused ? false
             : await maker.input.steer(sessionId, queued, { touchUserSend: true });
+          if (!current()) return;
           if (steered !== true && steered !== false) throw new Error('Supplement receipt unavailable');
           if (!steered) {
-            if (!current()) return;
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
             if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
@@ -765,13 +802,19 @@ function InteractionItem({
           }
         }
       } else {
-        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
+        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision, {
+          isCurrent: active,
+          onAccepted: () => { ordinaryResolvedLocally = true; },
+        });
+        if (!active()) return;
       }
       if (item.retainedDraft) {
-        if (!retainedDraftUsedSupplement) {
-          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
+        const accepted = retainedResolvedLocally && !retainedDraftUsedSupplement && !retainedPersistedAskRow;
+        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId, accepted ? { deviceId, decision } : undefined);
+        if (retainedPersistedAskRow) {
+          if (typeof retainedPersistedAskRow.createdAt === 'string') remoteSessionStore.mergeMessages(sessionId, [retainedPersistedAskRow]);
+          findRemoteHistoryView(deviceId, sessionId)?.invalidate();
         }
-        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
       remoteSessionStore.releaseProtectedQuestion(sessionId, currentRequestId);
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
@@ -782,7 +825,12 @@ function InteractionItem({
         remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
       }
       if (optimisticDismiss || kind === 'plugin_publish_confirm') {
-        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
+        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
+          kind: 'confirmed',
+          accepted: optimisticDismiss && ordinaryResolvedLocally
+            ? { deviceId, item: itemSnapshot, decision }
+            : undefined,
+        });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
           sessionId,
@@ -791,7 +839,7 @@ function InteractionItem({
         );
       }
     } catch (err) {
-      if (item.retainedDraft && !current()) return;
+      if (!active()) return;
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
           kind: 'restore',

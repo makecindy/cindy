@@ -5,6 +5,7 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createResponsesCustomToolFunctionAdapter, normalizeResponsesToolItemIds } from "../custom-tool-function-adapter.js";
+import type { ResponseStreamDiagnostics } from "../custom-tool-function-adapter.js";
 
 async function collect(transform: Transform, body: string): Promise<string> {
   const chunks: Buffer[] = [];
@@ -578,15 +579,20 @@ describe("Responses custom-tool function adapter", () => {
       const rewritten = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
       expect(rewritten.map(event => event.type)).toEqual([
         "response.output_item.added",
+        ...(args ? ["response.function_call_arguments.delta"] : []),
         "response.custom_tool_call_input.delta",
         "response.custom_tool_call_input.done",
         "response.output_item.done",
         "response.completed",
       ]);
-      expect(rewritten[1]).toEqual({ type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_bad", delta: expectedInput });
-      expect(rewritten[2]).toEqual({ type: "response.custom_tool_call_input.done", output_index: 0, item_id: "ctc_bad", input: expectedInput });
-      expect(rewritten[3].item).toEqual(restored);
-      expect(rewritten[4].response.output).toEqual([restored]);
+      const done = args ? 2 : 1;
+      if (args) {
+        expect(rewritten[1]).toEqual({ type: "response.function_call_arguments.delta", output_index: 0, item_id: "ctc_bad", delta: args });
+      }
+      expect(rewritten[done]).toEqual({ type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_bad", delta: expectedInput });
+      expect(rewritten[done + 1]).toEqual({ type: "response.custom_tool_call_input.done", output_index: 0, item_id: "ctc_bad", input: expectedInput });
+      expect(rewritten[done + 2].item).toEqual(restored);
+      expect(rewritten[done + 3].response.output).toEqual([restored]);
     } else {
       expect(JSON.parse(output).output).toEqual([restored]);
     }
@@ -601,6 +607,34 @@ describe("Responses custom-tool function adapter", () => {
       { reqId: 11, tool: "exec", argumentsLength: args.length, ...warn },
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
+  });
+
+  it("forwards argument deltas as activity events and reports buffered argument diagnostics", async () => {
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"]);
+    const functionName = (adapter.adaptRequest(execRequest(), 21) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const transform = adapter.createResponseTransform(21, { contentType: "text/event-stream", contentEncoding: "" })!;
+    const first = '{"input":"text(';
+    const second = '\\"hi\\")"}';
+    const events = [
+      { type: "response.output_item.added", output_index: 0, item: { type: "function_call", id: "fc_exec", call_id: "call_exec", name: functionName, arguments: "" } },
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "fc_exec", delta: first },
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "fc_exec", delta: second },
+    ];
+    const output = await collect(transform, events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+
+    const rewritten = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    expect(rewritten.map(event => event.type)).toEqual([
+      "response.output_item.added",
+      "response.function_call_arguments.delta",
+      "response.function_call_arguments.delta",
+    ]);
+    expect(rewritten.slice(1).map(event => event.item_id)).toEqual(["ctc_exec", "ctc_exec"]);
+    expect(rewritten.slice(1).map(event => event.delta)).toEqual([first, second]);
+    const diagnostics = (transform as Transform & Partial<ResponseStreamDiagnostics>).responseStreamDiagnostics?.();
+    expect(diagnostics).toEqual({
+      execArgumentBytes: Buffer.byteLength(first, "utf8") + Buffer.byteLength(second, "utf8"),
+      lastExecArgumentDeltaAt: expect.any(Number),
+    });
   });
 
   it("bounds malformed-call diagnostics per response", async () => {

@@ -285,6 +285,7 @@ describe('this computer', () => {
   it.each([
     ['everything works', {}, null],
     ['it is still connecting', { linkStatus: 'connecting' }, 'connecting'],
+    ['Agent-Net enrollment was rejected before the link opened', { linkStatus: 'connecting', untrustedEnrollment: true }, 'enrollment-untrusted'],
     ['the connection is stopped', { linkStatus: 'stopped' }, 'stopped'],
     ['it waits for another copy of Cindy', { standby: true, linkStatus: 'stopped' }, 'standby'],
     ['its own relay is down', { issue: { kind: 'agent-net-relay-down' }, linkStatus: 'connecting' }, 'relay-down'],

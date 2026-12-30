@@ -185,10 +185,12 @@ const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:resume-members',
 ];
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -202,6 +204,11 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-get',
   'maker:hook-control:shared-prefs-set',
 ];
+
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -877,8 +884,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
       const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
@@ -903,11 +910,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
+    if (entry.channel === 'maker:mcp:custom:list') {
+      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -947,6 +958,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>

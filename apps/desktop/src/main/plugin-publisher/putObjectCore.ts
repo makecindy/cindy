@@ -14,11 +14,28 @@ export type PluginPublisherPutDisposition =
   | 'cancelled_incomplete'
   | 'cancelled_uncertain';
 
+const UPLOAD_NETWORK_CODES = [
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+  'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN',
+] as const;
+
+function networkDiagnosticCode(error: unknown) {
+  for (const item of [error, error instanceof Error ? error.cause : undefined]) {
+    if (!item || typeof item !== 'object' || !('code' in item)) continue;
+    const { code } = item;
+    const knownCode = UPLOAD_NETWORK_CODES.find(value => value === code);
+    if (knownCode) return knownCode;
+  }
+  return 'OTHER' as const;
+}
+
 export class PluginPublisherPutError extends Error {
   constructor(
     message: string,
     readonly disposition: PluginPublisherPutDisposition,
     readonly status = 0,
+    readonly diagnosticCode: ReturnType<typeof networkDiagnosticCode> | 'HTTP' | 'UPLOAD_TIMEOUT' = status ? 'HTTP' : 'OTHER',
   ) {
     super(message);
     this.name = 'PluginPublisherPutError';
@@ -51,7 +68,17 @@ export interface PutLocalFileOptions {
   resolveDispatcher?: (url: string, opts: { signal?: AbortSignal }) => Promise<Dispatcher | undefined>;
 }
 
-function classifyNetworkFailure(error: unknown): PluginPublisherPutDisposition {
+function classifyNetworkFailure(error: unknown, body: Readable): PluginPublisherPutDisposition {
+  if (body.readableDidRead) return 'commit_same_upload';
+  if (error instanceof Error && 'code' in error) {
+    if (
+      error.code === 'ECONNREFUSED' ||
+      error.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+      (error.code === 'ETIMEDOUT' && 'syscall' in error && error.syscall === 'connect')
+    ) {
+      return 'retry_same_url';
+    }
+  }
   const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
   if (/ENOTFOUND|EAI_AGAIN|CERT_|ERR_TLS|UNABLE_TO_VERIFY|ERR_INVALID_URL|TypeError/i.test(text)) {
     return 'retry_same_url';
@@ -88,11 +115,7 @@ async function putLocalFileWith(
 
   throwIfAborted(false);
 
-  const stream = handle.createReadStream({
-    autoClose: false,
-    start: 0,
-    highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
-  });
+  let stream: Readable | undefined;
   const counting = new Transform({
     highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
     transform(chunk: Buffer, _enc, cb) {
@@ -102,8 +125,6 @@ async function putLocalFileWith(
       cb(null, chunk);
     },
   });
-  stream.on('error', (err) => counting.destroy(err));
-  const body = stream.pipe(counting);
 
   const abortController = new AbortController();
   const onOuterAbort = (): void => abortController.abort();
@@ -122,6 +143,14 @@ async function putLocalFileWith(
       signal: abortController.signal,
     });
     throwIfAborted(false);
+    abortController.signal.throwIfAborted();
+    stream = handle.createReadStream({
+      autoClose: false,
+      start: 0,
+      highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
+    });
+    stream.on('error', (err) => counting.destroy(err));
+    const body = stream.pipe(counting);
     const requestImpl =
       options.requestImpl ??
       ((url, init) =>
@@ -181,17 +210,21 @@ async function putLocalFileWith(
           ? 'Plugin package upload stalled or exceeded the session window'
           : 'Plugin package upload stalled before any bytes were sent',
         bytesSent > 0 ? 'commit_same_upload' : 'retry_same_url',
+        0,
+        'UPLOAD_TIMEOUT',
       );
     }
     throw new PluginPublisherPutError(
       error instanceof Error ? error.message : String(error),
-      classifyNetworkFailure(error),
+      stream ? classifyNetworkFailure(error, counting) : 'retry_same_url',
+      0,
+      networkDiagnosticCode(error),
     );
   } finally {
     settled = true;
     clearInterval(stallTimer);
     options.signal?.removeEventListener('abort', onOuterAbort);
-    stream.destroy();
+    stream?.unpipe(counting);
     counting.destroy();
   }
 }

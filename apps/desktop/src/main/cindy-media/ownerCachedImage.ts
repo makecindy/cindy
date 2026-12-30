@@ -6,6 +6,7 @@ import { REMOTE_IMAGE_MAX_BYTES } from '../lightboxMediaActions.js';
 import { messages, sessions } from '../localDb/schema.js';
 import { readPinnedFile } from '../utils/pinnedDirectory.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { probeImageSize } from '../cindy-brain/imageProbe.js';
 import { createBlobStore } from './blobStore.js';
 
 function unavailable(): never {
@@ -49,6 +50,37 @@ async function readLegacyImage(db: LedgerDb, profileDir: string, url: string, ch
     check();
   }
   return { base64: bytes.toString('base64'), mimeType: target.mimeType };
+}
+
+export async function readOwnerPreviewSize(db: LedgerDb, profileDir: string, url: string, check: () => void) {
+  requireString(url, 'url');
+  check();
+  try {
+    const store = createBlobStore({ getUserDataDir: () => profileDir });
+    const ref = store.parseBlobUrl(url);
+    if (!ref) return unavailable();
+    const info = await getBlobInfo(ref.hash, db);
+    check();
+    if (!info || info.ext !== ref.ext || !info.mimeType.startsWith('image/')) return unavailable();
+    const { file, totalSize, mimeType } = await store.openBlobFile(url);
+    try {
+      if (totalSize !== info.bytes || info.mimeType !== mimeType) return unavailable();
+      const header = Buffer.alloc(Math.min(totalSize, 64 * 1024));
+      const { bytesRead } = await file.read(header, 0, header.length, 0);
+      check();
+      const size = probeImageSize(header.subarray(0, bytesRead));
+      if (size) return size;
+      if (bytesRead === totalSize || totalSize > 48 * 1024 * 1024) return unavailable();
+      const bytes = await file.readFile();
+      check();
+      return probeImageSize(bytes) ?? unavailable();
+    } finally {
+      await file.close();
+    }
+  } catch {
+    check();
+    return unavailable();
+  }
 }
 
 export async function readOwnerCachedImage(db: LedgerDb, profileDir: string, url: string, check: () => void) {
