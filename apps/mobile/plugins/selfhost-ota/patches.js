@@ -142,9 +142,6 @@ function patches() {
       '          return\n' +
       '        }',
       '        if let update = updateToLaunch {\n' +
-      '          // The loader callback can already run on the database queue, so the journal\n' +
-      '          // commit is queued instead of dispatched synchronously: a same-queue sync\n' +
-      '          // deadlocks with EXC_BREAKPOINT before the update can be stored.\n' +
       '          self.database.databaseQueue.async {\n' +
       '            do {\n' +
       '              let stored = try self.database.update(withId: update.updateId, config: self.config)\n' +

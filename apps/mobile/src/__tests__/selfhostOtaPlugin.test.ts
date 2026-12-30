@@ -47,17 +47,6 @@ describe('self-host native OTA build contract', () => {
     expect(patched.get(android + 'errorrecovery/ErrorRecoveryHandler.kt')).toContain('if (cindyActive) super.dispatchMessage(msg)');
     expect(patched.get('ios/EXUpdates/Procedures/StartupProcedure.swift')).toContain('errorRecovery.cindyRetire()');
   });
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：自托管 OTA 补丁入口（plugin.resolveSources 产出的 iOS EXUpdates
-   *   源码，进 iOS 整包），可观察结果是下载完成回调不再在数据库队列上同步等待自己。
-   * - Bug／规则依据：#28866 —— 加载器的成功回调可能就在 databaseQueue 上，补丁里的
-   *   databaseQueue.sync 属于同队列重入，libdispatch 直接 SIGTRAP（EXC_BREAKPOINT）。
-   * - 现有覆盖缺口：既有单测只锚定补丁文本，test-selfhost-ota-native.mjs 只做 swiftc -parse
-   *   语法检查，两边都不会发现同队列同步派发。
-   * - 最小失败输入：上游 FetchUpdateProcedure.swift 里那行 databaseQueue.sync 包装。
-   * - tier：unit（不编 iOS 整包、不上真机，只看补丁入口产出的源码）。
-   */
   it('queues the iOS journal commit instead of dispatching it on the database queue', () => {
     const { patched } = plugin.resolveSources(process.cwd());
     const source = patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift') ?? '';
