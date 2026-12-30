@@ -1064,10 +1064,20 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   const snap = raw as Record<string, unknown>;
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
+  let permissionMode: PermissionMode | null = null;
+  let newChatDefaultPermissionMode: 'auto' | 'bypassPermissions' | null = null;
+  if (typeof snap.permissionMode === 'string' && isSharedPermissionMode(snap.permissionMode) && snap.permissionMode !== 'plan') {
+    permissionMode = snap.permissionMode as PermissionMode;
+    newChatDefaultPermissionMode =
+      snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions'
+        ? snap.permissionMode
+        : null;
+  }
+  const fallbackVendorPermission: PermissionMode = newChatDefaultPermissionMode ?? permissionMode ?? 'auto';
   const nextLastByVendor: NewMakerDraft['lastByVendor'] = {
-    cc: { ...base.lastByVendor.cc },
-    codex: { ...base.lastByVendor.codex },
-    pi: { ...base.lastByVendor.pi },
+    cc: { ...defaultVendorPrefs('cc'), permissionMode: fallbackVendorPermission },
+    codex: { ...defaultVendorPrefs('codex'), permissionMode: fallbackVendorPermission },
+    pi: { ...defaultVendorPrefs('pi'), permissionMode: fallbackVendorPermission },
     orca: { ...base.lastByVendor.orca },
   };
   if (snap.lastByVendor && typeof snap.lastByVendor === 'object' && !Array.isArray(snap.lastByVendor)) {
@@ -1076,71 +1086,116 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
       const entry = rawLast[vendor];
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const rec = entry as Record<string, unknown>;
-      const prev = nextLastByVendor[vendor];
+      const fallback = nextLastByVendor[vendor];
       const perm = typeof rec.permissionMode === 'string' && isSharedPermissionMode(rec.permissionMode) && rec.permissionMode !== 'plan'
         ? (rec.permissionMode as PermissionMode)
-        : prev.permissionMode;
+        : fallback.permissionMode;
       nextLastByVendor[vendor] = {
-        ...prev,
+        ...fallback,
         ...(typeof rec.model === 'string' && rec.model.length > 0 ? { model: rec.model } : {}),
         ...(typeof rec.effort === 'string' && rec.effort.length > 0 ? { effort: rec.effort as Effort } : {}),
         permissionMode: perm,
-        ...(perm !== 'auto' ? { permissionModeCustomized: true } : {}),
-        ...(rec.providerId === null || typeof rec.providerId === 'string' ? { providerId: rec.providerId } : {}),
+        permissionModeCustomized: perm !== 'auto',
+        providerId: typeof rec.providerId === 'string' && rec.providerId.length > 0 ? rec.providerId : null,
       };
     }
   }
-  const nextModelChosen: Partial<Record<MakerVendor, boolean>> = { ...base.modelChosenByVendor };
+  const nextModelChosen: Partial<Record<MakerVendor, boolean>> = {};
   if (snap.modelChosenByVendor && typeof snap.modelChosenByVendor === 'object' && !Array.isArray(snap.modelChosenByVendor)) {
     const rawChosen = snap.modelChosenByVendor as Record<string, unknown>;
     for (const vendor of ['cc', 'codex', 'pi'] as const) {
-      if (typeof rawChosen[vendor] === 'boolean') nextModelChosen[vendor] = rawChosen[vendor];
+      if (rawChosen[vendor] === true) nextModelChosen[vendor] = true;
     }
   }
-  const fastModeByModel: Record<string, boolean | 'ultrafast'> = { ...base.fastModeByModel };
+  const fastModeByModel: Record<string, boolean | 'ultrafast'> = {};
   if (snap.fastModeByModel && typeof snap.fastModeByModel === 'object' && !Array.isArray(snap.fastModeByModel)) {
     for (const [k, v] of Object.entries(snap.fastModeByModel as Record<string, unknown>)) {
       if (k && (typeof v === 'boolean' || v === 'ultrafast')) fastModeByModel[k] = v;
     }
   }
-  const effortByModel: Record<string, Effort> = { ...base.effortByModel };
+  const effortByModel: Record<string, Effort> = {};
   if (snap.effortByModel && typeof snap.effortByModel === 'object' && !Array.isArray(snap.effortByModel)) {
     for (const [k, v] of Object.entries(snap.effortByModel as Record<string, unknown>)) {
       if (k && typeof v === 'string' && v.length > 0) effortByModel[k] = v as Effort;
     }
   }
-  let permissionMode = base.permissionMode;
-  let newChatDefaultPermissionMode = base.newChatDefaultPermissionMode ?? null;
-  if (typeof snap.permissionMode === 'string' && isSharedPermissionMode(snap.permissionMode) && snap.permissionMode !== 'plan') {
-    permissionMode = snap.permissionMode as PermissionMode;
-    newChatDefaultPermissionMode =
-      snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions'
-        ? snap.permissionMode
-        : null;
-  }
   const modelGroup = sanitizeModelGroupSelection(snap.selectedModelGroup) ?? null;
-  const pluginEngine = sanitizePluginEngine(snap.selectedPluginEngine);
+  let pluginEngine = sanitizePluginEngine(snap.selectedPluginEngine);
   let vendor: MakerVendor = base.vendor;
   let localBuiltinVendor = base.localBuiltinVendor;
-  if (snap.selectedRoute && typeof snap.selectedRoute === 'object' && !Array.isArray(snap.selectedRoute)) {
-    const route = snap.selectedRoute as Record<string, unknown>;
+  let remoteModelChoice: NewMakerDraft['remoteModelChoice'] = undefined;
+  let agentDeviceId: string | null = null;
+  let agentDeviceName: string | null = null;
+  let remoteTargetSourcePinned = false;
+  const applyLocalBuiltInRoute = (route: Record<string, unknown>) => {
     const routeVendor: SelectableVendor | null =
       route.harness === 'claude' ? 'cc' : route.harness === 'codex' ? 'codex' : route.harness === 'pi' ? 'pi' : null;
-    if (routeVendor) {
-      vendor = routeVendor;
-      localBuiltinVendor = routeVendor;
-      if (typeof route.model === 'string' && route.model.length > 0) {
-        nextLastByVendor[routeVendor] = {
-          ...nextLastByVendor[routeVendor],
-          model: route.model,
-          ...(typeof route.effort === 'string' && route.effort.length > 0 ? { effort: route.effort as Effort } : {}),
-          ...(route.providerId === null || typeof route.providerId === 'string' ? { providerId: route.providerId } : {}),
+    if (!routeVendor) return;
+    vendor = routeVendor;
+    localBuiltinVendor = routeVendor;
+    if (typeof route.model === 'string' && route.model.length > 0) {
+      nextLastByVendor[routeVendor] = {
+        ...nextLastByVendor[routeVendor],
+        model: route.model,
+        ...(typeof route.effort === 'string' && route.effort.length > 0 ? { effort: route.effort as Effort } : {}),
+        ...(route.providerId === null || typeof route.providerId === 'string' ? { providerId: route.providerId } : {}),
+      };
+    }
+  };
+  if (snap.selectedRoute && typeof snap.selectedRoute === 'object' && !Array.isArray(snap.selectedRoute)) {
+    applyLocalBuiltInRoute(snap.selectedRoute as Record<string, unknown>);
+  }
+  const effectiveRoute = snap.selectedAppDefaultRoute && typeof snap.selectedAppDefaultRoute === 'object' && !Array.isArray(snap.selectedAppDefaultRoute)
+    ? (snap.selectedAppDefaultRoute as Record<string, unknown>)
+    : null;
+  if (effectiveRoute) {
+    const rawDeviceId = typeof effectiveRoute.agentDeviceId === 'string' ? sanitizeAgentDeviceId(effectiveRoute.agentDeviceId) : null;
+    if (effectiveRoute.harness === 'acp') {
+      const fromRoute = sanitizePluginEngine({
+        providerId: effectiveRoute.providerId,
+        modelId: effectiveRoute.model,
+        ...(rawDeviceId ? { deviceId: rawDeviceId } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(typeof effectiveRoute.effort === 'string' ? { effort: effectiveRoute.effort } : {}),
+        ...(effectiveRoute.fastMode === true || effectiveRoute.fastMode === 'ultrafast' ? { fastMode: effectiveRoute.fastMode } : {}),
+      });
+      if (fromRoute) pluginEngine = fromRoute;
+    } else if (rawDeviceId) {
+      const routeVendor: SelectableVendor | null =
+        effectiveRoute.harness === 'claude' ? 'cc' : effectiveRoute.harness === 'codex' ? 'codex' : effectiveRoute.harness === 'pi' ? 'pi' : null;
+      const model = typeof effectiveRoute.model === 'string' ? effectiveRoute.model.trim() : '';
+      const providerId = typeof effectiveRoute.providerId === 'string' ? effectiveRoute.providerId.trim() : '';
+      if (routeVendor && model && providerId) {
+        vendor = routeVendor;
+        pluginEngine = null;
+        const preservedName = base.remoteModelChoice?.deviceId === rawDeviceId
+          ? base.remoteModelChoice.deviceName
+          : (base.agentDeviceId === rawDeviceId ? base.agentDeviceName ?? undefined : undefined);
+        agentDeviceId = base.remoteHostId ? null : rawDeviceId;
+        agentDeviceName = base.remoteHostId ? null : (preservedName ?? null);
+        remoteModelChoice = {
+          deviceId: rawDeviceId,
+          ...(preservedName ? { deviceName: preservedName } : {}),
+          vendor: routeVendor,
+          model,
+          providerId,
+          effort: (typeof effectiveRoute.effort === 'string' && effectiveRoute.effort.length > 0
+            ? effectiveRoute.effort
+            : nextLastByVendor[routeVendor].effort) as Effort,
+          fastMode: effectiveRoute.fastMode === true || effectiveRoute.fastMode === 'ultrafast'
+            ? effectiveRoute.fastMode
+            : false,
+          sourcePinned: !modelGroup,
         };
+        remoteTargetSourcePinned = !modelGroup;
       }
+    } else {
+      applyLocalBuiltInRoute(effectiveRoute);
     }
   }
   const hasExplicitHostSelection = Boolean(
     snap.selectedRoute
+    || snap.selectedAppDefaultRoute
     || pluginEngine
     || modelGroup
     || Object.values(nextModelChosen).some(Boolean)
@@ -1183,6 +1238,10 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     defaultTupleSelectionCustomized: base.defaultTupleSelectionCustomized || hasExplicitHostSelection,
     modelGroup,
     pluginEngine,
+    remoteModelChoice,
+    agentDeviceId,
+    agentDeviceName,
+    remoteTargetSourcePinned,
     worktreeEnabled,
     worktreePreferenceCustomized,
     ...(worktreeMode !== undefined ? { worktreeMode } : { worktreeMode: undefined }),

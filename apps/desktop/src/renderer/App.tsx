@@ -185,16 +185,44 @@ function applyRemoteWorkerRolesMutation(payload: {
 let hostDefaultsHydratedKey: string | null = null;
 let inFlightDefaultsImportKey: string | null = null;
 let hostDefaultsHydrationSeq = 0;
-let hostDefaultsLocalWriteSeq = 0;
+let hostDefaultsLocalDirtySeq = 0;
+let lastHostDefaultsPayloadSignature: string | null = null;
+let inFlightHostDefaultsRefreshCount = 0;
 let applyingHostDefaults = false;
+
+function isHostDefaultsPrimaryWindow(): boolean {
+  return !isSecondaryWindow() && !isSidebarWindow();
+}
 
 function hostDefaultsOwnerKey(owner: { dataOwnerId: string | null; generation: number }): string | null {
   return owner.dataOwnerId ? `${owner.dataOwnerId}:${owner.generation}` : null;
 }
 
+function serializeHostDefaultsPayload(payload: Record<string, unknown>): string {
+  const { ownerStamp: _ownerStamp, appDefaultModelRequestId: _reqId, ...rest } = payload;
+  return JSON.stringify(rest);
+}
+
+function computeCurrentHostDefaultsSignature(owner: { dataOwnerId: string | null; generation: number }): string | null {
+  const built = buildNewMakerDraftMirrorPayload({
+    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+  });
+  return built ? serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>) : null;
+}
+
+function noteLocalDefaultsMutationIfChanged(): void {
+  if (applyingHostDefaults || !isHostDefaultsPrimaryWindow()) return;
+  if (window.electronAPI?.hostClientMode !== true || !window.electronAPI.hostNewMakerDefaults) return;
+  const owner = getDataOwnerGeneration();
+  const signature = computeCurrentHostDefaultsSignature(owner);
+  if (signature !== null && signature !== lastHostDefaultsPayloadSignature) {
+    hostDefaultsLocalDirtySeq += 1;
+  }
+}
+
 function canSendHostDefaultsSync(owner: { dataOwnerId: string | null; generation: number }): boolean {
   if (window.electronAPI?.hostClientMode !== true || !window.electronAPI.hostNewMakerDefaults) return true;
-  if (applyingHostDefaults) return false;
+  if (!isHostDefaultsPrimaryWindow() || applyingHostDefaults) return false;
   const key = hostDefaultsOwnerKey(owner);
   return key !== null && hostDefaultsHydratedKey === key;
 }
@@ -206,22 +234,33 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
   const key = hostDefaultsOwnerKey(owner);
   if (!key || !owner.dataOwnerId) return false;
   const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
-  const needsImport = forceImport || hostDefaultsHydratedKey !== key;
+  const primary = isHostDefaultsPrimaryWindow();
+  const needsImport = primary && (forceImport || hostDefaultsHydratedKey !== key);
   if (needsImport && inFlightDefaultsImportKey === key) return false;
   const seq = ++hostDefaultsHydrationSeq;
-  const writeSeqAtStart = hostDefaultsLocalWriteSeq;
+  const dirtyAtStart = hostDefaultsLocalDirtySeq;
   if (needsImport) inFlightDefaultsImportKey = key;
+  else inFlightHostDefaultsRefreshCount += 1;
   try {
     let snapshot: Record<string, unknown>;
     if (needsImport) {
       const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
       if (!built) return false;
+      lastHostDefaultsPayloadSignature = serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>);
       snapshot = await hostApi.importFromWindow(built.payload as unknown as Record<string, unknown>);
     } else {
       snapshot = await hostApi.getSnapshot();
     }
-    if (seq !== hostDefaultsHydrationSeq || !isDataOwnerPushStampCurrent(stamp)) return false;
-    if (!needsImport && hostDefaultsLocalWriteSeq !== writeSeqAtStart) return false;
+    if (!isDataOwnerPushStampCurrent(stamp)) return false;
+    if (needsImport) {
+      hostDefaultsHydratedKey = key;
+      if (hostDefaultsLocalDirtySeq !== dirtyAtStart) {
+        syncNewMakerPrefs();
+        return true;
+      }
+    }
+    if (seq !== hostDefaultsHydrationSeq) return false;
+    if (!needsImport && hostDefaultsLocalDirtySeq !== dirtyAtStart) return false;
     applyingHostDefaults = true;
     try {
       applyHostProviderModelMemory(owner.dataOwnerId, snapshot.providerModelMemory);
@@ -229,17 +268,21 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
     } finally {
       applyingHostDefaults = false;
     }
-    hostDefaultsHydratedKey = key;
+    lastHostDefaultsPayloadSignature = computeCurrentHostDefaultsSignature(owner);
+    if (primary) hostDefaultsHydratedKey = key;
     return true;
   } catch {
     return false;
   } finally {
     if (needsImport && inFlightDefaultsImportKey === key) inFlightDefaultsImportKey = null;
+    if (!needsImport) inFlightHostDefaultsRefreshCount = Math.max(0, inFlightHostDefaultsRefreshCount - 1);
   }
 }
 
 function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   const owner = getDataOwnerGeneration();
+  const isHostMode = window.electronAPI?.hostClientMode === true && Boolean(window.electronAPI.hostNewMakerDefaults);
+  if (isHostMode) noteLocalDefaultsMutationIfChanged();
   if (!canSendHostDefaultsSync(owner)) return;
   const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
   if (!draft) return;
@@ -249,8 +292,13 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     appDefaultModelRequestId,
   });
   if (!built) return;
-  hostDefaultsLocalWriteSeq += 1;
   const { payload } = built;
+  if (isHostMode) {
+    const signature = serializeHostDefaultsPayload(payload as unknown as Record<string, unknown>);
+    if (!appDefaultModelRequestId && signature === lastHostDefaultsPayloadSignature) return;
+    if (inFlightHostDefaultsRefreshCount > 0 && signature === lastHostDefaultsPayloadSignature) return;
+    lastHostDefaultsPayloadSignature = signature;
+  }
   const cc = draft.lastByVendor.cc;
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,

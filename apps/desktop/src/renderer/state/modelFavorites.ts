@@ -95,13 +95,11 @@ function enqueueHostFavoriteMutation(
   void runSerializedHostFavoriteOp(async (_seq, isLatest) => {
     const api = hostFavoritesApi();
     if (!api || !isOwnerStampStillCurrent(stamp)) return;
-    if (!isModelFavoritesHostSynced(stamp.dataOwnerId)) {
+    if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) {
       try {
-        const imported = await api.importFromWindow(preMutationLocalItems);
+        await api.importFromWindow(preMutationLocalItems);
         if (!isOwnerStampStillCurrent(stamp)) return;
-        setModelFavoritesHostSynced(stamp.dataOwnerId, true);
-        if (!isLatest()) return;
-        replaceModelFavoritesFromHost(stamp.dataOwnerId, imported as ModelFavoriteItem[]);
+        setModelFavoritesHostSynced(stamp.dataOwnerId, true, stamp.ownerGeneration);
       } catch {
         return;
       }
@@ -112,7 +110,7 @@ function enqueueHostFavoriteMutation(
       if (!isOwnerStampStillCurrent(stamp) || !isLatest()) return;
       replaceModelFavoritesFromHost(stamp.dataOwnerId, items as ModelFavoriteItem[]);
     } catch {
-      if (!isModelFavoritesHostSynced(stamp.dataOwnerId)) return;
+      if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) return;
       try {
         const refreshed = await api.get();
         if (!isOwnerStampStillCurrent(stamp) || !isLatest()) return;

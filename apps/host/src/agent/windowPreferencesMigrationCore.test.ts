@@ -244,6 +244,39 @@ test('mid-import failure leaves no marker and retrying later yields identical me
   assert.equal(readJson('host-new-maker-defaults.json').windowImported, true);
 });
 
+test('remote agent switch after desktop import updates selectedAppDefaultRoute so selectedAgentKind stays accurate', async t => {
+  t.after(async () => {
+    await resetOwner('owner-alpha');
+  });
+  await resetOwner('owner-alpha');
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high', fastMode: false },
+    selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high', fastMode: false },
+    lastByVendor: {
+      cc: { model: 'claude-opus-4-8', effort: 'high', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+    worktreeEnabled: true,
+  });
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedAgentKind, 'claude-code');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai',
+    modelId: 'gpt-5-4',
+    active: true,
+    markModelChoice: true,
+    selectDraftAgent: true,
+    effort: 'medium',
+  });
+  const afterSwitch = await getHostNewMakerDefaults('claude-code');
+  assert.equal(afterSwitch.selectedAgentKind, 'codex');
+  const snap = await getHostNewMakerDraftSnapshot();
+  assert.equal(snap.selectedAppDefaultRoute?.harness, 'codex');
+  assert.equal(snap.selectedAppDefaultRoute?.model, 'gpt-5-4');
+});
+
 test('switching accounts isolates favorites and defaults with zero cross-account leakage', async t => {
   t.after(async () => {
     await resetOwner('owner-beta');

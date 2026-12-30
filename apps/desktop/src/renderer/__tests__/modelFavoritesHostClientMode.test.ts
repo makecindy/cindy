@@ -162,9 +162,88 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
       permissionMode: 'auto',
       worktreeEnabled: false,
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+      },
+      fastModeByModel: {},
+      effortByModel: {},
     });
     expect(draft.getDraft().modelGroup).toBeNull();
     expect(draft.getDraft().pluginEngine).toBeNull();
+    expect(draft.getDraft().fastModeByModel).toEqual({});
+    expect(draft.getDraft().effortByModel).toEqual({});
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5-4',
+        agentDeviceId: 'peer-mac-1',
+        effort: 'high',
+        fastMode: true,
+      },
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+      },
+      worktreeEnabled: false,
+    });
+    expect(draft.getDraft().agentDeviceId).toBe('peer-mac-1');
+    expect(draft.getDraft().remoteModelChoice?.model).toBe('gpt-5-4');
+    expect(draft.getDraft().remoteModelChoice?.deviceId).toBe('peer-mac-1');
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+      },
+      worktreeEnabled: false,
+    });
+    expect(draft.getDraft().agentDeviceId).toBeNull();
+    expect(draft.getDraft().remoteModelChoice).toBeUndefined();
+    expect(draft.getDraft().vendor).toBe('cc');
+  });
+
+  it('preserves both back-to-back pre-import favorite mutations when a second op queues during importFromWindow', async () => {
+    const preLocal: favs.ModelFavoriteItem[] = [
+      { uid: 'fav-1', providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc' },
+      { uid: 'fav-2', providerId: 'openai', modelId: 'gpt-5-4', agent: 'codex' },
+    ];
+    memStorage.setItem(`${favs.__STORAGE_KEY}:owner-a`, JSON.stringify({ uidSeq: 3, items: preLocal }));
+    let hostItems: favs.ModelFavoriteItem[] = [];
+    let releaseImport: (() => void) | null = null;
+    const appliedKinds: string[] = [];
+    const hostModelFavorites = {
+      get: vi.fn(async () => hostItems),
+      importFromWindow: vi.fn(async (items: readonly favs.ModelFavoriteItem[]) => {
+        await new Promise<void>(resolve => { releaseImport = resolve; });
+        hostItems = [...items];
+        return hostItems;
+      }),
+      apply: vi.fn(async (mutation: { kind: string; item?: favs.ModelFavoriteConfig; expected?: { uid: string } }) => {
+        appliedKinds.push(mutation.kind);
+        if (mutation.kind === 'remove' && mutation.expected) {
+          hostItems = hostItems.filter(item => item.uid !== mutation.expected!.uid);
+        } else if (mutation.kind === 'add' && mutation.item) {
+          hostItems = [...hostItems, { uid: 'fav-3', ...mutation.item }];
+        }
+        return hostItems;
+      }),
+      onChanged: vi.fn(() => () => {}),
+    };
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      electronAPI: { hostClientMode: true, hostModelFavorites },
+    });
+
+    favs.setModelFavoritesOwner('owner-a');
+    favs.removeModelFavorite('fav-1');
+    await vi.waitFor(() => expect(releaseImport).not.toBeNull());
+    favs.addModelFavorite({ providerId: 'moonshot', modelId: 'kimi-k3', agent: 'pi' });
+    releaseImport!();
+    await vi.waitFor(() => expect(appliedKinds).toEqual(['remove', 'add']));
+    expect(favs.listModelFavorites().map(item => item.modelId)).toEqual(['gpt-5-4', 'kimi-k3']);
   });
 
   it('runs importFromWindow before applying pre-import favorite edits and preserves local favorites if import fails', async () => {

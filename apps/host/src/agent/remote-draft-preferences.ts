@@ -409,10 +409,26 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
   if (pref.agent === undefined && pref.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
     await mutate(next => {
       if (hasModelGroup) {
-        if (modelGroup === null) delete next.selectedModelGroup;
-        else if (modelGroup) {
+        if (modelGroup === null) {
+          delete next.selectedModelGroup;
+          if (next.selectedOverlay) next.selectedOverlay = { ...next.selectedOverlay, modelGroupId: null };
+          if (next.selectedAppDefaultRoute?.modelGroup) {
+            const { modelGroup: _mg, ...rest } = next.selectedAppDefaultRoute;
+            next.selectedAppDefaultRoute = rest;
+          }
+        } else if (modelGroup) {
           next.selectedModelGroup = modelGroup;
-          if (!isExpandedModelGroupId(modelGroup.id)) delete next.selectedPluginEngine;
+          next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
+          if (!isExpandedModelGroupId(modelGroup.id)) {
+            delete next.selectedPluginEngine;
+            if (next.selectedAppDefaultRoute?.harness === 'acp') {
+              if (next.selectedRoute) next.selectedAppDefaultRoute = { ...next.selectedRoute, modelGroup: modelGroup.id };
+              else delete next.selectedAppDefaultRoute;
+            }
+          }
+          if (next.selectedAppDefaultRoute) {
+            next.selectedAppDefaultRoute = { ...next.selectedAppDefaultRoute, modelGroup: modelGroup.id };
+          }
         }
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
@@ -470,9 +486,22 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       };
       if (hasModelGroup && modelGroup && isExpandedModelGroupId(modelGroup.id)) {
         next.selectedModelGroup = modelGroup;
+        next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
       } else {
         delete next.selectedModelGroup;
+        next.selectedOverlay = { modelGroupId: null, pluginModel: null };
       }
+      const nextAcpRoute = normalizeCompanionModelRoute({
+        harness: 'acp',
+        providerId,
+        model: modelId,
+        ...(deviceId ? { agentDeviceId: deviceId } : {}),
+        ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        fastMode: resolvedFast ?? false,
+        ...(next.selectedModelGroup?.id ? { modelGroup: next.selectedModelGroup.id } : {}),
+      });
+      if (nextAcpRoute) next.selectedAppDefaultRoute = nextAcpRoute;
+      else delete next.selectedAppDefaultRoute;
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
     }, assertWritable);
     return getHostNewMakerDefaults('claude-code');
@@ -555,6 +584,14 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
         fastMode: pref.fast,
       });
       delete next.selectedPluginEngine;
+      if (next.selectedRoute) {
+        next.selectedAppDefaultRoute = {
+          ...next.selectedRoute,
+          ...(next.selectedModelGroup?.id ? { modelGroup: next.selectedModelGroup.id } : {}),
+        };
+      } else {
+        delete next.selectedAppDefaultRoute;
+      }
     } else if (pref.active === true && !taskProviderId && (effort !== undefined || pref.fast !== undefined)
       && next.selectedRoute?.harness === (agent === 'claude-code' ? 'claude' : agent)
       && next.selectedRoute.model === modelId) {
@@ -563,10 +600,30 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
         ...(effort !== undefined ? { effort } : {}),
         ...(pref.fast !== undefined ? { fastMode: pref.fast } : {}),
       });
+      if (next.selectedRoute && next.selectedAppDefaultRoute && !next.selectedAppDefaultRoute.agentDeviceId
+        && next.selectedAppDefaultRoute.harness === next.selectedRoute.harness
+        && next.selectedAppDefaultRoute.model === next.selectedRoute.model) {
+        next.selectedAppDefaultRoute = {
+          ...next.selectedRoute,
+          ...(next.selectedAppDefaultRoute.modelGroup ? { modelGroup: next.selectedAppDefaultRoute.modelGroup } : {}),
+        };
+      }
     }
     if (hasModelGroup) {
-      if (modelGroup === null) delete next.selectedModelGroup;
-      else next.selectedModelGroup = modelGroup;
+      if (modelGroup === null) {
+        delete next.selectedModelGroup;
+        if (next.selectedOverlay) next.selectedOverlay = { ...next.selectedOverlay, modelGroupId: null };
+        if (next.selectedAppDefaultRoute?.modelGroup) {
+          const { modelGroup: _mg, ...rest } = next.selectedAppDefaultRoute;
+          next.selectedAppDefaultRoute = rest;
+        }
+      } else if (modelGroup) {
+        next.selectedModelGroup = modelGroup;
+        next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
+        if (next.selectedAppDefaultRoute) {
+          next.selectedAppDefaultRoute = { ...next.selectedAppDefaultRoute, modelGroup: modelGroup.id };
+        }
+      }
     }
     if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
   }, assertWritable);
