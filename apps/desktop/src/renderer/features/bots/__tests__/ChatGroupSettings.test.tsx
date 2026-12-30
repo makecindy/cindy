@@ -226,6 +226,29 @@ it('explains how to select a folder that has not been added as a project', async
   expect(await screen.findByText('bots.groupChat.settings.projectDirNotRegistered')).toBeTruthy();
 });
 
+it.each(['stay', 'leave'] as const)('asks about trusting the selected folder again and only saves if the settings %s open', async (next) => {
+  const { installRepositoryTrustPrompt } = await import('@/lib/repositoryTrust');
+  let answer!: (trusted: boolean) => void;
+  const confirmTrust = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+  const uninstall = installRepositoryTrustPrompt({ confirm: confirmTrust, reportFailure: vi.fn() });
+  window.electronAPI.dialog = { ...window.electronAPI.dialog, showOpenDirectory: vi.fn().mockResolvedValue({ success: true, path: '/work/site' }) };
+  window.electronAPI.worktreeRepositoryTrust = vi.fn(async () => ({ status: 'confirm' as const, repository: '/work/site' }));
+  mocks.updateBotGroup.mockReset().mockResolvedValue({ ok: true });
+  try {
+    const view = renderAt({ ...group(true), projectDir: '/work/site' }, 'manage');
+    openMenu(screen.getByTitle('/work/site'));
+    fireEvent.click(await screen.findByText('bots.groupChat.settings.projectDirChange'));
+    await waitFor(() => expect(confirmTrust).toHaveBeenCalledExactlyOnceWith('/work/site'));
+    expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+    if (next === 'leave') view.unmount();
+    await act(async () => answer(false));
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(next === 'stay' ? 1 : 0);
+  } finally {
+    uninstall();
+    delete window.electronAPI.worktreeRepositoryTrust;
+  }
+});
+
 it('keeps saved fields until a newer snapshot arrives and retries the read without repeating the write', async () => {
   const initial = { ...group(true), topic: 'Old topic', description: 'Old description' };
   const view = renderAt(initial, 'edit');
@@ -879,6 +902,27 @@ it('offers sole human owner one-step leave-and-dissolve even when their own comp
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.leaveAndDissolveNote', confirmVariant: 'destructive' }));
   expect(row(key('manage'))).toBeTruthy();
+});
+
+it('requires a new selection if the chosen successor leaves before confirmation', async () => {
+  const initial = group(true);
+  const peers = ['u1', 'u2'].map(actorId => ({
+    actorId, botId: actorId, actorKind: 'human' as const, name: actorId, avatar: '', avatarColor: 'blue',
+    status: 'active' as const, isOwned: false, role: 'member' as const,
+  }));
+  const { update } = renderAt({ ...initial, members: [...initial.members, ...peers] });
+  fireEvent.click(row(LEAVE));
+  fireEvent.click(await screen.findByTestId('chat-group-transfer-candidate-u2'));
+  update({ ...initial, members: [...initial.members, peers[0]!] });
+  const confirm = screen.getByTestId('chat-group-transfer-leave-confirm');
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('chat-group-transfer-candidate-u1'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room', action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
 });
 
 it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {

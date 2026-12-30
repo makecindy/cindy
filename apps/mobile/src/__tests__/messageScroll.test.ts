@@ -407,6 +407,25 @@ describe('messageScroll', () => {
     expect(findMobileRenderItemKeyByClientId(items, 'thinking')).toBe('work-thinking');
     expect(findMobileRenderItemKeyByClientId(items, 'bash-1')).toBe('work-thinking');
     expect(findMobileRenderItemKeyByClientId(items, 'missing')).toBeNull();
+
+    const imageTool = toolUse('img-tool-1', 'mcp__cindy__ghost_call', { prompt: 'cover' }, 4);
+    const imageItems = renderItems([
+      remoteMessage({ id: 'u-img', role: 'user', content: 'draw a cover', createdAt: at(1) }),
+      imageTool,
+      remoteMessage({
+        id: 'img-res-1',
+        role: 'tool_result',
+        toolUseId: 'img-tool-1',
+        content: JSON.stringify({
+          ok: true,
+          result: { xdt_image_url: `cindy-media://blobs/${'a'.repeat(64)}.png` },
+        }),
+        createdAt: at(5),
+      }),
+    ]);
+    const mediaItem = imageItems.find((item) => item.type === 'tool_media');
+    expect(mediaItem).toBeDefined();
+    expect(findMobileRenderItemKeyByClientId(imageItems, 'img-tool-1')).toBe(mediaItem!.key);
   });
 });
 

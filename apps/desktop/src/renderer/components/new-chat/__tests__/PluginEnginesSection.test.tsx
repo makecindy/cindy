@@ -43,6 +43,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.favoritesSaveFailed': 'Failed to save favorites',
         'newChat.modelSelector.unified.railRemoteProvider': `${o.provider} · ${o.device}`,
         'newChat.modelSelector.trigger.aria': `Select model. Current: ${o.model}`,
+        'newChat.modelSelector.trigger.pendingAria': `Select model. Next message: ${o.agent} · ${o.model}`,
+        'newChat.modelSelector.trigger.agent.pending': `Next: ${o.agent}`,
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.unresolved': 'Model details unavailable',
         'pluginUi.settings': 'Plugin settings',
@@ -1044,6 +1046,50 @@ describe('host-routed plugin engine trigger', () => {
         onSelect: vi.fn(),
       },
     }));
+
+  const agy = engine('fixture:agy', 'Google Gemini', {
+    harnessBrand: 'antigravity', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, standaloneProvider: true,
+    hostModelRouting: { protocols: ['google-generative-ai'] },
+    models: [{ id: 'neon', displayName: 'Subscription Neon' }],
+  });
+  const custom: ProviderView = {
+    id: 'custom-host', name: 'Orchid API', source: 'user', agents: ['pi'], connected: true,
+    auth: { method: 'apiKey' },
+    routing: { pi: { wireProtocol: 'google-generative-ai', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+    models: { pi: [{ ...row('neon', 'Gemini Neon'), piApi: 'google-generative-ai' }] },
+  };
+
+  it.each(['draft', 'session', 'pending'])('identifies the custom Antigravity source on the %s trigger', state => {
+    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon' };
+    const selected = { ...selection, engine: agy, engineName: agy.name };
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[{ ...custom, id: 'other', name: 'Other API' }, custom]}
+      pluginEngines={state === 'draft' ? { engines: [agy], active: selection, onSelect: vi.fn() } : undefined}
+      pluginEngineSession={state === 'session' ? { ...selected, onSelectModel: vi.fn() } : undefined}
+      pluginEnginePending={state === 'pending' ? selected : undefined}
+    />);
+    const trigger = screen.getByRole('button', { name: /Antigravity · Orchid API.*Gemini Neon/ });
+    expect(trigger.textContent).toContain('Orchid API');
+    expect(trigger.textContent).toContain('Gemini Neon');
+    expect(trigger.title).toContain('Antigravity · Orchid API');
+    expect(trigger.title).not.toMatch(/Google Gemini|Other API|custom-host/);
+  });
+
+  it('does not infer an Antigravity account from a matching model on a different source', () => {
+    renderTrigger(agy, 'removed-provider', 'neon', [custom]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Antigravity · Model details unavailable' });
+    expect(trigger.textContent).not.toMatch(/Google Gemini|Orchid API|removed-provider/);
+  });
+
+  it('keeps the direct Google Gemini subscription separate from the custom Antigravity source', () => {
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[custom]}
+      pluginEngines={{ engines: [agy], active: { providerId: agy.providerId, modelId: 'neon' }, onSelect: vi.fn() }}
+    />);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Google Gemini · Subscription Neon' });
+    expect(trigger.textContent).toBe('Subscription Neon');
+  });
 
   it('shows the selected model name from the chosen host provider', () => {
     const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');

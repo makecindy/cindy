@@ -48,6 +48,22 @@ describe('providerShareAvailabilityPolicyCore', () => {
     fs.rmSync(state.root, { recursive: true, force: true });
   });
 
+  it('routes native pool revocations exclusively to the original transport across restarts', async () => {
+    const disableLegacy = vi.fn(), disableAgentNetPool = vi.fn(), save = vi.fn();
+    const writer = createAvailabilityPolicy(disableLegacy, { disableAgentNetPool });
+    await writer.rememberAvailabilityShare('down', 'group', 'agent-net');
+    const unsupported = createAvailabilityPolicy(disableLegacy);
+    expect(unsupported.hasAgentNetPoolRegistration('down')).toBe(true);
+    await expect(unsupported.withAvailabilityPolicyMutation('group', save)).rejects.toThrow('Native pool revocation is unavailable');
+    expect(save).not.toHaveBeenCalled();
+    const active = createAvailabilityPolicy(disableLegacy, { disableAgentNetPool });
+    await active.withAvailabilityPolicyMutation('group', save);
+    expect(disableLegacy).not.toHaveBeenCalled();
+    expect(disableAgentNetPool).toHaveBeenCalledWith('down');
+    expect(disableAgentNetPool.mock.invocationCallOrder[0]).toBeLessThan(save.mock.invocationCallOrder[0]);
+    expect(active.hasAgentNetPoolRegistration('down')).toBe(false);
+  });
+
   it('identifies only confirmed HTTP 404 NOT_FOUND server errors', () => {
     expect(isShareAvailabilityNotFoundError(new ServerApiError('NOT_FOUND', 404, 'absent'))).toBe(true);
     expect(isShareAvailabilityNotFoundError({ code: 'NOT_FOUND', status: 404 })).toBe(true);

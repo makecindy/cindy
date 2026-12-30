@@ -21,6 +21,7 @@ const repoTemplate = new TestDirectoryTemplate('xdt-root-workdir-', async (dir) 
   await gitExec(['config', 'user.name', 'XDT Test'], dir);
   await gitExec(['config', 'commit.gpgsign', 'false'], dir);
   await gitExec(['config', 'core.autocrlf', 'false'], dir);
+  await gitExec(['config', 'core.hooksPath', '.git/hooks'], dir);
   const excludes = path.join(dir, '.git', 'xdt-test-empty-excludes');
   await fs.writeFile(excludes, '');
   await gitExec(['config', 'core.excludesFile', excludes], dir);

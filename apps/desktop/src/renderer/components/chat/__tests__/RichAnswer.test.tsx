@@ -6,6 +6,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-o
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) =>
   key === 'richAnswer.rejection.line' ? `Line ${values?.line}` :
   key === 'richAnswer.rejection.missing' ? `Missing ${values?.field}` :
+  key === 'richAnswer.rejection.invalid' ? `Invalid ${values?.field}` :
   key === 'richAnswer.requestImageAgainMessage' ? `Show the existing image ${values?.name} (${values?.source}) again without generating a new image.` : key,
 }) }));
 import { RichAnswer } from '../RichAnswer';
@@ -45,6 +46,19 @@ it('locates a rejected create between readable components without enabling actio
   expect(screen.queryByText('Dropped')).toBeNull();
   expect(screen.getByRole('status').textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('locates an omitted table column while keeping the other columns and actions usable', () => {
+  const source =
+    line(1, { op: 'create', id: 'costs', kind: 'table', props: {
+      columns: [{ key: '金额(元)' }, { key: 'No.' }], rows: [{ '金额(元)': 12, 'No.': 1 }],
+    } }) +
+    line(2, { op: 'create', id: 'go', kind: 'button', props: { label: 'Continue', set: { picked: 1 } } });
+  render(<RichAnswer source={source} stateKey="omitted-column" complete renderMarkdown={text => text} />);
+  expect(screen.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['金额(元)']);
+  expect(screen.getByRole('cell').textContent).toBe('12');
+  expect(screen.getByRole('status').textContent).toContain('Line 1 · seq=1 · id=costs · Invalid columns[1].key');
+  expect(screen.getByRole('button', { name: 'Continue' }).hasAttribute('disabled')).toBe(false);
 });
 
 it('renders CSS-wrapped choices once and still measures their folding previews', () => {

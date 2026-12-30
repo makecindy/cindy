@@ -858,6 +858,54 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
+it('shows every handoff state for a turn with multiple handoffs in saved voice call history', () => {
+  const startedAt = Date.parse('2026-11-25T07:07:00Z');
+  const callMessage = {
+    ...msg('multi-call', '', {
+      voiceCall: {
+        version: 1,
+        callId: 'multi-call',
+        startedAt,
+        endedAt: startedAt + 15_000,
+        turns: [
+          {
+            id: 'u1',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            createdAt: startedAt,
+            complete: true,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:multi-call:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+          {
+            id: 'voice-task:multi-call:2:u1',
+            inputId: 'u1',
+            text: '给小王发消息说会议改到三点',
+            state: 'failed',
+          },
+          { id: 'voice-task:multi-call:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:multi-call:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    }),
+    role: 'assistant' as const,
+    createdAt: new Date(startedAt).toISOString(),
+  };
+  const h = mount([callMessage], { companion: true });
+  try {
+    const button = Array.from(h.host.querySelectorAll<HTMLElement>('[aria-label]'))
+      .find(node => node.getAttribute('aria-label')?.startsWith('语音通话'));
+    expect(button).toBeTruthy();
+    act(() => button!.click());
+    expect(h.host.textContent).toContain('查一下明天的天气 · 已交给伙伴处理');
+    expect(h.host.textContent).toContain('给小王发消息说会议改到三点 · 交接失败，原话已保留');
+    expect(h.host.textContent).toContain('补发任务一');
+    expect(h.host.textContent).toContain('结果已返回');
+    expect(h.host.textContent).toContain('补发任务二');
+  } finally { h.unmount(); }
+});
+
 function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
   const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
@@ -1181,6 +1229,24 @@ it('diagnoses a historical execution error through the real message renderer', (
   }
 });
 
+it('renders acp-policy-refusal explanation directly without retry button in MessageRenderer', () => {
+  const refusal = 'Policy declined guest turn: 401 unauthorized token rule.';
+  const onRetryError = vi.fn();
+  const { host, unmount } = mount([{
+    ...msg('policy-refusal-error', JSON.stringify({ message: refusal, reason: 'acp-policy-refusal' }), null),
+    role: 'error',
+  }], {
+    onRetryError,
+    retryErrorClientId: 'policy-refusal-error',
+  });
+  try {
+    expect(host.textContent).toContain(refusal);
+    expect(host.querySelector('[data-testid="message.errorRetry"]')).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
 describe("device source label", () => {
   const fromPhone = msg("m1", "hi", {
     sourceDevice: { deviceId: "phone-a", name: "快照名", platform: "mobile" },
@@ -1318,6 +1384,74 @@ describe("message delete entry", () => {
       act(() => root.unmount());
       viewportHarness.contentLength = undefined;
       remoteSessionStore.setMessages(session, []);
+    }
+  });
+
+  it.each([
+    ["drag end", "a deletion"], ["drag end", "a task switch"],
+    ["momentum end", "a deletion"], ["momentum end", "a task switch"],
+  ])("ignores a late %s from before %s but keeps saving the current list", (late, change) => {
+    const device = "reader";
+    const list = () => viewportHarness.list;
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const handler = () => late === "drag end" ? list().onScrollEndDrag : list().onMomentumScrollEnd;
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History({ task }: { task: string }) {
+      const messages = useRemoteSessionMessages(task);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={task} />;
+    }
+    const rows = (task: string): RemoteMessage[] => ["q1", "m1", "q2", "m2"].map((id) => ({
+      ...msg(`${task}-${id}`, id, id.startsWith("m") ? { turnCompleted: true } : null),
+      ...(id.startsWith("m") ? { role: "assistant" as const } : {}),
+    }));
+    for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, rows(task));
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement("div"));
+    const show = (task: string) => act(() => root.render(
+      <MessageHistoryActive.Provider value>
+        <MessageHistoryPositioning.Provider value><History task={task} /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show("one");
+      drag(330);
+      const old = handler();
+      const task = change === "a deletion" ? "one" : "two";
+      if (task === "one") {
+        act(() => remoteSessionStore.removeMessages("one", ["one-m2"], device));
+        viewportHarness.contentLength = 900;
+      } else show("two");
+      const bookmark = () => messageReadingPosition(device, task).read();
+      drag(330);
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => old(event(30)));
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      const settled = bookmark();
+      expect(settled?.anchor).toBeTruthy();
+      act(() => {
+        list().onMomentumScrollBegin();
+        list().onMomentumScrollEnd(event(370));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 20);
+      act(() => {
+        list().onScrollBeginDrag(event(370));
+        list().onScrollEndDrag(event(390));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 40);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, []);
     }
   });
 

@@ -5,7 +5,8 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
 import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
-import { useLayoutEffect, useState } from 'react';
+import type { ComposerPetSurface } from '@/components/chat/McpAppCard';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -56,6 +57,10 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  pet: vi.fn(),
+  petEvent: vi.fn(),
+  mountPet: vi.fn(),
+  releasePet: vi.fn(),
   renderGroupMentions: false,
   voiceBusy: false,
   startVoice: vi.fn(() => false),
@@ -116,6 +121,20 @@ vi.mock('react-i18next', async (original) => ({
   }),
 }));
 vi.mock('@/features/cc-agent/hooks/useRemoteSessionSync', () => ({ useRemoteSessionSync: () => {} }));
+vi.mock('@/cindy-brain/PluginUiContributions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/cindy-brain/PluginUiContributions')>(),
+  useComposerPet: mocks.pet,
+}));
+vi.mock('@/cindy-brain/PluginUiView', () => ({
+  PluginUiView: ({ petSurface }: { petSurface: ComposerPetSurface }) => {
+    useEffect(() => {
+      const disconnect = petSurface.connect(mocks.petEvent);
+      mocks.mountPet();
+      return () => { disconnect(); mocks.releasePet(); };
+    }, [petSurface]);
+    return <iframe title="group pet" />;
+  },
+}));
 vi.mock('react-router-dom', async (original) => ({
   ...(await original<typeof import('react-router-dom')>()),
   useLocation: () => ({ pathname: `/bots/groups/${mocks.groupId}`, search: mocks.locationSearch, key: mocks.locationKey, state: mocks.locationState }),
@@ -137,6 +156,10 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => null,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'account-a' } }) }));
+vi.mock('@/lib/authService', async (original) => ({
+  ...await original<typeof import('@/lib/authService')>(),
+  getDataOwnerAuthMode: () => 'cloud',
+}));
 vi.mock('@/components/chat/MarkdownRenderer', async () => {
   const { RichAnswer } = await import('@/components/chat/RichAnswer');
   const { splitRichAnswer } = await import('@cindy/maker-shared/rich-answer');
@@ -476,6 +499,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      clientEndpoints: { shareBaseUrl: 'https://share.example' },
       onSelectionContextMenuAddToChat: () => () => {},
       onAuthStateChange: (cb: (state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) => {
         mocks.authListeners.push(cb);
@@ -3470,6 +3494,125 @@ describe('BotGroupChatView', () => {
     }
     afterEach(() => resetBotGroupStoreForTests());
 
+    function enableGroupPet() {
+      mocks.pet.mockReturnValue({ instanceId: 'pet', ghost: { approval: { state: 'approved', revision: 'one' },
+        manifest: { name: 'Buddy' } }, pet: { view: 'buddy', width: 48, height: 60, overhang: 12 } });
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      mocks.petEvent.mockClear();
+      mocks.mountPet.mockClear();
+      mocks.releasePet.mockClear();
+      onTestFinished(() => { visibility.mockRestore(); mocks.pet.mockReset(); });
+    }
+
+    async function moveAcrossFrame(target: Element) {
+      fireEvent.pointerMove(target, { clientX: 50, clientY: 60 });
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+
+    function pointerEvents() {
+      return mocks.petEvent.mock.calls.filter(([event]) => event.kind === 'pointer');
+    }
+
+    it('hides the pet when the topic field detaches and reuses it on reopening', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+      enableGroupPet();
+      const view = renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+      const frame = await screen.findByTitle('group pet');
+      const timeline = screen.getByTestId('bot-group-timeline');
+      fireEvent.pointerMove(timeline);
+      fireEvent.click(screen.getByTestId('bot-group-topic-composer-close'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(0);
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-topic-title-input')).toBeNull();
+      fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(1);
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
+
+    it('routes pet drops to the current group after switching without remounting', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      enableGroupPet();
+      const view = renderView();
+      const frame = await screen.findByTitle('group pet');
+      const hit = frame.parentElement!.querySelector('[data-pet-hit]')!;
+      const file = diskFile('buddy.csv', 'text/csv');
+      const dataTransfer = { types: ['Files'], files: [file], items: [clipboardFileItem(file)], getData: () => '', dropEffect: 'none' };
+      fireEvent.dragEnter(screen.getByTestId('bot-group-timeline'), { dataTransfer });
+      fireEvent.dragEnter(hit, { dataTransfer });
+      fireEvent.dragLeave(screen.getByTestId('bot-group-timeline'), { dataTransfer });
+      expect(screen.getByTestId('bot-group-drop-hint')).toBeTruthy();
+      fireEvent.dragLeave(hit, { dataTransfer });
+      expect(screen.queryByTestId('bot-group-drop-hint')).toBeNull();
+      mocks.groupId = 'g2';
+      view.rerender(groupView());
+      expect(fireEvent.dragOver(hit, { dataTransfer })).toBe(true);
+      await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
+      await screen.findByRole('textbox');
+      fireEvent.dragEnter(hit, { dataTransfer });
+      fireEvent.dragOver(hit, { dataTransfer });
+      expect(dataTransfer.dropEffect).toBe('copy');
+      fireEvent.drop(hit, { dataTransfer });
+      expect(screen.queryByTestId('bot-group-drop-hint')).toBeNull();
+      expect(await screen.findByText('buddy.csv')).toBeTruthy();
+      expect(getDraft(botGroupAttachmentScope('g2'))?.attachments.map(file => file.name)).toEqual(['buddy.csv']);
+      expect(getDraft(botGroupAttachmentScope('g1'))?.attachments ?? []).toHaveLength(0);
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      view.unmount();
+    });
+
+    it('only forwards pointer movement from the main chat and pet while a thread is open', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+      enableGroupPet();
+      const view = renderView();
+      const frame = await screen.findByTitle('group pet');
+      fireEvent.click(screen.getAllByRole('button', { name: 'bots.groupChat.server.startTopic' })[0]!);
+      await moveAcrossFrame(await screen.findByRole('complementary', { name: 'bots.groupChat.server.topic' }));
+      expect(pointerEvents()).toHaveLength(0);
+      await moveAcrossFrame(screen.getByTestId('bot-group-timeline'));
+      expect(pointerEvents()).toHaveLength(1);
+      await moveAcrossFrame(frame.parentElement!.querySelector('[data-pet-hit]')!);
+      expect(pointerEvents()).toHaveLength(2);
+      view.unmount();
+    });
+
+    it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      enableGroupPet();
+      const view = renderView();
+      const firstInput = await screen.findByRole('textbox');
+      const frame = await screen.findByTitle('group pet');
+      mocks.groupId = 'g2';
+      view.rerender(groupView());
+      expect(firstInput.isConnected).toBe(false);
+      expect(frame.isConnected).toBe(true);
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      await moveAcrossFrame(frame.closest('[data-pet-bounds]')!);
+      expect(pointerEvents()).toHaveLength(0);
+      await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
+      const secondInput = await screen.findByRole('textbox');
+      expect(secondInput).not.toBe(firstInput);
+      mocks.petEvent.mockClear();
+      fireEvent(secondInput, new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+      expect(mocks.petEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'typing' }));
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
+
     it('applies a newer restored roster while preserving the loaded history', async () => {
       const archived = detail({ serverBacked: true, revision: 6, archived: true,
         messages: [msg({ content: 'Original history' })] });
@@ -5475,7 +5618,7 @@ describe('BotGroupChatView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
     expect(market.detail).toHaveBeenCalledWith(item.pluginId);
-    expect(lastSend().text).toBe([caption, '[[cindy:org-plugin:' + item.pluginId + ']]'].filter(Boolean).join('\n'));
+    expect(lastSend()).toMatchObject({ text: caption, pluginCard: { data: { pluginId: item.pluginId, scope: 'organization' } } });
     restored.unmount();
     expect(getDraft(botGroupAttachmentScope('g1'))?.botGroupPlugin).toBeUndefined();
   });
@@ -5529,25 +5672,25 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
-    expect(lastSend().text).toBe('[[cindy:org-plugin:' + item.pluginId + ']]');
+    expect(lastSend()).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'organization' } } });
     expect(market.prepareShare).not.toHaveBeenCalled();
   });
 
   it('batches repeated enterprise cards and keeps their layout during a foreground check', async () => {
     const pluginId = 'c' + '6'.repeat(24);
     const plugin = { pluginId, name: 'Office hours', description: null };
-    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin]);
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews } });
+    const groupPreviews = vi.fn().mockResolvedValueOnce([plugin]);
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews } });
     const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
       content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group });
     renderView();
     await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
-    expect(organizationPreviews).toHaveBeenCalledExactlyOnceWith([pluginId]);
+    expect(groupPreviews).toHaveBeenCalledExactlyOnceWith([pluginId], 'organization');
     let finish!: (items: typeof plugin[]) => void;
-    organizationPreviews.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    groupPreviews.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     fireEvent.focus(window);
-    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
     expect(screen.getAllByText(plugin.name)).toHaveLength(2);
     await act(async () => finish([]));
     expect(screen.queryByText(plugin.name)).toBeNull();
@@ -5558,22 +5701,244 @@ describe('BotGroupChatView', () => {
     const pluginId = 'c' + '5'.repeat(24);
     const plugin = { pluginId, name: 'Room bookings', description: null };
     let finish!: (items: typeof plugin[]) => void;
-    const organizationPreviews = vi.fn().mockResolvedValueOnce([plugin])
+    const groupPreviews = vi.fn().mockResolvedValueOnce([plugin])
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const detailRead = vi.fn().mockRejectedValue(Error('NOT_FOUND'));
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews, detail: detailRead } });
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews, detail: detailRead } });
     const group = detail({ messages: [1, 2].map(sequence => msg({ id: 'p' + sequence, sequence,
       content: '[[cindy:org-plugin:' + pluginId + ']]' })) });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group });
     renderView();
     await waitFor(() => expect(screen.getAllByText(plugin.name)).toHaveLength(2));
     fireEvent.focus(window);
-    await waitFor(() => expect(organizationPreviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
     await act(async () => { fireEvent.click(screen.getAllByText(plugin.name)[0]!); });
     expect(detailRead).toHaveBeenCalledWith(pluginId);
     await act(async () => finish([plugin]));
     expect(screen.queryAllByText(plugin.name)).toHaveLength(0);
     expect(screen.getAllByText('bots.groupChat.composer.organizationPluginDenied')).toHaveLength(2);
+  });
+
+  it('reuses public market previews across group visits, respects freshness and never substitutes a preview for details', async () => {
+    const { pluginCatalogMemory, pluginCatalogOwnerKey, resetPluginCatalogMemoryForTest } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const key = pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en');
+    const catalog = pluginCatalogMemory(key, 'local');
+    onTestFinished(() => { resetPluginCatalogMemoryForTest(); });
+    const native = (id: string, sequence: number) => msg({ id, sequence, content: '[插件]', pluginCard: {
+      type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, fallback: '[插件]', data: { scope: 'public', pluginId: id },
+    } });
+    const item = (ch: string, name: string) => ({ pluginId: 'c' + ch.repeat(24), releaseId: 'c' + ch.repeat(23) + '1', name, description: null, scope: 'public', sourceType: 'server' });
+    const page = item('j', 'Market page'), detailItem = item('k', 'Market detail');
+    const installed = item('l', 'Installed'), missing = item('u', 'Loaded only in chat');
+    catalog.browser.current.pages.set(0, [page, { ...missing, scope: 'organization', name: 'Private' }] as any);
+    catalog.browser.current.refreshedAt = Date.now();
+    catalog.snapshot = { items: [installed] } as any;
+    catalog.snapshotAt = Date.now();
+    await marketDetailCacheFor(key).load(detailItem.pluginId, async () => detailItem as any);
+    const groupPreviews = vi.fn().mockResolvedValueOnce([missing]).mockReturnValue(new Promise(() => {}));
+    const publicSharePreview = vi.fn();
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview, groupPreviews } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [page, detailItem, installed, missing].map((p, i) => native(p.pluginId, i + 1)) }) });
+    const first = renderView();
+    await screen.findByText(missing.name);
+    for (const p of [page, detailItem, installed]) expect(screen.getByText(p.name)).toBeTruthy();
+    expect(groupPreviews).toHaveBeenCalledExactlyOnceWith([missing.pluginId], 'public');
+    expect(publicSharePreview).not.toHaveBeenCalled();
+    expect(screen.queryByText('Private')).toBeNull();
+    first.unmount();
+    const second = renderView();
+    await screen.findByText(page.name);
+    expect(screen.getByText(missing.name)).toBeTruthy();
+    expect(groupPreviews).toHaveBeenCalledTimes(1);
+    expect(marketDetailCacheFor(key).peek(missing.pluginId)).toBeUndefined();
+    expect(marketDetailCacheFor(key).isFresh(missing.pluginId)).toBe(false);
+    second.unmount();
+    const later = Date.now() + 61_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    catalog.browser.current.pages.set(0, [page, { ...detailItem, name: 'Newer listing' }] as any);
+    catalog.browser.current.refreshedAt = later;
+    catalog.snapshotAt = later;
+    const third = renderView();
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(2));
+    expect(groupPreviews).toHaveBeenLastCalledWith([missing.pluginId], 'public');
+    expect(screen.getByText('Newer listing')).toBeTruthy();
+    expect(screen.queryByText(detailItem.name)).toBeNull();
+    third.unmount();
+    clock.mockRestore();
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: 2 };
+    renderView();
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(3));
+    for (const p of [page, detailItem, installed]) expect(screen.queryByText(p.name)).toBeNull();
+    expect(marketDetailCacheFor(key).peek(detailItem.pluginId)?.name).toBe(detailItem.name);
+    expect(pluginCatalogMemory(key, 'local')).toBe(catalog);
+  });
+
+  it('keeps a warm native plugin visible while refreshing an expired preview in place', async () => {
+    const { GroupPluginCard } = await import('../GroupPluginShare');
+    const { pluginCatalogOwnerKey } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const key = pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en');
+    const plugin = { pluginId: 'c' + 'e'.repeat(24), name: 'Warm card', description: null };
+    const now = Date.now();
+    marketDetailCacheFor(key).rememberPreview(plugin, now);
+    let complete!: (items: typeof plugin[]) => void;
+    const groupPreviews = vi.fn().mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews } });
+    const card = () => <GroupPluginCard market={{ pluginId: plugin.pluginId, scope: 'public' }} caption="" links={[]} />;
+    const view = render(card());
+    expect(screen.getByText(plugin.name)).toBeTruthy();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    onTestFinished(() => clock.mockRestore());
+    view.rerender(card());
+    await waitFor(() => expect(groupPreviews).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(plugin.name)).toBeTruthy();
+    await act(async () => complete([{ ...plugin, name: 'Updated card' }]));
+    expect(screen.getByText('Updated card')).toBeTruthy();
+  });
+
+  it('recovers a retained offline share on reconnect without remounting the group', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const url = 'https://share.example/s/' + 'd'.repeat(32);
+    const plugin = { pluginId: 'c' + 'd'.repeat(24), name: 'Back online', description: null };
+    const publicSharePreview = vi.fn().mockRejectedValueOnce(Error('offline')).mockResolvedValue(plugin);
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    await waitFor(() => expect(result.current).toBeNull());
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.current?.links[0]?.plugin).toEqual(plugin);
+    expect(publicSharePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a confirmed non-plugin share alone on focus and reconnect', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const url = 'https://share.example/s/' + '6'.repeat(32);
+    const publicSharePreview = vi.fn().mockResolvedValueOnce(null).mockReturnValue(new Promise(() => {}));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    await waitFor(() => expect(result.current).toBeNull());
+    fireEvent.focus(window);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(result.current).toBeNull();
+    expect(publicSharePreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a verified share on a cancelled or offline detail read but clears it on denial', async () => {
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor('retained-share');
+    const plugin = { pluginId: 'c' + 'y'.repeat(24), name: 'Verified', description: null };
+    const url = 'https://share.example/s/' + 'y'.repeat(32);
+    market.rememberPreview(plugin, Date.now(), url);
+    await market.load(plugin.pluginId, async () => plugin as any, 'open', () => false);
+    expect(market.publicShare(url)).toEqual(plugin);
+    await expect(market.load(plugin.pluginId, async () => { throw Error('offline'); })).rejects.toThrow('offline');
+    expect(market.publicShare(url)).toEqual(plugin);
+    expect(market.peek(plugin.pluginId)).toBeUndefined();
+    await expect(market.load(plugin.pluginId, async () => { throw Error('[PERMISSION_DENIED] Denied'); })).rejects.toThrow('Denied');
+    expect(market.publicShare(url)).toBeUndefined();
+  });
+
+  it('uses newer market details for a verified link without extending its verification', async () => {
+    const { useGroupPluginPreview } = await import('../GroupPluginShare');
+    const { pluginCatalogOwnerKey } = await import('../../plugin/lib/pluginCatalogMemory');
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor(pluginCatalogOwnerKey('cloud', 'account-a', 1, 'en'));
+    const plugin = { pluginId: 'c' + 'h'.repeat(24), name: 'Original', description: null };
+    const url = 'https://share.example/s/' + 'h'.repeat(32);
+    market.rememberPreview(plugin, Date.now() - 10_000, url);
+    await market.load(plugin.pluginId, async () => ({ ...plugin, scope: 'public', sourceType: 'server', releaseId: 'r', name: 'Renamed' }) as any);
+    const { result } = renderHook(() => useGroupPluginPreview(url, true));
+    expect(result.current?.links[0]?.plugin?.name).toBe('Renamed');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 21_000);
+    onTestFinished(() => clock.mockRestore());
+    expect(market.publicShare(url)).toBeUndefined();
+    expect(market.publicItem(plugin.pluginId)?.item.name).toBe('Renamed');
+  });
+
+  it('keeps two different share links to one public plugin warm and expires them independently', async () => {
+    const { marketDetailCacheFor } = await import('../../plugin/lib/marketDetailCache');
+    const market = marketDetailCacheFor('public-plugin-shares');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => clock.mockRestore());
+    const first = 'https://share.example/s/' + 'v'.repeat(32);
+    const second = 'https://share.example/s/' + 'w'.repeat(32);
+    const plugin = { pluginId: 'c' + 'v'.repeat(24), name: 'Shared twice', description: null };
+    market.rememberPreview(plugin, now - 20_000, first);
+    market.rememberPreview(plugin, now - 10_000, second);
+    market.rememberPreview(plugin, now);
+    expect(market.publicShare(first)).toEqual(plugin);
+    expect(market.publicShare(second)).toEqual(plugin);
+    clock.mockReturnValue(now + 10_000);
+    expect(market.publicShare(first)).toBeUndefined();
+    expect(market.publicShare(second)).toEqual(plugin);
+    expect(market.peek(plugin.pluginId)).toBeUndefined();
+  });
+
+  it('leaves unrelated share paths untouched and only labels a verified plugin in the topic summary', async () => {
+    const { useGroupPluginSummary } = await import('../GroupPluginShare');
+    const other = 'https://other.example/s/' + 'j'.repeat(32);
+    const url = 'https://share.example/s/' + 'j'.repeat(32);
+    let complete!: (value: unknown) => void;
+    const publicSharePreview = vi.fn().mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const { result, rerender } = renderHook((text: string) => useGroupPluginSummary(text), { initialProps: other });
+    expect(result.current).toBe(other);
+    expect(publicSharePreview).not.toHaveBeenCalled();
+    rerender(url);
+    expect(result.current).toBe('…');
+    await act(async () => complete(null));
+    expect(result.current).toBe(url);
+  });
+
+  it('does not flash an earlier offline fallback when reopening an unverified link', async () => {
+    const url = 'https://share.example/s/' + 'q'.repeat(32);
+    let complete!: (item: unknown) => void;
+    const publicSharePreview = vi.fn().mockRejectedValueOnce(Error('offline'))
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'offline', content: url })] }) });
+    const first = renderView();
+    await waitFor(() => expect(document.body.textContent).toContain(url));
+    first.unmount();
+    renderView();
+    await waitFor(() => expect(publicSharePreview).toHaveBeenCalledTimes(2));
+    expect(document.body.textContent).not.toContain(url);
+    await act(async () => complete({ pluginId: 'c' + 'q'.repeat(24), name: 'Back online', description: null }));
+    await screen.findByText('Back online');
+  });
+
+  it('renders a native public card by market identity without looking up a share', async () => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const groupPreviews = vi.fn().mockResolvedValue([{ pluginId, name: 'Native GitHub', description: null }]);
+    const publicSharePreview = vi.fn();
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews, publicSharePreview } });
+    const group = detail({ messages: [msg({ isSelf: false, content: 'Try this\n[插件] GitHub',
+      pluginCard: { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, fallback: '[插件] GitHub', data: { pluginId, scope: 'public' } } })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    expect(await screen.findByText('Native GitHub')).toBeTruthy();
+    expect(document.body.textContent).toContain('Try this');
+    expect(document.body.textContent).not.toContain('[插件] GitHub');
+    expect(groupPreviews).toHaveBeenCalledWith([pluginId], 'public');
+    expect(publicSharePreview).not.toHaveBeenCalled();
+  });
+
+  it('expands pasted plugin links inside prose and leaves unverified links intact', async () => {
+    const url = 'https://share.example/s/' + 'b'.repeat(32);
+    const other = 'https://share.example/s/' + 'd'.repeat(32);
+    const publicSharePreview = vi.fn(async (link: string) => link === url
+      ? { pluginId: 'c' + 'b'.repeat(24), name: 'Pasted GitHub', description: null } : null);
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const group = detail({ messages: [msg({ isSelf: false, content: '试试这个：' + url + '，看代码\n' + other + '\n' + url })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    expect(await screen.findByText('Pasted GitHub')).toBeTruthy();
+    expect(screen.getAllByText('Pasted GitHub')).toHaveLength(1);
+    expect(document.body.textContent).toContain('看代码');
+    expect(document.body.textContent).toContain(other);
+    expect(publicSharePreview).toHaveBeenCalledTimes(2);
   });
 
   it('renders a public plugin card from a teammate reply', async () => {
@@ -5591,7 +5956,7 @@ describe('BotGroupChatView', () => {
   it('renders an organization plugin only for authorized readers and hides it after access is lost', async () => {
     const id = 'c' + '3'.repeat(24);
     const item = { pluginId: id, name: 'Org Calendar', description: 'Book rooms', scope: 'organization', sourceType: 'server', icon: null };
-    const market = { organizationPreviews: vi.fn().mockResolvedValue([item]), publicSharePreview: vi.fn(),
+    const market = { groupPreviews: vi.fn().mockResolvedValue([item]), publicSharePreview: vi.fn(),
       detail: vi.fn().mockRejectedValue(Error('NETWORK_ERROR')) };
     Object.assign(window.electronAPI, { pluginMarket: market });
     const group = detail({ messages: [msg({ isSelf: false, content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] });
@@ -5602,11 +5967,11 @@ describe('BotGroupChatView', () => {
     fireEvent.click(screen.getByText(item.name));
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('settings.ghosts.market.errors.generic'));
     expect(screen.getByText(item.name)).toBeTruthy();
-    market.organizationPreviews.mockRejectedValueOnce(Error('NETWORK_ERROR'));
+    market.groupPreviews.mockRejectedValueOnce(Error('NETWORK_ERROR'));
     fireEvent.focus(window);
     fireEvent.click(await screen.findByText('bots.retry'));
     await screen.findByText(item.name);
-    market.organizationPreviews.mockRejectedValue(Error('NOT_FOUND'));
+    market.groupPreviews.mockRejectedValue(Error('NOT_FOUND'));
     fireEvent.focus(window);
     await screen.findByText('bots.groupChat.composer.organizationPluginDenied');
     expect(screen.queryByText(item.name)).toBeNull();
@@ -5615,7 +5980,7 @@ describe('BotGroupChatView', () => {
     expect(market.publicSharePreview).not.toHaveBeenCalled();
   });
 
-  it('shares only public server plugins and defers creation until the user sends', async () => {
+  it('sends only public market cards and never creates a share', async () => {
     const url = 'https://share.cindy.app/s/' + 'x'.repeat(32);
     const item = { pluginId: 'c' + '1'.repeat(24), name: 'GitHub', scope: 'public', sourceType: 'server', icon: null };
     const prepareShare = vi.fn().mockResolvedValue({ url });
@@ -5641,8 +6006,9 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
-    expect(prepareShare).toHaveBeenCalledWith(item.pluginId, { includeAttribution: false });
-    expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('Review here\n' + url);
+    expect(prepareShare).not.toHaveBeenCalled();
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0]).toMatchObject({ text: 'Review here',
+      pluginCard: { type: 'card', namespace: 'cindy.plugin', data: { pluginId: item.pluginId, scope: 'public' } } });
   });
 
   describe('附件', () => {
@@ -7485,7 +7851,7 @@ describe('thread previews and posting to the main chat', () => {
   it.each(['bot', 'user'] as const)('renders a plugin card on the original %s reply posted back to the group', async authorKind => {
     const pluginId = 'c' + '5'.repeat(24);
     const plugin = { pluginId, name: 'Shared calendar', description: null };
-    Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews: async () => [plugin] } });
+    Object.assign(window.electronAPI, { pluginMarket: { groupPreviews: async () => [plugin] } });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([msg({ id: 'copy', threadShare: share({
       authorKind, content: 'Rooms\n[[cindy:org-plugin:' + pluginId + ']]',
     }) })]) });
@@ -7634,7 +8000,7 @@ describe('thread previews and posting to the main chat', () => {
     expect(mocks.shareToMain).toHaveBeenCalledTimes(retrying ? 2 : 1);
   });
 
-  it('restores a failed plugin-only reply with its original share and client ID on remount', async () => {
+  it.each([false, true])('reuses a failed plugin-only reply ID on remount only for an identical card (label changed: %s)', async changed => {
     const item = { pluginId: 'c' + '3'.repeat(24), name: 'Calendar', scope: 'public', sourceType: 'server', icon: null };
     const url = 'https://share.cindy.app/s/' + 't'.repeat(32);
     const prepareShare = vi.fn().mockResolvedValue({ url });
@@ -7653,13 +8019,27 @@ describe('thread previews and posting to the main chat', () => {
     fireEvent.click(panel.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
     view.unmount();
+    if (changed) {
+      const original = mocks.t;
+      const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => key === 'settings.tabs.ghosts' ? 'Plugins' : original(key, options));
+      onTestFinished(() => { translate.mockRestore(); });
+    }
     renderView();
     const reopened = await open();
     await reopened.findByText(item.name);
     fireEvent.click(reopened.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
-    expect(prepareShare).toHaveBeenCalledTimes(1);
-    expect(mocks.reply.mock.calls[1][0]).toMatchObject({ text: url, clientId: mocks.reply.mock.calls[0][0].clientId });
+    expect(prepareShare).not.toHaveBeenCalled();
+    const first = mocks.reply.mock.calls[0][0];
+    const retry = mocks.reply.mock.calls[1][0];
+    expect(retry).toMatchObject({ text: '', pluginCard: { data: { pluginId: item.pluginId, scope: 'public' } } });
+    if (changed) {
+      expect(retry.pluginCard.fallback).not.toBe(first.pluginCard.fallback);
+      expect(retry.clientId).not.toBe(first.clientId);
+    } else {
+      expect(retry.pluginCard).toEqual(first.pluginCard);
+      expect(retry.clientId).toBe(first.clientId);
+    }
   });
 
   it('keeps one send identity across a failed reply and never posts to the main chat before it lands', async () => {

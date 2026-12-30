@@ -46,11 +46,11 @@ describe('homeViewPreferenceStore', () => {
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toBeUndefined();
     const reset = {
       projectFilter: { owner: OWNER, value: 'all' }, teammateFilter: { owner: OWNER, value: 'all' },
-      vendorFilter: 'all', lastActivityFilter: 'all', hideAutomations: false, hideTaskCreated: false,
+      vendorFilter: 'all', lastActivityFilter: 'all', hideAutomations: false, hideTaskCreated: false, hideGroupChat: false,
     } as const;
     const inbox = {
       projectFilter: { owner: OWNER, value: ['inbox-project'] }, teammateFilter: { owner: OWNER, value: 'none' },
-      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
+      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true, hideGroupChat: true,
     } as const;
     await Promise.all([
       saveHomeViewPreferences(inbox, 'inbox'),
@@ -58,15 +58,15 @@ describe('homeViewPreferenceStore', () => {
     ]);
     const loaded = await readHomeViewPreferences(OWNER);
     expect(loaded).toMatchObject({ vendorFilter: ['pi'], lastActivityFilter: '30d', inboxFilters: {
-      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
+      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true, hideGroupChat: true,
       projectFilter: ['inbox-project'], teammateFilter: 'none',
     } });
     expect((await readHomeViewPreferences('owner-b')).inboxFilters).toMatchObject({ projectFilter: 'all', teammateFilter: 'all' });
     await saveHomeViewPreferences(reset, 'tasks');
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toEqual(loaded.inboxFilters);
-    await saveHomeViewPreferences({ vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true });
+    await saveHomeViewPreferences({ vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true, hideGroupChat: true });
     await saveHomeViewPreferences(reset, 'inbox');
-    expect(await readHomeViewPreferences(OWNER)).toEqual({ ...defaultPrefs, vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true });
+    expect(await readHomeViewPreferences(OWNER)).toEqual({ ...defaultPrefs, vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true, hideGroupChat: true });
   });
 
   it('persists multi-select and plugin harnesses as arrays and single built-in as legacy string', async () => {
