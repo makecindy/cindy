@@ -139,6 +139,19 @@ function setup(overrides = {}) {
     hostPackageRegion: () => 'global',
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice() {},
+      clearRemoteIdentity() {},
+      isRemoteIdentityReady: () => false,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'test-device',
+      resolveSessionDeviceId: () => 'test-device',
+      activateAccountDevice: () => 'test-device',
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     ...overrides,
   };
   deps.readHostAccountUser = testAccountReader(deps);
@@ -484,6 +497,19 @@ function renewalHarness(t, server) {
     readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }),
     hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
     hostProfile: createHostProfile({}),
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice() {},
+      clearRemoteIdentity() {},
+      isRemoteIdentityReady: () => false,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'test-device',
+      resolveSessionDeviceId: () => 'test-device',
+      activateAccountDevice: () => 'test-device',
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     createCredentialStore: async () => store, createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
     CindyAuthClient: class {
       constructor(options) { this.fetch = options.fetch; }
