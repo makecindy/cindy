@@ -714,7 +714,7 @@ export function classifyCiChanges(files, options = {}) {
 		}
 		for (const dep of dependents) {
 			if (dep === "apps/desktop") {
-				requireDesktopFull();
+				requireDesktopFull({ includeDatabaseMaybe: true });
 				requireHostFull();
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();

@@ -4431,5 +4431,30 @@
     "file": "cli-manifest.json",
     "before": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"default\": \"high_aes_general_v50\",\n        \"required\": false,\n        \"help\": \"模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)\"\n      },",
     "after": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数\"\n      },"
+  },
+  {
+    "file": "clis/binance/gainers.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/binance/losers.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/binance/ticker.js",
+    "before": "    { map: { symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_pct: '${{ item.priceChangePercent }}', high: '${{ item.highPrice }}', low: '${{ item.lowPrice }}', volume: '${{ item.volume }}', quote_vol: '${{ item.quoteVolume }}', trades: '${{ item.count }}' } },",
+    "after": "    { map: { symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_pct: '${{ item.change_pct }}', high: '${{ item.high }}', low: '${{ item.low }}', volume: '${{ item.volume }}', quote_vol: '${{ item.quote_vol }}', trades: '${{ item.trades }}' } },"
+  },
+  {
+    "file": "clis/binance/top.js",
+    "before": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.lastPrice }}', change_24h: '${{ item.priceChangePercent }}', high: '${{ item.highPrice }}', low: '${{ item.lowPrice }}', volume: '${{ item.quoteVolume }}' } },",
+    "after": "    { map: { rank: '${{ index + 1 }}', symbol: '${{ item.symbol }}', price: '${{ item.price }}', change_24h: '${{ item.change_24h }}', high: '${{ item.high }}', low: '${{ item.low }}', volume: '${{ item.volume }}' } },"
+  },
+  {
+    "file": "clis/eastmoney/northbound.js",
+    "before": "    const key = (dir === 'south' || dir === 's') ? 's2n' : 'n2s';",
+    "after": "    const key = (dir === 'south' || dir === 's') ? 'n2s' : 's2n';"
   }
 ]

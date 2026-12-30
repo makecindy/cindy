@@ -16,9 +16,17 @@ import {
   getSelfHostedRelayRouteGeneration,
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
+import { clearCompanionChatMemory } from './companionChatMemory';
 import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
 import { coldStartRelayKey } from './mobileColdStartCache';
-import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
+import {
+  clearHistoryDisk,
+  historyDiskAuthority,
+  isConversationDiskResident,
+  readConversationDiskWithResidency,
+  writeConversationDiskWithResidency,
+  type ConversationDiskResidency,
+} from './remoteHistoryDiskCache';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 
 const pending = new Map<string, { promise: Promise<unknown>; invalidated: boolean; consumers: Set<() => boolean> }>();
@@ -31,6 +39,7 @@ let persistedMemoryRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
 let persistedMemoryRelayGen = getSelfHostedRelayRouteGeneration();
 const persistedMemory = new Map<string, unknown>();
 const persistedMemoryVersions = new Map<string, number>();
+const persistedOnDisk = new WeakMap<object, ConversationDiskResidency>();
 const swrQueryMemory = new Map<string, unknown>();
 
 export function clearRemoteCompanionQueryCache(): void {
@@ -40,6 +49,7 @@ export function clearRemoteCompanionQueryCache(): void {
   persistedMemory.clear();
   persistedMemoryVersions.clear();
   swrQueryMemory.clear();
+  clearCompanionChatMemory();
 }
 
 function syncPersistedMemoryOwner() {
@@ -273,15 +283,17 @@ export function useRemoteCompanionQuery<T>(
     const validate =
       persistValidateRef.current
       ?? ((value: unknown): value is T => value !== null && value !== undefined);
-    void readConversationDisk(authority, validate).then((cached) => {
+    void readConversationDiskWithResidency(authority, validate).then((stored) => {
       if (
         cancelled
-        || cached === null
+        || stored === null
         || !authority.current()
         || !isMobileAuthOwnerCurrent(ownerAtRead)
         || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtRead
         || getSelfHostedRelayRouteGeneration() !== relayGenAtRead
       ) return;
+      const cached = stored.value;
+      if (cached && typeof cached === 'object') persistedOnDisk.set(cached, stored.residency);
       syncPersistedMemoryOwner();
       if (persistedMemory.has(persistMemKey) || (persistedMemoryVersions.get(persistMemKey) ?? 0) !== versionAtRead) return;
       rememberPersistedMemory(persistMemKey, cached);
@@ -384,8 +396,14 @@ export function useRemoteCompanionQuery<T>(
                   && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
                   && getSelfHostedRelayRouteGeneration() === relayGenAtStart
                 ) {
-                  rememberPersistedMemory(persistMemKey, value);
-                  void writeConversationDisk(persistAuthority, value);
+                  const saved = persistedMemory.get(persistMemKey);
+                  const next = reuseJsonSnapshot(saved, value);
+                  rememberPersistedMemory(persistMemKey, next);
+                  if (next !== saved || typeof next !== 'object' || !isConversationDiskResident(persistedOnDisk.get(next))) {
+                    void writeConversationDiskWithResidency(persistAuthority, next).then((residency) => {
+                      if (residency && typeof next === 'object') persistedOnDisk.set(next, residency);
+                    });
+                  }
                 } else if (failed) {
                   syncPersistedMemoryOwner();
                   bumpPersistedMemoryVersion(persistMemKey);

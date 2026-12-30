@@ -27,8 +27,8 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getTableColumns, getTableName } from 'drizzle-orm';
-import { mediaBlobs, mediaRefs } from '../../../desktop/src/main/localDb/schema.ts';
+import { eq, getTableColumns, getTableName } from 'drizzle-orm';
+import { mediaBlobs, mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { createBlobStore } from '../../../desktop/src/main/cindy-media/blobStore.ts';
 import { createMediaIngest } from '../../../desktop/src/main/cindy-media/ingestCore.ts';
 import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cindy-media/refCompensationJournal.ts';
@@ -4132,6 +4132,37 @@ test('the Host records each turn end inbox policy so a silent completion survive
   h.maker.getSession(id).emit({ type: 'done', data: {} });
   await recordedTurn;
   assert.deepEqual(recorded, [[id, undefined]]);
+});
+
+test('the Host records silence only on the trigger of a completed turn that was silenced', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  ensureUnitOwner();
+  const db = unitDatabase.drizzle;
+  const sessionOf = { ordinary: 'silent-triggers', failed: 'silent-trigger-failed', silenced: 'silent-triggers' };
+  const letters = Object.keys(sessionOf);
+  for (const id of new Set(Object.values(sessionOf))) {
+    db.insert(sessions).values({ id, source: 'bot', workingDir: '/tmp', createdAt: 0, updatedAt: 0 }).run();
+    t.after(() => { db.delete(messages).where(eq(messages.sessionId, id)).run(); db.delete(sessions).where(eq(sessions.id, id)).run(); });
+  }
+  db.insert(messages).values(letters.map((clientId, index) => ({ id: `row-${clientId}`, clientId, sessionId: sessionOf[clientId], role: 'user',
+    content: JSON.stringify(clientId), agentMeta: JSON.stringify({ delivery: 'turn' }), createdAt: index }))).run();
+  const metaOf = clientId => JSON.parse(db.select().from(messages).where(eq(messages.id, `row-${clientId}`)).get().agentMeta);
+  let recorded = () => {};
+  const h = createHarness({ turnNotificationRegistry: createTurnNotificationRegistry(), recordTurnInboxPolicy: () => recorded() });
+  t.after(() => h.queue.dispose());
+  const runTurn = async (clientId, count, silent, end) => {
+    const id = sessionOf[clientId];
+    await enqueueUntilSent(h, id, { clientId, text: clientId }, count, trustedHandoff(silent ? { silent } : {}));
+    const settled = new Promise(resolve => { recorded = resolve; });
+    h.maker.getSession(id).emit(end);
+    await settled;
+  };
+  await runTurn('ordinary', 1, false, { type: 'done', data: {} });
+  await runTurn('failed', 1, true, { type: 'error', data: { message: 'boom', isTerminal: true } });
+  await runTurn('silenced', 2, true, { type: 'done', data: {} });
+  await waitFor(() => metaOf('silenced').turnSilenced);
+  assert.deepEqual(letters.map(clientId => [metaOf(clientId).delivery, metaOf(clientId).turnSilenced]),
+    [['turn', undefined], ['turn', undefined], ['turn', true]]);
 });
 
 for (const [kind, handoff] of [
