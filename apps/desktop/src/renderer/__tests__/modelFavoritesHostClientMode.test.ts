@@ -1201,4 +1201,89 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(persisted.permissionMode).toBe('bypassPermissions');
     expect(persisted.worktreeEnabled).toBe(false);
   });
+
+  it('does not remap a previously confirmed favorite UID to a sibling favorite with the same config, while still remapping pending optimistic additions', async () => {
+    const configA: favs.ModelFavoriteConfig = {
+      providerId: 'openai',
+      modelId: 'gpt-5-4',
+      agent: 'codex',
+      effort: 'medium',
+    };
+    const configB: favs.ModelFavoriteConfig = {
+      providerId: 'openai',
+      modelId: 'gpt-5-4',
+      agent: 'codex',
+      effort: 'high',
+    };
+    let hostItems: favs.ModelFavoriteItem[] = [
+      { uid: 'fav-1', ...configB },
+      { uid: 'fav-2', ...configA },
+    ];
+    const applyCalls: Array<{ kind: string; expected?: favs.ModelFavoriteItem; item?: favs.ModelFavoriteConfig }> = [];
+    const hostModelFavorites = {
+      get: vi.fn(async () => hostItems),
+      apply: vi.fn(async (mutation: { kind: string; expected?: favs.ModelFavoriteItem; item?: favs.ModelFavoriteConfig }) => {
+        applyCalls.push(mutation);
+        if (mutation.kind === 'remove' && mutation.expected) {
+          const target = hostItems.find(item => item.uid === mutation.expected!.uid);
+          if (!target || target.effort !== mutation.expected.effort) {
+            throw new Error('Favorite changed; refresh before retrying');
+          }
+          hostItems = hostItems.filter(item => item.uid !== target.uid);
+          return hostItems;
+        }
+        if (mutation.kind === 'add' && mutation.item) {
+          hostItems = [...hostItems, { uid: 'fav-99', ...mutation.item }];
+          return hostItems;
+        }
+        if (mutation.kind === 'update' && mutation.expected && mutation.item) {
+          const target = hostItems.find(item => item.uid === mutation.expected!.uid);
+          if (!target || target.effort !== mutation.expected.effort) {
+            throw new Error('Favorite changed; refresh before retrying');
+          }
+          hostItems = hostItems.map(item => (item.uid === target.uid ? { uid: target.uid, ...mutation.item! } : item));
+          return hostItems;
+        }
+        return hostItems;
+      }),
+      importFromWindow: vi.fn(async () => hostItems),
+      onChanged: vi.fn(() => () => {}),
+    };
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: { hostClientMode: true, hostModelFavorites },
+    });
+
+    favs.setModelFavoritesOwner('owner-a');
+    setDataOwnerGeneration('owner-a', 1);
+    favs.replaceModelFavoritesFromHost('owner-a', [{ uid: 'fav-1', ...configA }]);
+    favs.setModelFavoritesHostSynced('owner-a', true, 1);
+
+    favs.recordHostConfirmedFavorites('owner-a', 1, hostItems);
+    favs.removeModelFavorite('fav-1');
+    await vi.waitFor(() => expect(hostModelFavorites.get).toHaveBeenCalledTimes(1));
+    expect(applyCalls[0]?.kind).toBe('remove');
+    expect(applyCalls[0]?.expected?.uid).toBe('fav-1');
+    expect(favs.listModelFavorites()).toEqual(hostItems);
+
+    const optimisticUid = favs.addModelFavorite({
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-4-6',
+      agent: 'cc',
+      effort: 'low',
+    });
+    expect(optimisticUid).not.toBe('fav-99');
+    favs.updateModelFavorite(optimisticUid, { effort: 'high' });
+    favs.removeModelFavorite(optimisticUid);
+    await vi.waitFor(() => expect(applyCalls).toHaveLength(4));
+    expect(applyCalls[2]?.kind).toBe('update');
+    expect(applyCalls[2]?.expected?.uid).toBe('fav-99');
+    expect(applyCalls[3]?.kind).toBe('remove');
+    expect(applyCalls[3]?.expected?.uid).toBe('fav-99');
+    expect(favs.listModelFavorites()).toEqual([
+      { uid: 'fav-1', ...configB },
+      { uid: 'fav-2', ...configA },
+    ]);
+  });
 });

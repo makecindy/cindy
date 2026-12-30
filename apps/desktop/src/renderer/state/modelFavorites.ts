@@ -47,8 +47,28 @@ const UID_PREFIX = 'fav-';
 let activeDataOwnerId: string | null = null;
 let hostSyncedOwnerKey: string | null = null;
 let hostConfirmedFavorites: { ownerKey: string; items: readonly ModelFavoriteItem[] } | null = null;
+let pendingOptimisticOwnerKey: string | null = null;
+const pendingOptimisticUids = new Map<string, string | null>();
 let hostFavoriteOpChain: Promise<void> = Promise.resolve();
 let hostFavoriteOpSeq = 0;
+
+function clearPendingOptimisticUids(): void {
+  pendingOptimisticOwnerKey = null;
+  pendingOptimisticUids.clear();
+}
+
+function trackPendingOptimisticUid(
+  stamp: { dataOwnerId: string | null; ownerGeneration: number },
+  optimisticUid: string,
+): void {
+  const key = ownerStampKey(stamp.dataOwnerId, stamp.ownerGeneration);
+  if (!key) return;
+  if (pendingOptimisticOwnerKey !== key) {
+    pendingOptimisticUids.clear();
+    pendingOptimisticOwnerKey = key;
+  }
+  pendingOptimisticUids.set(optimisticUid, null);
+}
 
 export function recordHostConfirmedFavorites(
   ownerId: string | null,
@@ -63,9 +83,18 @@ export function recordHostConfirmedFavorites(
 function resolveConfirmedExpectedItem(
   stamp: { dataOwnerId: string | null; ownerGeneration: number },
   expected: ModelFavoriteItem,
+  allowIdentityRemap: boolean,
 ): ModelFavoriteItem {
   const key = ownerStampKey(stamp.dataOwnerId, stamp.ownerGeneration);
   if (!key || !hostConfirmedFavorites || hostConfirmedFavorites.ownerKey !== key) return expected;
+  if (pendingOptimisticOwnerKey === key && pendingOptimisticUids.has(expected.uid)) {
+    const confirmedUid = pendingOptimisticUids.get(expected.uid);
+    if (!confirmedUid) return expected;
+    const mapped = hostConfirmedFavorites.items.find(item => item.uid === confirmedUid);
+    if (mapped && modelConfigCopyIdentity(mapped) === modelConfigCopyIdentity(expected)) return mapped;
+    return expected;
+  }
+  if (!allowIdentityRemap) return expected;
   const byUid = hostConfirmedFavorites.items.find(item => item.uid === expected.uid);
   if (byUid && sameModelFavorite(byUid, expected)) return byUid;
   const identity = modelConfigCopyIdentity(expected);
@@ -115,16 +144,22 @@ function enqueueHostFavoriteMutation(
   stamp: { dataOwnerId: string | null; ownerGeneration: number },
   preMutationLocalItems: readonly ModelFavoriteItem[],
   mutation: ModelFavoriteMutation,
+  optimisticUid?: string,
 ): void {
+  if (mutation.kind === 'add' && optimisticUid) {
+    trackPendingOptimisticUid(stamp, optimisticUid);
+  }
   void runSerializedHostFavoriteOp(async (_seq, isLatest) => {
     const api = hostFavoritesApi();
     if (!api || !isOwnerStampStillCurrent(stamp)) return;
+    let didImport = false;
     if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) {
       try {
         const imported = (await api.importFromWindow(preMutationLocalItems)) as ModelFavoriteItem[];
         if (!isOwnerStampStillCurrent(stamp)) return;
         recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, imported);
         setModelFavoritesHostSynced(stamp.dataOwnerId, true, stamp.ownerGeneration);
+        didImport = true;
       } catch {
         return;
       }
@@ -134,13 +169,22 @@ function enqueueHostFavoriteMutation(
       ? mutation
       : {
           ...mutation,
-          expected: resolveConfirmedExpectedItem(stamp, mutation.expected as ModelFavoriteItem),
+          expected: resolveConfirmedExpectedItem(stamp, mutation.expected as ModelFavoriteItem, didImport),
         };
     try {
       const items = (await api.apply(resolvedMutation)) as ModelFavoriteItem[];
       if (!isOwnerStampStillCurrent(stamp)) return;
       recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, items);
+      if (mutation.kind === 'add' && optimisticUid) {
+        const key = ownerStampKey(stamp.dataOwnerId, stamp.ownerGeneration);
+        if (key && pendingOptimisticOwnerKey === key && pendingOptimisticUids.has(optimisticUid)) {
+          const addedIdentity = modelConfigCopyIdentity(mutation.item as ModelFavoriteConfig);
+          const confirmed = items.find(item => modelConfigCopyIdentity(item) === addedIdentity);
+          if (confirmed) pendingOptimisticUids.set(optimisticUid, confirmed.uid);
+        }
+      }
       if (!isLatest()) return;
+      clearPendingOptimisticUids();
       replaceModelFavoritesFromHost(stamp.dataOwnerId, items);
     } catch {
       if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) return;
@@ -149,6 +193,7 @@ function enqueueHostFavoriteMutation(
         if (!isOwnerStampStillCurrent(stamp)) return;
         recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, refreshed);
         if (!isLatest()) return;
+        clearPendingOptimisticUids();
         replaceModelFavoritesFromHost(stamp.dataOwnerId, refreshed);
       } catch {
       }
@@ -499,7 +544,7 @@ export function addModelFavorite(config: ModelFavoriteConfig): string {
     const preItems = state.items;
     const next = appendFavorite(state, normalized, uid);
     if (next !== state) persist({ ...next, seeded: true });
-    enqueueHostFavoriteMutation(stamp, preItems, { kind: 'add', item: normalized });
+    enqueueHostFavoriteMutation(stamp, preItems, { kind: 'add', item: normalized }, uid);
     return uid;
   }
   commitOp({ kind: 'add', config: normalized, preferredUid: uid }, state);
@@ -519,7 +564,7 @@ export function seedDefaultFavorite(config: ModelFavoriteConfig): void {
     const next = applyOp(state, { kind: 'seed', config: normalized, preferredUid: uid });
     if (next !== state) persist(next);
     if (state.items.length === 0) {
-      enqueueHostFavoriteMutation(stamp, preItems, { kind: 'add', item: normalized });
+      enqueueHostFavoriteMutation(stamp, preItems, { kind: 'add', item: normalized }, uid);
     }
     return;
   }
@@ -601,6 +646,7 @@ export function setModelFavoritesOwner(ownerId: string | null): void {
   activeDataOwnerId = normalized;
   hostSyncedOwnerKey = null;
   hostConfirmedFavorites = null;
+  clearPendingOptimisticUids();
   hostFavoriteOpSeq += 1;
   cache = null;
   emit();
@@ -611,6 +657,7 @@ export function __resetForTest(): void {
   cache = null;
   hostSyncedOwnerKey = null;
   hostConfirmedFavorites = null;
+  clearPendingOptimisticUids();
   hostFavoriteOpChain = Promise.resolve();
   hostFavoriteOpSeq = 0;
   listeners.clear();
