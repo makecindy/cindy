@@ -127,6 +127,7 @@ it.each(['native', 'wasm'] as const)(
         bindings: { verifyCertificate, async createTransport(options) {
           if (mode === 'wasm') {
             const overlay = new AgentNetWebRtcOverlay({ role: 'initiator', runtime });
+            attachPeer = vi.spyOn(overlay, 'attachPeer');
             connect = () => {
               const conn = Object.assign(new EventEmitter(), {
                 closed: false,
@@ -138,7 +139,8 @@ it.each(['native', 'wasm'] as const)(
                 close() { conn.closed = true; conn.emit('close'); },
               });
               options.onIncoming(new CoreChannel(conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
-                [], 60_000, () => false, false, () => ({ link: 1 }), undefined, overlay, remote.deviceId, () => {}));
+                [], 60_000, () => false, false, () => ({ link: 1 }), undefined, overlay, remote.deviceId, () => {},
+                undefined, undefined, undefined, id => options.relay?.isAvailable?.(id) !== false));
               const control = Object.assign(new EventEmitter(), { id: 70 });
               conn.emit('stream', control);
               control.emit('data', Buffer.from('C'));
@@ -233,23 +235,18 @@ it.each(['native', 'wasm'] as const)(
       expect(offers).toHaveLength(3);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(offers).toHaveLength(4);
-      if (mode === 'native') {
-        const [peerId, port] = attachPeer!.mock.lastCall!;
-        expect(peerId).toBe(remote.deviceId);
-        expect(port.isRelayAvailable?.()).toBe(false);
-        uplink.devices = uplink.devices.map(device => ({ ...device, online: true }));
+      const [peerId, port] = attachPeer!.mock.lastCall!;
+      expect(peerId).toBe(remote.deviceId);
+      expect(port.isRelayAvailable?.()).toBe(false);
+      const offlineDevices = uplink.devices;
+      const onlineDevices = offlineDevices.map(device => ({ ...device, online: true }));
+      for (const devices of [onlineDevices, offlineDevices, onlineDevices]) {
+        uplink.devices = devices;
         uplink.emit('directory');
-        expect(port.isRelayAvailable?.()).toBe(true);
-        const onlineDevices = uplink.devices;
-        uplink.devices = onlineDevices.map(device => ({ ...device, online: false }));
-        uplink.emit('directory');
-        expect(port.isRelayAvailable?.()).toBe(false);
-        uplink.devices = onlineDevices;
-        uplink.emit('directory');
-        expect(port.isRelayAvailable?.()).toBe(true);
-        uplink.emit('close', 1006);
-        expect(port.isRelayAvailable?.()).toBe(false);
+        expect(port.isRelayAvailable?.()).toBe(devices === onlineDevices);
       }
+      uplink.emit('close', 1006);
+      expect(port.isRelayAvailable?.()).toBe(false);
     } finally {
       socket?.close();
       await native?.close();
