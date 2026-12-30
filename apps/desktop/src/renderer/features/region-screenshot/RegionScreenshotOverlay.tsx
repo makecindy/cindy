@@ -20,14 +20,10 @@ import { themeService } from '@/themes/theme-service';
 import {
   clampIntoArea,
   isRegionArrowKey,
-  moveRegion,
   normalizeRegionSelection,
-  nudgeRegion,
   rectContains,
-  rectFromDrag,
   regionHandleAt,
   regionSelectionToImageCrop,
-  resizeRegion,
   sameRegion,
   snapCandidates,
   topWindowAt,
@@ -65,7 +61,8 @@ import {
   type ShapeAnnotation,
   type TextAnnotation,
 } from './annotations';
-import { bitmapToImageData, composeCrossDisplayFrame, cropOpaqueImageDataToBitmap, imageDataToBitmap, profiledDesktopBitmap, type RegionScreenshotOverlayBridge } from './bridge';
+import { bitmapToImageData, cropOpaqueImageDataToBitmap, imageDataToBitmap, profiledDesktopBitmap, type RegionScreenshotOverlayBridge } from './bridge';
+import { changedEdits, dragOnDesktop, nudgeOnDesktop, outsideDisplay, readEdits, renderCrossSelection, type SelectionDrag, type SharedEdits } from './crossDisplay';
 import { colorHex, colorRgb, Magnifier, type PixelColor } from './Magnifier';
 import { ScreenshotAiMenu, ScreenshotModeBar, ScreenshotStyleBar, ScreenshotToolbar, TOOL_SHORTCUTS, type ScreenshotMode } from './ScreenshotToolbar';
 import { SCREENSHOT_INK, SCREENSHOT_OVERLAY, type ScreenshotInk } from './screenshotColors';
@@ -83,6 +80,7 @@ const WHEEL_STEP = 60;
 
 interface ActiveSession {
   displayBounds?: RegionRect;
+  desktopBounds?: RegionRect;
   token: string;
   scaleFactor: number;
   viewport: RegionSize;
@@ -95,9 +93,7 @@ interface ActiveSession {
 }
 
 type Drag =
-  | { kind: 'select'; anchor: RegionPoint; moved: boolean }
-  | { kind: 'move'; start: RegionRect; origin: RegionPoint }
-  | { kind: 'resize'; start: RegionRect; handle: RegionHandle }
+  | SelectionDrag
   | { kind: 'draw'; origin: RegionPoint }
   | { kind: 'move-annotation'; original: Annotation; origin: RegionPoint; moved: boolean };
 
@@ -144,8 +140,7 @@ const TOOL_BY_KEY = Object.fromEntries(
   Object.entries(TOOL_SHORTCUTS).map(([tool, key]) => [key.toLowerCase(), tool as AnnotationTool]),
 );
 
-let idSeed = 0;
-const nextId = () => `a${++idSeed}`;
+const nextId = () => crypto.randomUUID();
 
 function handlePosition(rect: RegionRect, handle: RegionHandle): RegionPoint {
   const x = handle.includes('w') ? rect.x : handle.includes('e') ? rect.x + rect.width : rect.x + rect.width / 2;
@@ -165,7 +160,8 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
   const [session, setSession] = useState<ActiveSession | null>(null);
-  const [crossPreview, setCrossPreview] = useState<CrossDisplayPreview | null>(null);
+  const [crossPreview, setCrossPreview] = useState<Extract<CrossDisplayPreview, { kind: 'preview' | 'select' }> | null>(null);
+  const sharedEdits = useRef<SharedEdits | null>(null);
   const [crossError, setCrossError] = useState(false);
   const crossing = useRef(false);
   const [activeDisplay, setActiveDisplay] = useState(false);
@@ -251,6 +247,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
 
   const resetInteraction = useCallback(() => {
     crossing.current = false;
+    sharedEdits.current = null;
     setCrossPreview(null);
     setCrossError(false);
     setLive(null);
@@ -296,28 +293,14 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       resetInteraction();
       setTranslationPreference(payload.translationPreference ?? 'ui');
       setActiveDisplay(imageEditor || payload.cursor !== null);
-      let frameData: ImageData;
-      if ('tiles' in payload.frame) {
-        try {
-          frameData = await composeCrossDisplayFrame(payload.frame);
-        } catch {
-          if (generation === currentGeneration) {
-            if (window.regionScreenshotEditor) window.regionScreenshotEditor.failed();
-            else bridge.abandon();
-          }
-          return;
-        }
-        if (generation !== currentGeneration) return;
-      } else {
-        frameData = bitmapToImageData(payload.frame);
-      }
+      const frameData = bitmapToImageData(payload.frame);
       if (imageEditor) {
         setLongResult({ image: { width: payload.frame.width, height: payload.frame.height }, selection: payload.lastRegion! });
         setSelection({ x: 0, y: 0, width: payload.frame.width, height: payload.frame.height });
       }
       initialCursorRef.current = payload.cursor ?? null;
       let preview: HTMLImageElement | undefined;
-      if (payload.previewProfile && 'data' in payload.frame) {
+      if (payload.previewProfile) {
         previewUrl = URL.createObjectURL(profiledDesktopBitmap(payload.frame, payload.previewProfile));
         preview = new Image();
         preview.src = previewUrl;
@@ -329,6 +312,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         scaleFactor: payload.scaleFactor,
         viewport: payload.viewport,
         displayBounds: payload.displayBounds,
+        desktopBounds: payload.desktopBounds,
         windows: payload.windows,
         lastRegion: payload.lastRegion,
         frameSize: { width: payload.frame.width, height: payload.frame.height },
@@ -360,10 +344,46 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     });
     const offCrossPreview = bridge.onCrossPreview?.(preview => {
       if (state.current.session?.token !== preview.token) return;
-      setCrossPreview(preview.rect ? preview : null);
+      if (preview.kind === 'edits') {
+        if (!sharedEdits.current) return;
+        const update = readEdits(preview.data, preview.offset, sharedEdits.current);
+        if (!update) return;
+        sharedEdits.current = { ...sharedEdits.current, ...update };
+        if (update.annotations) setAnnotations(update.annotations);
+        if (update.undoStack) setUndoStack(update.undoStack);
+        if (update.redoStack) setRedoStack(update.redoStack);
+        if (update.draft !== undefined) setDraft(update.draft);
+        if (update.tool !== undefined) setTool(update.tool);
+        if (update.styles) setStyles(update.styles);
+        if (update.selectedId !== undefined) setSelectedId(update.selectedId);
+        return;
+      }
+      if (preview.kind === 'single') {
+        crossing.current = false;
+        sharedEdits.current = null;
+        setCrossPreview(null);
+        setSelection(preview.rect);
+        setHover(null);
+        setActiveDisplay(true);
+        return;
+      }
+      if (preview.local && !crossing.current) return;
+      const s = state.current;
+      if (!preview.local) {
+        setSelection(preview.rect);
+        setHover(null);
+        setCaptureMode('image');
+        sharedEdits.current = {
+          annotations: s.annotations, draft: s.draft, undoStack: s.undoStack, redoStack: s.redoStack,
+          selectedId: s.selectedId, styles: s.styles, tool: s.tool,
+        };
+      } else if (preview.kind === 'select') sharedEdits.current = null;
+      crossing.current = true;
+      setCrossPreview(preview);
     });
     const offClear = bridge.onClear(() => {
       crossing.current = false;
+      sharedEdits.current = null;
       setCrossPreview(null);
       setCrossError(false);
       setDrag(null);
@@ -408,6 +428,14 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     canvas.getContext('2d')?.putImageData(session.frameData, 0, 0);
     if (imageEditor) bridge.painted(session.token);
   }, [session, live, longResult, bridge, imageEditor]);
+
+  useLayoutEffect(() => {
+    if (!session || crossPreview?.kind !== 'select') return;
+    const next = { annotations, draft, undoStack, redoStack, selectedId, styles, tool };
+    const data = changedEdits(sharedEdits.current, next);
+    sharedEdits.current = next;
+    if (data) void bridge.crossDisplay(session.token, { kind: 'edits', data }).catch(() => false);
+  }, [session, crossPreview, annotations, draft, undoStack, redoStack, selectedId, styles, tool, bridge]);
 
   const annotationSource = useCallback((): AnnotationSource | null => {
     const frame = frameRef.current;
@@ -613,6 +641,28 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       if (!current || !rect || !frame || busyRef.current) return;
       const list = commitEditing();
       const long = longResultRef.current;
+      const translation = action === 'translate'
+        ? { translationLanguage: resolveScreenshotTranslationLanguage(translationPreferenceRef.current, i18n.resolvedLanguage || i18n.language) }
+        : {};
+      if (!long && outsideDisplay(rect, current.viewport)) {
+        busyRef.current = true;
+        setAiMenuOpen(false);
+        try {
+          const tiles = await bridge.crossDisplay(current.token, { kind: 'frame' });
+          if (!tiles || typeof tiles === 'boolean') throw new Error('Missing screenshot tiles');
+          const image = await renderCrossSelection(tiles, rect, list);
+          if (state.current.session?.token !== current.token) return;
+          if (!await bridge.exportImage(current.token, { action, selection: rect, image, ...translation })) {
+            throw new Error('Screenshot export failed');
+          }
+        } catch {
+          if (state.current.session?.token === current.token) {
+            busyRef.current = false;
+            setCrossError(true);
+          }
+        }
+        return;
+      }
       const selected = long?.selection ?? normalizeRegionSelection(rect, current.viewport, current.scaleFactor);
       if (!selected) return;
       const mapped = long ? { crop: { x: 0, y: 0, width: long.image.width, height: long.image.height }, output: { width: long.image.width, height: long.image.height } } : regionSelectionToImageCrop(
@@ -647,9 +697,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       busyRef.current = true;
       setAiMenuOpen(false);
       const ok = await bridge
-        .exportImage(current.token, { action, selection: selected, image,
-          ...(action === 'translate' ? { translationLanguage: resolveScreenshotTranslationLanguage(translationPreferenceRef.current, i18n.resolvedLanguage || i18n.language) } : {}),
-        })
+        .exportImage(current.token, { action, selection: selected, image, ...translation })
         .catch(() => false);
       if (!ok) busyRef.current = false;
     },
@@ -773,30 +821,55 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     if (!longResultRef.current) setDrag({ kind: 'move', start: rect, origin: point });
   };
 
-  const crossDrag = (event: ReactPointerEvent, anchor: RegionPoint) => {
-    const { session, captureMode } = state.current;
-    const bounds = session?.displayBounds;
-    if (!bounds || captureMode !== 'image') return null;
-    const cursor = event.screenX === 0 && event.screenY === 0
-      ? { x: bounds.x + event.clientX, y: bounds.y + event.clientY }
-      : { x: event.screenX, y: event.screenY };
-    if (cursor.x >= bounds.x && cursor.x <= bounds.x + bounds.width
-      && cursor.y >= bounds.y && cursor.y <= bounds.y + bounds.height) return null;
-    return { anchor, cursor, square: event.shiftKey };
-  };
-
-  const resetCrossDrag = () => {
+  const resetCrossDrag = useCallback(() => {
     const current = state.current.session;
     if (!crossing.current || !current) return;
     crossing.current = false;
+    sharedEdits.current = null;
     setCrossPreview(null);
-    void bridge.crossDisplay(current.token, null, false).catch(() => false);
+    void bridge.crossDisplay(current.token, { kind: 'clear' }).catch(() => false);
+  }, [bridge]);
+
+  const updateSelection = useCallback((rect: RegionRect, preview: boolean) => {
+    const current = state.current.session;
+    if (!current) return;
+    if (current.displayBounds && outsideDisplay(rect, current.viewport)) {
+      crossing.current = true;
+      setSelection(rect);
+      void bridge.crossDisplay(current.token, { kind: preview ? 'preview' : 'select', rect })
+        .catch(() => false).then(ok => {
+          if (ok || preview || state.current.session?.token !== current.token || !crossing.current) return;
+          resetCrossDrag();
+          setSelection(normalizeRegionSelection(rect, current.viewport, current.scaleFactor));
+        });
+    } else {
+      resetCrossDrag();
+      setSelection(preview ? rect : normalizeRegionSelection(rect, current.viewport, current.scaleFactor));
+    }
+  }, [bridge, resetCrossDrag]);
+
+  const dragPoint = (event: ReactPointerEvent) => {
+    const { session, captureMode } = state.current;
+    const bounds = session?.displayBounds;
+    if (!bounds || captureMode !== 'image') return localPoint(event);
+    return event.screenX === 0 && event.screenY === 0
+      ? { x: event.clientX, y: event.clientY }
+      : { x: event.screenX - bounds.x, y: event.screenY - bounds.y };
+  };
+
+  const dragRect = (current: SelectionDrag, point: RegionPoint, square: boolean) => {
+    const { session, captureMode } = state.current;
+    const bounds = captureMode === 'image' && session?.desktopBounds;
+    const local = { ...viewport, x: 0, y: 0 };
+    const useDesktop = bounds && (current.kind === 'move' || !rectContains(local, point) ||
+      (current.kind !== 'select' && outsideDisplay(current.start, viewport)));
+    return dragOnDesktop(current, point, useDesktop ? bounds : local, square);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const s = state.current;
     if (!s.session) return;
-    const point = localPoint(event);
+    const point = s.drag ? dragPoint(event) : localPoint(event);
     setPointer(point);
     state.current.pointer = point;
     const current = s.drag;
@@ -809,28 +882,18 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     }
     switch (current.kind) {
       case 'select': {
-        const cross = crossDrag(event, current.anchor);
-        const moved = current.moved || !!cross ||
-          Math.hypot(point.x - current.anchor.x, point.y - current.anchor.y) > DRAG_THRESHOLD;
+        const moved = current.moved || Math.hypot(point.x - current.anchor.x, point.y - current.anchor.y) > DRAG_THRESHOLD;
         if (!moved) return;
         if (!current.moved) {
           bridge.selectionStarted(s.session.token);
           setDrag({ ...current, moved: true });
         }
-        if (cross) {
-          crossing.current = true;
-          void bridge.crossDisplay(s.session.token, cross, false).catch(() => false);
-        } else resetCrossDrag();
-        setSelection(rectFromDrag(current.anchor, point, s.session.viewport, event.shiftKey));
+        updateSelection(dragRect(current, point, event.shiftKey), true);
         return;
       }
       case 'move':
-        setSelection(
-          moveRegion(current.start, point.x - current.origin.x, point.y - current.origin.y, s.session.viewport),
-        );
-        return;
       case 'resize':
-        setSelection(resizeRegion(current.start, current.handle, point, s.session.viewport, event.shiftKey));
+        updateSelection(dragRect(current, point, event.shiftKey), true);
         return;
       case 'draw': {
         const active = s.draft;
@@ -868,45 +931,27 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     setDrag(null);
     switch (current.kind) {
       case 'select': {
-        const cross = crossDrag(event, current.anchor);
-        if (cross) {
-          const { token } = s.session;
-          if (!current.moved) bridge.selectionStarted(token);
-          crossing.current = false;
-          busyRef.current = true;
-          setSelection(null);
-          setHover(null);
-          void bridge.crossDisplay(token, cross, true).catch(() => false).then(ok => {
-            if (ok || state.current.session?.token !== token) return;
-            busyRef.current = false;
-            setCrossPreview(null);
-            setCrossError(true);
-            setActiveDisplay(true);
-          });
-          return;
-        }
-        resetCrossDrag();
-        if (!current.moved) {
+        const point = dragPoint(event);
+        if (!current.moved && Math.hypot(point.x - current.anchor.x, point.y - current.anchor.y) <= DRAG_THRESHOLD) {
           const target = s.hover?.candidates[s.hover.level];
           if (target) selectRegion(target);
           return;
         }
-        const rect = rectFromDrag(current.anchor, localPoint(event), s.session.viewport, event.shiftKey);
+        if (!current.moved) bridge.selectionStarted(s.session.token);
+        const rect = dragRect(current, point, event.shiftKey);
         if (rect.width < MIN_SELECTION || rect.height < MIN_SELECTION) {
+          resetCrossDrag();
           setSelection(null);
           refreshHover(localPoint(event));
           return;
         }
-        setSelection(normalizeRegionSelection(rect, s.session.viewport, s.session.scaleFactor));
+        updateSelection(rect, false);
         return;
       }
       case 'move':
       case 'resize': {
-        const rect = s.selection;
-        const normalized =
-          rect && normalizeRegionSelection(rect, s.session.viewport, s.session.scaleFactor);
-        if (normalized && normalized.width >= 1 && normalized.height >= 1) setSelection(normalized);
-        else setSelection(current.start);
+        const rect = dragRect(current, dragPoint(event), event.shiftKey);
+        updateSelection(rect.width >= 1 && rect.height >= 1 ? rect : current.start, false);
         return;
       }
       case 'draw': {
@@ -981,6 +1026,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       return;
     }
     if (s.selection && !longResultRef.current) {
+      resetCrossDrag();
       setSelection(null);
       setTool(null);
       setAnnotations([]);
@@ -1017,7 +1063,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         else cancel();
         return;
       }
-      if (crossing.current) return;
+      if (crossing.current && s.drag) return;
       const rect = s.selection;
       if (!rect) {
         if (key === ' ' && !s.drag && !(event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea'))) {
@@ -1100,7 +1146,10 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           commitAnnotations(s.annotations.map((a) => (a.id === moved.id ? moved : a)));
           return;
         }
-        if (!longResultRef.current) setSelection(nudgeRegion(rect, key, step, s.session.viewport, event.altKey));
+        if (!longResultRef.current) {
+          const area = s.captureMode === 'image' && s.session.desktopBounds || { ...s.session.viewport, x: 0, y: 0 };
+          updateSelection(nudgeOnDesktop(rect, key, step, area, event.altKey), false);
+        }
         return;
       }
       if (!mod && !event.altKey && key.length === 1) {
@@ -1119,7 +1168,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bridge, cancel, colorAt, commitAnnotations, commitEditing, isMac, redo, requestElements, runAction, selectRegion, undo]);
+  }, [bridge, cancel, colorAt, commitAnnotations, commitEditing, isMac, redo, requestElements, runAction, selectRegion, undo, updateSelection]);
 
   useEffect(() => {
     if (editing) textAreaRef.current?.focus();
@@ -1169,9 +1218,10 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     }
   };
 
-  const highlight = crossPreview?.rect ?? selection ?? (hover ? hover.candidates[hover.level] ?? null : null);
+  const highlight = selection ?? (hover ? hover.candidates[hover.level] ?? null : null);
   const scale = session?.scaleFactor ?? 1;
-  const dragging = drag !== null && drag.kind !== 'move-annotation' && drag.kind !== 'draw';
+  const dragging = crossPreview?.kind === 'preview' || (drag !== null && drag.kind !== 'move-annotation' && drag.kind !== 'draw');
+  const showControls = crossPreview ? crossPreview.kind === 'select' && crossPreview.controls : activeDisplay;
 
   let cursor = 'crosshair';
   if (pointer && selection && !drag) {
@@ -1239,7 +1289,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     ? <ScrollCaptureOverlay begin={live} token={session.token} bridge={bridge} onEdit={finishScroll} />
     : <LiveCapturePanel begin={live} token={session.token} bridge={bridge} audioOptions={recordingAudio} />;
 
-  const toolbar = (imageEditor || toolbarStyle) && (imageEditor || activeDisplay) && (
+  const toolbar = (imageEditor || toolbarStyle) && (imageEditor || showControls) && (
         <div
           className={imageEditor ? "flex flex-col items-start gap-2" : "absolute flex flex-col items-end gap-2"}
           style={imageEditor ? undefined : toolbarStyle ?? undefined}
@@ -1279,6 +1329,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
             <Button size="xs" variant="cta" onClick={() => void startLive(captureMode)}>{t(captureMode === 'scroll' ? 'regionScreenshot.live.startScroll' : 'regionScreenshot.live.start')}</Button>
             <Button size="xs" variant="secondary" tone="quiet" onClick={cancel}>{t('regionScreenshot.cancel')}</Button>
           </div>}
+          {crossError && <p role="alert" className="mt-1 rounded-xl bg-[var(--surface-elevated)] p-2 text-12 text-[var(--text-primary)]">{t('regionScreenshot.captureFailed')}</p>}
           {liveError && <p role="alert" className="mt-1 rounded-xl bg-[var(--surface-elevated)] p-2 text-12 text-[var(--text-primary)]">{t('regionScreenshot.live.noRoom')}</p>}
           {captureMode === 'image' && styleTool && activeStyle && (
             <ScreenshotStyleBar
@@ -1306,10 +1357,16 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onLostPointerCapture={() => {
-        if (state.current.drag?.kind !== 'select' || busyRef.current) return;
-        resetCrossDrag();
-        setDrag(null);
-        setSelection(null);
+        const interrupted = state.current.drag;
+        if (!interrupted || busyRef.current) return;
+        if (interrupted.kind === 'move' || interrupted.kind === 'resize') {
+          setDrag(null);
+          updateSelection(interrupted.start, false);
+        } else if (interrupted.kind === 'select') {
+          resetCrossDrag();
+          setDrag(null);
+          setSelection(null);
+        }
       }}
       onPointerLeave={() => {
         if (!imageEditor) setActiveDisplay(false);
@@ -1383,7 +1440,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       )}
       {session && activeDisplay && !crossPreview && !selection && !drag && (
         <div style={{ left: safe.x + safe.width / 2, top: safe.y + 64 }} className="pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3.5 py-1.5 text-12 text-[var(--text-secondary)]">
-          {crossError ? t('regionScreenshot.captureFailed') : session.lastRegion ? t('regionScreenshot.hintWithLast') : t('regionScreenshot.hint')}
+          {session.lastRegion ? t('regionScreenshot.hintWithLast') : t('regionScreenshot.hint')}
         </div>
       )}
       {editing && editingBounds && (
@@ -1392,6 +1449,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           value={editing.text}
           spellCheck={false}
           onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+          onBlur={() => { if (crossing.current && !document.hasFocus()) commitEditing(); }}
           onPointerDown={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.stopPropagation()}
           className="absolute resize-none overflow-hidden border-0 bg-transparent p-0 outline-none"
@@ -1409,8 +1467,8 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           }}
         />
       )}
-      {session && !imageEditor && !crossPreview && activeDisplay && <div className="absolute z-page-float w-max -translate-x-1/2" style={{ left: modeBarCenter ?? safe.x + safe.width / 2, top: safe.y + 12, maxWidth: safe.width - 24 }} onPointerEnter={() => setOverToolbar(true)} onPointerLeave={() => setOverToolbar(false)}>
-        <ScreenshotModeBar mode={captureMode} finished={!!longResult} canAsk={isSelected && !dragging} aiMenuOpen={aiMenuOpen}
+      {session && !imageEditor && showControls && <div className="absolute z-page-float w-max -translate-x-1/2" style={{ left: modeBarCenter ?? safe.x + safe.width / 2, top: safe.y + 12, maxWidth: safe.width - 24 }} onPointerEnter={() => setOverToolbar(true)} onPointerLeave={() => setOverToolbar(false)}>
+        <ScreenshotModeBar mode={captureMode} finished={!!longResult || !!crossPreview} canAsk={isSelected && !dragging} aiMenuOpen={aiMenuOpen}
           {...translationProps}
           area={safe} onPositionChange={setModeBarCenter}
           onMode={(mode) => { commitEditing(); setCaptureMode(mode); setTool(null); setSelectedId(null); setAiMenuOpen(false); setLiveError(false); }}

@@ -1,5 +1,5 @@
 import type {
-  CrossDisplayDrag,
+  CrossDisplayUpdate,
   CrossDisplayFrame,
   CrossDisplayPreview,
   RegionRect,
@@ -35,7 +35,7 @@ export interface RegionScreenshotOverlayBridge {
   painted(token: string): void;
   focused(token: string): void;
   onCrossPreview(callback: (payload: CrossDisplayPreview) => void): () => void;
-  crossDisplay(token: string, drag: CrossDisplayDrag | null, finish: boolean): Promise<boolean>;
+  crossDisplay(token: string, update: CrossDisplayUpdate): Promise<CrossDisplayFrame | boolean>;
   selectionStarted(token: string): void;
   copyText(token: string, text: string): void;
   cancel(token: string): void;
@@ -116,8 +116,10 @@ export function profiledDesktopBitmap(bitmap: RegionScreenshotBitmap, icc: Uint8
   return new Blob([header.buffer, bitmap.data, icc], { type: 'image/bmp' });
 }
 
-export async function composeCrossDisplayFrame(frame: CrossDisplayFrame): Promise<ImageData> {
-  const canvas = new OffscreenCanvas(frame.width, frame.height);
+export async function composeCrossDisplayFrame(frame: CrossDisplayFrame): Promise<CanvasRenderingContext2D> {
+  const canvas = document.createElement('canvas');
+  canvas.width = frame.width;
+  canvas.height = frame.height;
   const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!ctx) throw new Error('Screenshot canvas unavailable');
   ctx.imageSmoothingQuality = 'high';
@@ -133,7 +135,7 @@ export async function composeCrossDisplayFrame(frame: CrossDisplayFrame): Promis
     try { ctx.drawImage(bitmap, x, y, width, height); }
     finally { bitmap.close(); }
   }
-  return ctx.getImageData(0, 0, frame.width, frame.height);
+  return ctx;
 }
 
 export function imageDataToBitmap(image: ImageData): RegionScreenshotBitmap {

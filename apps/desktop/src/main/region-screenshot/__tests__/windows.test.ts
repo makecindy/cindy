@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow, Display, NativeImage } from 'electron';
 import type { SnapshotHelper } from '../snapshotHost';
-import type { RegionRect, RegionScreenshotFrame } from '../../../shared/regionScreenshot';
+import type { RegionRect, RegionScreenshotBitmap } from '../../../shared/regionScreenshot';
 import type { ScreenshotTranslationPreference } from '../../../shared/screenshotTranslation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -297,7 +297,7 @@ describe('screenshot window lifecycle', () => {
     const crop = { getSize: () => ({ width: 400, height: 300 }), toBitmap: () => Buffer.alloc(400 * 300 * 4), resize: () => crop };
     const source = { getSize: () => ({ width: 1280, height: 900 }), toBitmap: () => Buffer.alloc(1280 * 900 * 4), crop: () => crop } as unknown as NativeImage;
     const result = vi.fn();
-    const openEditor = vi.fn<(image: RegionScreenshotFrame, display: Display, selection: RegionRect) => boolean>(() => true);
+    const openEditor = vi.fn<(image: RegionScreenshotBitmap, display: Display, selection: RegionRect) => boolean>(() => true);
     const session = new RegionScreenshotSession({ pool, captures: [{ display: largeDisplay, image: source }], helper: {} as SnapshotHelper, windows: [], lastRegions: new Map(), onClosed: vi.fn(), onResult: result, openEditor });
     await session.open();
     session.painted(owner, owner.mainFrame, session.token);
@@ -316,7 +316,7 @@ describe('screenshot window lifecycle', () => {
     expect(session.restoreEditor(owner, owner.mainFrame, session.token, long)).toBe(true);
     const handedOff = openEditor.mock.calls.at(-1)!;
     expect({ width: handedOff[0].width, height: handedOff[0].height }).toEqual({ width: long.width, height: long.height });
-    expect('data' in handedOff[0] && handedOff[0].data).toBe(long.data);
+    expect(handedOff[0].data).toBe(long.data);
     expect(handedOff[1]).toBe(largeDisplay);
     expect(handedOff[2]).toEqual(selection);
     expect(session.isClosed).toBe(true);
@@ -828,21 +828,19 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].isVisible()).toBe(false);
   });
 
-  it('keeps a square across stacked monitors and limits large outputs before allocating any pixels', () => {
+  it('maps a selection across stacked monitors and limits large outputs before allocating any pixels', () => {
     const lower = { display: { ...display, bounds: { x: 0, y: 0, width: 4000, height: 3000 } }, image };
     const upper = { display: { ...display, id: 2, bounds: { ...lower.display.bounds, y: -3000 } }, image };
-    const drag = { anchor: { x: 50, y: 100 }, cursor: { x: 120, y: -20 }, square: true };
-    expect(crossDisplayPlan(lower, [lower, upper], drag)?.rect).toEqual({ x: 50, y: -20, width: 120, height: 120 });
-    expect(crossDisplayPlan(lower, [lower], drag)).toBeNull();
-    expect(crossDisplayPlan(lower, [lower, upper], { ...drag, cursor: { x: 120, y: 20 } })).toBeNull();
-    const large = crossDisplayPlan(lower, [lower, upper], {
-      anchor: { x: 0, y: 2999 }, cursor: { x: 3999, y: -3000 }, square: false,
-    })!;
+    const rect = { x: 50, y: -20, width: 120, height: 120 };
+    expect(crossDisplayPlan(lower, [lower, upper], rect)?.rect).toEqual(rect);
+    expect(crossDisplayPlan(lower, [lower], rect)).toBeNull();
+    expect(crossDisplayPlan(lower, [lower, upper], { ...rect, y: 20 })).toBeNull();
+    const large = crossDisplayPlan(lower, [lower, upper], { x: 0, y: -3000, width: 3999, height: 5999 })!;
     expect(large.size.width * large.size.height).toBeLessThanOrEqual(32_000_000);
     expect(large.size.width / large.size.height).toBeCloseTo(3999 / 5999, 3);
   });
 
-  it('previews a reverse drag on both displays and sends only the selected pixels to the editor', async () => {
+  it('keeps both overlays editable, validates the participant and crops only on an explicit export', async () => {
     const left = { ...display, id: 2, scaleFactor: 1, bounds: { ...display.bounds, x: -100, y: 10 } };
     const source = (side: number, color: number) => ({
       getSize: () => ({ width: side, height: side }),
@@ -853,39 +851,64 @@ describe('screenshot window lifecycle', () => {
     const first = pool.ensure(display)!.window.webContents;
     const other = pool.ensure(left)!.window.webContents;
     for (const sender of [first, other]) pool.markShellReady(sender, sender.mainFrame);
-    const openEditor = vi.fn(() => true);
+    const openEditor = vi.fn(() => false);
+    const onResult = vi.fn();
     const session = new RegionScreenshotSession({
       pool, captures: [{ display, image: a as unknown as NativeImage }, { display: left, image: b as unknown as NativeImage }],
-      helper: {} as SnapshotHelper, windows: [], lastRegions: new Map(), onClosed: vi.fn(), onResult: vi.fn(), openEditor,
+      helper: {} as SnapshotHelper, windows: [], lastRegions: new Map(), onClosed: vi.fn(), onResult, openEditor,
     });
     await session.open();
     const token = session.token;
     for (const sender of [first, other]) session.painted(sender, sender.mainFrame, token);
-    const drag = { anchor: { x: 25, y: 5 }, cursor: { x: -30, y: 40 }, square: false };
-    session.selectionStarted(first, first.mainFrame, token);
-    expect(session.crossDisplay(first, first.mainFrame, 'stale', drag, true)).toBe(false);
-    expect(session.crossDisplay(first, other.mainFrame, token, drag, true)).toBe(false);
-    expect(session.crossDisplay(other, other.mainFrame, token, drag, true)).toBe(false);
-    expect(session.crossDisplay(first, first.mainFrame, token, { ...drag, cursor: { x: NaN, y: 1 } }, true)).toBe(false);
-    expect(session.crossDisplay(first, first.mainFrame, token, drag, false)).toBe(true);
     const rect = { x: -30, y: 5, width: 55, height: 35 };
     const size = { width: 110, height: 70 };
-    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, rect, size });
-    expect(other.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, rect: { ...rect, x: 70, y: -5 }, size });
-    expect(session.crossDisplay(first, first.mainFrame, token, null, false)).toBe(false);
-    expect(other.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, rect: null, size: null });
+    const select = { kind: 'select', rect };
+    const frame = { kind: 'frame' };
+    session.selectionStarted(first, first.mainFrame, token);
+    expect(session.crossDisplay(first, first.mainFrame, 'stale', select)).toBe(false);
+    expect(session.crossDisplay(first, other.mainFrame, token, select)).toBe(false);
+    expect(session.crossDisplay(other, other.mainFrame, token, select)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, { ...select, rect: { ...rect, x: NaN } })).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, { kind: 'preview', rect })).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, rect, size, kind: 'preview', controls: false, local: true });
+    expect(other.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', {
+      token, rect: { ...rect, x: 70, y: -5 }, size, kind: 'preview', controls: true, local: false,
+    });
+    expect(session.crossDisplay(first, first.mainFrame, token, frame)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);
+    expect(session.isClosed).toBe(false);
+    expect(session.hasEditor).toBe(false);
+    expect(openEditor).not.toHaveBeenCalled();
+    const edits = { kind: 'edits', data: '{"tool":"pen"}' };
+    expect(session.crossDisplay(other, other.mainFrame, token, edits)).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, ...edits, offset: { x: -100, y: 10 } });
+    const shrink = { x: 110, y: 5, width: 15, height: 20 };
+    expect(session.crossDisplay(other, other.mainFrame, token, { kind: 'preview', rect: shrink })).toBe(true);
+    expect(session.crossDisplay(other, other.mainFrame, token, { kind: 'select', rect: shrink })).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, kind: 'single', rect: { ...shrink, x: 10, y: 15 } });
+    expect(other.send).toHaveBeenLastCalledWith('region-screenshot:clear');
+    expect(session.crossDisplay(other, other.mainFrame, token, edits)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);
+    expect(session.crossDisplay(other, other.mainFrame, token, { kind: 'clear' })).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:clear');
+    expect(session.crossDisplay(first, first.mainFrame, token, frame)).toBe(false);
+    session.selectionStarted(first, first.mainFrame, token);
+    expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);
     expect(a.crop).not.toHaveBeenCalled();
     expect(b.crop).not.toHaveBeenCalled();
-    expect(session.crossDisplay(first, first.mainFrame, token, drag, true)).toBe(true);
-    expect(a.crop).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 10, width: 50, height: 70 });
-    expect(b.crop).toHaveBeenCalledExactlyOnceWith({ x: 70, y: 0, width: 30, height: 30 });
-    expect(openEditor).toHaveBeenCalledExactlyOnceWith({ ...size, tiles: [
+    expect(session.crossDisplay(other, other.mainFrame, token, frame)).toEqual({ ...size, tiles: [
       expect.objectContaining({ destination: { x: 60, y: 0, width: 50, height: 70 } }),
       expect.objectContaining({ destination: { x: 0, y: 10, width: 60, height: 60 } }),
-    ] }, display, rect);
-    expect(session.hasEditor).toBe(true);
+    ] });
+    expect(a.crop).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 10, width: 50, height: 70 });
+    expect(b.crop).toHaveBeenCalledExactlyOnceWith({ x: 70, y: 0, width: 30, height: 30 });
+    const payload = { action: 'copy', selection: rect, image: { ...size, data: new Uint8Array(110 * 70 * 4) } };
+    expect(session.export(first, first.mainFrame, token, payload)).toBe(false);
+    expect(session.export(other, other.mainFrame, token, { ...payload, image: { width: 1, height: 1, data: new Uint8Array(4) } })).toBe(false);
+    expect(session.export(other, other.mainFrame, token, payload)).toBe(true);
+    expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ display: left, selection: { ...rect, x: 70, y: -5 } }));
     expect(session.isClosed).toBe(true);
-    expect(session.crossDisplay(first, first.mainFrame, token, drag, true)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, frame)).toBe(false);
   });
 
   it('keeps both displays hidden until their startup geometry is established', async () => {

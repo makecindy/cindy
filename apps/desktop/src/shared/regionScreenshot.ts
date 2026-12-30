@@ -133,29 +133,37 @@ export interface CrossDisplayFrame extends RegionSize {
   tiles: { image: RegionScreenshotBitmap; destination: RegionRect; profile?: Uint8Array<ArrayBuffer> }[];
 }
 
-export type RegionScreenshotFrame = RegionScreenshotBitmap | CrossDisplayFrame;
+export type CrossDisplayUpdate =
+  | { kind: 'preview' | 'select'; rect: RegionRect }
+  | { kind: 'clear' | 'frame' }
+  | { kind: 'edits'; data: string };
 
-export interface CrossDisplayDrag {
-  anchor: RegionPoint;
-  cursor: RegionPoint;
-  square: boolean;
-}
+export type CrossDisplayPreview = { token: string } & (
+  | { kind: 'preview' | 'select'; rect: RegionRect; size: RegionSize; controls: boolean; local: boolean }
+  | { kind: 'edits'; data: string; offset: RegionPoint }
+  | { kind: 'single'; rect: RegionRect }
+);
 
-export interface CrossDisplayPreview {
-  token: string;
-  rect: RegionRect | null;
-  size: RegionSize | null;
+export function displayUnion(bounds: RegionRect[]): RegionRect {
+  const x = Math.min(...bounds.map(b => b.x));
+  const y = Math.min(...bounds.map(b => b.y));
+  return {
+    x, y,
+    width: Math.max(...bounds.map(b => b.x + b.width)) - x,
+    height: Math.max(...bounds.map(b => b.y + b.height)) - y,
+  };
 }
 
 export interface RegionScreenshotBegin {
   displayBounds?: RegionRect;
+  desktopBounds?: RegionRect;
   previewProfile?: Uint8Array<ArrayBuffer>;
   translationPreference?: ScreenshotTranslationPreference;
   token: string;
   locale: string;
   viewport: RegionSize;
   scaleFactor: number;
-  frame: RegionScreenshotFrame;
+  frame: RegionScreenshotBitmap;
   windows: RegionScreenshotWindow[];
   lastRegion: RegionRect | null;
   cursor: RegionPoint | null;

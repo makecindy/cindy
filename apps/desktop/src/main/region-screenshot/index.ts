@@ -48,9 +48,7 @@ let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
 const recordingPreview = new RecordingPreview();
 const editor = new ScreenshotEditor((result) => {
-  const { display, selection } = result;
-  if (selection.x >= 0 && selection.y >= 0 && selection.x + selection.width <= display.bounds.width
-    && selection.y + selection.height <= display.bounds.height) lastRegions.set(display.id, selection);
+  lastRegions.set(result.display.id, result.selection);
   void runAction(result);
 });
 const lastRegions = new Map<number, RegionRect>();
@@ -118,8 +116,8 @@ function registerIpc(): void {
   ipcMain.on(C.FOCUSED, (event, token: unknown) =>
     active?.focused(event.sender, event.senderFrame, token),
   );
-  ipcMain.handle(C.CROSS_DISPLAY, (event, token: unknown, drag: unknown, finish: unknown) =>
-    active?.crossDisplay(event.sender, event.senderFrame, token, drag, finish) ?? false,
+  ipcMain.handle(C.CROSS_DISPLAY, (event, token: unknown, update: unknown) =>
+    active?.crossDisplay(event.sender, event.senderFrame, token, update) ?? false,
   );
   ipcMain.on(C.SELECTION_START, (event, token: unknown) =>
     active?.selectionStarted(event.sender, event.senderFrame, token),
@@ -227,7 +225,9 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
       openRecording: (bytes, format, display) => recordingPreview.open(bytes, format, display, ownerScope),
       onResult: (value) => {
         result = value;
-        lastRegions.set(value.display.id, value.selection);
+        const { display, selection } = value;
+        if (selection.x >= 0 && selection.y >= 0 && selection.x + selection.width <= display.bounds.width
+          && selection.y + selection.height <= display.bounds.height) lastRegions.set(display.id, selection);
         void runAction({ ...value, ownerScope, composerTarget });
       },
       onClosed: () => {

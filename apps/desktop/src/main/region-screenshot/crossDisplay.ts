@@ -1,39 +1,25 @@
 import {
-  intersectRegion, rectContains, rectFromDrag, regionSelectionToImageCrop, REGION_SCREENSHOT_MAX_SIDE,
-  type CrossDisplayDrag, type CrossDisplayFrame, type RegionPoint,
+  displayUnion, intersectRegion, regionSelectionToImageCrop, REGION_SCREENSHOT_MAX_SIDE,
+  type CrossDisplayFrame, type RegionRect,
 } from '../../shared/regionScreenshot';
 import type { DisplayCapture } from './session';
 
-function isPoint(value: unknown): value is RegionPoint {
-  return !!value && typeof value === 'object' && 'x' in value && 'y' in value
-    && Number.isFinite(value.x) && Number.isFinite(value.y);
-}
-
 export function crossDisplayPlan(source: DisplayCapture, captures: DisplayCapture[], raw: unknown) {
   if (!raw || typeof raw !== 'object') return null;
-  const { anchor, cursor, square } = raw as Partial<CrossDisplayDrag>;
-  if (!isPoint(anchor) || !isPoint(cursor) || typeof square !== 'boolean') return null;
+  const { x, y, width, height } = raw as RegionRect;
+  if (![x, y, width, height].every(Number.isFinite) || width < 1 || height < 1) return null;
   const origin = source.display.bounds;
-  if (!rectContains({ ...origin, x: 0, y: 0 }, anchor) || rectContains(origin, cursor)) return null;
-  const bounds = captures.map(({ display }) => display.bounds);
-  if (!bounds.some(rect => rectContains(rect, cursor))) return null;
-  const left = Math.min(...bounds.map(rect => rect.x));
-  const top = Math.min(...bounds.map(rect => rect.y));
-  const rect = rectFromDrag(
-    { x: anchor.x + origin.x - left, y: anchor.y + origin.y - top },
-    { x: cursor.x - left, y: cursor.y - top },
-    { width: Math.max(...bounds.map(b => b.x + b.width)) - left, height: Math.max(...bounds.map(b => b.y + b.height)) - top },
-    square,
-  );
-  rect.x += left;
-  rect.y += top;
-  if (rect.width < 4 || rect.height < 4) return null;
+  const rect = { x: x + origin.x, y: y + origin.y, width, height };
+  const desktop = displayUnion(captures.map(c => c.display.bounds));
+  if (rect.x < desktop.x || rect.y < desktop.y || rect.x + width > desktop.x + desktop.width
+    || rect.y + height > desktop.y + desktop.height) return null;
   const parts = captures.flatMap(capture => {
     const b = capture.display.bounds;
     const local = intersectRegion({ ...rect, x: rect.x - b.x, y: rect.y - b.y }, b);
     return local ? [{ capture, local }] : [];
   });
-  if (parts.length < 2 || !parts.some(part => part.capture === source)) return null;
+  if (!parts.length || (parts.length === 1 && parts[0].capture === source)) return null;
+  if (parts.length > 1 && !parts.some(part => part.capture === source)) return null;
   const scale = Math.min(Math.max(...parts.map(part => part.capture.display.scaleFactor)),
     REGION_SCREENSHOT_MAX_SIDE / Math.max(rect.width, rect.height),
     Math.sqrt(32_000_000 / (rect.width * rect.height)));
