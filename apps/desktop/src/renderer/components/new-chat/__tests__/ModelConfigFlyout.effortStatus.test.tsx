@@ -322,4 +322,39 @@ describe('ModelConfigFlyout non-slider effort status', () => {
     expect(codexNoUltraView.container.querySelector('[data-effort-quick-description]')).toBeNull();
     codexNoUltraView.unmount();
   });
+
+  it('reserves description height across all effort stops in one shared grid cell without a fixed pixel floor', () => {
+    const codexEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+    const expectedAll = new Set(codexEfforts.map((effort) => dictionary.effortLevelDescriptions.codex[effort]));
+
+    for (const effort of ['low', 'max', 'ultra'] as const) {
+      const entry = makeEntry(
+        { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', efforts: codexEfforts, defaultEffort: effort },
+        'codex',
+      );
+      const view = renderFlyout(entry);
+      const slot = view.container.querySelector('[data-effort-quick-description-slot]');
+      const active = view.container.querySelector('[data-effort-quick-description]');
+      const sizers = Array.from(view.container.querySelectorAll('[data-effort-quick-description-sizer]'));
+
+      expect(slot?.className).toContain('grid');
+      expect(slot?.className).toContain('grid-cols-1');
+      expect(slot?.className).not.toContain('min-h-[');
+      expect(active?.className).toContain('col-start-1');
+      expect(active?.className).toContain('row-start-1');
+      expect(active?.textContent).toBe(dictionary.effortLevelDescriptions.codex[effort]);
+
+      expect(sizers).toHaveLength(codexEfforts.length - 1);
+      for (const sizer of sizers) {
+        expect(sizer.getAttribute('aria-hidden')).toBe('true');
+        expect(sizer.className).toContain('invisible');
+        expect(sizer.className).toContain('col-start-1');
+        expect(sizer.className).toContain('row-start-1');
+      }
+
+      const stackedTexts = new Set([active?.textContent ?? '', ...sizers.map((node) => node.textContent ?? '')]);
+      expect(stackedTexts).toEqual(expectedAll);
+      view.unmount();
+    }
+  });
 });

@@ -123,6 +123,17 @@ export function EffortQuickMenu({
       ? orderedEfforts[Math.min(orderedEfforts.length - 1, Math.max(0, Math.round(resolvedExternalDragPos)))] ?? null
       : null;
   const labelEffort = preview ?? externalPreview ?? shownEffort;
+  const activeDescription = descriptionOf && labelEffort ? (descriptionOf(labelEffort) ?? '') : '';
+  const reservedDescriptions = descriptionOf
+    ? Array.from(
+        new Set(
+          orderedEfforts
+            .map((item) => descriptionOf(item) ?? '')
+            .filter((text) => text.length > 0 && text !== activeDescription),
+        ),
+      )
+    : [];
+  const showDescription = Boolean(descriptionOf && (activeDescription || reservedDescriptions.length > 0));
 
   const settle = <T,>(result: WriteResult, pending: T, clear: (match: (current: T | null) => T | null) => void) => {
     const drop = () => clear((current) => (current === pending ? null : current));
@@ -199,13 +210,28 @@ export function EffortQuickMenu({
               disabled={disabled}
             />
           </TrackbarRow>
-          {descriptionOf && (
-            <p
-              data-effort-quick-description
-              className="mt-2 min-h-[32px] text-11 leading-[1.45] text-[var(--text-secondary)]"
+          {showDescription && (
+            <div
+              data-effort-quick-description-slot
+              className="mt-2 grid grid-cols-1 text-11 leading-[1.45] text-[var(--text-secondary)]"
             >
-              {labelEffort ? (descriptionOf(labelEffort) ?? '') : ''}
-            </p>
+              {reservedDescriptions.map((text) => (
+                <span
+                  key={text}
+                  aria-hidden="true"
+                  data-effort-quick-description-sizer
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-w-0 select-none"
+                >
+                  {text}
+                </span>
+              ))}
+              <p
+                data-effort-quick-description
+                className="col-start-1 row-start-1 min-w-0"
+              >
+                {activeDescription}
+              </p>
+            </div>
           )}
           {resetAction && (
             <div className="mt-1 flex items-center justify-end">
