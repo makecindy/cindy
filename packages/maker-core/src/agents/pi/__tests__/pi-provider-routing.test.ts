@@ -6257,13 +6257,42 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  it.each([false, true])('keeps the selected Pi route after stopping (native rollback: %s)', async (rolledBack) => {
+  it.each([
+    'unchanged', 'rollback', 'extension selection', 'extension without selection', 'restore rejected',
+  ] as const)('keeps the selected Pi route after stopping: %s', async (scenario) => {
     const deps = byomDeps(async () => ({ providers: [
       { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
-        models: [{ id: 'old-model', contextWindow: 200_000 }] },
+        models: [{ id: 'old-model', contextWindow: 200_000 }, { id: 'extension-model', contextWindow: 200_000 }] },
       { id: 'native-b', name: 'Native B', baseUrl: 'http://b.test', api: 'openai-completions',
         models: [{ id: 'selected-model', contextWindow: 200_000 }] },
     ], env: {} }));
+    const warn = vi.fn();
+    deps.logger = { ...noopLogger, warn };
+    const packageRoot = path.join(agentHome, 'route-extension');
+    const extensionPath = path.join(packageRoot, 'index.ts');
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(extensionPath, 'export default () => {}');
+    deps.resolvePiManagedPackageResources = async () => ({
+      extensions: [extensionPath], skills: [], promptTemplates: [], packageRoots: [packageRoot],
+    });
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_commands') return { type: 'response', command: 'get_commands', success: true, data: { commands: [
+        ...['cindy-native-provider-refresh', 'cindy-runtime-settings-reload'].map(name => ({
+          name, source: 'extension', sourceInfo: {
+            path: path.join(String(captured.env.PI_CODING_AGENT_DIR), 'extensions', 'cindy-native-provider-refresh.ts'),
+          },
+        })),
+        { name: 'route-command', source: 'extension', sourceInfo: { path: extensionPath, source: 'extension' } },
+      ] } };
+      if (command.type === 'get_state') return { success: true, data: {
+        sessionFile: '/mock/s.jsonl', model: { contextWindow: 200_000 }, isStreaming: false,
+      } };
+      if (command.type === 'prompt' && command.message === '/route-command' && scenario === 'extension selection') {
+        captured.runtimeProvider = 'native-a';
+        captured.runtimeModel = 'extension-model';
+      }
+      return { success: true, data: {} };
+    };
     const handle = await new PiAgent(deps).startSession({
       sessionId: 'stopped-route', workingDir: cwd, model: 'old-model', providerId: 'native-a',
     });
@@ -6272,6 +6301,7 @@ describe("Pi provider-aware model routing", () => {
       await handle.send({ type: 'user', content: 'first prompt' });
       captured.onEvent!({ type: 'agent_start' });
       await handle.abort();
+      const rolledBack = scenario === 'rollback' || scenario === 'extension without selection' || scenario === 'restore rejected';
       if (rolledBack) {
         captured.runtimeProvider = 'native-a';
         captured.runtimeModel = 'old-model';
@@ -6283,11 +6313,32 @@ describe("Pi provider-aware model routing", () => {
       captured.onEvent!({ type: 'agent_settled' });
 
       expect(handle.model).toBe('selected-model');
+      if (scenario === 'extension selection' || scenario === 'extension without selection') {
+        await handle.send({ type: 'user', content: '/route-command' });
+        expect(captured.requests).toContainEqual({ type: 'prompt', message: '/route-command' });
+      }
       captured.requests.length = 0;
+      if (scenario === 'restore rejected') {
+        const respond = captured.requestHandler;
+        captured.requestHandler = async (command) => command.type === 'set_model'
+          ? { success: false, error: 'private RPC rejection detail' }
+          : respond(command);
+        await expect(handle.send({ type: 'user', content: 'continue' }))
+          .rejects.toThrow('Pi could not restore the selected model after stopping');
+        expect(captured.requests.some(request => request.type === 'prompt')).toBe(false);
+        expect(warn.mock.calls.filter(([, details]) => details?.code === 'PI_MODEL_RESTORE_REJECTED'))
+          .toEqual([['pi model restoration rejected after stopping', {
+            operation: 'set_model', stage: 'before_prompt', code: 'PI_MODEL_RESTORE_REJECTED',
+          }]]);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private RPC rejection detail');
+        return;
+      }
+
       await handle.send({ type: 'user', content: 'continue' });
 
-      expect(captured.runtimeProvider).toBe('native-b');
-      expect(captured.runtimeModel).toBe('selected-model');
+      const expectedModel = scenario === 'extension selection' ? 'extension-model' : 'selected-model';
+      expect(captured.runtimeProvider).toBe(scenario === 'extension selection' ? 'native-a' : 'native-b');
+      expect(captured.runtimeModel).toBe(expectedModel);
       expect(captured.requests.filter(request => request.type === 'set_model' || request.type === 'prompt'))
         .toEqual([
           ...(rolledBack ? [{ type: 'set_model', provider: 'native-b', modelId: 'selected-model' }] : []),

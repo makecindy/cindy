@@ -8299,7 +8299,7 @@ export class PiAgent extends BaseAgent {
           if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'send');
           try {
             doctorCommandActivity.enter(isDoctorCommand);
-            const { resp, pendingTurnStartToken } = await runExclusivePiRpc(async () => {
+            const { resp, pendingTurnStartToken, extensionCompletedWhileIdle } = await runExclusivePiRpc(async () => {
               if (!managedPackageRoute.accepted) {
                 rejectIfCancelled(sendOpts, 'send');
                 if (closed || piProcessExited || proc.isClosed) {
@@ -8310,14 +8310,20 @@ export class PiAgent extends BaseAgent {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
               }
-              if (!remote && !hosted && !activeModelRequestControl && !managedPackageRoute.accepted
-                  && !managedExtensionCommand && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null
-                  && ctx.finalAssistantStopReason === 'aborted') {
-                const observed = await readObservedLiveModel();
+              const checkModelAfterStop = !remote && !hosted && !activeModelRequestControl && !managedPackageRoute.accepted
+                && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null && ctx.finalAssistantStopReason === 'aborted';
+              const modelBeforePrompt = checkModelAfterStop ? await readObservedLiveModel() : undefined;
+              if (checkModelAfterStop) {
                 rejectIfCancelled(sendOpts, 'send');
-                if (observed && (observed.provider !== mutablePiProviderId || observed.wireModel !== mutableWireModel)) {
+                if (!managedExtensionCommand && modelBeforePrompt &&
+                    (modelBeforePrompt.provider !== mutablePiProviderId || modelBeforePrompt.wireModel !== mutableWireModel)) {
                   const restored = await proc.request({ type: 'set_model', provider: mutablePiProviderId, modelId: mutableWireModel });
-                  if (!restored.success) throw new TurnDispatchRejectedError('Pi could not restore the selected model after stopping');
+                  if (!restored.success) {
+                    deps.logger.warn('pi model restoration rejected after stopping', {
+                      operation: 'set_model', stage: 'before_prompt', code: 'PI_MODEL_RESTORE_REJECTED',
+                    });
+                    throw new TurnDispatchRejectedError('Pi could not restore the selected model after stopping');
+                  }
                   rejectIfCancelled(sendOpts, 'send');
                 }
               }
@@ -8416,7 +8422,32 @@ export class PiAgent extends BaseAgent {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
               }
-              return { resp, pendingTurnStartToken };
+              let extensionCompletedWhileIdle = false;
+              if (resp.success && managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
+                try {
+                  const state = await proc.request({ type: 'get_state' }, { timeoutMs: 5_000 });
+                  const data = state.data && typeof state.data === 'object' ? (state.data as Record<string, unknown>) : {};
+                  extensionCompletedWhileIdle = state.success && data.isStreaming === false && data.isCompacting !== true
+                    && (typeof data.pendingMessageCount !== 'number' || data.pendingMessageCount === 0)
+                    && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt;
+                  if (extensionCompletedWhileIdle) {
+                    if (checkModelAfterStop) {
+                      const modelAfterCommand = parseObservedPiModel(data);
+                      if (!modelBeforePrompt || !modelAfterCommand ||
+                          modelAfterCommand.provider !== modelBeforePrompt.provider ||
+                          modelAfterCommand.wireModel !== modelBeforePrompt.wireModel) {
+                        ctx.finalAssistantStopReason = null;
+                      }
+                    }
+                    rollbackPiHostTurnStart(ctx, pendingTurnStartToken);
+                  }
+                } catch (error) {
+                  deps.logger.warn('pi extension command state probe failed; waiting for normal lifecycle events', {
+                    message: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              }
+              return { resp, pendingTurnStartToken, extensionCompletedWhileIdle };
             });
             if (!resp.success) {
               rollbackPiHostTurnStart(ctx, pendingTurnStartToken);
@@ -8478,60 +8509,44 @@ export class PiAgent extends BaseAgent {
               });
             }
             await reportAcceptedPiUserEntry(userEntriesBefore, sendOpts?.onTranscriptUserEntry);
-            if (managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
-              try {
-                const state = await proc.request({ type: 'get_state' }, { timeoutMs: 5_000 });
-                const data = state.data && typeof state.data === 'object' ? (state.data as Record<string, unknown>) : {};
-                const runtimeIdle =
-                  state.success &&
-                  data.isStreaming === false &&
-                  data.isCompacting !== true &&
-                  (typeof data.pendingMessageCount !== 'number' || data.pendingMessageCount === 0);
-                if (runtimeIdle && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
-                  rollbackPiHostTurnStart(ctx, pendingTurnStartToken);
-                  const result = capturedExtensionNotifications?.join('\n\n') ?? '';
-                  setImmediate(() => {
-                    if (closed || ctx.isStreaming || piAgentLifecycleSequence !== lifecycleSequenceBeforePrompt) {
-                      return;
-                    }
-                    clearActiveTurnPermissionPolicy('extension_command_terminal', { dismissPending: true });
-                    ctx.turnTokens = 0;
-                    ctx.turnInput = 0;
-                    ctx.turnOutput = 0;
-                    ctx.turnCacheRead = 0;
-                    ctx.turnCacheWrite = 0;
-                    ctx.finalAssistantText = '';
-                    ctx.pendingAssistantError = null;
-                    queue.push({
-                      type: 'done',
-                      data: {
-                        type: 'pi/extension_command',
-                        result,
-                        usage: {
-                          inputTokens: 0,
-                          outputTokens: 0,
-                          cacheReadTokens: 0,
-                          cacheCreationTokens: 0,
-                        },
-                      },
-                      source: 'pi',
-                    });
-                    queue.push({
-                      type: 'status',
-                      data: {
-                        status: 'Done',
-                        ...piDoneUsageSnapshot(ctx),
-                        isRunning: false,
-                      },
-                      source: 'pi',
-                    });
-                  });
+            if (extensionCompletedWhileIdle) {
+              const result = capturedExtensionNotifications?.join('\n\n') ?? '';
+              setImmediate(() => {
+                if (closed || ctx.isStreaming || piAgentLifecycleSequence !== lifecycleSequenceBeforePrompt) {
+                  return;
                 }
-              } catch (error) {
-                deps.logger.warn('pi extension command state probe failed; waiting for normal lifecycle events', {
-                  message: error instanceof Error ? error.message : String(error),
+                clearActiveTurnPermissionPolicy('extension_command_terminal', { dismissPending: true });
+                ctx.turnTokens = 0;
+                ctx.turnInput = 0;
+                ctx.turnOutput = 0;
+                ctx.turnCacheRead = 0;
+                ctx.turnCacheWrite = 0;
+                ctx.finalAssistantText = '';
+                ctx.pendingAssistantError = null;
+                queue.push({
+                  type: 'done',
+                  data: {
+                    type: 'pi/extension_command',
+                    result,
+                    usage: {
+                      inputTokens: 0,
+                      outputTokens: 0,
+                      cacheReadTokens: 0,
+                      cacheCreationTokens: 0,
+                    },
+                  },
+                  source: 'pi',
                 });
-              }
+                queue.push({
+                  type: 'status',
+                  data: {
+                    status: 'Done',
+                    ...piDoneUsageSnapshot(ctx),
+                    isRunning: false,
+                  },
+                  source: 'pi',
+                });
+              });
             }
           } finally {
             if (activeExtensionCommandNotifications === capturedExtensionNotifications) {
