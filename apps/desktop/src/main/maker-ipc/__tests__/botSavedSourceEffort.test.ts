@@ -237,7 +237,7 @@ describe('task effort before the first companion send', () => {
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       updateScheduledPreference: vi.fn(), updateSavedScheduledAxis: vi.fn(),
       resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => patch,
-      readSessionRuntimeProfiles: async () => ({ effective: { ...current } }),
+      readSessionRuntimeProfiles: async () => ({ baseline: { ...current, agentDeviceId: null }, effective: { ...current } }),
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: policy, persistSessionFields: persist,
       reconcileThreadBeforeAxis: reconcile.reconcileThreadBeforeAxis,
