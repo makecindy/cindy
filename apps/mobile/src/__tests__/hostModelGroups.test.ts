@@ -54,6 +54,7 @@ import {
 } from '@/session/sourceRouteProviders';
 import { parseCompanionModelGroups } from '@/session/companionProfileData';
 import { buildRemoteCreateSessionOptions, type NewSessionDraft } from '@/session/newSession';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const draft: NewSessionDraft = {
   agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo', model: 'claude-fable-5',
@@ -1404,7 +1405,7 @@ it.each([
     const names = ['runControlAction', 'selectComposerPluginEngine', 'refreshSessionGroupBinding', 'switchSessionByModelGroup'];
     function collect(node: ts.Node) {
       if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(ast))) {
-        extracted.set(node.name.getText(ast), (node.initializer as ts.CallExpression).arguments[0].getText(ast));
+        extracted.set(node.name.getText(ast), callbackExpression(node.initializer)!.getText(ast));
       }
       ts.forEachChild(node, collect);
     }
