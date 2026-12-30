@@ -173,6 +173,19 @@ export function quotaBelowReserve(
   return { hit: false, quota: null };
 }
 
+export function isLimitedInTrace(
+  traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined,
+): boolean {
+  if (!traceEntry) return false;
+  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
+}
+
+export function isBelowReserveInTrace(
+  traceEntry: { state: string; why: string } | undefined,
+): boolean {
+  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
+}
+
 function keepsCurrent(
   strategy: ModelGroupRoute['strategy'],
   keep: { index: number; headroom: number | null },
