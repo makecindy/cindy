@@ -1634,7 +1634,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       } : {}),
     };
   }
-  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, retireDocument: collaboration.retireDocument, async close() {
+  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, readArchiveProtection: collaboration.readArchiveProtection, retireDocument: collaboration.retireDocument, async close() {
     collaboration.close();
     android?.retire();
     team?.retire();
@@ -2710,6 +2710,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return;
         batch.recordMarketSystemIdleSample(sample);
       },
+      readArchiveProtection() {
+        return mounted()?.readArchiveProtection() ?? null;
+      },
       async close() {
         life.abort();
         await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
@@ -2844,6 +2847,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     devicePublication() { return active?.publication() ?? null; },
     sessionContribution() { return active?.contribution() ?? null; },
+    readArchiveProtection() { return active?.readArchiveProtection() ?? null; },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;
