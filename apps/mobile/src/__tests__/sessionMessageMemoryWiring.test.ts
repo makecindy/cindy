@@ -65,7 +65,7 @@ describe('任务消息内存治理页面接线', () => {
   });
 
   it('同步失败保留页面错误并交给协调器向权威重读调用方传播', () => {
-    const syncStart = screen.indexOf('const syncSession = useCallback');
+    const syncStart = screen.indexOf('const syncSession = ');
     const syncEnd = screen.indexOf('const remoteSyncContextKey', syncStart);
     const sync = screen.slice(syncStart, syncEnd);
     expect(sync).toMatch(/latchOutboxTransportHold\(formatted\);[\s\S]*?throw err;/);

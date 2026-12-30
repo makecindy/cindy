@@ -412,6 +412,35 @@ describe('createContextOverflowRollover', () => {
     };
   }
 
+  it.each([
+    ['pi', true, false], ['cc', true, false], ['pi', false, false], ['pi', true, true],
+  ] as const)('scopes file receipts on %s to complete (%s), local (remote=%s) replay', async (agentKind, complete, remote) => {
+    const source: OverflowSourceMessage[] = [
+      msg('user', '改好邀请函与海报，先不要发。', 'u1', 1),
+      { ...msg('tool_use', { toolName: 'write', input: { path: 'invite.md' } }, 'c1', 2), toolUseId: 'a' },
+      { ...msg('tool_result', 'busy', 'r1', 3), toolUseId: 'a', agentMeta: { toolResultIsError: true } },
+      { ...msg('tool_use', { toolName: 'write', input: { path: 'poster.md' } }, 'c2', 4), toolUseId: 'b' },
+      { ...msg('tool_result', 'done', 'r2', 5), toolUseId: 'b', agentMeta: { toolResultIsError: false } },
+      msg('assistant', '正在核对。'.repeat(2400), 'a1', 6),
+      msg('user', '接着做。', 'u2', 7),
+    ];
+    const deps = makeDeps(source, agentKind);
+    const row = await deps.getSessionRow();
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getSessionRow: async () => ({ ...row, agentDeviceId: remote ? 'other-device' : null }),
+      listReplayMessages: async () => ({ messages: source, complete }),
+      resolveHandoffWindow: async () => 5500,
+    });
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow' })).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    if (complete && !remote) expect(handoff).toContain('Writes:\nERR invite.md\nOK poster.md');
+    else expect(handoff).not.toContain('\nWrites:\n');
+    expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage.mock.calls[0]?.[1]).toBe('接着做。');
+    expect(handoff).not.toContain('接着做。');
+  });
+
   it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
     const source: OverflowSourceMessage[] = [
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },
@@ -2756,6 +2785,10 @@ describe('createContextOverflowRollover', () => {
     '413 {"error":{"type":"request_too_large"}}',
     '413 length limit exceeded',
     '413 Upstream rejected this request as too large.',
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
+    'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes',
   ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
     const deps = makeDeps([
       msg('user', 'Compare the remaining diagrams', 'failed'),
@@ -2943,6 +2976,7 @@ describe('createContextOverflowRollover', () => {
   });
 
   it.each([
+    { sdkError: 'upload failed: Payload Too Large' }, { sdkError: '429 Request body too large' },
     { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
     { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
     { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
@@ -3064,11 +3098,15 @@ describe('createContextOverflowRollover', () => {
     expect(deps.onRebuilt).not.toHaveBeenCalled();
   });
 
-  it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {
+  it.each([
+    'HTTP 413 request_too_large: request body exceeds 33554432 bytes',
+    'Upstream rejected this request as too large.',
+    'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
+  ])('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery: %s', async sdkError => {
     const source = [
       msg('user', 'Compare screenshots', 'u1'),
       { ...msg('tool_result', { content: [{ type: 'text', text: 'First screenshot read' }, { type: 'image', data: 'IMG_BYTES_1' }] }, 'tr1'), toolUseId: 'read-1' },
-      msg('error', { sdkError: 'HTTP 413 request_too_large: request body exceeds 33554432 bytes' }, 'e1'),
+      msg('error', { sdkError }, 'e1'),
       msg('user', 'Continue with summary', 'queued-1'),
     ];
     const deps = makeDeps(source, 'pi');

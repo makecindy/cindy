@@ -36,7 +36,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary, isManagedCliDisabled } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -1677,18 +1677,32 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   if (typeof start !== 'function') return handleApplyFailure(start);
   incrementApplyAttempts();
   const child = start();
+  let settled = false;
+  const terminateUpdater = (): void => {
+    try { child.kill?.(); } catch { }
+  };
   const spawnTimeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
     log.error('updater spawn timed out after 5 s');
+    terminateUpdater();
     handleApplyFailure('spawn_timeout');
   }, 5_000);
 
   child.on('spawn', () => {
+    if (settled) {
+      terminateUpdater();
+      return;
+    }
+    settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
     forceQuit();
   });
 
   child.on('error', (err: NodeJS.ErrnoException) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(spawnTimeout);
     log.error('updater spawn failed: %s (code=%s)', err.message, err.code);
     handleApplyFailure(err.code ?? 'unknown');
@@ -2843,6 +2857,10 @@ export function initUpdateService({
       || expectedVersion.length === 0 || expectedVersion.length > 128) {
       throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
     }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
+    }
     preparedHarnessVersions.delete(kind);
     const signal = AbortSignal.timeout(180_000);
     const manifest = await fetchManifest(undefined, signal);
@@ -2867,6 +2885,10 @@ export function initUpdateService({
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
+    }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
     }
     if (preparedVersion !== undefined) {
       if (typeof preparedVersion !== 'string' || preparedHarnessVersions.get(kind) !== preparedVersion) {

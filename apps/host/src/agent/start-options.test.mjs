@@ -15,7 +15,26 @@ import { captureUsagePricing } from '../../../desktop/src/main/maker-host/model-
 import { writeSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.ts';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.ts';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.ts';
-import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { getActiveCatalog, setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
+import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import {
+  isSubscriptionAccountPoolProvider,
+  placeSubscriptionAccount,
+} from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import {
+  resolveRemoteContextWindow,
+  resolveRouteContextWindowBounds,
+} from '../../../desktop/src/shared/sessionContextWindow.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostProviderConfig } from './provider-config.ts';
+import { createCredentialStore } from '../credentials/store.mjs';
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
@@ -197,4 +216,151 @@ test('a plugin engine (acp) start freezes its provider, keeps workdir prep, and 
   assert.equal(opts.getPriceVariant, undefined);
   assert.equal(opts.vendorOptions.existing, true);
   assert.deepEqual(opts.vendorOptions[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY], []);
+});
+
+test('authoritative API-key pool roots and merged aliases stay capped at declared windows while standalone custom providers honor modelLimit overrides', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const profile = fs.realpathSync(temporaryProfile(t));
+  const ownerId = 'start-options-api-key-pool-window';
+  configureUserDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const dbClient = createDbClientForHandle({
+    db: opened.db,
+    drizzle: opened.drizzle,
+    dispose: async () => { opened.db.close(); },
+  });
+  setCurrentDbClient(dbClient, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose().catch(() => undefined);
+  });
+  const modelContext = createHostModelContext({
+    readGatewayKey: () => null,
+    hasCodexOAuthLogin: () => false,
+    codexAccountState: () => ({ authenticated: false }),
+  });
+  const start = createHostStartOptions({ modelContext, logger: { warn() {} } });
+
+  await saveApiKeyPoolMembers(
+    'pool-root-key',
+    [{ connectionId: 'pool-root-key' }, { connectionId: 'merged-member-key' }],
+    () => {},
+  );
+  await saveApiKeyPoolMembers(
+    'mixed-pool-root',
+    [{ connectionId: 'mixed-pool-root' }],
+    () => {},
+  );
+  await saveApiKeyPoolMembers(
+    'standalone-api-key',
+    [{ connectionId: 'standalone-api-key' }],
+    () => {},
+  );
+
+  assert.equal(isSubscriptionAccountPoolProvider('pool-root-key'), false);
+  assert.equal(isSubscriptionAccountPoolProvider('merged-member-key'), true);
+  assert.equal(isSubscriptionAccountPoolProvider('mixed-pool-root'), false);
+  assert.equal(isSubscriptionAccountPoolProvider('standalone-api-key'), false);
+
+  await updatePool('openai', () => defaultPool());
+  await placeSubscriptionAccount('openai', ['default'], 'mixed-pool-root', () => {});
+
+  assert.equal(isSubscriptionAccountPoolProvider('pool-root-key'), true);
+  assert.equal(isSubscriptionAccountPoolProvider('merged-member-key'), true);
+  assert.equal(isSubscriptionAccountPoolProvider('mixed-pool-root'), true);
+  assert.equal(isSubscriptionAccountPoolProvider('standalone-api-key'), false);
+  assert.equal(isSubscriptionAccountPoolProvider('basalt-custom'), false);
+
+  const modelId = 'Qwen3.8-FN-NVFP4-DQ6_K';
+  const providerIds = ['pool-root-key', 'merged-member-key', 'mixed-pool-root', 'standalone-api-key', 'basalt-custom'];
+  for (const id of providerIds) {
+    await createCustomProvider({
+      id,
+      name: id,
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: modelId, name: modelId, contextWindow: 262_144 }],
+        },
+      },
+    });
+    writeModelContextLimit('pi', id, modelId, 524_288);
+  }
+  t.after(() => setCustomProviders([]));
+
+  const credentials = await createCredentialStore({
+    userDataDir: profile,
+    codec: {
+      encrypt: value => Buffer.from(value).toString('base64'),
+      decrypt: value => Buffer.from(value, 'base64').toString(),
+    },
+  });
+  const providerConfig = createHostProviderConfig({
+    profileDir: profile,
+    ownerId,
+    credentials,
+    openExternal: async () => { throw new Error('unused'); },
+    getClaudeBinary: () => null,
+  });
+  t.after(async () => { await providerConfig.close().catch(() => undefined); });
+
+  const views = await providerConfig.publicViewsReadOnly();
+  const catalog = getActiveCatalog();
+
+  assert.equal(views.find(view => view.id === 'pool-root-key')?.subscriptionAccountPool, 'openai');
+  assert.equal(views.find(view => view.id === 'mixed-pool-root')?.subscriptionAccountPool, 'openai');
+  assert.equal(views.find(view => view.id === 'merged-member-key')?.subscriptionPoolAlias, true);
+  assert.equal(views.find(view => view.id === 'standalone-api-key')?.subscriptionAccountPool, undefined);
+  assert.equal(views.find(view => view.id === 'basalt-custom')?.subscriptionAccountPool, undefined);
+
+  for (const id of ['pool-root-key', 'merged-member-key', 'mixed-pool-root']) {
+    assert.equal(start.resolveConfiguredContextWindow(catalog, 'pi', id, modelId), 262_144);
+    assert.equal(start.resolveConfiguredContextWindow(catalog, 'pi', id, modelId, 400_000), 262_144);
+    assert.deepEqual(
+      {
+        defaultEffectiveWindow: start.resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: id, modelId }).defaultEffectiveWindow,
+        maxEffectiveWindow: start.resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: id, modelId }).maxEffectiveWindow,
+      },
+      { defaultEffectiveWindow: 262_144, maxEffectiveWindow: 262_144 },
+    );
+    assert.equal(
+      resolveRemoteContextWindow({ catalog: { providers: views }, agent: 'pi', providerId: id, modelId, isProviderShare: false }),
+      262_144,
+    );
+    assert.deepEqual(
+      resolveRouteContextWindowBounds({ providers: views }, 'pi', id, modelId, 'remote'),
+      { providerId: id, defaultWindow: 262_144, maxWindow: 262_144 },
+    );
+  }
+
+  for (const id of ['standalone-api-key', 'basalt-custom']) {
+    assert.equal(start.resolveConfiguredContextWindow(catalog, 'pi', id, modelId), 524_288);
+    assert.equal(start.resolveConfiguredContextWindow(catalog, 'pi', id, modelId, 300_000), 300_000);
+    assert.deepEqual(
+      {
+        defaultEffectiveWindow: start.resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: id, modelId }).defaultEffectiveWindow,
+        maxEffectiveWindow: start.resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: id, modelId }).maxEffectiveWindow,
+      },
+      { defaultEffectiveWindow: 524_288, maxEffectiveWindow: 524_288 },
+    );
+    assert.equal(
+      resolveRemoteContextWindow({ catalog: { providers: views }, agent: 'pi', providerId: id, modelId, isProviderShare: false }),
+      524_288,
+    );
+    assert.deepEqual(
+      resolveRouteContextWindowBounds({ providers: views }, 'pi', id, modelId, 'remote'),
+      { providerId: id, defaultWindow: 524_288, maxWindow: 524_288 },
+    );
+  }
 });

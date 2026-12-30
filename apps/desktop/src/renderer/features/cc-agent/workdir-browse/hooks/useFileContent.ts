@@ -478,11 +478,14 @@ export function useFileContent(
             }
 
             const displayed = getVisibleFileContentState(stateRef.current, workdir, targetRelPath);
-            if ('stat' in displayed && !result.ok && (result.code === 'BINARY_FILE' || result.code === 'OVERSIZE')) {
+            if (!result.ok && (
+              (result.code === 'BINARY_FILE' && (displayed.kind === 'error' || 'stat' in displayed)) ||
+              (result.code === 'OVERSIZE' && 'stat' in displayed)
+            )) {
               const stat = result.code === 'OVERSIZE' ? result.stat : await api.stat(request);
               if (stale()) continue;
               const failed = isFailedPreview(displayed, targetRelPath);
-              const hasCopy = !failed && (!remote || (displayed.kind === 'cached' && !displayed.stale));
+              const hasCopy = 'stat' in displayed && !failed && (!remote || (displayed.kind === 'cached' && !displayed.stale));
               if (hasCopy && displayed.stat.mtimeMs === stat.mtimeMs && displayed.stat.size === stat.size) {
                 if (!queue.pending) setAwaitingVerification(false);
                 continue;

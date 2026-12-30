@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -333,6 +333,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     readPersistedInputReceipts: deps.readPersistedInputReceipts,
+    verifyRestoredPeerQueueItems: (id, items) => {
+      const hub = deps.getOrca?.()?.peerCollabHub;
+      return hub ? hub.verifyRestoredPeerQueueItems(id, items) : Promise.resolve(new Map());
+    },
+    validatePeerDequeue: (id, item, mode) => {
+      const hub = deps.getOrca?.()?.peerCollabHub;
+      return hub ? hub.validatePeerDequeue(id, item, mode) : Promise.resolve({ action: 'allow' as const });
+    },
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -439,7 +447,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
-      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.mergedInto && !opts?.admissionFailed;
+      if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         ctx.sealDiscardedInput(id, item);
       }
       void settleTaskActionInput(item).catch(() => undefined);
@@ -478,9 +487,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
     },
-    onDispatchedUserTurn: (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
+    onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'turn' }).catch(() => undefined);
+      }
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
       if (queueHeadAttemptToken === undefined) ctx.groupRecovery?.onDispatchedRetry?.(id, item);
@@ -489,10 +501,45 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
       }
     },
-    onSteerAccepted: (id, item) => {
+    onSteerAccepted: async (id, item) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'steer' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerUncertain: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.markPeerMessageUncertain({ sessionId: id, item }).catch(() => undefined);
+      }
+    },
+    onPeerDeliveryUncertain: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub
+          .markPeerMessageUncertain({
+            sessionId: id,
+            item,
+            errorCode: 'DELIVERY_UNKNOWN',
+            errorMessage: 'Peer turn dispatch outcome unknown',
+          })
+          .catch(() => undefined);
+      }
+    },
+    onPeerSteerReconciled: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerReclaimed: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.reclaimUnconsumedPeerSteer({ sessionId: id, item }).catch(() => undefined);
+      }
+    },
+    onPeerDeliveryNotHandedOff: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.reconcileUndispatchedPeerMessage({ sessionId: id, item }).catch(() => undefined);
+      }
     },
     workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
@@ -551,6 +598,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: ctx.groupRecovery?.onNetworkRecoverableError,
     isScheduledQuotaInput: undefined,
+    isSmartRoutedTurn: undefined,
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: ctx.groupRecovery?.onSchedulerQueueHeadRetryClaim,
@@ -565,6 +613,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     describeQueueBehindDispatch: undefined,
     onQueueEmptied: undefined,
+    onStoppedTurnRelease: undefined,
     previewQueuedUserTurn: undefined,
     onOwnerMessage: undefined,
     noteSessionClearBoundary: undefined,
