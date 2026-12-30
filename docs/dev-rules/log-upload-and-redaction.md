@@ -135,14 +135,15 @@
 - `UNSUPPORTED_CAPABILITY`、`FILE_PEER_CANCELLED`、`REMOTE_DAEMON_OUTBOUND_FAILED`、`ABORTED`：对方版本不支持、直连已取消、后台服务没有给出原因、请求被取消。
 - `reason=NOT_FOUND` 时，`meta.code` 为 `NO_LOCAL_HANDLER` 表示对方在线但没有注册这项操作，`SESSION_NOT_FOUND` 表示对方回答任务不存在，处理期间对方切换账号也会这样回答。`SESSION_NOT_FOUND` 只认一种固定文案，其他“任务不存在”的写法仍记成 `OTHER`，看占比时不要当成全部。
 - `meta.channel=maker:model-catalog:read`（经任务电脑读取模型目录）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
-  - `meta.kind` 是读的哪一项。前缀 `share-` 表示来源是别人分享的供应商，`device-` 是自己的另一台电脑；后面是 `providers`、`providers-live`（发送前核对）、`providers-group-status`、`capabilities-<引擎>`、`agent-status`、`available-agents` 或 `plugin-engines`，清单外记 `capabilities-other` 或 `other`。不带前缀的 `locations` 是来源列表，`retry-share` 是用户手动重试，`other` 是清单外的操作。不记是哪个来源，同一台任务电脑上的两个来源会合在一起。只上报失败，某一项没有记录不能证明它读取成功。
-  - `meta.code` 能认出固定文案时是下列之一，否则沿用本节其他通道的取值，都不匹配时为 `OTHER`，包括来源自己给出的其他文案：
+  - `meta.kind` 是读的哪一项。前缀 `share-` 表示来源是别人分享的供应商，`device-` 是自己的另一台电脑；后面是 `providers`、`providers-live`（发送前核对）、`providers-group-status`、`capabilities-<引擎>`、`agent-status`、`available-agents` 或 `plugin-engines`，清单外记 `capabilities-other` 或 `other`。不带前缀的 `locations` 是来源列表，`retry-share` 是用户手动重试，`other` 是清单外的操作。不记是哪个来源：同一台任务电脑上的两个来源，只有完整的 `meta.kind` 和其余分组条件都相同时才会合在一起，`share-` 与 `device-` 始终分开。只上报失败，某一项没有记录不能证明它读取成功。
+  - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类；认不出时沿用其他通道对 `IPC_ERROR` 的取值，都不匹配时为 `OTHER`，包括来源自己给出的其他文案。`INVOKE_TIMEOUT` 这类外层错误不带 `meta.code`：
     - `SOURCE_NOT_LISTED`、`SOURCE_UNLISTED_DURING_READ`：来源在读取前或读完时不在任务电脑的可用列表里。离线、关闭远程控制、分享暂停和移除都会这样，不能当作已被移除；后者还会盖住来源本来返回的失败。
     - `SOURCE_DIRECTORY_DEGRADED`：来源列表暂时不完整，无法判断来源还在不在。
     - `SOURCE_ACCESS_REFUSED`：来源拒绝访问或关闭了远程控制。分享来源的拒绝多半先变成 `REMOTE_AGENT_SHARE_UNAVAILABLE`。
     - `SOURCE_READ_REJECTED`：来源返回了其他失败。
     - `SAME_ACCOUNT_REQUIRED`：不是同账号控制。`CATALOG_ACCOUNT_CHANGED`：任务电脑换了账号，或当时没有可用的账号数据。
     - `REMOTE_AGENT_SHARE_*`、`DEVICE_LINK_*`：任务电脑返回的错误码。`DEVICE_LINK_TIMEOUT`、`DEVICE_LINK_DEVICE_OFFLINE` 这类多半说的是任务电脑到来源这一段，不能当作任务电脑离线。
+  - 按读取项拆开后，每个周期的条数会比旧版本多。一个周期最多 64 个分组，占满后其他通道后到的新失败也只计入本机汇总，不上报。
 - 失败按窗口、设备、操作、通道、集合（或模型目录的读取项）和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
 - 10 秒内相邻的同类记录会合并进 `repeatCount`，`reason` 或 `meta.code` 不同的不合并。和旧版本比总量时，要按 `repeatCount` 累加，不能直接比条数。
 

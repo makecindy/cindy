@@ -380,6 +380,22 @@ describe('device-link IPC diagnostics', () => {
     expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
   });
 
+  it('keeps a rejected group status flag from hiding a real group status failure', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid model catalog arguments' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    for (const flag of [false, true]) {
+      await invokeModelCatalog({ invoke: (peer, channel, request) => observed.invoke(peer, channel, request) },
+        modelCatalogKey('share:private-share', 'private-peer')!, 'maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: flag }]);
+    }
+    expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual(['share-providers', 'share-providers-group-status']);
+    diagnostics.flush();
+  });
+
   it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);

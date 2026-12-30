@@ -17,8 +17,9 @@ function readItem(channel: unknown, args: readonly unknown[]): string {
   switch (channel) {
     case 'maker:provider:list': {
       if (isLiveShareCatalogRead(channel, [...args])) return 'providers-live';
-      const option = args[0];
+      const option = args[0] as Record<string, unknown> | null | undefined;
       return option && typeof option === 'object' && Object.hasOwn(option, PROVIDER_SHARE_GROUP_STATUS_REQUEST)
+        && option[PROVIDER_SHARE_GROUP_STATUS_REQUEST] === true
         ? 'providers-group-status' : 'providers';
     }
     case 'maker:get-capabilities': return CAPABILITY_READS.get(args[0]) ?? 'capabilities-other';
