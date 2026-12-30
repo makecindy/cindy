@@ -71,6 +71,8 @@ When a plugin model runs out of quota during a turn, other models on the same co
 
 On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
 
+If a source has just one subscription account on the task computer and its quota runs out, new tasks from your phone won’t fall back to that account to use remaining credits without your approval. Choose another available source or retry when the quota resets.
+
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 
 If a computer disconnects while running a task you sent from a chat app and that run is gone after reconnecting, a model group with automatic switching moves to another source, reviews the progress and continues. Cindy stops and waits for you if shared access has ended, the task is paused or you have sent a new message.

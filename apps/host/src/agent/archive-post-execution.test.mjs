@@ -17,7 +17,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
-import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createSessionRuntimeCleanup } from '../../../desktop/src/main/maker-ipc/sessionRuntimeProjection.ts';
 import { prepareDispatcherReply } from '../../../desktop/src/main/maker-ipc/archivedDispatcherRestoreCore.ts';
 import { projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.ts';
@@ -365,6 +365,20 @@ async function createIsolatedHostFixture(t, options = {}) {
     wrappedRestoreForSend,
   };
 }
+
+test('scheduler restores an archived task under its existing send lock', async t => {
+  const f = await createIsolatedHostFixture(t);
+  const id = 'scheduled-restore';
+  await f.seedCodexTask(id, { status: 'archived', archivedAt: Date.now() });
+  const release = await acquireSendToSessionLock(id);
+  try {
+    setSessionRouteLockImplementation(async () => assert.fail('attempted to reacquire the scheduler send lock'));
+    await f.taskRestore.restoreArchivedSessionForSend(id, { routeLockHeld: true });
+    assert.deepEqual(await f.readStatus(id), { status: 'active', archivedAt: null });
+  } finally {
+    release();
+  }
+});
 
 test('repro A: archived errored Codex task with delayed CODEX_ACCOUNT_READ_RETRY must not unarchive, persist first input, or execute tools after archive succeeds', { timeout: 20_000 }, async t => {
   let retryAtMs = 0;
