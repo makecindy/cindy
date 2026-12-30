@@ -41,7 +41,7 @@ vi.mock('../../../../../../../packages/lizi-im/src/feishu/sdk.ts', () => {
           message: {
             create: async (request: { data: { content: string } }) => {
               sdk.sent.push(request.data.content);
-              return { code: 0, data: { message_id: 'om_question' } };
+              return { code: 0, data: { message_id: sentQuestionId(sdk.sent.length - 1) } };
             },
             patch: async () => ({ code: 0 }),
           },
@@ -57,6 +57,7 @@ vi.mock('../../../../../../../packages/lizi-im/src/feishu/sdk.ts', () => {
 });
 
 const OWNER = 'ou_owner';
+const sentQuestionId = (index: number) => index === 0 ? 'om_question' : `om_question_${index + 1}`;
 const secrets = new Map<string, string>();
 const host = {
   secrets: {
@@ -97,28 +98,31 @@ const present = (controls: { answer: ReturnType<typeof vi.fn>; settled: Promise<
     warn: vi.fn(),
   });
 
-async function typeReply(via: 'quote' | 'code') {
-  const code = sdk.sent[0]!.match(/Q[0-9a-f]{8}/)![0];
-  const reply = findImQuestionReply(im, {
+function findTypedReply(via: 'quote' | 'code', index: number) {
+  const code = sdk.sent[index]!.match(/Q[0-9a-f]{8}/)![0];
+  return findImQuestionReply(im, {
     senderId: OWNER,
     text: via === 'code' ? `${code} 1` : '1',
-    ...(via === 'quote' ? { replyContext: { messageId: 'om_question', author: 'Cindy', text: '', isBot: true } } : {}),
+    ...(via === 'quote' ? { replyContext: { messageId: sentQuestionId(index), author: 'Cindy', text: '', isBot: true } } : {}),
   });
-  await reply?.();
+}
+
+async function typeReply(via: 'quote' | 'code', index = 0) {
+  await findTypedReply(via, index)?.();
   await flush();
 }
 
-async function tryEveryWayToAnswer() {
-  await press();
-  await typeReply('quote');
-  await typeReply('code');
+async function tryEveryWayToAnswer(index = 0) {
+  await press(index);
+  await typeReply('quote', index);
+  await typeReply('code', index);
 }
 
-async function press() {
-  const buttonId = sdk.sent[0]!.match(/aq:[0-9a-f-]+:0:0:0/)![0];
+async function press(index = 0) {
+  const buttonId = sdk.sent[index]!.match(/aq:[0-9a-f-]+:0:0:0/)![0];
   await sdk.dispatchers.at(-1)!['card.action.trigger']({
     operator: { open_id: OWNER },
-    context: { open_message_id: 'om_question', open_chat_id: 'oc_chat' },
+    context: { open_message_id: sentQuestionId(index), open_chat_id: 'oc_chat' },
     action: { value: { id: buttonId } },
   });
   await flush();
@@ -295,6 +299,175 @@ describe('a Feishu question asked while the socket was still reconnecting', () =
   });
 });
 
+describe.each([
+  { target: 'a different app id', appId: 'cli_b', service: 'feishu' },
+  { target: 'the same app id on Lark', appId: 'cli_a', service: 'lark' },
+] as const)('a question sent while switching to $target', ({ appId, service }) => {
+  let switching: ReturnType<typeof connectAs>;
+
+  beforeEach(async () => {
+    sdk.holding = true;
+    const socketCount = sdk.sockets.length;
+    switching = connectAs(appId, service);
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(socketCount + 1));
+    expect(im.getStatus().kind).toBe('connecting');
+    await present({ answer, settled: new Promise<InteractionDecision>((resolve) => { settle = resolve; }) });
+    expect(sdk.sent).toHaveLength(1);
+  });
+
+  async function failSwitch() {
+    sdk.sockets.at(-1)!.onError!(new Error('refused'));
+    expect((await switching).verdict).toBe('error');
+    sdk.holding = false;
+    await tryEveryWayToAnswer();
+    expect(answer).not.toHaveBeenCalled();
+  }
+
+  const answerThrough = {
+    button: press,
+    quote: () => typeReply('quote'),
+    code: () => typeReply('code'),
+  };
+
+  describe.each(['button', 'quote', 'code'] as const)('answering by %s', (via) => {
+    it.each(['first connection', 'retry after failure'] as const)('ignores an early answer before the %s', async (outcome) => {
+      expect(im.getStatus()).toEqual({ kind: 'connecting' });
+      await answerThrough[via]();
+      expect(answer).not.toHaveBeenCalled();
+
+      if (outcome === 'first connection') {
+        sdk.sockets.at(-1)!.onReady!();
+        expect((await switching).verdict).toBe('connected');
+      } else {
+        await failSwitch();
+        expect((await im.reconnect()).verdict).toBe('connected');
+      }
+      expect(im.getStatus()).toEqual({ kind: 'connected', appId });
+      expect(im.getService()).toBe(service);
+      await answerThrough[via]();
+      expect(answer).toHaveBeenCalledTimes(1);
+      await tryEveryWayToAnswer();
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts one answer if the target connects on the first attempt', async () => {
+      sdk.sockets.at(-1)!.onReady!();
+      expect((await switching).verdict).toBe('connected');
+      expect(im.getStatus()).toMatchObject({ kind: 'connected', appId });
+      expect(im.getService()).toBe(service);
+
+      await answerThrough[via]();
+      expect(answer).toHaveBeenCalledTimes(1);
+      await tryEveryWayToAnswer();
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts one answer if a retry connects the target after failure', async () => {
+      await failSwitch();
+      expect((await im.reconnect()).verdict).toBe('connected');
+      expect(im.getStatus()).toMatchObject({ kind: 'connected', appId });
+      expect(im.getService()).toBe(service);
+
+      await answerThrough[via]();
+      expect(answer).toHaveBeenCalledTimes(1);
+      await tryEveryWayToAnswer();
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects the target question if the original account reconnects after failure', async () => {
+      await failSwitch();
+      expect((await connectAs('cli_a')).verdict).toBe('connected');
+      expect(im.getStatus()).toMatchObject({ kind: 'connected', appId: 'cli_a' });
+      expect(im.getService()).toBe('feishu');
+
+      try {
+        await answerThrough[via]();
+      } finally {
+        expect(answer).not.toHaveBeenCalled();
+      }
+    });
+  });
+});
+
+describe('questions sent by two Feishu accounts during the same switch', () => {
+  it.each(['original account', 'target account'] as const)('only resumes the question for the %s', async (recovered) => {
+    const original = { answer, settled: new Promise<InteractionDecision>((resolve) => { settle = resolve; }) };
+    const target = { answer: vi.fn(), settled: Promise.withResolvers<InteractionDecision>() };
+    await present(original);
+    sdk.holding = true;
+    const socketCount = sdk.sockets.length;
+    const switching = connectAs('cli_b');
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(socketCount + 1));
+    try {
+      await present({ answer: target.answer, settled: target.settled.promise });
+      expect(sdk.sent).toHaveLength(2);
+      sdk.sockets.at(-1)!.onError!(new Error('refused'));
+      expect((await switching).verdict).toBe('error');
+      await tryEveryWayToAnswer(0);
+      await tryEveryWayToAnswer(1);
+      expect(original.answer).not.toHaveBeenCalled();
+      expect(target.answer).not.toHaveBeenCalled();
+
+      sdk.holding = false;
+      const returnsOriginal = recovered === 'original account';
+      const result = await (returnsOriginal ? connectAs('cli_a') : im.reconnect());
+      expect(result.verdict).toBe('connected');
+      expect(im.getStatus()).toEqual({ kind: 'connected', appId: returnsOriginal ? 'cli_a' : 'cli_b' });
+      const liveIndex = returnsOriginal ? 0 : 1;
+      const live = returnsOriginal ? original : target;
+      const retired = returnsOriginal ? target : original;
+      await press(liveIndex);
+      expect(live.answer).toHaveBeenCalledTimes(1);
+      try {
+        await tryEveryWayToAnswer(1 - liveIndex);
+      } finally {
+        expect(retired.answer).not.toHaveBeenCalled();
+      }
+      await tryEveryWayToAnswer(liveIndex);
+      expect(live.answer).toHaveBeenCalledTimes(1);
+    } finally {
+      target.settled.resolve({ kind: 'ask_user_question', answers: {} });
+    }
+  });
+});
+
+describe('Feishu question delivery and deferred replies', () => {
+  it('does not send from an unknown account', async () => {
+    await im.pause();
+    const send = vi.spyOn(im, 'sendInteractiveCard').mockResolvedValue({ messageId: 'om_unknown' });
+    const controls = { answer, settled: new Promise<InteractionDecision>((resolve) => { settle = resolve; }) };
+    try {
+      await expect(present(controls)).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+      expect(answer).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it.each(['quote', 'code'] as const)('rejects a matching %s reply deferred until another account connects', async (via) => {
+    await present({ answer, settled: new Promise<InteractionDecision>((resolve) => { settle = resolve; }) });
+    const reply = findTypedReply(via, 0);
+    expect(reply).toBeTypeOf('function');
+    expect((await connectAs('cli_b')).verdict).toBe('connected');
+    try {
+      await expect(reply!()).resolves.toBe(false);
+    } finally {
+      expect(answer).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects a deferred reply once the question is settled elsewhere on the same account', async () => {
+    await present({ answer, settled: new Promise<InteractionDecision>((resolve) => { settle = resolve; }) });
+    const reply = findTypedReply('code', 0);
+    expect(reply).toBeTypeOf('function');
+    settle({ kind: 'ask_user_question', answers: {} });
+    await flush();
+    await expect(reply!()).resolves.toBe(false);
+    expect(answer).not.toHaveBeenCalled();
+  });
+});
+
 describe('a blocking Feishu question whose previous account never returns', () => {
   it('ends on the existing timeout', async () => {
     let listener!: InteractionResolver;
@@ -332,13 +505,14 @@ describe('a blocking Feishu question whose previous account never returns', () =
 });
 
 describe('the shared question layer', () => {
-  async function open(initial = 'cli_a') {
+  async function open(initial = 'cli_a', boundAccount?: string) {
     let click!: (event: unknown) => void;
     let change: ((status: unknown) => void) | undefined;
     let status: unknown = { kind: 'connected', appId: initial };
     const controls = { answer: vi.fn(), settled: new Promise<InteractionDecision>(() => {}) };
     let buttonId = '';
     const channel = {
+      ...(boundAccount && { getQuestionAccountKey: () => boundAccount }),
       getStatus: () => status,
       onStatusChange: (handler: (next: unknown) => void) => { change = handler; return () => { change = undefined; }; },
       onCardAction: (handler: typeof click) => { click = handler; return () => { click = () => {}; }; },
@@ -355,7 +529,11 @@ describe('the shared question layer', () => {
     });
     return {
       controls,
-      emit: (next: unknown) => { status = next; change?.(next); },
+      emit: (next: unknown, account?: string) => {
+        if (account !== undefined) boundAccount = account;
+        status = next;
+        change?.(next);
+      },
       press: async () => {
         click({ messageId: 'm1', senderId: 'lane', actorId: 'alice', buttonId, payload: {} });
         await flush();
@@ -385,7 +563,7 @@ describe('the shared question layer', () => {
   });
 
   it('only pauses when the channel says the disconnect is recoverable', async () => {
-    const f = await open();
+    const f = await open('cli_a', 'feishu:cli_a');
     f.emit({ kind: 'idle', resumeKey: 'feishu:cli_a' });
     await f.press();
     expect(f.controls.answer).not.toHaveBeenCalled();
@@ -401,10 +579,10 @@ describe('the shared question layer', () => {
     ['another app id', 'cli_b', 'feishu:cli_b'],
     ['the same app id on another service', 'cli_a', 'lark:cli_a'],
   ])('revokes when a recoverable disconnect ends on %s', async (_case, appId, resumeKey) => {
-    const f = await open();
+    const f = await open('cli_a', 'feishu:cli_a');
     f.emit({ kind: 'idle', resumeKey: 'feishu:cli_a' });
-    f.emit({ kind: 'connected', appId, resumeKey });
-    f.emit({ kind: 'connected', appId: 'cli_a', resumeKey: 'feishu:cli_a' });
+    f.emit({ kind: 'connected', appId, resumeKey }, resumeKey);
+    f.emit({ kind: 'connected', appId: 'cli_a', resumeKey: 'feishu:cli_a' }, 'feishu:cli_a');
     await f.press();
     expect(f.controls.answer).not.toHaveBeenCalled();
   });

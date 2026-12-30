@@ -1112,6 +1112,11 @@ export function getBoundCreds(): BotCredentials | null {
   return S().creds;
 }
 
+export function getBoundQuestionAccountKey(): string | undefined {
+  const { client, creds } = S();
+  return client && creds?.appId ? accountKey(creds) ?? undefined : undefined;
+}
+
 interface PinnedAccount {
   client: Lark.Client;
   epoch: number;
