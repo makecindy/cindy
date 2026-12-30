@@ -19,6 +19,9 @@ vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({
 }));
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
+const proxyLogger = vi.hoisted(() => ({
+  trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
+}));
 
 vi.mock('node:https', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:https')>()),
@@ -58,9 +61,8 @@ vi.mock('../../appCapabilities.js', () => ({
   getAppCapabilities: () => ({ canUseCindyGateway: true }),
 }));
 vi.mock('../../logger.js', () => {
-  const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return {
-    createLogger: () => logger,
+    createLogger: () => proxyLogger,
     getLogLevel: () => 'info',
     getLogDir: () => '/tmp/cindy-codex-subagent-collab-test/logs',
   };
@@ -195,6 +197,7 @@ function makeOAuthProvider(id: string, upstream: string) {
 
 afterEach(async () => {
   await disposeCodexProxy();
+  proxyLogger.info.mockClear();
   setActiveCatalog(BUNDLED_CATALOG);
   setCustomProviderKeyReader(() => null);
   setCodexProxyGatewayKeyReader(() => null);
@@ -522,7 +525,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       ...BUNDLED_CATALOG,
       providers: [
         ...BUNDLED_CATALOG.providers,
-        makeByokProvider('byok-dual-channel', 'https://llm-api.example.invalid/v1', [
+        makeByokProvider('byok-dual-channel', 'https://llm-api.example.invalid/v1?key=fixture-query-marker', [
           { id: 'byok-openai-codex/gpt-6-luna', name: 'GPT-6 Luna' },
           { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
         ]) as never,
@@ -606,6 +609,11 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         )).status,
       ).toBe(200);
       const diffChildSent = captured.at(-1)!.body;
+      expect(captured.at(-1)?.url).toContain('key=fixture-query-marker');
+      expect(proxyLogger.info).toHaveBeenCalledWith(
+        expect.stringMatching(/stripped cross-channel Codex agent_message encrypted content[\s\S]*upstreamOrigin\s+: https:\/\/llm-api\.example\.invalid\n/),
+      );
+      expect(JSON.stringify(proxyLogger.info.mock.calls)).not.toContain('fixture-query-marker');
       expect(diffChildSent.model).toBe('gpt-5.6-luna');
       expect(diffChildSent.input).toEqual([
         {
@@ -718,7 +726,8 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     });
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
     const port = (upstream.address() as AddressInfo).port;
-    proxyUpstream.url = `http://127.0.0.1:${port}`;
+    const wsOrigin = `http://127.0.0.1:${port}`;
+    proxyUpstream.url = `${wsOrigin}?key=fixture-ws-query-marker`;
 
     setActiveCatalog({
       ...BUNDLED_CATALOG,
@@ -790,6 +799,12 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       await replyPromise;
 
       expect(wsReceived).toHaveLength(1);
+      const wsStripLog = proxyLogger.info.mock.calls.map(([message]) => String(message)).find(
+        message => message.startsWith('stripped cross-channel Codex agent_message encrypted content')
+          && /transport\s+: websocket/.test(message),
+      );
+      expect(wsStripLog).toContain(`: ${wsOrigin}\n`);
+      expect(JSON.stringify(proxyLogger.info.mock.calls)).not.toContain('fixture-ws-query-marker');
       expect(wsReceived[0]?.input).toEqual([
         parentCompaction,
         parentReasoning,
@@ -920,7 +935,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     }
   });
 
-  it('handles disabled candidates, unknown authors on mixed channels, mid-session parent model switch, and guardian isolation', async () => {
+  it('handles unusable candidates, unknown authors on mixed channels, mid-session parent model switch, and guardian isolation', async () => {
     const captured: CapturedRequest[] = [];
     const upstream = createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
@@ -947,6 +962,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
               { id: 'byok-openai-codex/gpt-6-luna', name: 'GPT-6 Luna', efforts: ['medium', 'high'], defaultEffort: 'medium' },
               { id: 'byok-openai-codex/gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['medium', 'high'], defaultEffort: 'medium' },
               { id: 'byok-openai-codex/gpt-6-disabled', name: 'Disabled', disabled: true, efforts: ['medium'], defaultEffort: 'medium' },
+              { id: 'byok-openai-codex/gpt-6-unavailable', name: 'Unavailable interface', interfaceUnavailable: true, efforts: ['medium'], defaultEffort: 'medium' },
               { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', efforts: ['low', 'medium'], defaultEffort: 'medium' },
             ],
           },
@@ -970,17 +986,14 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         )).status,
       ).toBe(200);
 
-      expect(
-        (await postResponses(
-          { model: 'gpt-6-disabled', input: [] },
-          {
-            'thread-id': 'edge-child-disabled',
-            'x-openai-subagent': 'collab_spawn',
-            'x-codex-parent-thread-id': 'edge-parent',
-          },
-        )).status,
-      ).toBe(200);
-      expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6-luna');
+      for (const model of ['gpt-6-disabled', 'gpt-6-unavailable']) {
+        expect((await postResponses({ model, input: [] }, {
+          'thread-id': `edge-child-${model}`,
+          'x-openai-subagent': 'collab_spawn',
+          'x-codex-parent-thread-id': 'edge-parent',
+        })).status).toBe(200);
+        expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6-luna');
+      }
 
       expect(
         (await postResponses(

@@ -1270,7 +1270,9 @@ function resolveParentAlignedSubagentModel(
   ) {
     return null;
   }
-  const codexModels = (provider.models.codex ?? []).filter((model) => !model.disabled);
+  const codexModels = (provider.models.codex ?? []).filter(
+    (model) => !model.disabled && !model.interfaceUnavailable,
+  );
   if (codexModels.length === 0) return null;
   if (codexModels.some((model) => model.id === trimmedModel)) return null;
 
@@ -3068,7 +3070,7 @@ function createCrossProviderCompactionCompatTransform(
       log.info('stripped cross-channel Codex agent_message encrypted content', {
         reqId: ctx.reqId,
         model: providerContext.catalogModel,
-        upstreamBase: ctx.upstreamBase,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
         threadId: observedChannel.threadId,
         strippedAgentMessageEncryptedParts: stripped.strippedAgentMessageEncryptedParts,
         droppedAgentMessages: stripped.droppedAgentMessages,
@@ -3086,7 +3088,7 @@ function createCrossProviderCompactionCompatTransform(
         reqId: ctx.reqId,
         model: providerContext.catalogModel,
         reason: isAutoModel ? 'server-routed-auto' : 'non-gpt-model',
-        upstreamBase: ctx.upstreamBase,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
         threadId: selectedThreadIdFromHeaders(ctx.headers),
         rewroteCompactionItems: rewritten.compactionItems,
         strippedAgentMessageEncryptedParts: rewritten.strippedAgentMessageEncryptedParts,
@@ -3223,7 +3225,7 @@ function logProviderServiceTier(ctx: ResponseObserverCtx, body: Record<string, u
     reqId: ctx.reqId,
     threadId,
     sessionId,
-    upstreamBase: ctx.upstreamBase,
+    upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
     status: ctx.status,
     model: upstream.model ?? request.model,
     requestServiceTier: request.requestServiceTier,
@@ -3431,7 +3433,7 @@ function createCodexResponseObserver(): ResponseObserver {
         reqId: ctx.reqId,
         threadId: selectedThreadIdFromObserver(ctx),
         sessionId: sessionIdFromHeaders(ctx.requestHeaders) ?? null,
-        upstreamBase: ctx.upstreamBase,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
         status: ctx.status,
         model: request.model,
         bytes: total,
@@ -5125,10 +5127,10 @@ async function createCodexProxyHandle(
         const crossChannelStripped = wsChannel
           ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.channels, wsChannel.channelKey)
           : null;
-        if (crossChannelStripped && wsChannel) {
+        if (crossChannelStripped && wsChannel && ctx.upstreamBase) {
           log.info('stripped cross-channel Codex agent_message encrypted content', {
             model: context.catalogModel,
-            upstreamBase: ctx.upstreamBase,
+            upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
             threadId: wsChannel.threadId,
             transport: 'websocket',
             strippedAgentMessageEncryptedParts: crossChannelStripped.strippedAgentMessageEncryptedParts,
