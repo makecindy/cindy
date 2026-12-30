@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2316,7 +2316,48 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
 
-test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
+test('search scopes content to paired hosts, drops late results and focuses older messages without crossing tasks', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#search-in-history');
+  const app = new Workspace(() => {});
+  app.session = { id:'owner' };
+  Object.assign(app.state, { device:'a', task:'sample', relay:'online', devices:[{id:'a'},{id:'b'},{id:'c',offline:true}] });
+  const calls = [];
+  const result = {results:[{session:{id:'sample',title:'Trip',status:'active'},contentHits:[{messageClientId:'m1',preview:'raincoat'}]}]};
+  app.settings.invokePeerWithOptions = async (host,channel,[request],options) => {
+    options.preSend();
+    calls.push([host,channel,request.filters.sessionIds]);
+    if (host === 'b') throw new Error('unsupported');
+    return result;
+  };
+  const hits = await app.searchHistory('rain','','active');
+  assert.equal(hits.length,1);
+  assert.deepEqual(calls.map(row=>row[0]), ['a','b']);
+  assert.equal(hits[0].clientId,'m1');
+  await app.searchHistory('rain','a','all','sample');
+  assert.deepEqual(calls[2],['a','local-db:conversations:search',['sample']]);
+  assert.deepEqual(await app.searchHistory('rain','b','all','sample'),[]);
+  let release;
+  app.settings.invokePeerWithOptions = () => new Promise(resolve => { release=resolve; });
+  const late = app.searchHistory('rain','a','active');
+  app.session = {id:'another'};
+  release(result);
+  assert.deepEqual(await late,[]);
+  app.state.hasOlder = true;
+  app.state.messages = [{id:'m2'}];
+  app.older = async()=>{ app.state.messages.unshift({id:'m1'}); app.state.hasOlder=false; };
+  app.revealQuestionMessage = id => app.state.messages.find(x=>x.id===id)?.id;
+  app.show = patch => Object.assign(app.state,patch);
+  await app.focusHistory('m1');
+  assert.equal(app.state.focusClientId,'m1');
+  app.state.hasOlder=true;
+  app.older=async()=>{app.state.task='elsewhere';};
+  await app.focusHistory('m0');
+  assert.equal(app.state.focusRevision,1);
+});
+
+async function workerNavigationFixture(t) {
   const directory = [
     { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
     { deviceId: 'b', name: 'B', platform: 'darwin', online: true, remoteControlEnabled: true },
@@ -2332,7 +2373,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   const sessionsB = [
     { id: 'lead-b', title: 'Lead B', status: 'active', updatedAt: '2026-12-21T10:05:00.000Z', orcaRole: 'lead' },
   ];
-  let activeSnapshotA = [];
+  const activeSnapshotA = [];
   const pendingBySession = new Map();
   let socket;
   function receive(kind, payload, src, id) {
@@ -2341,7 +2382,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   globalThis.harmonyPorts = {
     directoryUrl: '/devices',
     relayUrl: 'ws://fixture.invalid',
-    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    request: async url => {
+      if (url === '/devices') return { devices: directory.map(row => ({ ...row })) };
+      if (url.endsWith('/api/device-link/shared-tasks')) return { sharedTasks: [] };
+      return [];
+    },
     homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
     createSocket() {
       socket = new EventEmitter();
@@ -2350,7 +2395,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
         const frame = JSON.parse(raw);
         queueMicrotask(() => {
           const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
-          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
           if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
           if (frame.kind !== 'invoke') return;
           const { channel, args } = frame.payload;
@@ -2380,7 +2425,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
       return socket;
     },
   };
-  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open');
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open-' + encodeURIComponent(t.name));
   const app = new Workspace(() => {}, true);
   const saved = new Map();
   app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
@@ -2398,7 +2443,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   await app.openDevice('b');
   await app.openDevice('a');
   assert.equal(app.state.tasks.some(row => row.id === 'archived-worker' || row.id === 'released-worker'), false);
+  return { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive };
+}
 
+test('opens historical Harmony Worker search results without injecting them into the task list', async t => {
+  const { app } = await workerNavigationFixture(t);
   await app.openTask('archived-worker');
   assert.equal(app.state.task, 'archived-worker');
   assert.equal(app.state.taskItem?.title, 'Archived Worker');
@@ -2417,7 +2466,88 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
 
   await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
+});
 
+test('mobile message links check shared identities before same-id home tasks and respect explicit devices', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const shared = { sharedTaskId:'shared-task', sessionId:'task-a', ownerAccountId:'other', hostDeviceId:'foreign' };
+  const guest = app.guestTasks;
+  const { taskLink } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#hostless-guest');
+  const uri = 'cindy://session/task-a?message=example-message';
+  const message = () => ({...taskLink(uri),fromLink:true});
+  const local = app.state.homeIndex.find(row => row.id === shared.sessionId && row.host === 'a');
+  assert.ok(local);
+  guest.api.list = async () => [shared];
+  await app.routeNotification(message());
+  assert.deepEqual(app.guestTarget, {id:'shared-task',task:'task-a',host:'foreign',message:'example-message'});
+  assert.notEqual(app.state.task, 'task-a');
+  app.guestTarget = undefined;
+  const index = app.state.homeIndex;
+  app.show({homeIndex:[...index, {...local, host:'b'}]});
+  await app.routeNotification(message());
+  assert.equal(app.guestTarget.id, 'shared-task');
+  app.guestTarget = undefined;
+  app.show({homeIndex:index});
+  guest.api.list = async () => [shared, {...shared,sharedTaskId:'other-share'}];
+  await assert.rejects(app.routeNotification(message()), {feedbackKey:'guest_closed'});
+  guest.api.list = async () => { throw new Error('share list unavailable'); };
+  await assert.rejects(app.routeNotification(message()), /share list unavailable/);
+  assert.notEqual(app.state.task, 'task-a');
+  assert.equal(app.guestTarget, undefined);
+  const requested = Promise.withResolvers(), delayed = Promise.withResolvers();
+  guest.api.list = () => { requested.resolve(); return delayed.promise; };
+  const previous = app.routeNotification(message());
+  await requested.promise;
+  app.navigationEpoch++;
+  delayed.resolve([shared]);
+  await previous;
+  assert.equal(app.guestTarget, undefined);
+  guest.api.list = async () => [shared];
+  await app.routeNotification({...message(),host:'a'});
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+  guest.api.list = async () => [{...shared,ownerAccountId:'owner'}];
+  await app.routeNotification(message());
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+});
+
+test('a validated link to a different shared task reaches the open guest page before closing the old task', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const group = {sharedTaskId:'share-b', sessionId:'task-b', ownerAccountId:'other', hostDeviceId:'foreign'};
+  const active = {id:'share-a', task:'task-a', host:'first'};
+  const peer = JSON.stringify([group.sharedTaskId,'host',null,group.hostDeviceId]).padEnd(129,'~');
+  app.guestTasks.api.list = async () => [group];
+  app.guestTasks.active = active;
+  t.after(() => { app.guestTasks.active = undefined; });
+  const revision = app.state.invitationRevision || 0;
+  const link = {fromLink:true, host:peer, task:'task-b', message:'target'};
+  await assert.rejects(app.routeNotification({...link,task:'wrong-task'}), {feedbackKey:'guest_closed'});
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.guestTasks.active, active);
+  await app.routeNotification(link);
+  assert.deepEqual(app.guestTarget, {id:'share-b',task:'task-b',host:'foreign',message:'target'});
+  assert.equal(app.state.invitationRevision, revision+1);
+  assert.equal(app.guestTasks.active, active);
+});
+
+test('Harmony Worker links resolve archived tasks across devices and focus the requested message', async t => {
+  const { app } = await workerNavigationFixture(t);
+  await assert.rejects(app.routeNotification({ fromLink: true, task: 'unknown-id' }), { feedbackKey: 'guest_closed' });
+  await app.routeNotification({ fromLink: true, task: 'archived-worker' });
+  assert.equal(app.state.task, 'archived-worker');
+  assert.equal(app.state.device, 'a');
+  await app.back();
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await app.openNotification();
+  assert.equal(app.state.focusClientId, 'example-message');
+  await app.back();
+});
+
+test('Harmony Worker notifications keep hidden tasks out of the task list and surface pending permissions', async t => {
+  const { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive } = await workerNavigationFixture(t);
   await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
   assert.equal(app.state.task, 'local-worker');
   assert.equal(app.state.taskItem?.title, 'Local Active Worker');
@@ -2436,7 +2566,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: workerId, phase: 'needs-interaction', attention: true, interactionKind: 'permission' } }, 'a');
   await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId));
 
-  activeSnapshotA = [{ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }];
+  activeSnapshotA.push({ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true });
   app.home.readActivity(peerA, (ch, args) => peerA.call(ch, args), () => {});
   await until(() => peerA.activityFlight === null);
   assert.equal(peerA.signals.get(workerId)?.interactionKind, 'permission');
@@ -6529,6 +6659,7 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
       return {ok:true,result:{}};
     }};
   const guest=app.guestTasks;
+  t.after(() => guest.close());
   await assert.rejects(guest.join('https://foreign.invalid/shared-task/join#'+token));
   const nativeOnly = {v:2,kind:'shared-task',invitation:'A'.repeat(43),networkId:'test',rootPublicKey:'A'.repeat(43),
     resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
@@ -6546,13 +6677,111 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   joinError = undefined;
   assert.equal(await guest.join(token),entry.sharedTaskId);
   assert.deepEqual(await guest.list(),[{id:entry.sharedTaskId,title:entry.title}]);
-  assert.equal((await guest.open(entry.sharedTaskId)).rows.length,0);
+  const {taskLink}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#guest-routing');
+  const peer=JSON.stringify([entry.sharedTaskId,'host',null,entry.hostDeviceId]).padEnd(129,'~');
+  const uri='cindy://session/guest-task?device='+encodeURIComponent(peer);
+  assert.equal(taskLink(uri).host,peer);
+  assert.equal(taskLink(uri+'x'),undefined);
+  await assert.rejects(guest.linkTarget({task:'unrelated-task',host:peer}));
+  const hostless=await guest.linkTarget({task:entry.sessionId,message:'earlier'});
+  assert.equal(hostless.id,entry.sharedTaskId);
+  app.external({taskLink:taskLink(uri)});
+  await app.openNotification();
+  assert.deepEqual(app.guestTarget,{id:entry.sharedTaskId,task:entry.sessionId,host:entry.hostDeviceId,message:''});
+  await assert.rejects(guest.open(entry.sharedTaskId,{...app.guestTarget,host:'wrong-host'}));
+  assert.equal((await guest.open(entry.sharedTaskId,app.guestTarget)).rows.length,0);
   await guest.send('hello fixture');
   assert.equal((await guest.history()).rows[0].title,'hello fixture');
   for(let i=0;i<34;i++)messages.unshift({id:'page-'+i,sessionId:entry.sessionId,role:'assistant',content:'Message '+i,createdAt:new Date(100000+i).toISOString()});
   const latest=await guest.history(), earlier=await guest.history(latest.before);
   assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
   assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  const currentGuest = guest.active;
+  const target = { ...app.guestTarget, message: 'page-0' };
+  const expanded = await guest.historyForLink(target, latest);
+  assert.equal(guest.active, currentGuest);
+  assert.equal(latest.rows.length, 30);
+  assert.equal(expanded.rows.length, 35);
+  assert.equal(expanded.rows.some(row => row.id === target.message), true);
+  assert.equal(expanded.before, '');
+  await assert.rejects(guest.historyForLink({ ...target, host: 'another-host' }, latest), { feedbackKey: 'guest_closed' });
+  const originalHistory = guest.history;
+  let reads = 0;
+  guest.history = async cursor => {
+    reads++;
+    assert.ok(reads <= 6);
+    return { rows: [{ id: 'older-' + reads, clientId: 'client-' + reads }], before: reads === 6 ? '' : cursor + '-earlier' };
+  };
+  try {
+    assert.equal(await guest.historyForLink({ ...target, message: latest.rows[0].id }, latest), latest);
+    assert.equal(reads, 0);
+    const byClient = await guest.historyForLink({ ...target, message: 'client-1' }, latest);
+    assert.equal(byClient.rows[0].clientId, 'client-1');
+    assert.equal(reads, 1);
+    const deep = await guest.historyForLink({ ...target, message: 'client-5' }, latest);
+    assert.equal(deep.rows[0].clientId, 'client-5');
+    assert.equal(reads, 5);
+    assert.ok(deep.before);
+    const missing = await guest.historyForLink({ ...target, message: 'unknown' }, deep);
+    assert.equal(missing.before, '');
+    assert.equal(reads, 6);
+    const cursors = [];
+    guest.history = async cursor => {
+      cursors.push(cursor);
+      assert.ok(cursors.length <= 2);
+      return { rows: [{ id: 'overlap' }], before: cursors.length === 1 ? 'previous' : latest.before };
+    };
+    const cyclic = await guest.historyForLink(target, latest);
+    assert.deepEqual(cursors, [latest.before, 'previous']);
+    assert.equal(cyclic.rows.filter(row => row.id === 'overlap').length, 1);
+    assert.equal(cyclic.before, '');
+    let current = true;
+    guest.history = async () => {
+      assert.equal(current, true);
+      current = false;
+      return { rows: [], before: 'next' };
+    };
+    assert.equal(await guest.historyForLink(target, latest, () => current), latest);
+    assert.equal(current, false);
+    let hiddenReads = 0;
+    guest.history = async () => {
+      assert.equal(++hiddenReads, 1);
+      guest.setForeground(false);
+      return { rows: [], before: 'paused' };
+    };
+    assert.equal((await guest.historyForLink(target, latest)).before, 'paused');
+    assert.equal(hiddenReads, 1);
+    guest.setForeground(true);
+    const epoch = app.authEpoch;
+    guest.history = async () => {
+      app.authEpoch++;
+      return { rows: [{ id: target.message }], before: '' };
+    };
+    await assert.rejects(guest.historyForLink(target, latest), { feedbackKey: 'guest_closed' });
+    app.authEpoch = epoch;
+    const blocked = Promise.withResolvers();
+    guest.history = () => blocked.promise;
+    const stale = guest.historyForLink(target, latest);
+    guest.close();
+    blocked.resolve(earlier);
+    await assert.rejects(stale, { feedbackKey: 'guest_closed' });
+  } finally {
+    guest.history = originalHistory;
+  }
+  const extra = Array.from({ length: 99 }, (_, i) => ({
+    id:'extra-'+i, sessionId:entry.sessionId, role:'assistant', content:'Extra '+i,
+    createdAt:new Date(200000-i).toISOString()
+  }));
+  messages.unshift(...extra);
+  const distant = await guest.open(entry.sharedTaskId, target);
+  assert.equal(distant.rows.length, messages.length);
+  assert.equal(new Set(distant.rows.map(row=>row.id)).size, messages.length);
+  assert.ok(distant.rows.some(row=>row.id===target.message));
+  assert.equal(distant.before, '');
+  messages.splice(0,extra.length);
+  const anchored=await guest.open(entry.sharedTaskId,{...app.guestTarget,message:'page-0'});
+  assert.equal(anchored.rows.length,35);
+  assert.ok(anchored.rows.some(row=>row.id==='page-0'));
   messages.unshift({id:'shared-question',sessionId:entry.sessionId,role:'ask_user',content:{
     requestId:'shared-request',status:'expired',questions:[{id:'mode',question:'Which mode?'}]}});
   const guestPage=await guest.history();

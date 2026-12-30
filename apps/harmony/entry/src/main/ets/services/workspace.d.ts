@@ -109,6 +109,7 @@ export interface ProjectMark { image?: string; emoji?: string; letters?: string;
 export interface GuestMember { id: string; name: string; joinedAt: number }
 export interface GuestDetail { id: string; title: string; guest: boolean; owner: boolean; members: GuestMember[] }
 export interface GuestApproval { id: string; title: string; detail: string; risk?: string; approvalKey?: string }
+export interface GuestTarget {id:string; task:string; host:string; message:string}
 export interface GuestPage {title:string; rows:Row[]; before?:string; guest?:boolean}
 export interface CallTurn { id: string; role: string; text: string; at: number; failed?: boolean }
 export interface HomeGuideDevice { deviceId: string; name: string; statusDetail: string }
@@ -122,6 +123,7 @@ export interface ViewState {
   savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   relayInvitationRevision?: number;
+  focusContext?: Row[]; focusClientId?: string; focusRevision?: number;
   notificationRevision?: number;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -145,7 +147,8 @@ export class Workspace {
   settings:import('./settingsService').SettingsService;
   companionDetails:import('./companionDetails').CompanionDetailsService;
   invitation?:string;
-  guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;detail(id?:string):Promise<GuestDetail>;leave(id?:string):Promise<void>;stopSharing(id?:string):Promise<void>;removeMember(id:string,memberId:string):Promise<void>;createInvite(id?:string):Promise<string>;stop():Promise<void>;pendingApprovals():Promise<GuestApproval[]>;resolveApproval(requestId:string,approved:boolean,confirmedKey?:string):Promise<void>;pickAttachments(kind:string,existing?:Attachment[]):Promise<Attachment[]>;followUp(task:string,id:string,drafts:FollowUpAnswer[]):Promise<void>;send(text:string,followUp?:Object,attachments?:Attachment[]):Promise<void>;close():void};
+  guestTarget?:GuestTarget;
+  guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string,expected?:GuestTarget):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;historyForLink(target:GuestTarget,page:GuestPage,current?:()=>boolean):Promise<GuestPage>;detail(id?:string):Promise<GuestDetail>;leave(id?:string):Promise<void>;stopSharing(id?:string):Promise<void>;removeMember(id:string,memberId:string):Promise<void>;createInvite(id?:string):Promise<string>;stop():Promise<void>;pendingApprovals():Promise<GuestApproval[]>;resolveApproval(requestId:string,approved:boolean,confirmedKey?:string):Promise<void>;pickAttachments(kind:string,existing?:Attachment[]):Promise<Attachment[]>;followUp(task:string,id:string,drafts:FollowUpAnswer[]):Promise<void>;send(text:string,followUp?:Object,attachments?:Attachment[]):Promise<void>;close():void};
   refreshHome():Promise<void>;
   checkHomeAccess():Promise<void>;
   voiceDictionary(): Promise<DictionaryView>;
@@ -224,6 +227,9 @@ export class Workspace {
   taskActions(): import('./taskActions').TaskActions;
   sendQuestionFollowUp(task: string, id: string, drafts: FollowUpAnswer[]): Promise<string>;
   revealQuestionMessage(clientId: string): string;
+  searchHistory(query: string, scope: string, status: string, task?: string): Promise<Row[]>;
+  openSearchResult(hit: Row): Promise<void>;
+  focusHistory(message: string, current?: () => boolean): Promise<void>;
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
