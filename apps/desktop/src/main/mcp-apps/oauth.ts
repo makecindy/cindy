@@ -20,6 +20,7 @@ export interface McpOAuth {
   markRelogin?(): void;
   signal?(): AbortSignal;
   assertCurrent?(): void;
+  refreshKey?: object;
 }
 
 type Grant = {
@@ -201,7 +202,7 @@ function isTransientRefreshFailure(error: unknown): boolean {
   return code === undefined || code === 'server_error' || code === 'temporarily_unavailable' || code === 'too_many_requests';
 }
 
-const renewing = new WeakMap<McpOAuth, { raw: string; promise: Promise<void> }>();
+const renewing = new WeakMap<object, { raw: string; promise: Promise<void> }>();
 async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant, signal?: AbortSignal) {
   try {
     checkActive(ports, signal);
@@ -221,14 +222,15 @@ async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant, si
 }
 
 function refreshOnce(server: URL, ports: McpOAuth, raw: string, grant: Grant, signal?: AbortSignal): Promise<void> {
-  const existing = renewing.get(ports);
+  const owner = ports.refreshKey ?? ports;
+  const existing = renewing.get(owner);
   if (existing?.raw === raw) return existing.promise;
   const entry = { raw, promise: Promise.resolve() };
   const promise = renew(server, ports, raw, grant, signal).finally(() => {
-    if (renewing.get(ports) === entry) renewing.delete(ports);
+    if (renewing.get(owner) === entry) renewing.delete(owner);
   });
   entry.promise = promise;
-  renewing.set(ports, entry);
+  renewing.set(owner, entry);
   return promise;
 }
 

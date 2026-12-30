@@ -313,7 +313,9 @@ export class AppConnection {
             initializeAuthorizationFailed =
               error instanceof Error &&
               (error.message === 'MCP_OAUTH_REQUIRED' || error.message === 'MCP_OAUTH_INVALID');
-            initializeNetworkFailed = !initializeAuthorizationFailed;
+            initializeNetworkFailed = !initializeAuthorizationFailed && !(
+              error instanceof Error && (error.message === 'MCP_OAUTH_STOPPED' || error.message === 'MCP_OAUTH_CHANGED')
+            );
           }
           throw error;
         }

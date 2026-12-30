@@ -258,6 +258,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     if (!baseOAuth || pending.has(config.id)) throw new Error('MCP_OAUTH_UNAVAILABLE');
     const boundOAuth: HostMcpOAuth = {
       ...baseOAuth,
+      refreshKey: baseOAuth,
       signal: () => operationSignal,
       assertCurrent: () => {
         assertOperational(capturedGeneration, operationSignal);

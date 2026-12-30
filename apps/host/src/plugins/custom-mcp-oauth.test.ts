@@ -596,3 +596,58 @@ test('desktop profile hold and account switch immediately abort in-flight login 
   assert.equal(fs.existsSync(encPath), false);
   await assert.rejects(() => fetch(switchLoopback));
 });
+
+test('Authorization wrapper and a background request share one refresh of the same expired grant', async (context) => {
+  const t = lifoCleanup(context);
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-mcp-oauth-shared-refresh-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const fakeServer = createFakeOAuthMcpServer();
+  const origin = await fakeServer.start();
+  t.after(() => fakeServer.close());
+
+  const config: CustomMcpConfig = {
+    id: 'sharedrefresh',
+    name: 'Shared Refresh',
+    transport: 'http',
+    url: `${origin}/mcp`,
+    headers: {},
+  };
+  const nowMs = 1_700_000_000_000;
+  seedDesktopOAuthFile(
+    profileDir,
+    OWNER_ID,
+    config,
+    desktopGrant(origin, 'desktop-access-1', 'desktop-refresh-1', nowMs - 60_000),
+  );
+  const hostOAuth = createHostCustomMcpOAuth({
+    ownerId: OWNER_ID,
+    credentials: await createDiskCredentials(profileDir),
+    readCustomMcpToken: () => null,
+    getCustomMcpServer: async (id) => (id === config.id ? config : null),
+    isCurrent: () => true,
+    assertCurrent: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+    now: () => nowMs,
+  });
+  t.after(() => hostOAuth.close());
+
+  const background = hostOAuth.oauthFor(config)!;
+  const authorizing = { ...background, refreshKey: background };
+  let releaseRefresh!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let resolveTokenHit!: () => void;
+  const tokenHit = new Promise<void>((resolve) => { resolveTokenHit = resolve; });
+  fakeServer.setRefreshGate(gate, () => resolveTokenHit());
+
+  const backgroundRequest = background.fetch(new URL(config.url), background, config.url);
+  await tokenHit;
+  const authorizingRequest = authorizing.fetch(new URL(config.url), authorizing, config.url);
+  releaseRefresh();
+  const responses = await Promise.all([backgroundRequest, authorizingRequest]);
+
+  assert.deepEqual(fakeServer.refreshCalls, ['desktop-refresh-1']);
+  assert.ok(responses.every((response) => response.status !== 401));
+  assert.equal(hostOAuth.oauthState(config), 'connected');
+});

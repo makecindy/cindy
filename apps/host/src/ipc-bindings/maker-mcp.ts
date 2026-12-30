@@ -408,6 +408,18 @@ export function makerMcpIpcBindings(
     }
   };
 
+  const forgetOAuth = (customMcp: HostCustomMcpIpcPort, id: string, next?: CustomMcpConfig): void => {
+    try {
+      customMcp.forgetMcpOAuth?.(id, next);
+    } catch (error) {
+      deps.assertWritable();
+      if (error instanceof Error && error.message.startsWith('MCP_OAUTH_')) {
+        throwIpcError('PRECONDITION_FAILED', 'MCP connections changed; check the current connections');
+      }
+      throw error;
+    }
+  };
+
   const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV2> => {
     const customMcp = requireCustomMcp();
     const context = parseListContext(rawContext);
@@ -480,7 +492,7 @@ export function makerMcpIpcBindings(
         throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
       }
       if (!customMcp.forgetMcpOAuth) return false;
-      customMcp.forgetMcpOAuth(mcpId);
+      forgetOAuth(customMcp, mcpId);
       await afterChange(ctx.owner);
       return true;
     },
@@ -505,7 +517,7 @@ export function makerMcpIpcBindings(
       if (typeof mcpId !== 'string' || mcpId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'mcpId required');
       }
-      customMcp.forgetMcpOAuth?.(mcpId);
+      forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
       await afterChange(ctx.owner);
       return { ok: true as const };
@@ -529,8 +541,14 @@ export function makerMcpIpcBindings(
       const config = input as CustomMcpConfig;
       const updated = await customMcp.updateCustomMcpServer(config.id, config);
       if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-      customMcp.forgetMcpOAuth?.(config.id, config);
+      let forgetError: unknown;
+      try {
+        forgetOAuth(customMcp, config.id, config);
+      } catch (error) {
+        forgetError = error;
+      }
       await afterChange(ctx.owner);
+      if (forgetError) throw forgetError;
       return { ok: true as const };
     },
 
