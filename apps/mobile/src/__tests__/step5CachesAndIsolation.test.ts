@@ -641,6 +641,25 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(total()).toBe(2);
     });
 
+    it('invalidates pending task-page mutations when installing a changed confirmed side chat total', () => {
+      const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
+      const unchangedEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+      putCachedSideChats(captureSideChatsCacheScope('dev-1', parent.id), 'dev-1', parent.id, {
+        confirmedHostIds: ['a', 'b'],
+        count: 2,
+      });
+      expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', unchangedEpoch)).toBe(true);
+
+      const pendingPageEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+      putCachedSideChats(captureSideChatsCacheScope('dev-1', parent.id), 'dev-1', parent.id, {
+        confirmedHostIds: ['a'],
+        count: 1,
+      });
+      expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount).toBe(1);
+      expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', pendingPageEpoch)).toBe(false);
+    });
+
     it('reseeds without double-decrementing deferred closes or overwriting fresher totals from an older cache', () => {
       const parent = makeSession({ id: 'parent-2', deviceLinkDeviceId: 'dev-1', title: 'Main Task', sideChatCount: 2 });
       const first = makeSession({ id: 'side-1', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });

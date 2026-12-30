@@ -7789,6 +7789,8 @@ export const remoteSessionStore = {
     const parent = sessionById(parentId);
     if (!parent?.deviceLinkDeviceId || parent.sideChatCount === count
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+    bumpDeviceSessionListMutationEpoch(parent.deviceLinkDeviceId);
+    if (deviceId !== parent.deviceLinkDeviceId) bumpDeviceSessionListMutationEpoch(deviceId);
     this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: count });
   },
 
