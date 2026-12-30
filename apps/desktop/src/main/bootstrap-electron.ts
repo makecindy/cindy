@@ -7,6 +7,8 @@ import {
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
 import { createDesktopRoutineHandover } from './maker-ipc/v1RoutineHandover.js';
 import { authenticatedHostAttachment } from './host-cutover-launch.js';
@@ -1588,7 +1590,7 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
-import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
 import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
@@ -1862,6 +1864,7 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
   packaged: app.isPackaged, customInstance: !!getInstanceConfig(), platform: process.platform,
   region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
 }));
+const hostSwitchOffered = registerHandoverSwitchIpc(!hostClientMode && !getInstanceConfig());
 announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
@@ -6638,6 +6641,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
         ...cloudWindowArguments(),
         ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
+        ...(hostSwitchOffered ? [HOST_SWITCH_ARGUMENT] : []),
         ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ...networkFileKeyArguments(),
@@ -13057,11 +13061,13 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', async () => {
+  const switchWithdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   const profileDir = resolveBusinessUserDataDir(app.getPath('userData'));
   let proceed: ReturnType<typeof pendingManagedRetirement>;
   try {
-    proceed = pendingManagedRetirement(profileDir, getActiveAppSession());
+    proceed = switchWithdrawn() ? undefined : pendingManagedRetirement(profileDir, getActiveAppSession());
   } catch (error) {
+    reopenAfterFailedSwitch();
     try { await stopImConnection('quit'); }
     catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
     throw error;
@@ -13074,11 +13080,12 @@ onQuit('im', async () => {
   const linuxPaths = process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
   const receiptPath = linuxPaths ? linuxPaths.receipt : path.join(profileDir, 'handover-reboot.sqlite');
   return retireDesktopTransports(profileDir, getActiveAppSession,
-    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
+    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !switchWithdrawn(), () => stopImConnection('profile-handover'),
     linuxPaths, !!proceed).then(proceed, error => {
       if (!fs.existsSync(receiptPath)) {
         proceed?.restoreCustomVersionSelection?.();
         customVersion?.restoreIfAborted();
+        if (proceed) reopenAfterFailedSwitch();
       }
       throw error;
     });
