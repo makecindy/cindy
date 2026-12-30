@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   type ComposerDraftChangedEvent,
@@ -25,6 +26,7 @@ import {
   resetComposerDraftSyncForTest,
   saveDraft,
   setComposerDraftOwner,
+  setComposerDraftRemoteSessionResolver,
   waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -98,11 +100,14 @@ describe('composer draft browserComments persistence', () => {
   let tmpProfile: string;
   let availableBlobs: Set<string>;
   let remoteInvoke: ReturnType<typeof vi.fn>;
-  let remotePushCb: ((push: { deviceId: string; channel: string; payload: unknown }) => void) | null;
+  let remotePushCb: {
+    current: ((push: { deviceId: string; channel: string; payload: unknown }) => void) | null;
+  };
 
   beforeEach(() => {
     localStorage.clear();
     resetComposerDraftSyncForTest();
+    setComposerDraftRemoteSessionResolver(undefined);
     tmpProfile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-bc-draft-')));
     fs.mkdirSync(path.join(tmpProfile, 'owner-a'), { recursive: true });
     fs.mkdirSync(path.join(tmpProfile, 'owner-b'), { recursive: true });
@@ -113,7 +118,7 @@ describe('composer draft browserComments persistence', () => {
       draft: null,
       revision: 0,
     }));
-    remotePushCb = null;
+    remotePushCb = { current: null };
     vi.stubGlobal('electronAPI', {
       ghosts: { listSync: () => ({ ghosts: [] }) },
       cleanupCachedImages: vi.fn(async () => {}),
@@ -122,9 +127,9 @@ describe('composer draft browserComments persistence', () => {
       deviceLink: {
         invoke: remoteInvoke,
         onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown }) => void) => {
-          remotePushCb = cb;
+          remotePushCb.current = cb;
           return () => {
-            if (remotePushCb === cb) remotePushCb = null;
+            if (remotePushCb.current === cb) remotePushCb.current = null;
           };
         },
       },
@@ -132,6 +137,7 @@ describe('composer draft browserComments persistence', () => {
   });
 
   afterEach(() => {
+    setComposerDraftRemoteSessionResolver(undefined);
     resetComposerDraftSyncForTest();
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -745,5 +751,219 @@ describe('composer draft browserComments persistence', () => {
       'comment-sibling',
       'comment-oversized-user',
     ]);
+  });
+
+  it('preserves controller-local browserComments when another device clears a remote task or remote new-task draft, while clearing them on local send', async () => {
+    attachHostDraftStore();
+    setComposerDraftRemoteSessionResolver((sessionId) =>
+      sessionId === 'remote-task-1' ? 'peer-mac' : null,
+    );
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    const remoteTaskComment = makeBrowserComment({ id: 'bc-remote-task', comment: 'unsent on remote task' });
+    saveDraft('remote-task-1', {
+      text: plainTextToTiptapDoc('remote task text'),
+      attachments: [],
+      browserComments: [remoteTaskComment],
+    });
+    remotePushCb.current?.({
+      deviceId: 'peer-mac',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: 'remote-task-1',
+        op: 'clear',
+        draft: null,
+        revision: 10,
+        updatedAt: Date.now(),
+        clearedAt: Date.now(),
+        sourceDeviceId: 'phone-1',
+      },
+    });
+    expect(getDraft('remote-task-1')?.text).toBeNull();
+    expect(getDraft('remote-task-1')?.attachments).toEqual([]);
+    expect(getDraft('remote-task-1')?.browserComments?.map((item) => item.id)).toEqual(['bc-remote-task']);
+
+    clearDraft('remote-task-1', { reason: 'sent' });
+    expect(getDraft('remote-task-1')).toBeUndefined();
+
+    const remoteNewKey = remoteNewMakerDraftKey('peer-mac');
+    const remoteNewComment = makeBrowserComment({ id: 'bc-remote-new', comment: 'unsent on remote new draft' });
+    saveDraft(remoteNewKey, {
+      text: plainTextToTiptapDoc('remote new task text'),
+      attachments: [],
+      browserComments: [remoteNewComment],
+    });
+    remotePushCb.current?.({
+      deviceId: 'peer-mac',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'clear',
+        draft: null,
+        revision: 11,
+        updatedAt: Date.now(),
+        clearedAt: Date.now(),
+        sourceDeviceId: 'phone-1',
+      },
+    });
+    expect(getDraft(remoteNewKey)?.text).toBeNull();
+    expect(getDraft(remoteNewKey)?.attachments).toEqual([]);
+    expect(getDraft(remoteNewKey)?.browserComments?.map((item) => item.id)).toEqual(['bc-remote-new']);
+
+    clearDraft(remoteNewKey, { reason: 'sent' });
+    expect(getDraft(remoteNewKey)).toBeUndefined();
+  });
+
+  it('preserves an in-flight non-image attachment when deleting browserComments from 2 to 1 to 0 in the same window or another window', async () => {
+    const onChangedListener: { current: ((event: ComposerDraftChangedEvent) => void) | null } = {
+      current: null,
+    };
+    const draftFile = path.join(tmpProfile, 'owner-a', 'composer-drafts.json');
+    const store = createComposerDraftStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveProfileRoot: () => tmpProfile,
+      resolveFilePath: () => draftFile,
+      hasDataOwner: () => true,
+      isLocalStagedPathAllowed: (candidate) => path.isAbsolute(candidate),
+      onChanged: (event) => {
+        onChangedListener.current?.(event);
+      },
+    });
+    const addGates = new Map<string, { started: () => void; startedPromise: Promise<void>; release: () => void; gate: Promise<void> }>();
+    const createGate = (id: string) => {
+      let started!: () => void;
+      const startedPromise = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const entry = { started, startedPromise, release, gate };
+      addGates.set(id, entry);
+      return entry;
+    };
+
+    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
+      composerDraft: {
+        list: () => store.list(),
+        get: (sessionKey: string) => store.get(sessionKey),
+        mutate: vi.fn(async (mutation: ComposerDraftMutation) => {
+          if (mutation.op === 'addAttachment') {
+            const gate = addGates.get(mutation.attachment.id);
+            if (gate) {
+              gate.started();
+              await gate.gate;
+            }
+          }
+          return store.mutate(mutation, { caller: 'local' });
+        }),
+        onChanged: (cb: (event: ComposerDraftChangedEvent) => void) => {
+          onChangedListener.current = cb;
+          return () => {
+            if (onChangedListener.current === cb) onChangedListener.current = null;
+          };
+        },
+      },
+    });
+
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+
+    const makePdf = (id: string): AttachedFile => ({
+      id,
+      name: `${id}.pdf`,
+      path: path.join(tmpProfile, `${id}.pdf`),
+      ext: '.pdf',
+      size: 512,
+      category: 'pdf',
+      mimeType: 'application/pdf',
+    });
+    const c1 = makeBrowserComment({ id: 'bc-del-1', markerNumber: 1, comment: 'first' });
+    const c2 = makeBrowserComment({ id: 'bc-del-2', markerNumber: 2, comment: 'second' });
+
+    saveDraft('sess-same-win', { text: null, attachments: [], browserComments: [c1, c2] });
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { browserComments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-same-win']?.browserComments?.map((item) => item.id)).toEqual([
+        'bc-del-1',
+        'bc-del-2',
+      ]);
+    });
+
+    const sameWinGate = createGate('att-same-win');
+    const sameWinPdf = makePdf('att-same-win');
+    saveDraft('sess-same-win', { text: null, attachments: [sameWinPdf], browserComments: [c1, c2] });
+    await sameWinGate.startedPromise;
+
+    saveDraft('sess-same-win', { text: null, attachments: [sameWinPdf], browserComments: [c2] });
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { browserComments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-same-win']?.browserComments?.map((item) => item.id)).toEqual(['bc-del-2']);
+    });
+    expect(getDraft('sess-same-win')?.attachments.map((file) => file.id)).toEqual(['att-same-win']);
+
+    saveDraft('sess-same-win', { text: null, attachments: [sameWinPdf], browserComments: [] });
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { browserComments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-same-win']).toBeUndefined();
+    });
+    expect(getDraft('sess-same-win')?.attachments.map((file) => file.id)).toEqual(['att-same-win']);
+
+    sameWinGate.release();
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { attachments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-same-win']?.attachments?.map((file) => file.id)).toEqual(['att-same-win']);
+    });
+    expect(getDraft('sess-same-win')?.attachments.map((file) => file.id)).toEqual(['att-same-win']);
+
+    saveDraft('sess-other-win', { text: null, attachments: [], browserComments: [c1, c2] });
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { browserComments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-other-win']?.browserComments?.map((item) => item.id)).toEqual([
+        'bc-del-1',
+        'bc-del-2',
+      ]);
+    });
+
+    const otherWinGate = createGate('att-other-win');
+    const otherWinPdf = makePdf('att-other-win');
+    saveDraft('sess-other-win', { text: null, attachments: [otherWinPdf], browserComments: [c1, c2] });
+    await otherWinGate.startedPromise;
+
+    const currentRecord = (await store.get('sess-other-win')).draft;
+    const hostC2 = currentRecord?.browserComments?.[1];
+    expect(hostC2).toBeDefined();
+    await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-other-win', browserComments: [hostC2!] },
+      { caller: 'local' },
+    );
+    expect(getDraft('sess-other-win')?.attachments.map((file) => file.id)).toEqual(['att-other-win']);
+
+    await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-other-win', browserComments: [] },
+      { caller: 'local' },
+    );
+    expect(getDraft('sess-other-win')?.attachments.map((file) => file.id)).toEqual(['att-other-win']);
+
+    otherWinGate.release();
+    await vi.waitFor(() => {
+      const parsed = JSON.parse(fs.readFileSync(draftFile, 'utf8')) as {
+        drafts?: Record<string, { attachments?: Array<{ id: string }> }>;
+      };
+      expect(parsed.drafts?.['sess-other-win']?.attachments?.map((file) => file.id)).toEqual(['att-other-win']);
+    });
+    expect(getDraft('sess-other-win')?.attachments.map((file) => file.id)).toEqual(['att-other-win']);
   });
 });

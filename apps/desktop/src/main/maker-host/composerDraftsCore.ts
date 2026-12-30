@@ -1584,7 +1584,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
           emittedEvent = {
             sessionKey,
-            op: 'removeAttachment',
+            op: 'addAttachment',
             draft: null,
             revision,
             updatedAt: state.clearedAt[sessionKey],
@@ -1641,10 +1641,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         await atomicWriteJson(target, read);
         await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         const snapshot = cloneRecordForRead(nextRecord);
-        const eventOp = nextComments.length < existingComments.length ? 'removeAttachment' : 'addAttachment';
         emittedEvent = {
           sessionKey,
-          op: eventOp,
+          op: 'addAttachment',
           draft: snapshot,
           revision,
           updatedAt: nextRecord.updatedAt,

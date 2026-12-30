@@ -1400,11 +1400,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       op: 'clear',
       text: null,
       attachments: [],
-      ...(preservedBrowserComments?.length
-        ? hadPendingLocalComments || hasUnsyncableLocalComments
-          ? {}
-          : { browserComments: preservedBrowserComments }
-        : { browserComments: [] }),
+      ...(remoteDeviceId
+        ? {}
+        : preservedBrowserComments?.length
+          ? hadPendingLocalComments || hasUnsyncableLocalComments
+            ? {}
+            : { browserComments: preservedBrowserComments }
+          : { browserComments: [] }),
       targetDeviceId: remoteDeviceId,
     });
     if (hadPendingLocalComments) {
@@ -2853,7 +2855,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           localKey,
           target,
           res,
-          normalized.length === 0 ? 'removeAttachment' : 'addAttachment',
+          'addAttachment',
         );
         const confirmedComments = (res.draft?.browserComments ?? []).map(fromHostBrowserComment);
         const confirmedSig = browserCommentsSignature(confirmedComments);
@@ -2868,7 +2870,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ) {
             syncedBrowserCommentsSigByKey.set(key, confirmedSig);
             adapter.applySyncedState(localKey, {
-              op: normalized.length === 0 ? 'removeAttachment' : 'addAttachment',
+              op: 'addAttachment',
               browserComments: confirmedComments,
             });
           }
