@@ -101,7 +101,7 @@ async function fixture(context: TestContext) {
   };
   const hooks: { created?: (options: CreateWorktreeOptions) => Promise<void> } = {};
   const lifecycle = createHostWorktreeLifecycle(profile);
-  const outcomes: unknown[] = [];
+  const outcomes: { ok: boolean; at: number; error?: unknown; recoverable?: boolean; receipt?: string; cleanupUnconfirmed?: boolean }[] = [];
   const observed = { ...lifecycle, async createWorktree(...args: Parameters<typeof lifecycle.createWorktree>) {
     const result = await lifecycle.createWorktree(...args);
     outcomes.push(result.ok ? { ok: true, at: Date.now() } : {
@@ -351,8 +351,18 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     assert.equal(f.attempts.length, 1);
     await assert.rejects(f.attempts[0]);
     const left = { closedAt, outcomes: f.outcomes, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
-    assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
-    assert.deepEqual(f.residue(id), CLEAN);
+    const [outcome] = f.outcomes;
+    const unconfirmed = failure === 'a page closed during checkout' && outcome?.ok === false
+      && outcome.recoverable === true && outcome.cleanupUnconfirmed === true;
+    if (unconfirmed) {
+      assert.deepEqual(trees, [1], JSON.stringify(left));
+      assert.equal(left.rows, 0, JSON.stringify(left));
+      assert.ok(outcome.receipt && normalizeWorkingDirForStorage(left.registered?.path) === normalizeWorkingDirForStorage(outcome.receipt), JSON.stringify(left));
+      assert.ok(left.registered?.recoveryKey?.startsWith('window-task-'), JSON.stringify(left));
+    } else {
+      assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
+      assert.deepEqual(f.residue(id), CLEAN);
+    }
     assert.deepEqual(f.published, []);
   });
 }
