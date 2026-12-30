@@ -58,6 +58,18 @@ describe('reader display options', () => {
     expect(localStorage.getItem(READER_DISPLAY_STORAGE_KEY)).toBeNull();
   });
 
+  it('opens the next document with the last choice', () => {
+    renderReader();
+    fireEvent.click(screen.getByRole('button', { name: 'readerDisplay.larger' }));
+    fireEvent.click(screen.getByText('readerDisplay.spacing.loose'));
+    fireEvent.click(screen.getByText('readerDisplay.palette.green'));
+    cleanup();
+    const surface = renderReader();
+    expect(surface.style.getPropertyValue('--reader-scale')).toBe('1.15');
+    expect(surface.dataset.readerPalette).toBe('green');
+    expect(screen.getByTestId('editor').textContent).toBe('light 1.15|loose');
+  });
+
   it('follows a choice made in another window', () => {
     const surface = renderReader();
     localStorage.setItem(READER_DISPLAY_STORAGE_KEY, JSON.stringify({ fontScale: 2, palette: 'sepia' }));
