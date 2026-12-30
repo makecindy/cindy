@@ -401,6 +401,15 @@ export function createHostServer(input) {
   const ensureReadyFlights = new Set();
   const documentStreams = new Map();
   let nativeEventStreams = 0;
+  let hadNativeClient = false;
+  let platformSockets;
+  const hasNativeClient = () => nativeEventStreams > 0 || documentStreams.size > 0 || (platformSockets?.clients.size ?? 0) > 0;
+  const notifyNativeClientChanged = () => {
+    const connected = hasNativeClient();
+    if (connected === hadNativeClient) return;
+    hadNativeClient = connected;
+    deps.onNativeClientChanged?.(connected);
+  };
   const retireStreams = () => { for (const stream of documentStreams.values()) stream.retire(); };
   let logoutFlight;
   let logoutGeneration = 0;
@@ -1268,7 +1277,10 @@ export function createHostServer(input) {
           const disconnectStream = () => {
             if (transportDisconnected) return;
             transportDisconnected = true;
-            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            if (documentStreams.get(streamId) === stream) {
+              documentStreams.delete(streamId);
+              notifyNativeClientChanged();
+            }
             registeredDocuments.clear();
             controller.abort();
           };
@@ -1413,14 +1425,19 @@ export function createHostServer(input) {
           const progress = progressHeaders['x-cindy-wallpaper-progress'] === '1' && wallpaperWriter(response, stream, owner);
           const marketProgress = marketInstallProgressWriter(response, stream, owner);
           documentStreams.set(streamId, stream);
+          notifyNativeClientChanged();
           response.once('close', disconnectStream);
         }
         let countedNativeStream = native;
-        if (countedNativeStream) nativeEventStreams += 1;
+        if (countedNativeStream) {
+          nativeEventStreams += 1;
+          notifyNativeClientChanged();
+        }
         const releaseNativeStream = () => {
           if (!countedNativeStream) return;
           countedNativeStream = false;
           nativeEventStreams -= 1;
+          notifyNativeClientChanged();
         };
         response.once('close', releaseNativeStream);
         const keepAlive = setInterval(() => {
@@ -1525,7 +1542,7 @@ export function createHostServer(input) {
   });
   server.keepAliveTimeout = HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS;
   server.headersTimeout = HOST_SERVER_HEADERS_TIMEOUT_MS;
-  const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
+  platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.headers[migration.header] !== undefined || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
       || !isLoopbackRequest(request) || request.headers.origin
@@ -1536,6 +1553,8 @@ export function createHostServer(input) {
     }
     const bridge = deps.platformClient();
     platformSockets.handleUpgrade(request, socket, head, ws => {
+      notifyNativeClientChanged();
+      ws.once('close', notifyNativeClientChanged);
       void bridge.accept(ws).catch(() => ws.terminate());
     });
   });
@@ -1593,7 +1612,6 @@ export function createHostServer(input) {
     unsubscribeSessions?.();
     unsubscribeWindowKey?.();
   });
-  const hasNativeClient = () => nativeEventStreams > 0 || documentStreams.size > 0 || platformSockets.clients.size > 0;
   return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests, hasNativeClient });
 }
 

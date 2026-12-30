@@ -161,7 +161,7 @@ import {
   hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, persistHostSessionMode, readsLocalStartup,
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
-import { createHostGuestAdoptionCoordinator, runHostEmptyCloudAdoptionBoundary } from './auth/hostGuestAdoptionCore.ts';
+import { assembleHostGuestAdoption } from './assembly/guest-adoption.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { createHostAdoptedDeviceIdentity } from './assembly/adopted-device-identity.js';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
@@ -5147,6 +5147,7 @@ const serverDeps = {
     onProgress?: (progress: import('./auth/hostGuestAdoptionCore.ts').HostGuestAdoptionProgressEvent) => void,
   ) => hostGuestAdoption.ensureReadyForClient(input.ownerId, input.guestAdoption, onProgress),
   onClientAttachment: (supportsGuestAdoption: boolean) => hostGuestAdoption.onClientAttachment(supportsGuestAdoption),
+  onNativeClientChanged: (connected: boolean) => hostGuestAdoption.onNativeClientChanged(connected),
   claimStop: (intent: HostStopIntent) => hostStop.claimStop(intent),
   subagentRuns: subagentReads,
   token: apiToken,
@@ -5910,136 +5911,39 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
 let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;
 
-const assertHostAdoptionWritable = (ownerId: string, allowBoundary = false) => {
-  if (shuttingDown || authClosed || (!allowBoundary && isAppSessionBoundaryPending()) || !account.authenticated || accountUser?.id !== ownerId) {
-    throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner session changed during local profile adoption');
-  }
-  if (inputQueue.isHeldForDesktop()) {
-    throw new HostProfileInUseError('profile held by desktop during local profile adoption');
-  }
-  if (profileOccupancy.admission) {
-    profileOccupancy.admission.assertCurrent();
-    if (realpathSync.native(resolveHostDataDir()) !== profileOccupancy.admission.profile) {
-      throw new HostProfileInUseError('profile admission mismatch during local profile adoption');
-    }
-  }
-};
-
-const startCloudRuntimeServices = (options?: { readonly linuxCommands?: boolean; readonly recoverSkills?: boolean }) => {
-  if (runtime.state !== 'ready') return;
-  startDeviceLink();
-  void maybeAttachHostRemoteDaemon();
-  void orca?.startRemoteWorkers().catch(error =>
-    console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
-  if (account.authenticated) scheduleAuthRefresh();
-  if (options?.linuxCommands && process.platform === 'linux') startCloudGuestCommands();
-  if (options?.recoverSkills && !isAppSessionBoundaryPending()) {
+const hostGuestAdoption = assembleHostGuestAdoption({
+  getUserDataDir: resolveHostDataDir, isUnattended: () => Boolean(unattended), server: () => server,
+  waitForStartup: () => startup, isShuttingDown: () => shuttingDown, isAuthClosed: () => authClosed,
+  setAuthClosed: (closed) => { authClosed = closed; }, isBoundaryPending: isAppSessionBoundaryPending,
+  isAuthenticated: () => account.authenticated, getAccountUserId: () => accountUser?.id ?? null,
+  getActiveOwner: () => activeOwner, runtime, isSessionStorageOpen: () => sessionStorage !== null,
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(), getProfileAdmission: () => profileOccupancy.admission,
+  getOwnerGeneration: () => getActiveDataOwnerPushStamp().ownerGeneration,
+  captureAuth: () => ({ user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm }),
+  restoreAuth: (saved) => {
+    accountUser = saved.user as typeof accountUser; currentSessionToken = saved.token;
+    currentDeviceId = saved.deviceId; account = { authenticated: true, realm: saved.realm }; authClosed = false;
+  },
+  ensureRuntimeForAdoption: (ownerId) => ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
+  startDeviceLink, attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
+  hasRemoteDaemon: () => Boolean(remoteDaemonBridge),
+  startRemoteWorkers: () => orca?.startRemoteWorkers() ?? Promise.resolve(),
+  scheduleAuthRefresh, startLinuxCloudGuestCommands: startCloudGuestCommands,
+  stopCloudGuestCommands: () => cloudGuestCommands.stop(), endAuthRefreshes,
+  retireRemoteDaemon: () => retireRemoteDaemon('account-switch'),
+  signOutSshAccess: () => deviceLink?.sshAccessSignedOut() ?? Promise.resolve(),
+  cleanupPendingConfirmations: () => {
+    fileConfirmation.cleanupAll('session_closed');
+    plugins?.authorization.bridge.cleanupAll('session_closed');
+  },
+  waitAuthRefreshFlight: () => authRefreshFlight ?? Promise.resolve(),
+  recoverSkills: () => {
     hostLearn.recover();
     recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
     recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
-  }
-};
-
-const restoreAwaitingGuestAdoption = async (
-  ownerId: string,
-  saved: { readonly user: typeof accountUser; readonly token: string | null; readonly deviceId: string | null; readonly realm: typeof account.realm },
-): Promise<void> => {
-  if (runtime.state === 'blocked' || runtime.state === 'ready') return;
-  const eligible = account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown;
-  await disposeOwnerRuntime().catch(() => hostLog.warn('Deferred cloud runtime cleanup deferred'));
-  if (!eligible || authClosed || shuttingDown) return;
-  accountUser = saved.user;
-  currentSessionToken = saved.token;
-  currentDeviceId = saved.deviceId;
-  account = { authenticated: true, realm: saved.realm };
-  runtime.state = 'awaiting-guest-adoption';
-  runtime.owner = ownerId;
-  runtime.storage = 'unopened';
-};
-
-const hostGuestAdoption = createHostGuestAdoptionCoordinator({
-  getUserDataDir: resolveHostDataDir,
-  isUnattended: () => Boolean(unattended),
-  waitForStartup: () => startup,
-  isOwnerRuntimeReady: (ownerId) => runtime.state === 'ready' && activeOwner === ownerId,
-  isAwaitingOwner: (ownerId) =>
-    runtime.state === 'awaiting-guest-adoption'
-    && runtime.owner === ownerId
-    && account.authenticated
-    && accountUser?.id === ownerId
-    && !authClosed
-    && !shuttingDown
-    && !isAppSessionBoundaryPending(),
-  isOwnerDbOpen: (ownerId) => activeOwner === ownerId && sessionStorage !== null,
-  assertWritableForClient: (ownerId) => assertHostAdoptionWritable(ownerId),
-  activateDeferredCloudRuntime: async (ownerId) => {
-    const saved = { user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm };
-    try {
-      await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
-    } catch (error) {
-      await restoreAwaitingGuestAdoption(ownerId, saved);
-      throw error;
-    }
-    startCloudRuntimeServices({ linuxCommands: true, recoverSkills: true });
   },
-  adoptIntoEmptyOpenCloudRuntime: (ownerId, runAdoption) => {
-    const saved = { user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm };
-    return runHostEmptyCloudAdoptionBoundary({
-      ownerId,
-      beginHandoff: beginHostOwnerHandoff,
-      freezeOwnerRequests: () => server.freezeOwnerRequests(),
-      resumeOwnerRequests: () => server.resumeOwnerRequests(),
-      runBoundary: steps => runOwnerBoundary(ownerBoundary, steps),
-      beforeDispose: async () => {
-        authClosed = true;
-        cloudGuestCommands.stop();
-        endAuthRefreshes();
-        await retireRemoteDaemon('account-switch');
-        await deviceLink?.sshAccessSignedOut().catch(() => undefined);
-        const drained = server.pauseOwnerRequests();
-        fileConfirmation.cleanupAll('session_closed');
-        plugins?.authorization.bridge.cleanupAll('session_closed');
-        await drained;
-        await authRefreshFlight;
-      },
-      disposeRuntime: disposeOwnerRuntime,
-      restoreAuth: () => {
-        accountUser = saved.user;
-        currentSessionToken = saved.token;
-        currentDeviceId = saved.deviceId;
-        account = { authenticated: true, realm: saved.realm };
-        authClosed = false;
-      },
-      markAwaitingOnError: () => {
-        runtime.state = 'awaiting-guest-adoption';
-        runtime.owner = ownerId;
-        runtime.storage = 'unopened';
-      },
-      runAdoption: () => runAdoption(() => assertHostAdoptionWritable(ownerId, true)),
-      keepClosed: result => result.kind === 'publication-recovery-failed',
-      reopenRuntime: async () => {
-        try {
-          await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
-        } catch (error) {
-          await restoreAwaitingGuestAdoption(ownerId, saved);
-          throw error;
-        }
-        startCloudRuntimeServices({ linuxCommands: true });
-      },
-      onReopened: () => {
-        if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
-          void maybeAttachHostRemoteDaemon();
-          hostLearn.recover();
-          recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
-          recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
-        }
-      },
-    });
-  },
-  onDecisionSettled: (ownerId) => {
-    if (runtime.state === 'ready' && activeOwner === ownerId) void botDirectory.prepareDefault();
-  },
-  log: hostLog,
+  beginHandoff: beginHostOwnerHandoff, runBoundary: steps => runOwnerBoundary(ownerBoundary, steps),
+  disposeRuntime: disposeOwnerRuntime, prepareDefaultBot: () => { void botDirectory.prepareDefault(); }, log: hostLog,
 });
 
 const createHostAuthClient = (realm: 'cn' | 'global') => {

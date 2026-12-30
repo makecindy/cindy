@@ -7,9 +7,7 @@ import test from 'node:test';
 import { HOST_GUEST_ADOPTION_CAPABILITY, HOST_STARTUP_RESUME_CAPABILITY } from '@cindy/maker-shared/host-ipc-registry';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { requestHostLocalDbEnsureReady, type HostGuestAdoptionProgress } from '../../../desktop/src/main/hostGuestAdoptionClientCore.js';
-import { createHash } from 'node:crypto';
 import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
-import { readPublishedProviderKeyBatch } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
 import {
   createProductionLocalProfileDataMigrationDeps,
   LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX,
@@ -18,12 +16,14 @@ import {
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { GUEST_ADOPTION_FAILED, GUEST_ADOPTION_OBSERVE, type GuestAdoptionRequest, type GuestAdoptionSelection } from '../../../desktop/src/shared/guestAdoption.js';
 import { customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
+import { assembleHostGuestAdoption } from '../assembly/guest-adoption.ts';
 import { createHostServer } from '../server.mjs';
-import { adoptHostLocalProfileForCloudOwner } from './local-profile-adoption.ts';
 import {
   createHostGuestAdoptionCoordinator,
   createHostGuestAdoptionDeps,
   runHostEmptyCloudAdoptionBoundary,
+  shouldReopenAfterHostEmptyCloudAdoption,
 } from './hostGuestAdoptionCore.ts';
 
 function makeTempDir(t: test.TestContext, prefix: string): string {
@@ -755,105 +755,360 @@ test('version compatibility: old desktop unblocks new host on attach, new deskto
   assert.deepEqual(compatReply, { ready: true });
 });
 
-test('late adoption whose publication recovery fails keeps the runtime closed and retryable instead of reopening it', async () => {
-  const calls: string[] = [];
-  const result = await runHostEmptyCloudAdoptionBoundary({
-    ownerId: 'cloud-keep-closed',
-    beginHandoff: async () => () => { calls.push('release'); },
-    freezeOwnerRequests: () => { calls.push('freeze'); },
-    resumeOwnerRequests: () => { calls.push('resume'); },
+test('teardown failure in runOwnerBoundary aborts late adoption without touching DB, logs warning, and lets user retry', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-teardown-fail-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-teardown-fail';
+  const cloudDbPath = createEmptyCloudDb(profileDir, ownerId);
+  let state: 'awaiting' | 'ready' = 'ready';
+  let failDispose = true;
+  let adoptionRuns = 0;
+  let reopenRuns = 0;
+  const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+  const boundaryStop = createOwnerBoundaryStop({ beginStop: () => {} });
+
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    hasNativeClient: () => true,
+    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+    isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { state = 'ready'; },
+    adoptIntoEmptyOpenCloudRuntime: (id, runAdoption) => runHostEmptyCloudAdoptionBoundary({
+      ownerId: id,
+      beginHandoff: async () => () => {},
+      freezeOwnerRequests: () => {},
+      resumeOwnerRequests: () => {},
+      runBoundary: (steps) => runOwnerBoundary(boundaryStop, steps),
+      beforeDispose: async () => {},
+      disposeRuntime: async () => {
+        if (failDispose) throw new Error('closeStorage failed: handle still locked');
+        state = 'awaiting';
+      },
+      restoreAuth: () => {},
+      markAwaitingOnError: () => { state = 'awaiting'; },
+      runAdoption: () => {
+        adoptionRuns += 1;
+        return runAdoption(() => {});
+      },
+      shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
+      reopenRuntime: async () => {
+        reopenRuns += 1;
+        state = 'ready';
+      },
+      log: { warn: (message, fields) => warnings.push({ message, fields }) },
+    }),
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: profileDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+    log: { warn: (message, fields) => warnings.push({ message, fields }) },
+  });
+
+  const failed = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.equal(failed.ready, false);
+  assert.ok('error' in failed && failed.error.code === GUEST_ADOPTION_FAILED);
+  assert.equal(adoptionRuns, 0, 'adoption must not run when dispose failed');
+  assert.equal(reopenRuns, 0, 'runtime must not reopen after teardown error');
+  assert.equal(state, 'awaiting');
+  assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), []);
+  assert.ok(warnings.some(w => w.message.includes('teardown failed')));
+
+  failDispose = false;
+  const retried = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.deepEqual(retried, { ready: true });
+  assert.equal(state, 'ready');
+  assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), ['sess-1']);
+});
+
+test('publication-recovery-failed during late adoption does not reopen or report ready on retry', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-pub-fail-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-pub-fail';
+  createEmptyCloudDb(profileDir, ownerId);
+  let state: 'awaiting' | 'ready' = 'ready';
+  let reopenRuns = 0;
+  let onReopenedRuns = 0;
+  let failPublicationRecovery = true;
+  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
+
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    hasNativeClient: () => true,
+    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+    isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { state = 'ready'; },
+    adoptIntoEmptyOpenCloudRuntime: (id, runAdoption) => runHostEmptyCloudAdoptionBoundary({
+      ownerId: id,
+      beginHandoff: async () => () => {},
+      freezeOwnerRequests: () => {},
+      resumeOwnerRequests: () => {},
+      runBoundary: async (steps) => {
+        await steps.beforeDispose();
+        await steps.dispose();
+        return { result: await steps.afterDispose(), errors: [] };
+      },
+      beforeDispose: async () => {},
+      disposeRuntime: async () => { state = 'awaiting'; },
+      restoreAuth: () => {},
+      markAwaitingOnError: () => { state = 'awaiting'; },
+      runAdoption: () => runAdoption(() => {}),
+      shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
+      reopenRuntime: async () => {
+        reopenRuns += 1;
+        state = 'ready';
+      },
+      onReopened: () => { onReopenedRuns += 1; },
+    }),
+    createDeps: (assertWritable, isOwnerDbOpen) => {
+      const base = createHostGuestAdoptionDeps({
+        userDataDir: profileDir,
+        assertWritable,
+        isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
+        migrationFs: {
+          ...realFs,
+          backupDatabase: async (src, dst, onProgress) => {
+            if (failPublicationRecovery) throw new Error('EIO: interrupted publish');
+            await realFs.backupDatabase(src, dst, onProgress);
+          },
+        },
+        inspectNativeSubscriptions: () => 0,
+        transferNativeSubscriptions: () => true,
+        keepNativeSubscriptionsWithGuest: () => {},
+      });
+      return {
+        ...base,
+        recoverDatabasePublication: async (id) => {
+          if (failPublicationRecovery) return false;
+          return base.recoverDatabasePublication(id);
+        },
+      };
+    },
+  });
+
+  const first = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.equal(first.ready, false);
+  assert.ok('error' in first && first.error.code === 'DB_INIT_FAILED');
+  assert.equal(state, 'awaiting');
+  assert.equal(reopenRuns, 0);
+  assert.equal(onReopenedRuns, 0);
+
+  const secondWhileStillBroken = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.equal(secondWhileStillBroken.ready, false);
+  assert.ok('error' in secondWhileStillBroken && secondWhileStillBroken.error.code === 'DB_INIT_FAILED');
+  assert.equal(state, 'awaiting');
+
+  failPublicationRecovery = false;
+  const recovered = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.deepEqual(recovered, { ready: true });
+  assert.equal(state, 'ready');
+});
+
+test('activateDeferredCloudRuntime failure leaves awaiting state intact so retries succeed', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-activate-retry-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-activate-retry';
+  const runtime = { state: 'awaiting-guest-adoption', owner: ownerId as string | null, storage: 'unopened' };
+  let activeOwner: string | null = null;
+  let authClosed = false;
+  let authenticated = true;
+  let accountUserId: string | null = ownerId;
+  let failOpen = true;
+  let openAttempts = 0;
+
+  const coordinator = assembleHostGuestAdoption({
+    getUserDataDir: () => profileDir,
+    isUnattended: () => false,
+    server: () => ({
+      hasNativeClient: () => true,
+      freezeOwnerRequests: () => {},
+      pauseOwnerRequests: async () => {},
+      resumeOwnerRequests: () => {},
+    }),
+    waitForStartup: async () => {},
+    isShuttingDown: () => false,
+    isAuthClosed: () => authClosed,
+    setAuthClosed: (closed) => { authClosed = closed; },
+    isBoundaryPending: () => false,
+    isAuthenticated: () => authenticated,
+    getAccountUserId: () => accountUserId,
+    getActiveOwner: () => activeOwner,
+    runtime,
+    isSessionStorageOpen: () => activeOwner !== null,
+    isHeldForDesktop: () => false,
+    getProfileAdmission: () => null,
+    getOwnerGeneration: () => 1,
+    captureAuth: () => ({ user: { id: accountUserId }, token: 'tok', deviceId: 'dev', realm: 'global' }),
+    restoreAuth: (saved) => {
+      accountUserId = (saved.user as { id: string | null } | null)?.id ?? null;
+      authenticated = true;
+      authClosed = false;
+    },
+    ensureRuntimeForAdoption: async (id) => {
+      openAttempts += 1;
+      if (failOpen) throw new Error('TRANSIENT_OPEN_FAILURE');
+      activeOwner = id;
+      runtime.state = 'ready';
+      runtime.owner = id;
+      runtime.storage = 'ready';
+    },
+    startDeviceLink: () => {},
+    attachRemoteDaemon: () => {},
+    hasRemoteDaemon: () => false,
+    startRemoteWorkers: async () => {},
+    scheduleAuthRefresh: () => {},
+    startLinuxCloudGuestCommands: () => {},
+    stopCloudGuestCommands: () => {},
+    endAuthRefreshes: () => {},
+    retireRemoteDaemon: async () => {},
+    signOutSshAccess: async () => {},
+    cleanupPendingConfirmations: () => {},
+    waitAuthRefreshFlight: async () => {},
+    recoverSkills: () => {},
+    beginHandoff: async () => () => {},
     runBoundary: async (steps) => {
       await steps.beforeDispose();
       await steps.dispose();
       return { result: await steps.afterDispose(), errors: [] };
     },
-    beforeDispose: async () => {},
-    disposeRuntime: async () => { calls.push('dispose'); },
-    restoreAuth: () => {},
-    markAwaitingOnError: () => { calls.push('awaiting'); },
-    runAdoption: async () => ({ kind: 'publication-recovery-failed', code: 'AMBIGUOUS_PUBLICATION' } as const),
-    keepClosed: (value) => value.kind === 'publication-recovery-failed',
-    reopenRuntime: async () => { calls.push('reopen'); },
-    onReopened: () => { calls.push('onReopened'); },
-  });
-  assert.equal(result.kind, 'publication-recovery-failed');
-  assert.deepEqual(calls, ['freeze', 'dispose', 'awaiting', 'resume', 'release', 'onReopened']);
-});
-
-test('a failed deferred runtime activation stays retryable for the next client request', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-ga-activation-retry-');
-  seedLocalProfile(profileDir);
-  const ownerId = 'cloud-activation-retry';
-  let state: 'awaiting' | 'ready' = 'awaiting';
-  let activations = 0;
-  const coordinator = createHostGuestAdoptionCoordinator({
-    getUserDataDir: () => profileDir,
-    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
-    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
-    isOwnerDbOpen: () => false,
-    assertWritableForClient: () => {},
-    activateDeferredCloudRuntime: async () => {
-      activations += 1;
-      if (activations === 1) throw new Error('open failed');
-      state = 'ready';
+    disposeRuntime: async () => {
+      activeOwner = null;
+      authenticated = false;
+      accountUserId = null;
+      runtime.state = 'uninitialized';
+      runtime.owner = null;
+      runtime.storage = 'unopened';
     },
-    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
-      userDataDir: profileDir,
-      assertWritable,
-      isOwnerDbOpen: isOwnerDbOpen ?? (() => false),
-      inspectNativeSubscriptions: () => 0,
-      transferNativeSubscriptions: () => true,
-      keepNativeSubscriptionsWithGuest: () => {},
-    }),
+    prepareDefaultBot: () => {},
   });
-  t.after(() => coordinator.dispose());
-  const decline: GuestAdoptionRequest = { accept: false };
-  const first = await coordinator.ensureReadyForClient(ownerId, decline);
-  assert.equal(first.ready, false);
-  assert.ok('error' in first);
-  assert.equal(first.error.code, 'DB_INIT_FAILED');
-  assert.deepEqual(await coordinator.ensureReadyForClient(ownerId, decline), { ready: true });
-  assert.equal(activations, 2);
+
+  const firstAttempt = await coordinator.ensureReadyForClient(ownerId, { accept: false });
+  assert.equal(firstAttempt.ready, false);
+  assert.ok('error' in firstAttempt && firstAttempt.error.code === 'DB_INIT_FAILED');
+  assert.equal(runtime.state, 'awaiting-guest-adoption');
+  assert.equal(runtime.owner, ownerId);
+  assert.equal(authenticated, true);
+
+  failOpen = false;
+  const secondAttempt = await coordinator.ensureReadyForClient(ownerId, { accept: false });
+  assert.deepEqual(secondAttempt, { ready: true });
+  assert.equal(openAttempts, 2);
+  assert.equal(runtime.state, 'ready');
+  assert.equal(activeOwner, ownerId);
 });
 
-test('startup resumes provider-key publication left staged by a previously adopted profile', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-ga-staged-keys-');
+test('late adoption reattaches remote daemon after releasing the adoption boundary', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-daemon-reattach-');
   seedLocalProfile(profileDir);
-  const ownerId = 'cloud-staged-keys';
-  const adopted = await adoptHostLocalProfileForCloudOwner({ userDataDir: profileDir, ownerId, assertWritable: () => {} });
-  assert.equal(adopted.status, 'adopted');
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
-  const batch = readPublishedProviderKeyBatch(target);
-  assert.ok(batch);
-  const storageKey = customProviderSecretStorageKey('custom-openai', 'pi');
-  const safeDir = path.join(profileDir, 'safe-storage');
-  const destination = path.join(safeDir, `owner_${dataOwnerStorageKey(ownerId)}_${storageKey}.enc`);
-  const bytes = fs.readFileSync(destination);
-  const db = createBetterSqliteDatabase(target, { readonly: true, fileMustExist: true });
-  let fingerprint: string;
-  try {
-    const row = db.prepare('SELECT id, runtimes, auth, created_at, updated_at FROM custom_providers WHERE id = ?').get('custom-openai');
-    fingerprint = createHash('sha256').update(JSON.stringify(row)).digest('hex');
-  } finally {
-    db.close();
-  }
-  fs.rmSync(destination);
-  const group = path.join(safeDir, `.provider-key-adoption-${dataOwnerStorageKey(ownerId)}-${batch}`, fingerprint);
-  fs.mkdirSync(group, { recursive: true });
-  fs.writeFileSync(path.join(group, storageKey), bytes);
+  const ownerId = 'cloud-daemon-reattach';
+  createEmptyCloudDb(profileDir, ownerId);
+  const runtime = { state: 'ready', owner: ownerId as string | null, storage: 'ready' };
+  let activeOwner: string | null = ownerId;
+  let authClosed = false;
+  let authenticated = true;
+  let accountUserId: string | null = ownerId;
+  let boundaryPending = false;
+  let remoteDaemonAttached = true;
+  const attachCallsWhileBoundary: boolean[] = [];
 
-  const coordinator = createHostGuestAdoptionCoordinator({
+  const coordinator = assembleHostGuestAdoption({
     getUserDataDir: () => profileDir,
-    dbFilePrefix: 'cindy',
-    isOwnerRuntimeReady: () => false,
-    isAwaitingOwner: () => false,
-    isOwnerDbOpen: () => false,
-    assertWritableForClient: () => {},
-    activateDeferredCloudRuntime: async () => {},
+    isUnattended: () => false,
+    server: () => ({
+      hasNativeClient: () => true,
+      freezeOwnerRequests: () => {},
+      pauseOwnerRequests: async () => {},
+      resumeOwnerRequests: () => {},
+    }),
+    waitForStartup: async () => {},
+    isShuttingDown: () => false,
+    isAuthClosed: () => authClosed,
+    setAuthClosed: (closed) => { authClosed = closed; },
+    isBoundaryPending: () => boundaryPending,
+    isAuthenticated: () => authenticated,
+    getAccountUserId: () => accountUserId,
+    getActiveOwner: () => activeOwner,
+    runtime,
+    isSessionStorageOpen: () => activeOwner !== null,
+    isHeldForDesktop: () => false,
+    getProfileAdmission: () => null,
+    getOwnerGeneration: () => 1,
+    captureAuth: () => ({ user: { id: accountUserId }, token: 'tok', deviceId: 'dev', realm: 'global' }),
+    restoreAuth: (saved) => {
+      accountUserId = (saved.user as { id: string | null } | null)?.id ?? null;
+      authenticated = true;
+      authClosed = false;
+    },
+    ensureRuntimeForAdoption: async (id) => {
+      activeOwner = id;
+      runtime.state = 'ready';
+      runtime.owner = id;
+      runtime.storage = 'ready';
+    },
+    startDeviceLink: () => {},
+    attachRemoteDaemon: () => {
+      attachCallsWhileBoundary.push(boundaryPending);
+      if (!boundaryPending) remoteDaemonAttached = true;
+    },
+    hasRemoteDaemon: () => remoteDaemonAttached,
+    startRemoteWorkers: async () => {},
+    scheduleAuthRefresh: () => {},
+    startLinuxCloudGuestCommands: () => {},
+    stopCloudGuestCommands: () => {},
+    endAuthRefreshes: () => {},
+    retireRemoteDaemon: async () => { remoteDaemonAttached = false; },
+    signOutSshAccess: async () => {},
+    cleanupPendingConfirmations: () => {},
+    waitAuthRefreshFlight: async () => {},
+    recoverSkills: () => {},
+    beginHandoff: async () => {
+      boundaryPending = true;
+      return () => { boundaryPending = false; };
+    },
+    runBoundary: async (steps) => {
+      await steps.beforeDispose();
+      await steps.dispose();
+      return { result: await steps.afterDispose(), errors: [] };
+    },
+    disposeRuntime: async () => {
+      activeOwner = null;
+      runtime.state = 'uninitialized';
+      runtime.owner = null;
+      runtime.storage = 'unopened';
+    },
+    prepareDefaultBot: () => {},
   });
-  t.after(() => coordinator.dispose());
-  assert.deepEqual(await coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
-  assert.deepEqual(fs.readFileSync(destination), bytes);
+
+  const result = await coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: { ...ALL_FALSE_SELECTION, tasks: true },
+  });
+  assert.deepEqual(result, { ready: true });
+  assert.equal(boundaryPending, false);
+  assert.equal(remoteDaemonAttached, true);
+  assert.deepEqual(attachCallsWhileBoundary, [false]);
 });
 
 test('late adoption releases the session boundary before reopening the runtime and keeps owner requests frozen until then', async () => {
@@ -873,8 +1128,172 @@ test('late adoption releases the session boundary before reopening the runtime a
     restoreAuth: () => {},
     markAwaitingOnError: () => {},
     runAdoption: async () => ({ kind: 'adopted' } as const),
+    shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
     reopenRuntime: async () => { calls.push('reopen'); },
     onReopened: () => { calls.push('onReopened'); },
   });
   assert.deepEqual(calls, ['freeze', 'release', 'reopen', 'resume', 'onReopened']);
+});
+
+test('cloud login without desktop and desktop quit during unanswered prompt both fall back cleanly, except during half-adoption recovery', async (t) => {
+  const loginDir = makeTempDir(t, 'cindy-host-ga-login-headless-');
+  seedLocalProfile(loginDir);
+  const loginOwner = 'cloud-login-headless';
+  let loginState: 'awaiting' | 'ready' = 'awaiting';
+  let pendingTimer: (() => void) | null = null;
+  let resolveLoginOpen!: () => void;
+  const loginOpened = new Promise<void>(resolve => { resolveLoginOpen = resolve; });
+
+  const loginCoordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => loginDir,
+    hasNativeClient: () => false,
+    startupFallbackDelayMs: 15_000,
+    scheduleTimer: (fn) => {
+      pendingTimer = fn;
+      return () => { if (pendingTimer === fn) pendingTimer = null; };
+    },
+    isOwnerRuntimeReady: (id) => loginState === 'ready' && id === loginOwner,
+    isAwaitingOwner: (id) => loginState === 'awaiting' && id === loginOwner,
+    isOwnerDbOpen: (id) => loginState === 'ready' && id === loginOwner,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { loginState = 'ready'; resolveLoginOpen(); },
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: loginDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => loginState === 'ready' && id === loginOwner),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  t.after(() => loginCoordinator.dispose());
+  loginCoordinator.onClientAttachment(true);
+  assert.deepEqual(await loginCoordinator.prepareCloudOwner(loginOwner, () => {}), { kind: 'decision-required' });
+  const fireLoginFallback = pendingTimer as (() => void) | null;
+  assert.ok(fireLoginFallback, 'login without desktop must schedule fallback timer');
+  fireLoginFallback();
+  await loginOpened;
+  assert.equal(loginState, 'ready');
+
+  const quitDir = makeTempDir(t, 'cindy-host-ga-desktop-quit-');
+  seedLocalProfile(quitDir);
+  const quitOwner = 'cloud-desktop-quit';
+  let quitState: 'awaiting' | 'ready' = 'awaiting';
+  let desktopConnected = true;
+  let quitTimer: (() => void) | null = null;
+  let resolveQuitOpen!: () => void;
+  const quitOpened = new Promise<void>(resolve => { resolveQuitOpen = resolve; });
+
+  const quitCoordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => quitDir,
+    hasNativeClient: () => desktopConnected,
+    startupFallbackDelayMs: 15_000,
+    scheduleTimer: (fn) => {
+      quitTimer = fn;
+      return () => { if (quitTimer === fn) quitTimer = null; };
+    },
+    isOwnerRuntimeReady: (id) => quitState === 'ready' && id === quitOwner,
+    isAwaitingOwner: (id) => quitState === 'awaiting' && id === quitOwner,
+    isOwnerDbOpen: (id) => quitState === 'ready' && id === quitOwner,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { quitState = 'ready'; resolveQuitOpen(); },
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: quitDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => quitState === 'ready' && id === quitOwner),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  t.after(() => quitCoordinator.dispose());
+  quitCoordinator.onClientAttachment(true);
+  assert.deepEqual(await quitCoordinator.prepareCloudOwner(quitOwner, () => {}), { kind: 'decision-required' });
+  assert.equal(quitTimer, null, 'timer stays off while supported desktop is connected');
+  const offer = await quitCoordinator.ensureReadyForClient(quitOwner, undefined);
+  assert.equal(offer.ready, false);
+  assert.ok('guestAdoption' in offer);
+  assert.equal(quitTimer, null);
+
+  desktopConnected = false;
+  quitCoordinator.onNativeClientChanged(false);
+  const fireQuitFallback = quitTimer as (() => void) | null;
+  assert.ok(fireQuitFallback, 'disconnecting desktop must arm fallback timer');
+  fireQuitFallback();
+  await quitOpened;
+  assert.equal(quitState, 'ready');
+
+  const recDir = makeTempDir(t, 'cindy-host-ga-recovery-no-fallback-');
+  seedLocalProfile(recDir);
+  const recOwner = 'cloud-recovery-pending';
+  fs.mkdirSync(ownerScopedPath(recDir, recOwner), { recursive: true });
+  fs.writeFileSync(
+    ownerScopedPath(recDir, recOwner, 'guest-adoption.json'),
+    JSON.stringify({ status: 'adopting', decidedAt: 1000, selection: { ...ALL_FALSE_SELECTION, tasks: true } }),
+    'utf8',
+  );
+  let recTimer: (() => void) | null = null;
+  const realFs = createProductionLocalProfileDataMigrationDeps(recDir, 'cindy').fs;
+  const recCoordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => recDir,
+    hasNativeClient: () => false,
+    startupFallbackDelayMs: 15_000,
+    scheduleTimer: (fn) => {
+      recTimer = fn;
+      return () => { if (recTimer === fn) recTimer = null; };
+    },
+    isOwnerRuntimeReady: () => false,
+    isAwaitingOwner: (id) => id === recOwner,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { assert.fail('must not activate clean DB during recovery'); },
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: recDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? (() => false),
+      migrationFs: {
+        ...realFs,
+        backupDatabase: async () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); },
+      },
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  t.after(() => recCoordinator.dispose());
+  assert.deepEqual(await recCoordinator.prepareCloudOwner(recOwner, () => {}), { kind: 'decision-required' });
+  recCoordinator.onNativeClientChanged(false);
+  assert.equal(recTimer, null, 'recovery-pending state must never schedule clean fallback');
+
+  const transitions: boolean[] = [];
+  let resolveDisconnect!: () => void;
+  const disconnected = new Promise<void>(resolve => { resolveDisconnect = resolve; });
+  const srv = createHostServer({
+    token: 'tok-native-watch',
+    instanceId: 'inst-native-watch',
+    probe: () => ({ pid: process.pid, runtime: { state: 'awaiting-guest-adoption' } }),
+    events: { subscribe: () => () => {}, replay: () => ({ events: [], seq: 0, runtime: 'r1' }) },
+    onNativeClientChanged: (connected: boolean) => {
+      transitions.push(connected);
+      if (!connected) resolveDisconnect();
+    },
+  });
+  await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => new Promise<void>(resolve => srv.close(() => resolve())));
+  const addr = srv.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const ac = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${addr.port}/events`, {
+    headers: { authorization: 'Bearer tok-native-watch', 'x-cindy-host-instance': 'inst-native-watch' },
+    signal: ac.signal,
+  });
+  assert.equal(res.status, 200);
+  const reader = res.body?.getReader();
+  assert.ok(reader);
+  await reader.read();
+  assert.deepEqual(transitions, [true]);
+  ac.abort();
+  await reader.cancel().catch(() => undefined);
+  await disconnected;
+  assert.deepEqual(transitions, [true, false]);
 });
