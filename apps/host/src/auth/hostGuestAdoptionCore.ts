@@ -597,7 +597,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
     handoff();
   };
   ports.freezeOwnerRequests();
-  const teardownErrors: unknown[] = [];
+  const teardownErrors: Array<{ readonly step: 'beforeDispose' | 'dispose'; readonly error: unknown }> = [];
   let adoptionError: unknown;
   let hasAdoptionError = false;
   let reopened = false;
@@ -607,7 +607,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
         try {
           await ports.beforeDispose();
         } catch (error) {
-          teardownErrors.push(error);
+          teardownErrors.push({ step: 'beforeDispose', error });
           throw error;
         }
       },
@@ -615,7 +615,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
         try {
           await ports.disposeRuntime();
         } catch (error) {
-          teardownErrors.push(error);
+          teardownErrors.push({ step: 'dispose', error });
           throw error;
         }
       },
@@ -624,8 +624,8 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
         if (teardownErrors.length > 0) {
           ports.markAwaitingOnError();
           throw teardownErrors.length === 1
-            ? teardownErrors[0]
-            : new AggregateError(teardownErrors, 'empty cloud runtime teardown failed');
+            ? teardownErrors[0].error
+            : new AggregateError(teardownErrors.map((e) => e.error), 'empty cloud runtime teardown failed');
         }
         try {
           const adopted = await ports.runAdoption();
@@ -644,12 +644,13 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
     if (teardownErrors.length > 0) {
       ports.log?.warn?.('empty cloud runtime teardown failed before guest adoption; aborting adoption', {
         ownerId: ports.ownerId,
+        failedSteps: teardownErrors.map((e) => e.step),
         errorCount: teardownErrors.length,
-        errors: teardownErrors.map((err) => (err instanceof Error ? err.message : String(err))),
+        errors: teardownErrors.map(({ step, error }) => `${step}: ${error instanceof Error ? error.message : String(error)}`),
       });
       throw teardownErrors.length === 1
-        ? teardownErrors[0]
-        : new AggregateError(teardownErrors, 'empty cloud runtime teardown failed');
+        ? teardownErrors[0].error
+        : new AggregateError(teardownErrors.map((e) => e.error), 'empty cloud runtime teardown failed');
     }
     if (hasAdoptionError) throw adoptionError;
     if (errors.length > 0) {
@@ -657,6 +658,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
       ports.markAwaitingOnError();
       ports.log?.warn?.('empty cloud runtime boundary reported teardown errors; aborting adoption reopen', {
         ownerId: ports.ownerId,
+        failedSteps: ['boundary'],
         errorCount: errors.length,
         errors: errors.map((err) => (err instanceof Error ? err.message : String(err))),
       });

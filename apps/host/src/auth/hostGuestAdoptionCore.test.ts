@@ -755,81 +755,94 @@ test('version compatibility: old desktop unblocks new host on attach, new deskto
   assert.deepEqual(compatReply, { ready: true });
 });
 
-test('teardown failure in runOwnerBoundary aborts late adoption without touching DB, logs warning, and lets user retry', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-ga-teardown-fail-');
-  seedLocalProfile(profileDir);
-  const ownerId = 'cloud-teardown-fail';
-  const cloudDbPath = createEmptyCloudDb(profileDir, ownerId);
-  let state: 'awaiting' | 'ready' = 'ready';
-  let failDispose = true;
-  let adoptionRuns = 0;
-  let reopenRuns = 0;
-  const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
-  const boundaryStop = createOwnerBoundaryStop({ beginStop: () => {} });
+test('teardown failure in beforeDispose or disposeRuntime aborts late adoption without touching DB, logs failed step, and lets user retry', async (t) => {
+  for (const failingStep of ['beforeDispose', 'dispose'] as const) {
+    const profileDir = makeTempDir(t, `cindy-host-ga-teardown-${failingStep}-`);
+    seedLocalProfile(profileDir);
+    const ownerId = `cloud-teardown-${failingStep}`;
+    const cloudDbPath = createEmptyCloudDb(profileDir, ownerId);
+    const dbBytesBefore = fs.readFileSync(cloudDbPath);
+    let state: 'awaiting' | 'ready' = 'ready';
+    let injectFailure = true;
+    let adoptionRuns = 0;
+    let reopenRuns = 0;
+    const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+    const boundaryStop = createOwnerBoundaryStop({ beginStop: () => {} });
 
-  const coordinator = createHostGuestAdoptionCoordinator({
-    getUserDataDir: () => profileDir,
-    hasNativeClient: () => true,
-    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
-    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
-    isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
-    assertWritableForClient: () => {},
-    activateDeferredCloudRuntime: async () => { state = 'ready'; },
-    adoptIntoEmptyOpenCloudRuntime: (id, runAdoption) => runHostEmptyCloudAdoptionBoundary({
-      ownerId: id,
-      beginHandoff: async () => () => {},
-      freezeOwnerRequests: () => {},
-      resumeOwnerRequests: () => {},
-      runBoundary: (steps) => runOwnerBoundary(boundaryStop, steps),
-      beforeDispose: async () => {},
-      disposeRuntime: async () => {
-        if (failDispose) throw new Error('closeStorage failed: handle still locked');
-        state = 'awaiting';
-      },
-      restoreAuth: () => {},
-      markAwaitingOnError: () => { state = 'awaiting'; },
-      runAdoption: () => {
-        adoptionRuns += 1;
-        return runAdoption(() => {});
-      },
-      shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
-      reopenRuntime: async () => {
-        reopenRuns += 1;
-        state = 'ready';
-      },
+    const coordinator = createHostGuestAdoptionCoordinator({
+      getUserDataDir: () => profileDir,
+      hasNativeClient: () => true,
+      isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+      isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+      isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+      assertWritableForClient: () => {},
+      activateDeferredCloudRuntime: async () => { state = 'ready'; },
+      adoptIntoEmptyOpenCloudRuntime: (id, runAdoption) => runHostEmptyCloudAdoptionBoundary({
+        ownerId: id,
+        beginHandoff: async () => () => {},
+        freezeOwnerRequests: () => {},
+        resumeOwnerRequests: () => {},
+        runBoundary: (steps) => runOwnerBoundary(boundaryStop, steps),
+        beforeDispose: async () => {
+          if (injectFailure && failingStep === 'beforeDispose') {
+            throw new Error('retireRemoteDaemon failed before dispose');
+          }
+        },
+        disposeRuntime: async () => {
+          if (injectFailure && failingStep === 'dispose') {
+            throw new Error('closeStorage failed: handle still locked');
+          }
+          state = 'awaiting';
+        },
+        restoreAuth: () => {},
+        markAwaitingOnError: () => { state = 'awaiting'; },
+        runAdoption: () => {
+          adoptionRuns += 1;
+          return runAdoption(() => {});
+        },
+        shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
+        reopenRuntime: async () => {
+          reopenRuns += 1;
+          state = 'ready';
+        },
+        log: { warn: (message, fields) => warnings.push({ message, fields }) },
+      }),
+      createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+        userDataDir: profileDir,
+        assertWritable,
+        isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
+        inspectNativeSubscriptions: () => 0,
+        transferNativeSubscriptions: () => true,
+        keepNativeSubscriptionsWithGuest: () => {},
+      }),
       log: { warn: (message, fields) => warnings.push({ message, fields }) },
-    }),
-    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
-      userDataDir: profileDir,
-      assertWritable,
-      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
-      inspectNativeSubscriptions: () => 0,
-      transferNativeSubscriptions: () => true,
-      keepNativeSubscriptionsWithGuest: () => {},
-    }),
-    log: { warn: (message, fields) => warnings.push({ message, fields }) },
-  });
+    });
 
-  const failed = await coordinator.ensureReadyForClient(ownerId, {
-    accept: true,
-    selection: { ...ALL_FALSE_SELECTION, tasks: true },
-  });
-  assert.equal(failed.ready, false);
-  assert.ok('error' in failed && failed.error.code === GUEST_ADOPTION_FAILED);
-  assert.equal(adoptionRuns, 0, 'adoption must not run when dispose failed');
-  assert.equal(reopenRuns, 0, 'runtime must not reopen after teardown error');
-  assert.equal(state, 'awaiting');
-  assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), []);
-  assert.ok(warnings.some(w => w.message.includes('teardown failed')));
+    const failed = await coordinator.ensureReadyForClient(ownerId, {
+      accept: true,
+      selection: { ...ALL_FALSE_SELECTION, tasks: true },
+    });
+    assert.equal(failed.ready, false);
+    assert.ok('error' in failed && failed.error.code === GUEST_ADOPTION_FAILED);
+    assert.equal(adoptionRuns, 0, `adoption must not run when ${failingStep} failed`);
+    assert.equal(reopenRuns, 0, `runtime must not reopen when ${failingStep} failed`);
+    assert.equal(state, 'awaiting');
+    assert.deepEqual(fs.readFileSync(cloudDbPath), dbBytesBefore);
+    assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), []);
+    assert.ok(
+      warnings.some(w => Array.isArray(w.fields?.failedSteps) && (w.fields.failedSteps as string[]).includes(failingStep)),
+      `expected failedSteps to record ${failingStep}`,
+    );
 
-  failDispose = false;
-  const retried = await coordinator.ensureReadyForClient(ownerId, {
-    accept: true,
-    selection: { ...ALL_FALSE_SELECTION, tasks: true },
-  });
-  assert.deepEqual(retried, { ready: true });
-  assert.equal(state, 'ready');
-  assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), ['sess-1']);
+    injectFailure = false;
+    const retried = await coordinator.ensureReadyForClient(ownerId, {
+      accept: true,
+      selection: { ...ALL_FALSE_SELECTION, tasks: true },
+    });
+    assert.deepEqual(retried, { ready: true });
+    assert.equal(state, 'ready');
+    assert.deepEqual(readTableIds(cloudDbPath, 'sessions'), ['sess-1']);
+  }
 });
 
 test('publication-recovery-failed during late adoption does not reopen or report ready on retry', async (t) => {
