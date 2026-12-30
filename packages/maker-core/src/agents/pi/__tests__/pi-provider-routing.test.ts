@@ -6258,7 +6258,8 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it.each([
-    'unchanged', 'rollback', 'extension selection', 'extension without selection', 'restore rejected',
+    'unchanged', 'rollback', 'extension selection', 'extension without selection',
+    'restore rejected', 'restore timed out', 'restore transport error',
   ] as const)('keeps the selected Pi route after stopping: %s', async (scenario) => {
     const deps = byomDeps(async () => ({ providers: [
       { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
@@ -6301,7 +6302,13 @@ describe("Pi provider-aware model routing", () => {
       await handle.send({ type: 'user', content: 'first prompt' });
       captured.onEvent!({ type: 'agent_start' });
       await handle.abort();
-      const rolledBack = scenario === 'rollback' || scenario === 'extension without selection' || scenario === 'restore rejected';
+      const restoreFailureCode = {
+        'restore rejected': 'PI_MODEL_RESTORE_REJECTED',
+        'restore timed out': 'PI_MODEL_RESTORE_TIMEOUT',
+        'restore transport error': 'PI_MODEL_RESTORE_RPC_FAILED',
+        unchanged: undefined, rollback: undefined, 'extension selection': undefined, 'extension without selection': undefined,
+      }[scenario];
+      const rolledBack = scenario === 'rollback' || scenario === 'extension without selection' || !!restoreFailureCode;
       if (rolledBack) {
         captured.runtimeProvider = 'native-a';
         captured.runtimeModel = 'old-model';
@@ -6318,20 +6325,27 @@ describe("Pi provider-aware model routing", () => {
         expect(captured.requests).toContainEqual({ type: 'prompt', message: '/route-command' });
       }
       captured.requests.length = 0;
-      if (scenario === 'restore rejected') {
+      if (restoreFailureCode) {
         const respond = captured.requestHandler;
-        captured.requestHandler = async (command) => command.type === 'set_model'
-          ? { success: false, error: 'private RPC rejection detail' }
-          : respond(command);
+        captured.requestHandler = async (command) => {
+          if (command.type !== 'set_model') return respond(command);
+          if (scenario === 'restore timed out') throw new PiRpcRequestTimeoutError('set_model', 1_000);
+          if (scenario === 'restore transport error') throw new Error('private RPC rejection detail');
+          return { success: false, error: 'private RPC rejection detail' };
+        };
         await expect(handle.send({ type: 'user', content: 'continue' }))
-          .rejects.toThrow('Pi could not restore the selected model after stopping');
+          .rejects.toMatchObject({
+            code: 'TURN_DISPATCH_REJECTED', message: 'Pi could not restore the selected model after stopping',
+          });
         expect(captured.requests.some(request => request.type === 'prompt')).toBe(false);
-        expect(warn.mock.calls.filter(([, details]) => details?.code === 'PI_MODEL_RESTORE_REJECTED'))
-          .toEqual([['pi model restoration rejected after stopping', {
-            operation: 'set_model', stage: 'before_prompt', code: 'PI_MODEL_RESTORE_REJECTED',
+        expect(warn.mock.calls.filter(([, details]) => details?.operation === 'set_model'))
+          .toEqual([['pi model restoration failed after stopping', {
+            operation: 'set_model', stage: 'before_prompt', code: restoreFailureCode,
           }]]);
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private RPC rejection detail');
-        return;
+        expect(captured.closes).toBe(0);
+        captured.requestHandler = respond;
+        captured.requests.length = 0;
       }
 
       await handle.send({ type: 'user', content: 'continue' });

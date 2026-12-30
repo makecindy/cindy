@@ -248,7 +248,7 @@ import {
   confineReadOnlyMessageContent,
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
-import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
+import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, PiRpcRequestTimeoutError, type PiRpcEvent } from './rpc-client.js';
 import { piUpstreamStatus } from './upstream-status.js';
 import { createPiStdioTransport, type PiTransport } from './transport.js';
 import type { PiRemoteFileOps } from '../base-agent.js';
@@ -8317,10 +8317,16 @@ export class PiAgent extends BaseAgent {
                 rejectIfCancelled(sendOpts, 'send');
                 if (!managedExtensionCommand && modelBeforePrompt &&
                     (modelBeforePrompt.provider !== mutablePiProviderId || modelBeforePrompt.wireModel !== mutableWireModel)) {
-                  const restored = await proc.request({ type: 'set_model', provider: mutablePiProviderId, modelId: mutableWireModel });
-                  if (!restored.success) {
-                    deps.logger.warn('pi model restoration rejected after stopping', {
-                      operation: 'set_model', stage: 'before_prompt', code: 'PI_MODEL_RESTORE_REJECTED',
+                  const failureCode = await proc.request({
+                    type: 'set_model', provider: mutablePiProviderId, modelId: mutableWireModel,
+                  }).then(
+                    response => response.success ? undefined : 'PI_MODEL_RESTORE_REJECTED',
+                    (error: unknown) => error instanceof PiRpcRequestTimeoutError
+                      ? 'PI_MODEL_RESTORE_TIMEOUT' : 'PI_MODEL_RESTORE_RPC_FAILED',
+                  );
+                  if (failureCode) {
+                    deps.logger.warn('pi model restoration failed after stopping', {
+                      operation: 'set_model', stage: 'before_prompt', code: failureCode,
                     });
                     throw new TurnDispatchRejectedError('Pi could not restore the selected model after stopping');
                   }
