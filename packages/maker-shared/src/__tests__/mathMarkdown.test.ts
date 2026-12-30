@@ -992,6 +992,45 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ["a \\not{in} B", "a ¬(in) B"],
+    ["a \\not{ni} B", "a ¬(ni) B"],
+    ["a \\not{\\ni} B", "a ∌ B"],
+    ["a \\not{{\\ni}} B", "a ∌ B"],
+  ])('distinguishes grouped literal letters from relation commands: %s', (source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ["a \\not{\\!{\\ni}} B", "a ∌ B"],
+    ["a \\not{\\ni\\quad} B", "a ∌  B", "a ∌ B"],
+    ["a \\not{\\n{i}} B", "a ¬(ni) B"],
+  ])('keeps negation operand lexical boundaries through spacing: %s', (source, expected, expectedShare = expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ["a \\not{ x } b", "a ¬x b"],
+    ["a \\not{x\\ }b", "a ¬x b"],
+    ["a \\not{\\in\\quad}B", "a ∉ B"],
+  ])('preserves explicit operand spacing after one render: %s', (source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it('renders each grouped negation subtree once', () => {
+    let source = '=';
+    for (let n = 0; n < 20; n += 1) source = "\\not{{" + source + '}+x}';
+    for (const convert of [inline, latexToUnicodeApproximation]) {
+      const started = Date.now();
+      const output = convert(source);
+      expect(output).toContain('+x');
+      expect(Date.now() - started).toBeLessThan(500);
+    }
+  });
+
   it('行内根式也跨过无定界符环境判断整体幂分组', () => {
     expect(inline('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
     expect(latexToUnicodeApproximation('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');

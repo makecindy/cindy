@@ -814,7 +814,8 @@ function escapeLatexLiteral(text: string): string {
   return text.replace(/[{}$%&#_^]/g, '\\$&');
 }
 
-function readLatexNegatedSymbol(source: string, from: number, groupEnds: ReadonlyMap<number, number>, depth: number, limit = source.length): { text: string; end: number } {
+function readLatexNegatedSymbol(source: string, from: number, groupEnds: ReadonlyMap<number, number>, depth: number): { text: string; end: number } {
+  const limit = source.length;
   let start = from;
   while (start < limit && /\s/.test(source[start])) start += 1;
   while (start < limit && source[start] === '\\') {
@@ -835,12 +836,28 @@ function readLatexNegatedSymbol(source: string, from: number, groupEnds: Readonl
     const close = groupEnds.get(start);
     if (close == null || close >= limit) return { text: '¬', end: start + 1 };
     if (depth >= 32) return { text: '¬', end: start };
-    const operand = readLatexNegatedSymbol(source, start + 1, groupEnds, depth + 1, close);
-    let rest = operand.end;
-    while (rest < close && /\s/.test(source[rest])) rest += 1;
-    if (rest === close) return { text: operand.text, end: close + 1 };
-    const body = flattenedArgText(tokenizeInlineMathRange(source.slice(start + 1, close), false, depth + 1));
-    return { text: '¬(' + body + ')', end: close + 1 };
+    let operandStart = start + 1;
+    let operandEnd = close;
+    for (;;) {
+      while (operandStart < operandEnd && /\s/.test(source[operandStart])) operandStart += 1;
+      const spacing = source[operandStart] === '\\' ? source.slice(operandStart, operandEnd).match(/^\\([a-zA-Z]+|.)/s) : null;
+      if (spacing && (spacing[1] === '!' || LATEX_SPACE_COMMANDS.has(spacing[1]))) {
+        operandStart += spacing[0].length;
+        continue;
+      }
+      while (operandEnd > operandStart && /\s/.test(source[operandEnd - 1])) operandEnd -= 1;
+      if (source[operandStart] !== '{' || groupEnds.get(operandStart) !== operandEnd - 1) break;
+      operandStart += 1;
+      operandEnd -= 1;
+    }
+    const command = source.slice(operandStart, operandEnd).match(/^\\([a-zA-Z]+)(?:\s|\\(?:quad|qquad)\b|\\[!,;: ])*$/)?.[1];
+    const rendered = flattenedArgText(tokenizeInlineMathRange(trimRendererArgText(source.slice(start + 1, close)), false, depth + 1));
+    const body = rendered.trim();
+    const negated = getOwnRecordValue(LATEX_NEGATED_SYMBOLS, command ?? (Array.from(body).length === 1 ? body : ''))
+      ?? Object.entries(LATEX_NEGATED_SYMBOLS).find(([command]) => getOwnRecordValue(LATEX_SYMBOL_MAP, command) === body)?.[1];
+    const fallback = Array.from(body).length <= 1 ? '¬' + body : '¬(' + body + ')';
+    const text = body ? rendered.slice(0, rendered.indexOf(body)) + (negated ?? fallback) + rendered.slice(rendered.indexOf(body) + body.length) : '¬' + rendered;
+    return { text, end: close + 1 };
   }
   const ch = String.fromCodePoint(source.codePointAt(start)!);
   return { text: getOwnRecordValue(LATEX_NEGATED_SYMBOLS, ch) ?? ('¬' + ch), end: start + ch.length };
