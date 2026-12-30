@@ -11,6 +11,8 @@ import {
   resolveMobileVoiceInteractionSound,
   setMobileVoiceInteractionSoundAccountScope,
 } from '@/session/mobileVoiceInteractionSoundStore';
+import type { VoiceChoiceSheetContent } from '@/voice-call/VoiceChoiceSheet';
+import { resetVoiceSettingsStore } from '@/voice-call/voiceSettingsStore';
 import VoiceSettingsScreen from '../../app/settings/voice';
 
 const h = vi.hoisted(() => ({
@@ -35,14 +37,33 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('react-native', () => ({
   ActivityIndicator: () => null,
+  Alert: { alert: vi.fn() },
+  AppState: { addEventListener: () => ({ remove: () => undefined }) },
   Pressable: ({ children, onPress, disabled, testID }: {
     children: ReactNode; onPress: () => void; disabled?: boolean; testID?: string;
   }) => <button onClick={onPress} disabled={disabled} data-testid={testID}>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
-vi.mock('lucide-react-native', () => ({
-  Check: () => null, ChevronDown: () => null, ChevronUp: () => null, RefreshCw: () => null,
+vi.mock('@/auth/authOwnerGeneration', () => ({ subscribeMobileAuthOwner: () => () => undefined }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  subscribeSelfHostedRelayRoute: () => () => undefined,
+}));
+vi.mock('@/platform/chrome', () => ({
+  NativePullDownMenu: ({ children }: { children: ReactNode }) => children,
+  usesNativePullDownMenu: () => false,
+}));
+vi.mock('@/components/ErrorNotice', () => ({
+  ErrorNotice: ({ message, actions }: { message: string; actions?: ReactNode }) => <div>{message}{actions}</div>,
+  ErrorNoticeAction: () => null,
+}));
+vi.mock('@/voice-call/VoiceChoiceSheet', () => ({
+  VoiceChoiceSheet: ({ content, visible, onClose }: {
+    content: VoiceChoiceSheetContent | null; visible: boolean; onClose(): void;
+  }) => <>{visible && content?.sections.flatMap((section) => section.choices).map((choice) => (
+    <button data-testid={`settings.voice.option.${choice.id}`} key={choice.id}
+      onClick={() => { content.onSelect(choice.id); onClose(); }} />
+  ))}</>,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@cindy/maker-shared', () => ({ resolveCindyRealtimePerMinuteRange: () => null }));
@@ -73,6 +94,8 @@ vi.mock('@/session/settingsDeviceDirectory', () => ({
 }));
 vi.mock('@/session/SettingsGroupRows', () => ({
   ActionInfoRow: () => null,
+  ChoicePickerRow: ({ onPress, testID }: { onPress(): void; testID: string }) =>
+    <button data-testid={testID} onClick={onPress} />,
   SettingsGroup: ({ children }: { children: ReactNode }) => <section>{children}</section>,
   SettingsSwitchRow: ({ value, onValueChange, disabled, testID }: {
     value: boolean; onValueChange: (value: boolean) => void; disabled: boolean; testID: string;
@@ -84,8 +107,8 @@ vi.mock('@/theme', () => ({
   fontWeight: {}, iconSize: {}, iconStroke: {}, radius: {}, spacing: {}, textStyles: {},
 }));
 vi.mock('@/settings/SettingsSubpage', () => ({
-  SettingsSubpage: ({ children, headerRight }: { children: ReactNode; headerRight: ReactNode }) =>
-    <div>{headerRight}{children}</div>,
+  SettingsSubpage: ({ children, overlays }: { children: ReactNode; overlays: ReactNode }) =>
+    <div>{children}{overlays}</div>,
 }));
 
 const settings = (enabled: boolean) => ({
@@ -114,6 +137,11 @@ async function click(id: string) {
   });
 }
 
+async function selectComputer(id: string) {
+  await click('host');
+  await click(`option.${id}`);
+}
+
 function soundSwitch() {
   return host.querySelector<HTMLButtonElement>('[data-testid="settings.voice.interactionSoundRow"]');
 }
@@ -127,6 +155,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   h.storage.clear();
   h.generation = 1;
+  resetVoiceSettingsStore();
   __resetMobileVoiceInteractionSoundCacheForTests();
   setMobileVoiceInteractionSoundAccountScope('first');
   h.invoke.mockReset().mockResolvedValue(settings(true));
@@ -149,23 +178,25 @@ describe('voice settings interaction sound', () => {
     expect(h.invoke).toHaveBeenLastCalledWith('A', DL_VOICE_CALL_CHANNEL, [
       { op: 'set-settings', scope: 'global', playInteractionSound: false },
     ]);
+    expect(soundSwitch()?.getAttribute('aria-checked')).toBe('false');
     if (exit === 'switch') {
-      await click('host.B');
-      expect(soundSwitch()?.disabled).toBe(false);
+      await selectComputer('B');
+      expect(soundSwitch()?.getAttribute('aria-checked')).toBe('true');
       h.invoke.mockReturnValueOnce(otherSave.promise);
       await click('interactionSoundRow');
+      expect(h.invoke).toHaveBeenLastCalledWith('B', DL_VOICE_CALL_CHANNEL, [
+        { op: 'set-settings', scope: 'global', playInteractionSound: false },
+      ]);
     } else {
       await unmount();
     }
     await act(async () => save.resolve(settings(false)));
     expect(resolveMobileVoiceInteractionSound('A')).toBe(false);
     if (exit === 'switch') {
-      expect(soundSwitch()?.getAttribute('aria-checked')).toBe('true');
       expect(readCachedMobileVoiceInteractionSound('B')).toBe(true);
-      expect(soundSwitch()?.disabled).toBe(true);
       await act(async () => otherSave.resolve(settings(false)));
       expect(soundSwitch()?.getAttribute('aria-checked')).toBe('false');
-      expect(soundSwitch()?.disabled).toBe(false);
+      expect(readCachedMobileVoiceInteractionSound('B')).toBe(false);
     }
     expect(JSON.parse(h.storage.get(storageKey) ?? '{}')).toMatchObject({ A: false });
     await unmount();
@@ -203,6 +234,8 @@ describe('voice settings interaction sound', () => {
     const save = deferred();
     h.invoke.mockReturnValueOnce(save.promise);
     await click('interactionSoundRow');
+    expect(soundSwitch()?.getAttribute('aria-checked')).toBe('false');
+    expect(resolveMobileVoiceInteractionSound('A')).toBe(true);
     await act(async () => save.reject(new Error('failed')));
     expect(soundSwitch()?.getAttribute('aria-checked')).toBe('true');
     expect(soundSwitch()?.disabled).toBe(false);
@@ -216,11 +249,11 @@ describe('voice settings interaction sound', () => {
     const read = deferred();
     h.invoke.mockReturnValueOnce(save.promise);
     await click('interactionSoundRow');
-    await click('host.B');
+    await selectComputer('B');
     h.invoke.mockReturnValueOnce(read.promise);
-    await click('host.A');
+    await selectComputer('A');
     expect(h.invoke).toHaveBeenLastCalledWith('A', DL_VOICE_CALL_CHANNEL, [{ op: 'get-settings' }]);
-    expect(soundSwitch()).toBeNull();
+    expect(soundSwitch()?.getAttribute('aria-checked')).toBe('false');
     await act(async () => save.resolve(settings(false)));
     await act(async () => read.resolve(settings(true)));
     expect(soundSwitch()?.getAttribute('aria-checked')).toBe('false');

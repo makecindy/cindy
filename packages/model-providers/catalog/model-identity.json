@@ -49,6 +49,11 @@
       ],
       "patterns": [
         "(?:^|[/._\\s-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\\s-])"
+      ],
+      "ids": [
+        "~google/gemini-helium-latest",
+        "~google/gemini-carbon-latest",
+        "~google/gemini-neon-latest"
       ]
     },
     {
@@ -466,6 +471,7 @@
     "hinoki",
     "iflytek-maas",
     "magpie",
+    "martllm",
     "minimax-cn",
     "minimax-global",
     "moonshot-kimi-cn",

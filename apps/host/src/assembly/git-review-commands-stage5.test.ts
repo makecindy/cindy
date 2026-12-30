@@ -30,7 +30,7 @@ import {
 } from './git-review-commands-stage5.js';
 
 function git(cwd: string, ...args: string[]) {
-  return execFileSync('git', ['--no-optional-locks', ...args], {
+  return execFileSync('git', ['--no-optional-locks', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'receive.autogc=false', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -102,7 +102,7 @@ async function fixture(t: TestContext, reflog = true) {
     if (connection?.open) connection.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  fs.cpSync(seed.root, root, { recursive: true });
+  fs.cpSync(seed.root, root, { recursive: true, filter: () => true });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');

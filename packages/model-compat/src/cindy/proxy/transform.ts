@@ -1423,7 +1423,7 @@ export function createActiveStripTransform(opts: {
 }
 
 const INVALID_ENCRYPTED_CONTENT_RE =
-  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
+  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content(?: for item [^\r\n]{1,128})? could not be (?:decrypted|verified|parsed)/i;
 
 const EMPTY_THINKING_RE = /each thinking block must contain (?:non-whitespace )?thinking\b/i;
 
@@ -1502,14 +1502,27 @@ export function createResponsesReasoningContentRecoveryRule(opts: {
   };
 }
 
+function isResponsesToolOutput(item: unknown): item is { output: unknown[] } {
+  return isPlainObject(item)
+    && (item.type === 'custom_tool_call_output' || item.type === 'function_call_output')
+    && Array.isArray(item.output);
+}
+
+function isInputAudio(part: unknown): boolean {
+  return isPlainObject(part) && part.type === 'input_audio';
+}
+
+export function hasResponsesToolAudio(body: unknown): boolean {
+  return isPlainObject(body) && Array.isArray(body.input)
+    && body.input.some(item => isResponsesToolOutput(item) && item.output.some(isInputAudio));
+}
+
 function replaceResponsesToolAudio(input: unknown[], notice: string): boolean {
   let changed = false;
   for (const item of input) {
-    if (!isPlainObject(item)
-      || (item.type !== 'custom_tool_call_output' && item.type !== 'function_call_output')
-      || !Array.isArray(item.output)) continue;
+    if (!isResponsesToolOutput(item)) continue;
     item.output = item.output.map((part: unknown) => {
-      if (!isPlainObject(part) || part.type !== 'input_audio') return part;
+      if (!isInputAudio(part)) return part;
       changed = true;
       return { type: 'input_text', text: notice };
     });
@@ -1560,13 +1573,31 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+function isUnsupportedResponsesAudioInput(text: string): boolean {
+  if (!/Audio input is not supported/i.test(text)) return false;
+  const details = text.trim().replace(/^Bad request\r?\n/i, '');
+  const unsupported = /^Audio input is not supported for this request\.$/i;
+  if (!details.startsWith('{')) {
+    return unsupported.test(details.replace(/^(?:(?:unsupported_parameter|codex_unsupported_capability)\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+  }
+  let frame: unknown;
+  try { frame = JSON.parse(details); } catch { return false; }
+  if (!isPlainObject(frame) || (frame.status != null && frame.status !== 400 && frame.status !== 422)) return false;
+  const error = frame.error ?? (isPlainObject(frame.response) ? frame.response.error : frame);
+  return isPlainObject(error)
+    && (error.type == null || error.type === 'invalid_request_error')
+    && (error.param == null || error.param === 'input')
+    && (error.code == null || error.code === 'unsupported_parameter' || error.code === 'codex_unsupported_capability')
+    && typeof error.message === 'string' && unsupported.test(error.message);
+}
+
 export function createResponsesToolAudioRecoveryRule(opts: {
   onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: text => /\bAudio input is not available\./i.test(text) || isUnsupportedResponsesAudioInput(text),
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,

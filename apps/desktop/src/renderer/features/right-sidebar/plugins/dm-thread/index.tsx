@@ -4,7 +4,7 @@ import {
   hydrateDmThreadTabState,
   type DmThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
-import { namedTopicTitle, useDmTopicTitle } from '@/features/bots/dmTopicTitle';
+import { useDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import { supersedeDmThreadOpenFor } from '../../lib/dmThreadOpenIntent';
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin, TabPillRenderProps } from '../../types';
@@ -14,7 +14,7 @@ const DmThreadTabBody = lazy(() =>
 );
 
 function DmThreadTabPillTitle({ state, t }: TabPillRenderProps<DmThreadTabState>) {
-  const title = namedTopicTitle(useDmTopicTitle(state.threadSessionId, state.deviceId));
+  const title = useDmTopicTitle(state.threadSessionId, state.deviceId);
   return <>{title || state.title || t('bots.groupChat.server.topic')}</>;
 }
 

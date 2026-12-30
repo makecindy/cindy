@@ -47,8 +47,10 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
     if (!session) return;
     const { events } = session;
     switch (event.type) {
-      case 'open': session.writable = true; events.open({ route: event.route }); break;
-      case 'route': events.routeChanged?.(event.route); break;
+      case 'open': session.writable = true; events.open({ route: event.route, ...(event.pairType ? { pairType: event.pairType } : {}), ...(event.pairGeneration !== undefined ? { pairGeneration: event.pairGeneration } : {}) }); break;
+      case 'route':
+        events.routeChanged?.(event.route, { ...(event.pairType ? { pairType: event.pairType } : {}), ...(event.pairGeneration !== undefined ? { pairGeneration: event.pairGeneration } : {}) });
+        break;
       case 'writable': session.writable = event.ok; events.writable?.(event.ok); break;
       case 'datagram': events.datagram(event.frame); break;
       case 'closed':
