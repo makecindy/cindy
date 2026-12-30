@@ -1233,7 +1233,8 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     }
   };
 
-  const highlight = selection ?? (hover ? hover.candidates[hover.level] ?? null : null);
+  const offDisplay = session?.displayBounds && selection && !intersectRegion(selection, viewport);
+  const highlight = offDisplay ? null : selection ?? hover?.candidates[hover.level] ?? null;
   const scale = session?.scaleFactor ?? 1;
   const dragging = crossPreview?.kind === 'preview' || (drag !== null && drag.kind !== 'move-annotation' && drag.kind !== 'draw');
   const showControls = crossPreview ? crossPreview.kind === 'select' && crossPreview.controls : activeDisplay;
@@ -1413,7 +1414,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         ) : (
           <div className="pointer-events-none absolute inset-0" style={{ background: SCREENSHOT_OVERLAY.shade }} />
         ))}
-      {session && !longResult && isSelected && selection && !dragging &&
+      {session && !longResult && isSelected && selection && !offDisplay && !dragging &&
         HANDLES.map((handle) => {
           const p = handlePosition(selection, handle);
           return (

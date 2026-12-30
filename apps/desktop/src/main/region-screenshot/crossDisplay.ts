@@ -19,7 +19,6 @@ export function crossDisplayPlan(source: DisplayCapture, captures: DisplayCaptur
     return local ? [{ capture, local }] : [];
   });
   if (!parts.length || (parts.length === 1 && parts[0].capture === source)) return null;
-  if (parts.length > 1 && !parts.some(part => part.capture === source)) return null;
   const scale = Math.min(Math.max(...parts.map(part => part.capture.display.scaleFactor)),
     REGION_SCREENSHOT_MAX_SIDE / Math.max(rect.width, rect.height),
     Math.sqrt(32_000_000 / (rect.width * rect.height)));

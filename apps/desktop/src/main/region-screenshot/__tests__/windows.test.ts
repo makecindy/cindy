@@ -840,6 +840,55 @@ describe('screenshot window lifecycle', () => {
     expect(large.size.width / large.size.height).toBeCloseTo(3999 / 5999, 3);
   });
 
+  it('keeps pointer capture on the first screen until a move to the other two screens is committed', async () => {
+    const displays = [0, 100, 200].map((x, i) => ({
+      ...display, id: i + 1, scaleFactor: 1, bounds: { ...display.bounds, x },
+    }));
+    const captures = displays.map(screen => ({
+      display: screen,
+      image: {
+        getSize: () => ({ width: 100, height: 100 }),
+        toBitmap: () => Buffer.alloc(100 * 100 * 4),
+        crop: vi.fn(({ width, height }: RegionRect) => ({ toBitmap: () => Buffer.alloc(width * height * 4) })),
+      } as unknown as NativeImage,
+    }));
+    const [first, middle, last] = displays.map(screen => pool.ensure(screen)!.window.webContents);
+    for (const sender of [first, middle, last]) pool.markShellReady(sender, sender.mainFrame);
+    const session = new RegionScreenshotSession({
+      pool, captures, helper: {} as SnapshotHelper, windows: [], lastRegions: new Map(), onClosed: vi.fn(), onResult: vi.fn(),
+    });
+    await session.open();
+    const token = session.token;
+    for (const sender of [first, middle, last]) session.painted(sender, sender.mainFrame, token);
+    session.selectionStarted(first, first.mainFrame, token);
+    const rect = { x: 150, y: 20, width: 80, height: 40 };
+    const select = { kind: 'select', rect };
+    const frame = { kind: 'frame' };
+    expect(session.crossDisplay(last, last.mainFrame, token, select)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, { kind: 'preview', rect })).toBe(true);
+    expect(first.send).not.toHaveBeenCalledWith('region-screenshot:clear');
+    expect(middle.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', expect.objectContaining({
+      kind: 'preview', rect: { ...rect, x: 50 }, controls: true, local: false,
+    }));
+    expect(session.crossDisplay(middle, middle.mainFrame, token, frame)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:clear');
+    expect(windows[1].focus).toHaveBeenCalledOnce();
+    expect(last.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', expect.objectContaining({
+      kind: 'select', rect: { ...rect, x: -50 }, controls: false, local: false,
+    }));
+    expect(session.crossDisplay(first, first.mainFrame, token, { kind: 'clear' })).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, frame)).toBe(false);
+    expect(session.crossDisplay(middle, middle.mainFrame, token, frame)).toMatchObject({
+      width: 80, height: 40, tiles: [
+        { destination: { x: 0, y: 0, width: 50, height: 40 } },
+        { destination: { x: 50, y: 0, width: 30, height: 40 } },
+      ],
+    });
+    expect(captures[0].image.crop).not.toHaveBeenCalled();
+    session.close();
+  });
+
   it('keeps both overlays editable, validates the participant and crops only on an explicit export', async () => {
     const left = { ...display, id: 2, scaleFactor: 1, bounds: { ...display.bounds, x: -100, y: 10 } };
     const source = (side: number, color: number) => ({

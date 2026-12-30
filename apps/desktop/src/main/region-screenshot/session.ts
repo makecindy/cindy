@@ -384,24 +384,25 @@ export class RegionScreenshotSession {
     if (kind !== 'preview' && kind !== 'select') return false;
     const plan = crossDisplayPlan(member.capture, members.map(m => m.capture), rect);
     if (!plan) return false;
+    const primary = plan.parts.reduce((a, b) =>
+      a.local.width * a.local.height >= b.local.width * b.local.height ? a : b);
+    const transfer = kind === 'select' && !plan.parts.some(part => part.capture === member.capture);
+    const owner = transfer ? members.find(m => m.capture === primary.capture) : member;
+    if (!owner) return false;
     if (kind === 'select' && plan.parts.length === 1) {
-      const part = plan.parts[0];
-      const target = members.find(m => m.capture === part.capture);
-      if (!target) return false;
-      const contents = target.overlay.window.webContents;
-      this.selectOnly(target);
-      contents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, { token, kind: 'single', rect: part.local });
-      target.overlay.window.focus();
+      this.selectOnly(owner);
+      owner.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
+        token, kind: 'single', rect: primary.local,
+      });
+      owner.overlay.window.focus();
       return true;
     }
     this.crossSelection = kind === 'select' ? plan : null;
     this.crossFrameOwner = null;
-    this.selectionOwner = member;
-    const primary = plan.parts.reduce((a, b) =>
-      a.local.width * a.local.height >= b.local.width * b.local.height ? a : b);
+    this.selectionOwner = owner;
     for (const { overlay, capture } of members) {
       if (!plan.parts.some(part => part.capture === capture)) {
-        if (capture !== member.capture) overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
+        if (capture !== owner.capture) overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
         continue;
       }
       overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
@@ -409,6 +410,7 @@ export class RegionScreenshotSession {
         controls: primary.capture === capture, local: member.capture === capture,
       });
     }
+    if (transfer) owner.overlay.window.focus();
     return true;
   }
 

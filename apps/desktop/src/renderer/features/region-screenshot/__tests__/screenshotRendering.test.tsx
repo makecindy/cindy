@@ -99,6 +99,21 @@ describe('screenshot rendering recovery', () => {
     expect(crossDisplay).not.toHaveBeenCalled();
   });
 
+  it('shows the size only while the moving selection intersects the original screen', async () => {
+    const { root, crossDisplay } = await renderSelectionOverlay('dual');
+    fireEvent.pointerDown(root, { clientX: 200, clientY: 50 });
+    fireEvent.pointerMove(root, { clientX: 400, clientY: 150 });
+    fireEvent.pointerUp(root, { clientX: 400, clientY: 150 });
+    fireEvent.pointerDown(root, { clientX: 300, clientY: 100 });
+    fireEvent.pointerMove(root, { clientX: 700, clientY: 100 });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', {
+      kind: 'preview', rect: { x: 600, y: 50, width: 200, height: 100 },
+    });
+    expect(screen.queryByText('200 × 100')).toBeNull();
+    fireEvent.pointerMove(root, { clientX: 699, clientY: 100 });
+    expect(screen.getByText('200 × 100')).toBeTruthy();
+  });
+
   it('tracks a captured pointer across the boundary, clears on return and commits at the release point', async () => {
     const { root, bridge, crossDisplay, preview } = await renderSelectionOverlay('dual');
     fireEvent.pointerDown(root, { clientX: 560, clientY: 50, screenX: -40, screenY: 50 });
