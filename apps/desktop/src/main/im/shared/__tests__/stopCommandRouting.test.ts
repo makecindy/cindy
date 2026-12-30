@@ -158,10 +158,10 @@ describe('messageHandler !stop routing', () => {
 
   const transcribe = vi.fn<(audio: Buffer) => Promise<string>>();
 
-  function voiceEvent() {
+  function voiceEvent(connectionSignal = new AbortController().signal) {
     wire(false, undefined, undefined, undefined, { channel: 'feishu' });
     return makeEvent({ channelName: 'feishu', text: '', senderId: 'ou_owner', scopeKey: undefined,
-      feishuVoice: { transcribe, read: async () => Buffer.from('voice'), current: () => true } });
+      feishuVoice: { connectionSignal, transcribe, read: async () => Buffer.from('voice'), current: () => !connectionSignal.aborted } });
   }
 
   it('queues voice before subsequent text in the original conversation', async () => {
@@ -279,6 +279,48 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);
     expect(sendText).not.toHaveBeenCalled();
     expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['preparation', 'download', 'recognition'])('releases the DM on reconnect during %s', async phase => {
+    const connection = new AbortController();
+    const voice = voiceEvent(connection.signal);
+    const started = deferred();
+    const release = deferred();
+    let active: AbortSignal | undefined;
+    const pause = async (signal?: AbortSignal) => {
+      active = signal;
+      started.resolve();
+      await release.promise;
+    };
+    const prepare = vi.fn(async (signal: AbortSignal) => {
+      if (phase === 'preparation') await pause(signal);
+      return null;
+    });
+    voice.feishuVoice!.prepare = prepare;
+    voice.feishuVoice!.read = async signal => {
+      if (phase === 'download') await pause(signal);
+      return Buffer.from('voice');
+    };
+    voice.feishuVoice!.transcribe = async (_, signal) => {
+      await pause(signal);
+      return 'late';
+    };
+    const first = deliver(voice);
+    await started.promise;
+    const queued = deliver({ ...voice, messageId: 'queued' });
+    connection.abort();
+    const next = deliver({ ...voice, feishuVoice: undefined, messageId: 'new', text: '继续' });
+    try {
+      await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+      expect(active?.aborted).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    await Promise.all([first, queued, next]);
+    await waitForImAccountGenerationIdle(captureImAccountGeneration()!);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);
+    expect(sendText).not.toHaveBeenCalled();
   });
 
   it('cancels a waiting download without a failure notice or transcription', async () => {

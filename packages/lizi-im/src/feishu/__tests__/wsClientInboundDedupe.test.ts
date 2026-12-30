@@ -250,8 +250,18 @@ describe('feishu inbound message dedupe', () => {
     await mocks.eventHandlers['im.message.receive_v1'](p2pMessage('继续', 'om_continue'));
     expect(events[1]).toMatchObject({ senderId: OWNER, contextId: credentials.appId, chatId: 'oc_dm', text: '继续' });
     expect(events[1].feishuVoice).toBeUndefined();
-    await wsClient.stop({ announceOffline: false, reason: 'test' });
+    const original = events[0].feishuVoice!.connectionSignal;
+    expect(original.aborted).toBe(false);
+    const stopping = wsClient.stop({ announceOffline: false, reason: 'test' });
+    expect(original.aborted).toBe(true);
+    await stopping;
     expect(events[0].feishuVoice?.current()).toBe(false);
+    await connect();
+    await audio('om_voice');
+    await audio('om_new');
+    expect(events.map(e => e.messageId)).toEqual(['om_voice', 'om_continue', 'om_new']);
+    expect(events[2].feishuVoice!.connectionSignal.aborted).toBe(false);
+    expect(original.aborted).toBe(true);
   });
 
   it('never binds through voice or downloads group or stranger audio', async () => {

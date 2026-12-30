@@ -117,6 +117,7 @@ export interface IMUnsupportedEntry {
 
 export interface IMMessageEvent {
   feishuVoice?: {
+    connectionSignal: AbortSignal;
     current(): boolean;
     prepare?(signal: AbortSignal): Promise<{
       replyContext: NonNullable<IMMessageEvent['replyContext']>;

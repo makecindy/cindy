@@ -371,7 +371,7 @@ it.each(['session creation', 'queue notice'])('stops each Feishu input once duri
   await entered.promise;
   const read = vi.fn(async () => Buffer.from('voice'));
   const voice = deliver({ ...input, messageId: 'om_voice', text: '',
-    feishuVoice: { current: () => true, read, transcribe: async () => 'ignored' } });
+    feishuVoice: { connectionSignal: new AbortController().signal, current: () => true, read, transcribe: async () => 'ignored' } });
   await deliver({ ...input, text: '!stop', messageId: 'om_stop' });
   resume.resolve();
   await Promise.all([first, voice]);

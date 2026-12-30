@@ -51,7 +51,7 @@ function hasContent(event: IMMessageEvent): boolean {
   return event.text.length > 0 || event.attachments.length > 0 || event.unsupported.some(entry => entry.retrievable);
 }
 
-type PendingFeishuInput = { scope: string; voice: boolean; controller: AbortController };
+type PendingFeishuInput = { scope: string; voiceSignal?: AbortSignal; controller: AbortController };
 
 function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): boolean {
   if (event.groupContextLane) return event.groupContextLane.threadId !== '';
@@ -110,7 +110,8 @@ export function createMessageHandler(
     stopTargets: PendingFeishuInput[],
   ): Promise<void> {
     const voice = event.feishuVoice;
-    const current = () => !pending?.controller.signal.aborted &&
+    const signal = pending?.voiceSignal ?? pending?.controller.signal;
+    const current = () => !signal?.aborted &&
       (!voice || (isImAccountGenerationCurrent(accountGeneration) && voice.current()));
     if (event.delivery?.isCancelled?.() || !current()) return;
     event.assertCurrent?.();
@@ -333,13 +334,12 @@ export function createMessageHandler(
     if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
     if (voice) {
-      if (!pending || !current()) return;
-      const { signal } = pending.controller;
+      if (!signal || !current()) return;
       let stage = 'download';
       let text: string;
       try {
         if (voice.prepare) {
-          const reply = await Promise.race([voice.prepare(signal), aborted(signal, pending)]);
+          const reply = await voice.prepare(signal);
           if (!current()) return;
           if (reply) event = { ...event, replyContext: reply.replyContext, feishuReplyAttachments: reply.attachments };
         }
@@ -540,7 +540,7 @@ export function createMessageHandler(
         isInputCurrent: () => {
           try {
             event.assertCurrent?.();
-            return !pending?.controller.signal.aborted && event.delivery?.isCancelled?.() !== true;
+            return !signal?.aborted && event.delivery?.isCancelled?.() !== true;
           } catch {
             return false;
           }
@@ -713,19 +713,23 @@ export function createMessageHandler(
       if (direct) {
         if (isCommandInput(event)) {
           if (isStopCommand(event.text) || tokenizeBotCommand(event.text).definition?.command === 'stop') {
-            const earlier = [...pendingInputs].filter(input => input.scope === key);
-            if (earlier.some(input => input.voice)) stopTargets = earlier;
+            const earlier = [...pendingInputs].filter(input => input.scope === key && !input.voiceSignal?.aborted);
+            if (earlier.some(input => input.voiceSignal)) stopTargets = earlier;
           }
         } else if (event.feishuVoice || hasContent(event) || event.replyContext || event.invoked) {
-          pending = { scope: key, voice: !!event.feishuVoice, controller: new AbortController() };
+          const controller = new AbortController();
+          const voiceSignal = event.feishuVoice
+            ? AbortSignal.any([controller.signal, event.feishuVoice.connectionSignal])
+            : undefined;
+          pending = { scope: key, controller, voiceSignal };
           pendingInputs.add(pending);
         }
       }
       const process = () => (stopTargets.length ? Promise.resolve() : prev)
         .catch(() => {
         })
-        .then(() =>
-          runInImAccountGeneration(accountGeneration, () =>
+        .then(() => {
+          const processing = runInImAccountGeneration(accountGeneration, () =>
             processOne(im, event, accountGeneration, pending, stopTargets),
           ).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
@@ -734,8 +738,9 @@ export function createMessageHandler(
             }
             const msg = err instanceof Error ? err.message : String(err);
             log.error(`processOne threw: ${msg}`);
-          }),
-        );
+          });
+          return pending?.voiceSignal ? Promise.race([processing, aborted(pending.voiceSignal, pending)]) : processing;
+        });
       const work = turnRunner.withInputAttempt ? turnRunner.withInputAttempt(process) : process();
       const tail = stopTargets.length ? Promise.allSettled([prev, work]).then(() => {}) : work;
       userLocks.set(key, tail);

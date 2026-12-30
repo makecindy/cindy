@@ -35,7 +35,7 @@ function createWsState() {
     connectionRetry: new ConnectionRetry(),
     botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
-    acceptingInbound: false,
+    inboundLifetime: null as AbortController | null,
     lifecycleGeneration: 0,
     conflictTransitionGeneration: null as number | null,
     lifecycleAnnouncementEnabled: true,
@@ -287,7 +287,7 @@ function isRetryableSignal(message: string): boolean {
 
 function isActiveConnection(generation: number, appId: string): boolean {
   return (
-    S().acceptingInbound && S().lifecycleGeneration === generation && S().currentBotAppId === appId
+    S().inboundLifetime !== null && S().lifecycleGeneration === generation && S().currentBotAppId === appId
   );
 }
 
@@ -459,7 +459,8 @@ export async function start(
   }
 
   const startedGeneration = ++S().lifecycleGeneration;
-  S().acceptingInbound = true;
+  S().inboundLifetime?.abort();
+  S().inboundLifetime = new AbortController();
   S().currentBotAppId = creds.appId;
   S().currentService = creds.service;
   if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
@@ -561,7 +562,7 @@ export async function start(
   const verdict = await startDetector.waitForVerdict();
   if (S().detector === startDetector) S().detector = null;
 
-  if (!S().acceptingInbound || S().lifecycleGeneration !== startedGeneration) {
+  if (!S().inboundLifetime || S().lifecycleGeneration !== startedGeneration) {
     log.info('[feishu/wsClient] ignore stale start verdict after stop');
     return 'error';
   }
@@ -687,8 +688,10 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
       S().lifecycleGeneration,
     );
   }
-  S().acceptingInbound = false;
+  const lifetime = S().inboundLifetime;
+  S().inboundLifetime = null;
   S().lifecycleGeneration += 1;
+  lifetime?.abort();
   log.info(
     `[feishu/wsClient] stop requested reason=${opts.reason ?? 'unspecified'} status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'} keepStatus=${opts.keepStatus ? 'yes' : 'no'} announceOffline=${opts.announceOffline === false ? 'no' : 'yes'} offlineTimeoutMs=${opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS}`,
   );
@@ -1062,7 +1065,8 @@ async function processClaimedMessage(
     unsupported = [...unsupported, { type: 'merge_forward', label: '合并转发内容读取失败' }];
   }
 
-  if (!isActiveConnection(generation, botAppId)) {
+  const connectionSignal = S().inboundLifetime?.signal;
+  if (!connectionSignal || !isActiveConnection(generation, botAppId)) {
     if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
       abandonInboundTurn(botAppId, messageId);
     }
@@ -1112,6 +1116,7 @@ async function processClaimedMessage(
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
     ...(voice ? { feishuVoice: {
+      connectionSignal,
       transcribe: voice,
       current,
       prepare: offlineNotice || parentMessageId ? async (signal: AbortSignal) => {
@@ -1151,7 +1156,7 @@ async function processClaimedMessage(
 
 async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {
   const log = getLog();
-  if (!S().acceptingInbound) {
+  if (!S().inboundLifetime) {
     log.info('[feishu/wsClient] drop card action while connection is stopping');
     return {};
   }
