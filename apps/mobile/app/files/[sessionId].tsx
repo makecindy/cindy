@@ -70,7 +70,7 @@ import {
   queueComposerAnnotationSubmission,
   queueComposerAttachment,
 } from '@/session/composerAttachmentInbox';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { mergePathIntoComposerDraftAfterSyncLoad, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
 import {
@@ -495,6 +495,15 @@ function RemoteFileBrowserContent() {
     showNotice(t('files.browser.copiedPath'));
   }, [absolutePathOf, showNotice, t]);
 
+  const sendToSessionScopeRef = useRef({ sessionId, deviceId, focused: screenFocused, seq: 0 });
+  sendToSessionScopeRef.current.sessionId = sessionId;
+  sendToSessionScopeRef.current.deviceId = deviceId;
+  sendToSessionScopeRef.current.focused = screenFocused;
+  useFocusEffect(useCallback(() => () => {
+    sendToSessionScopeRef.current.focused = false;
+    sendToSessionScopeRef.current.seq += 1;
+  }, []));
+
   const sendItemToSession = useCallback((item: FileBrowserGridItem) => {
     setContextItem(null);
     if (item.kind === 'file' && item.thumb === 'image') {
@@ -514,15 +523,32 @@ function RemoteFileBrowserContent() {
         return;
       }
     }
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, item.kind, deviceId);
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      item.relPath,
+      item.kind,
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [absolutePathOf, deviceId, router, sessionId]);
 
@@ -668,15 +694,32 @@ function RemoteFileBrowserContent() {
 
   const sendCurrentDirToSession = useCallback(() => {
     setTitleMenuOpen(false);
-    const merged = mergePathIntoComposerDraft(sessionId, relPath, 'dir', deviceId);
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      relPath,
+      'dir',
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [deviceId, relPath, router, sessionId]);
 

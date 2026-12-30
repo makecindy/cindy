@@ -1,4 +1,8 @@
 import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+} from '@/auth/authOwnerGeneration';
+import {
   composerDraftEditedAt,
   isComposerDraftResidentSync,
   readComposerDocumentDraftSync,
@@ -17,6 +21,7 @@ import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import {
   forgetObservedSyncedComposerDraft,
   isSyncedComposerDraftObserved,
+  readSyncedComposerDraft,
   readSyncedComposerDraftSync,
   recordPendingLocalDraftText,
 } from '@/session/syncedComposerDraftStore';
@@ -103,6 +108,30 @@ export function mergePathIntoComposerDraft(
     else forgetObservedSyncedComposerDraft(deviceId, sessionId);
   }
   return merged;
+}
+
+export async function mergePathIntoComposerDraftAfterSyncLoad(
+  sessionId: string,
+  relPath: string,
+  kind: 'file' | 'dir' = 'file',
+  deviceId?: string,
+  shouldContinue?: () => boolean,
+): Promise<string | null> {
+  const authOwner = getMobileAuthOwner();
+  if (
+    deviceId
+    && isComposerDraftResidentSync(sessionId)
+    && !isSyncedComposerDraftObserved(deviceId, sessionId)
+    && !readSyncedComposerDraftSync(deviceId, sessionId)
+  ) {
+    try {
+      await readSyncedComposerDraft(deviceId, sessionId);
+    } catch {
+    }
+  }
+  if (!isMobileAuthOwnerCurrent(authOwner)) return null;
+  if (shouldContinue && !shouldContinue()) return null;
+  return mergePathIntoComposerDraft(sessionId, relPath, kind, deviceId);
 }
 
 export { base64ToUint8Array, decodeGzipBase64Text } from '@/utils/gzipBase64';

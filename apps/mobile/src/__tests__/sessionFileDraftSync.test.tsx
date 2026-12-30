@@ -43,7 +43,10 @@ import {
   saveComposerDocumentDraft,
   saveComposerDraft,
 } from '@/session/composerDraftStore';
-import { mergePathIntoComposerDraft } from '@/session/fileBrowserActions';
+import {
+  mergePathIntoComposerDraft,
+  mergePathIntoComposerDraftAfterSyncLoad,
+} from '@/session/fileBrowserActions';
 import {
   hasSyncedComposerDraft,
   isSyncedComposerDraftObserved,
@@ -64,7 +67,7 @@ import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const storageMap = vi.hoisted(() => new Map<string, string>());
 const storageGetGate = vi.hoisted(() => ({
-  current: null as null | { keyPrefix: string; promise: Promise<void>; release: () => void },
+  current: null as null | { keyPrefix: string; promise: Promise<void>; release: () => void; fail?: boolean },
 }));
 const draftPushListeners = vi.hoisted(
   () => new Set<(deviceId: string, event: ComposerDraftChangedEvent) => void>(),
@@ -77,6 +80,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
       const gate = storageGetGate.current;
       if (gate && key.startsWith(gate.keyPrefix)) {
         await gate.promise;
+        if (gate.fail) {
+          throw new Error('STORAGE_READ_FAILED');
+        }
       }
       return storageMap.get(key) ?? null;
     }),
@@ -158,10 +164,10 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 const compiledFileBrowserActions = ts.transpileModule(`
-(function useFileBrowserSendActions({ sessionId, deviceId, relPath, router }) {
+(function useFileBrowserSendActions({ sessionId, deviceId, relPath, router, screenFocused = true }) {
   const setContextItem = () => undefined;
   const absolutePathOf = (p) => '/repo/' + p;
-  ${sliceSource(fileBrowserPage, 'const sendItemToSession = useCallback(', 'const exportRunRef = useRef')}
+  ${sliceSource(fileBrowserPage, 'const sendToSessionScopeRef = useRef(', 'const exportRunRef = useRef')}
   const setTitleMenuOpen = () => undefined;
   ${sliceSource(fileBrowserPage, 'const sendCurrentDirToSession = useCallback(', 'const setViewModePersist = useCallback(')}
   return { sendItemToSession, sendCurrentDirToSession };
@@ -169,8 +175,8 @@ const compiledFileBrowserActions = ts.transpileModule(`
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 const compiledFilePreviewAction = ts.transpileModule(`
-(function useFilePreviewSendAction({ sessionId, deviceId, router }) {
-  ${sliceSource(filePreviewPage, 'const sendToSession = useCallback(', 'const lightboxImages = useMemo(')}
+(function useFilePreviewSendAction({ sessionId, deviceId, router, screenFocused = true }) {
+  ${sliceSource(filePreviewPage, 'const sendToSessionScopeRef = useRef(', 'const lightboxImages = useMemo(')}
   return { sendToSession };
 });
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -384,18 +390,26 @@ async function mountSyncedSession(
 
   const buildFileBrowserActions = runInNewContext(compiledFileBrowserActions, {
     useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useRef: <T,>(initial: T) => ({ current: initial }),
+    useFocusEffect: (effect: () => (() => void) | void) => {
+      effect();
+    },
     buildMobileRemoteFileAttachment: () => null,
     queueComposerAttachment: () => undefined,
-    mergePathIntoComposerDraft,
-  }) as (ctx: { sessionId: string; deviceId: string; relPath: string; router: typeof router }) => {
+    mergePathIntoComposerDraftAfterSyncLoad,
+  }) as (ctx: { sessionId: string; deviceId: string; relPath: string; router: typeof router; screenFocused?: boolean }) => {
     sendItemToSession: (item: { kind: 'file' | 'dir'; relPath: string; thumb: string; sizeBytes: number }) => void;
     sendCurrentDirToSession: () => void;
   };
 
   const buildFilePreviewAction = runInNewContext(compiledFilePreviewAction, {
     useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
-    mergePathIntoComposerDraft,
-  }) as (ctx: { sessionId: string; deviceId: string; router: typeof router }) => {
+    useRef: <T,>(initial: T) => ({ current: initial }),
+    useFocusEffect: (effect: () => (() => void) | void) => {
+      effect();
+    },
+    mergePathIntoComposerDraftAfterSyncLoad,
+  }) as (ctx: { sessionId: string; deviceId: string; router: typeof router; screenFocused?: boolean }) => {
     sendToSession: (item: { relPath: string }) => void;
   };
 
@@ -451,6 +465,7 @@ async function mountSyncedSession(
       navigatedParams = null;
       const { sendItemToSession } = buildFileBrowserActions({ sessionId, deviceId, relPath: '', router });
       sendItemToSession({ kind, relPath, thumb: 'text', sizeBytes: 120 });
+      await settleAsync();
       expect(navigatedParams).not.toBeNull();
       await render({ params: navigatedParams! });
       await settleAsync(500);
@@ -459,6 +474,7 @@ async function mountSyncedSession(
       navigatedParams = null;
       const { sendCurrentDirToSession } = buildFileBrowserActions({ sessionId, deviceId, relPath, router });
       sendCurrentDirToSession();
+      await settleAsync();
       expect(navigatedParams).not.toBeNull();
       await render({ params: navigatedParams! });
       await settleAsync(500);
@@ -467,6 +483,7 @@ async function mountSyncedSession(
       navigatedParams = null;
       const { sendToSession } = buildFilePreviewAction({ sessionId, deviceId, router });
       sendToSession({ relPath });
+      await settleAsync();
       expect(navigatedParams).not.toBeNull();
       await render({ params: navigatedParams! });
       await settleAsync(500);
@@ -724,13 +741,18 @@ describe('session file send draft sync', () => {
     };
     const buildFilePreviewAction = runInNewContext(compiledFilePreviewAction, {
       useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
-      mergePathIntoComposerDraft,
-    }) as (ctx: { sessionId: string; deviceId: string; router: typeof router }) => {
+      useRef: <T,>(initial: T) => ({ current: initial }),
+      useFocusEffect: (effect: () => (() => void) | void) => {
+        effect();
+      },
+      mergePathIntoComposerDraftAfterSyncLoad,
+    }) as (ctx: { sessionId: string; deviceId: string; router: typeof router; screenFocused?: boolean }) => {
       sendToSession: (item: { relPath: string }) => void;
     };
 
     const { sendToSession } = buildFilePreviewAction({ sessionId, deviceId, router });
     sendToSession({ relPath: 'src/a.ts' });
+    await settleAsync();
     expect(navigatedParams).not.toBeNull();
     expect(readSyncedComposerDraftSync(deviceId, sessionId)).toBeUndefined();
 
@@ -1723,5 +1745,217 @@ describe('session file send draft sync', () => {
     await settleAsync(500);
     expect(session.inputText()).toBe('newer desktop draft edited while offline @src/c.ts ');
     expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while offline @src/c.ts ');
+  });
+
+  it('waits for synced metadata to load on offline reopen before appending from file browser', async () => {
+    const sessionId = 'offline-reopen-pending-synced-load';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    await visited.disconnect();
+    await visited.typeDocument(textComposerDocument('offline text-only draft'), 0);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    resetSyncedComposerDraftStoreForTest();
+    resetUseSyncedComposerDraftForTest();
+    saveComposerDocumentDraft(sessionId, textComposerDocument('offline text-only draft'), { preserveEditedAt: true });
+    saveComposerDraft(sessionId, 'offline text-only draft');
+
+    expect(isComposerDraftResidentSync(sessionId)).toBe(true);
+    expect(composerDraftEditedAt(readComposerDocumentDraftSync(sessionId)!)).toBeUndefined();
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toBeUndefined();
+
+    let releaseSyncedRead!: () => void;
+    const syncedReadGate = new Promise<void>((resolve) => {
+      releaseSyncedRead = resolve;
+    });
+    storageGetGate.current = {
+      keyPrefix: '@cindy/synced-composer-drafts:v1:',
+      promise: syncedReadGate,
+      release: releaseSyncedRead,
+    };
+
+    vi.advanceTimersByTime(1000);
+
+    let navigated: RouteParams | null = null;
+    const testRouter = {
+      navigate: vi.fn((target: { pathname: string; params: Record<string, string> }) => {
+        navigated = {
+          draft: target.params.draft,
+          focusComposerRequestKey: target.params.focusComposerRequestKey,
+        };
+      }),
+    };
+    let focusCleanup: (() => void) | undefined;
+    const buildBrowser = runInNewContext(compiledFileBrowserActions, {
+      useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+      useRef: <T,>(initial: T) => ({ current: initial }),
+      useFocusEffect: (effect: () => (() => void) | void) => {
+        const cleanup = effect();
+        if (typeof cleanup === 'function') focusCleanup = cleanup;
+      },
+      buildMobileRemoteFileAttachment: () => null,
+      queueComposerAttachment: () => undefined,
+      mergePathIntoComposerDraftAfterSyncLoad,
+    }) as (ctx: { sessionId: string; deviceId: string; relPath: string; router: typeof testRouter; screenFocused?: boolean }) => {
+      sendItemToSession: (item: { kind: 'file' | 'dir'; relPath: string; thumb: string; sizeBytes: number }) => void;
+    };
+    const { sendItemToSession } = buildBrowser({ sessionId, deviceId, relPath: '', router: testRouter });
+
+    sendItemToSession({ kind: 'file', relPath: 'src/a.ts', thumb: 'text', sizeBytes: 120 });
+    await settleAsync();
+    expect(navigated).toBeNull();
+
+    storageGetGate.current = null;
+    releaseSyncedRead();
+    await settleAsync(100);
+
+    expect(navigated).not.toBeNull();
+    expect(navigated!.draft).toBe('offline text-only draft @src/a.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    const reopened = await mountSyncedSession(sessionId, host, navigated!, false);
+    await reopened.reconnect();
+
+    expect(reopened.inputText()).toBe('offline text-only draft @src/a.ts ');
+    expect(host.drafts.get(sessionId)?.text).toBe('offline text-only draft @src/a.ts ');
+    focusCleanup?.();
+  });
+
+  it('guards deferred file browser append against typing, leaving, account switching, read failure, and clean cache', async () => {
+    const deviceId = 'mac-host';
+
+    const createGate = (fail = false) => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      storageGetGate.current = {
+        keyPrefix: '@cindy/synced-composer-drafts:v1:',
+        promise,
+        release,
+        fail,
+      };
+      return () => {
+        storageGetGate.current = null;
+        release();
+      };
+    };
+
+    const seedColdDiskState = async (
+      sessionId: string,
+      text: string,
+      dirtyText: boolean,
+    ) => {
+      writeSyncedComposerDraft(
+        deviceId,
+        sessionId,
+        {
+          deviceId,
+          sessionKey: sessionId,
+          text,
+          attachments: [],
+          revision: 2,
+          updatedAt: Date.now() - 2_000,
+          ...(dirtyText ? { dirtyText: true } : {}),
+        },
+        { immediate: true },
+      );
+      await settleAsync(50);
+      resetSyncedComposerDraftStoreForTest();
+      resetUseSyncedComposerDraftForTest();
+      saveComposerDocumentDraft(sessionId, textComposerDocument(text), { preserveEditedAt: true });
+      saveComposerDraft(sessionId, text);
+    };
+
+    const typingSession = 'deferred-append-while-typing';
+    await seedColdDiskState(typingSession, 'offline base', true);
+    const releaseTyping = createGate();
+    const typingPromise = mergePathIntoComposerDraftAfterSyncLoad(typingSession, 'src/a.ts', 'file', deviceId);
+    await settleAsync();
+    saveComposerDocumentDraft(typingSession, textComposerDocument('offline base more typing'));
+    saveComposerDraft(typingSession, 'offline base more typing');
+    releaseTyping();
+    expect(await typingPromise).toBe('offline base more typing @src/a.ts ');
+    expect(composerDraftEditedAt(readComposerDocumentDraftSync(typingSession)!)).toBeDefined();
+
+    const leavingSession = 'deferred-append-while-leaving';
+    await seedColdDiskState(leavingSession, 'stay untouched', true);
+    const releaseLeaving = createGate();
+    const leavingRouter = { navigate: vi.fn() };
+    let blurLeaving: (() => void) | undefined;
+    const buildLeavingBrowser = runInNewContext(compiledFileBrowserActions, {
+      useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+      useRef: <T,>(initial: T) => ({ current: initial }),
+      useFocusEffect: (effect: () => (() => void) | void) => {
+        const cleanup = effect();
+        if (typeof cleanup === 'function') blurLeaving = cleanup;
+      },
+      buildMobileRemoteFileAttachment: () => null,
+      queueComposerAttachment: () => undefined,
+      mergePathIntoComposerDraftAfterSyncLoad,
+    }) as (ctx: { sessionId: string; deviceId: string; relPath: string; router: typeof leavingRouter; screenFocused?: boolean }) => {
+      sendItemToSession: (item: { kind: 'file' | 'dir'; relPath: string; thumb: string; sizeBytes: number }) => void;
+    };
+    const { sendItemToSession: sendWhileLeaving } = buildLeavingBrowser({
+      sessionId: leavingSession,
+      deviceId,
+      relPath: '',
+      router: leavingRouter,
+    });
+    sendWhileLeaving({ kind: 'file', relPath: 'src/a.ts', thumb: 'text', sizeBytes: 120 });
+    await settleAsync();
+    blurLeaving?.();
+    releaseLeaving();
+    await settleAsync(100);
+    expect(leavingRouter.navigate).not.toHaveBeenCalled();
+    expect(readComposerDraftSync(leavingSession)).toBe('stay untouched');
+
+    const switchSession = 'deferred-append-account-switch';
+    await seedColdDiskState(switchSession, 'acct1 draft', true);
+    const releaseSwitch = createGate();
+    const switchPromise = mergePathIntoComposerDraftAfterSyncLoad(switchSession, 'src/a.ts', 'file', deviceId);
+    await settleAsync();
+    setMobileAuthOwner('acct-2');
+    saveComposerDocumentDraft(switchSession, textComposerDocument('acct2 draft'));
+    saveComposerDraft(switchSession, 'acct2 draft');
+    releaseSwitch();
+    expect(await switchPromise).toBeNull();
+    expect(readComposerDraftSync(switchSession)).toBe('acct2 draft');
+    setMobileAuthOwner('acct-1');
+
+    const failSession = 'deferred-append-read-failure';
+    await seedColdDiskState(failSession, 'keep existing text', true);
+    const releaseFail = createGate(true);
+    const failPromise = mergePathIntoComposerDraftAfterSyncLoad(failSession, 'src/a.ts', 'file', deviceId);
+    await settleAsync();
+    releaseFail();
+    expect(await failPromise).toBe('keep existing text @src/a.ts ');
+    expect(composerDraftEditedAt(readComposerDocumentDraftSync(failSession)!)).toBeUndefined();
+    expect(readSyncedComposerDraftSync(deviceId, failSession)?.dirtyText).toBeUndefined();
+
+    const cleanSession = 'deferred-append-clean-disk-cache';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(cleanSession, 'old clean draft');
+    host.seedDesktopDraft(cleanSession, 'newer desktop draft');
+    await seedColdDiskState(cleanSession, 'old clean draft', false);
+    const releaseClean = createGate();
+    const cleanPromise = mergePathIntoComposerDraftAfterSyncLoad(cleanSession, 'src/a.ts', 'file', deviceId);
+    await settleAsync();
+    releaseClean();
+    const cleanMerged = await cleanPromise;
+    expect(cleanMerged).toBe('old clean draft @src/a.ts ');
+    expect(composerDraftEditedAt(readComposerDocumentDraftSync(cleanSession)!)).toBeUndefined();
+    expect(readSyncedComposerDraftSync(deviceId, cleanSession)?.dirtyText).toBeUndefined();
+    const cleanReopened = await mountSyncedSession(cleanSession, host, {
+      draft: cleanMerged!,
+      focusComposerRequestKey: 'reopen-clean-disk-cache',
+    });
+    expect(cleanReopened.inputText()).toBe('newer desktop draft');
+    expect(host.drafts.get(cleanSession)?.text).toBe('newer desktop draft');
   });
 });
