@@ -72,7 +72,7 @@ function PluginPlaceholder() {
     </View>
     <View style={styles.footer}>
       <View style={[styles.skeletonLine, { width: '32%' }]} />
-      <View style={styles.copy} />
+      <View style={styles.footerLabel} />
       <View style={[styles.skeletonLine, { width: '24%' }]} />
     </View>
   </View>;
@@ -109,7 +109,7 @@ function PluginCard({ plugin, url, organization, interactive }: { plugin: GroupP
       </View>
     </View>
     <View style={styles.footer}>
-      <Text style={[styles.secondary, styles.copy]} numberOfLines={1}>Cindy · {t(organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')}</Text>
+      <Text style={[styles.secondary, styles.footerLabel]} numberOfLines={1}>Cindy · {t(organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')}</Text>
       <Text style={styles.secondary}>{t('groupChat.composer.pluginDetails')}</Text>
       <ChevronRight size={iconSize.sm} color={colors.textSecondary} />
     </View>
@@ -179,6 +179,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   copy: { flex: 1, gap: spacing.xs, minWidth: 0 },
   name: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
   secondary: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
-  footer: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: lineHeight.caption + 2 * spacing.sm + StyleSheet.hairlineWidth, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
+  footerLabel: { flex: 1, minWidth: 0, minHeight: lineHeight.caption },
+  footer: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
 });

@@ -189,14 +189,21 @@ function CachedMarketCard({ item }: { item: PluginMarketItem }) {
   return <PluginCard plugin={{ pluginId: item.pluginId, name: item.name, description: item.description, icon: iconDataUrl }} />;
 }
 
+const pluginTitleClass = 'text-14 leading-[1.4286]';
+const pluginDescriptionClass = 'mt-1 h-[2lh] text-12 leading-[1.3333]';
+
 function PluginPlaceholder() {
   return <span aria-busy className="my-1 flex w-72 max-w-full flex-col rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
     <span className="flex gap-3 p-3">
       <span className="size-11 shrink-0 rounded-xl bg-[var(--surface-chip)]" />
-      <span className="flex h-14 flex-1 flex-col justify-center gap-2">
-        <span className="h-3 w-1/2 rounded bg-[var(--surface-chip)]" />
-        <span className="h-2.5 rounded bg-[var(--surface-chip)]" />
-        <span className="h-2.5 w-3/4 rounded bg-[var(--surface-chip)]" />
+      <span className="min-w-0 flex-1">
+        <span className={`flex h-[1lh] items-center ${pluginTitleClass}`}>
+          <span className="h-3 w-1/2 rounded bg-[var(--surface-chip)]" />
+        </span>
+        <span className={`flex flex-col justify-around ${pluginDescriptionClass}`}>
+          <span className="h-2.5 rounded bg-[var(--surface-chip)]" />
+          <span className="h-2.5 w-3/4 rounded bg-[var(--surface-chip)]" />
+        </span>
       </span>
     </span>
     <span className="flex h-9 items-center justify-between border-t border-[var(--border-default)] px-3">
@@ -226,9 +233,9 @@ function PluginCard({ plugin, onOpen }: {
         <span className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--surface-chip)]">
           {plugin.icon ? <img src={plugin.icon} alt="" className="size-full object-contain" /> : <Puzzle size={22} aria-hidden />}
         </span>
-        <span className="min-h-14 min-w-0">
-          <span className="block truncate text-14 font-medium leading-5">{plugin.name}</span>
-          {plugin.description && <span className="mt-1 line-clamp-2 break-words text-12 leading-4 text-[var(--text-secondary)]">{plugin.description}</span>}
+        <span className="min-w-0">
+          <span className={`block truncate font-medium ${pluginTitleClass}`}>{plugin.name}</span>
+          <span className={`line-clamp-2 break-words text-[var(--text-secondary)] ${pluginDescriptionClass}`}>{plugin.description}</span>
         </span>
       </span>
       <span className="flex min-h-9 w-full items-center gap-1 border-t border-[var(--border-default)] px-3 text-12 text-[var(--text-secondary)]">
