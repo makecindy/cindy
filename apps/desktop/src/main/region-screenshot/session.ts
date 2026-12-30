@@ -48,6 +48,7 @@ const log = createLogger('region-screenshot:session');
 
 const REVEAL_FALLBACK_MS = 1500;
 const MAX_COLOR_TEXT = 64;
+const MAX_CROSS_DISPLAY_EDIT_LENGTH = 8_388_608;
 
 export interface DisplayCapture {
   display: Display;
@@ -365,15 +366,18 @@ export class RegionScreenshotSession {
         return false;
       }
     }
+    if ((kind === 'select' || kind === 'edits') &&
+      (typeof data !== 'string' || !data.length || data.length > MAX_CROSS_DISPLAY_EDIT_LENGTH)) return false;
+    const origin = member.capture.display.bounds;
+    const editsFor = ({ display }: DisplayCapture) => ({
+      data, offset: { x: origin.x - display.bounds.x, y: origin.y - display.bounds.y },
+    });
     const members = [...this.members.values()].filter(m => m.painted && !m.overlay.window.isDestroyed());
     if (kind === 'edits') {
-      if (!participant || typeof data !== 'string' || data.length > 8_388_608) return false;
+      if (!participant) return false;
       for (const { overlay, capture } of members) {
         if (capture === member.capture || !current?.parts.some(part => part.capture === capture)) continue;
-        const origin = member.capture.display.bounds;
-        overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
-          token, kind, data, offset: { x: origin.x - capture.display.bounds.x, y: origin.y - capture.display.bounds.y },
-        });
+        overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, { token, kind, ...editsFor(capture) });
       }
       return true;
     }
@@ -390,10 +394,10 @@ export class RegionScreenshotSession {
     const owner = transfer ? members.find(m => m.capture === primary.capture) : member;
     if (!owner) return false;
     if (kind === 'select' && plan.parts.length === 1) {
-      this.selectOnly(owner);
       owner.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
-        token, kind: 'single', rect: primary.local,
+        token, kind: 'single', rect: primary.local, ...editsFor(owner.capture),
       });
+      this.selectOnly(owner);
       owner.overlay.window.focus();
       return true;
     }
@@ -402,15 +406,19 @@ export class RegionScreenshotSession {
     this.selectionOwner = owner;
     for (const { overlay, capture } of members) {
       if (!plan.parts.some(part => part.capture === capture)) {
-        if (capture !== owner.capture) overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
+        if (capture !== member.capture) overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
         continue;
       }
       overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CROSS_PREVIEW, {
         token, kind, rect: toLocal(plan.rect, capture.display), size: plan.size,
         controls: primary.capture === capture, local: member.capture === capture,
+        ...(kind === 'select' && member.capture !== capture && editsFor(capture)),
       });
     }
-    if (transfer) owner.overlay.window.focus();
+    if (transfer) {
+      member.overlay.window.webContents.send(REGION_SCREENSHOT_CHANNEL.CLEAR);
+      owner.overlay.window.focus();
+    }
     return true;
   }
 

@@ -72,16 +72,21 @@ const edits = z.object({
   tool: z.enum(ANNOTATION_TOOLS).nullable().optional(),
   styles: z.record(z.enum(ANNOTATION_TOOLS), style).optional(),
 });
+const snapshot = edits.required();
 
 export type SharedEdits = Omit<Required<z.infer<typeof edits>>, 'undoStack' | 'redoStack'> & {
   undoStack: Annotation[][];
   redoStack: Annotation[][];
 };
 
-export function readEdits(data: string, offset: RegionPoint, previous: SharedEdits) {
+export function selectionEdits({ annotations, draft, undoStack, redoStack, selectedId, styles, tool }: SharedEdits): SharedEdits {
+  return { annotations, draft, undoStack, redoStack, selectedId, styles, tool };
+}
+
+export function readEdits(data: string, offset: RegionPoint, previous: SharedEdits | null) {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return null; }
-  const parsed = edits.safeParse(raw);
+  const parsed = (previous ? edits : snapshot).safeParse(raw);
   if (!parsed.success) return null;
   const { undoStack, redoStack, ...rest } = parsed.data;
   const value: Partial<SharedEdits> = rest;
@@ -91,8 +96,9 @@ export function readEdits(data: string, offset: RegionPoint, previous: SharedEdi
   if (value.draft) value.draft = translate(value.draft);
   for (const [key, change] of [['undoStack', undoStack], ['redoStack', redoStack]] as const) {
     if (!change) continue;
-    if (change.keep > previous[key].length) return null;
-    value[key] = previous[key].slice(0, change.keep).concat(change.append.map(list));
+    const stack = previous?.[key] ?? [];
+    if (change.keep > stack.length) return null;
+    value[key] = stack.slice(0, change.keep).concat(change.append.map(list));
   }
   return value;
 }

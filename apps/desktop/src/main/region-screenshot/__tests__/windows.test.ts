@@ -862,7 +862,8 @@ describe('screenshot window lifecycle', () => {
     for (const sender of [first, middle, last]) session.painted(sender, sender.mainFrame, token);
     session.selectionStarted(first, first.mainFrame, token);
     const rect = { x: 150, y: 20, width: 80, height: 40 };
-    const select = { kind: 'select', rect };
+    const data = '{"annotations":[{"kind":"mosaic","from":{"x":160,"y":30},"to":{"x":180,"y":45}}]}';
+    const select = { kind: 'select', rect, data };
     const frame = { kind: 'frame' };
     expect(session.crossDisplay(last, last.mainFrame, token, select)).toBe(false);
     expect(session.crossDisplay(first, first.mainFrame, token, { kind: 'preview', rect })).toBe(true);
@@ -871,12 +872,18 @@ describe('screenshot window lifecycle', () => {
       kind: 'preview', rect: { ...rect, x: 50 }, controls: true, local: false,
     }));
     expect(session.crossDisplay(middle, middle.mainFrame, token, frame)).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, { ...select, data: undefined })).toBe(false);
+    expect(session.crossDisplay(first, first.mainFrame, token, { ...select, data: 'x'.repeat(8_388_609) })).toBe(false);
+    expect(first.send).not.toHaveBeenCalledWith('region-screenshot:clear');
     expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);
     expect(first.send).toHaveBeenLastCalledWith('region-screenshot:clear');
     expect(windows[1].focus).toHaveBeenCalledOnce();
-    expect(last.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', expect.objectContaining({
-      kind: 'select', rect: { ...rect, x: -50 }, controls: false, local: false,
-    }));
+    for (const [target, x] of [[middle, -100], [last, -200]] as const) {
+      expect(target.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', expect.objectContaining({
+        kind: 'select', rect: { ...rect, x: rect.x + x }, controls: target === middle, local: false, data, offset: { x, y: 0 },
+      }));
+      expect(vi.mocked(target.send).mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(first.send).mock.invocationCallOrder.at(-1)!);
+    }
     expect(session.crossDisplay(first, first.mainFrame, token, { kind: 'clear' })).toBe(false);
     expect(session.crossDisplay(first, first.mainFrame, token, frame)).toBe(false);
     expect(session.crossDisplay(middle, middle.mainFrame, token, frame)).toMatchObject({
@@ -911,7 +918,7 @@ describe('screenshot window lifecycle', () => {
     for (const sender of [first, other]) session.painted(sender, sender.mainFrame, token);
     const rect = { x: -30, y: 5, width: 55, height: 35 };
     const size = { width: 110, height: 70 };
-    const select = { kind: 'select', rect };
+    const select = { kind: 'select', rect, data: '{"tool":"pen"}' };
     const frame = { kind: 'frame' };
     session.selectionStarted(first, first.mainFrame, token);
     expect(session.crossDisplay(first, first.mainFrame, 'stale', select)).toBe(false);
@@ -933,8 +940,10 @@ describe('screenshot window lifecycle', () => {
     expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, ...edits, offset: { x: -100, y: 10 } });
     const shrink = { x: 110, y: 5, width: 15, height: 20 };
     expect(session.crossDisplay(other, other.mainFrame, token, { kind: 'preview', rect: shrink })).toBe(true);
-    expect(session.crossDisplay(other, other.mainFrame, token, { kind: 'select', rect: shrink })).toBe(true);
-    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', { token, kind: 'single', rect: { ...shrink, x: 10, y: 15 } });
+    expect(session.crossDisplay(other, other.mainFrame, token, { ...select, rect: shrink })).toBe(true);
+    expect(first.send).toHaveBeenLastCalledWith('region-screenshot:cross-preview', {
+      token, kind: 'single', rect: { ...shrink, x: 10, y: 15 }, data: select.data, offset: { x: -100, y: 10 },
+    });
     expect(other.send).toHaveBeenLastCalledWith('region-screenshot:clear');
     expect(session.crossDisplay(other, other.mainFrame, token, edits)).toBe(false);
     expect(session.crossDisplay(first, first.mainFrame, token, select)).toBe(true);

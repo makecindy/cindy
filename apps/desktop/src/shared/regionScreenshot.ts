@@ -134,14 +134,20 @@ export interface CrossDisplayFrame extends RegionSize {
 }
 
 export type CrossDisplayUpdate =
-  | { kind: 'preview' | 'select'; rect: RegionRect }
+  | { kind: 'preview'; rect: RegionRect }
+  | { kind: 'select'; rect: RegionRect; data: string }
   | { kind: 'clear' | 'frame' }
   | { kind: 'edits'; data: string };
 
+type CrossDisplayEdits = { data: string; offset: RegionPoint };
+type CrossDisplaySelection = { rect: RegionRect; size: RegionSize; controls: boolean };
+
 export type CrossDisplayPreview = { token: string } & (
-  | { kind: 'preview' | 'select'; rect: RegionRect; size: RegionSize; controls: boolean; local: boolean }
-  | { kind: 'edits'; data: string; offset: RegionPoint }
-  | { kind: 'single'; rect: RegionRect }
+  | (CrossDisplaySelection & { kind: 'preview'; local: boolean })
+  | (CrossDisplaySelection & { kind: 'select'; local: true })
+  | (CrossDisplaySelection & CrossDisplayEdits & { kind: 'select'; local: false })
+  | (CrossDisplayEdits & { kind: 'edits' })
+  | (CrossDisplayEdits & { kind: 'single'; rect: RegionRect })
 );
 
 export function displayUnion(bounds: RegionRect[]): RegionRect {

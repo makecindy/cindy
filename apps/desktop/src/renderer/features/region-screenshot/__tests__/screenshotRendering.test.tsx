@@ -39,6 +39,7 @@ describe('screenshot rendering recovery', () => {
     const data = changedEdits(initial, next)!;
     expect(JSON.parse(data).undoStack).toEqual({ keep: 1, append: [[stroke]] });
     expect(readEdits(data, offset, initial)?.undoStack).toEqual([[], [{ ...stroke, points: [{ x: -10, y: 120 }, { x: 20, y: 170 }] }]]);
+    expect(readEdits(data, offset, null)).toBeNull();
     expect(readEdits('{"tool":"invalid"}', offset, initial)).toBeNull();
     expect(changedEdits(next, next)).toBeNull();
   });
@@ -52,7 +53,7 @@ describe('screenshot rendering recovery', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     let begin!: Parameters<RegionScreenshotOverlayBridge['onBegin']>[0];
     let preview!: Parameters<RegionScreenshotOverlayBridge['onCrossPreview']>[0];
-    const crossDisplay = vi.fn(async () => true);
+    const crossDisplay = vi.fn<RegionScreenshotOverlayBridge['crossDisplay']>(async () => true);
     const bridge = {
       onBegin: (callback: typeof begin) => { begin = callback; return () => {}; },
       onCrossPreview: (callback: typeof preview) => { preview = callback; return () => {}; },
@@ -128,14 +129,14 @@ describe('screenshot rendering recovery', () => {
     expect(screen.getByText('30 × 45')).toBeTruthy();
     fireEvent.pointerMove(root, outside);
     fireEvent.pointerUp(root, { ...outside, screenX: 40, shiftKey: true });
-    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { ...anchor, width: 80, height: 80 } });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { ...anchor, width: 80, height: 80 }, data: expect.any(String) });
     act(() => preview({ token: 'shot', kind: 'select', local: true, controls: true,
       rect: { ...anchor, width: 80, height: 80 }, size: { width: 80, height: 80 } }));
     expect(root.querySelectorAll('span.rounded-full')).toHaveLength(8);
     fireEvent.pointerDown(root, { clientX: 560, clientY: 90 });
     fireEvent.pointerMove(root, { clientX: 500, clientY: 90 });
     fireEvent.pointerUp(root, { clientX: 500, clientY: 90 });
-    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { x: 500, y: 50, width: 140, height: 80 } });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { x: 500, y: 50, width: 140, height: 80 }, data: expect.any(String) });
     expect(bridge.selectionStarted).toHaveBeenCalledTimes(1);
     fireEvent.contextMenu(root, { clientX: 560, clientY: 70 });
     expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'clear' });
@@ -145,7 +146,35 @@ describe('screenshot rendering recovery', () => {
     fireEvent.pointerDown(root, { clientX: 550, clientY: 80 });
     fireEvent.pointerMove(root, { clientX: 650, clientY: 80 });
     fireEvent.pointerUp(root, { clientX: 650, clientY: 80 });
-    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { x: 420, y: 40, width: 230, height: 80 } });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { kind: 'select', rect: { x: 420, y: 40, width: 230, height: 80 }, data: expect.any(String) });
+  });
+
+  it('restores the mask and undo history on a newly participating display without echoing the snapshot', async () => {
+    const { root, crossDisplay, preview } = await renderSelectionOverlay('dual');
+    fireEvent.pointerDown(root, { clientX: 440, clientY: 60 });
+    fireEvent.pointerMove(root, { clientX: 700, clientY: 240 });
+    fireEvent.pointerUp(root, { clientX: 700, clientY: 240 });
+    const selection = crossDisplay.mock.calls.at(-1)![1];
+    if (selection.kind !== 'select') throw new Error('Expected a committed selection');
+    const mask = { id: 'a', kind: 'mosaic', color: 'red', size: 1, from: { x: 1190, y: 90 }, to: { x: 1240, y: 130 } };
+    const data = JSON.stringify({
+      ...JSON.parse(selection.data), annotations: [mask], undoStack: { keep: 0, append: [[]] },
+    });
+    expect(readEdits(JSON.stringify({ ...JSON.parse(data), undoStack: { keep: 1, append: [] } }), { x: 0, y: 0 }, null)).toBeNull();
+    crossDisplay.mockClear();
+    act(() => preview({ token: 'shot', kind: 'select', local: false, controls: true, rect: selection.rect,
+      size: { width: 260, height: 180 }, data, offset: { x: -600, y: 10 } }));
+    expect(crossDisplay).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
+    const translated = { ...mask, from: { x: 590, y: 100 }, to: { x: 640, y: 140 } };
+    expect(crossDisplay.mock.calls.map(([, update]) => update.kind === 'edits' && JSON.parse(update.data).annotations))
+      .toEqual([[], [translated]]);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    const moved = crossDisplay.mock.calls.at(-1)![1];
+    expect(moved.kind === 'select' && JSON.parse(moved.data)).toMatchObject({
+      annotations: [translated], undoStack: { keep: 0, append: [[]] },
+    });
   });
 
   it('keeps point-specific hits current and selects the corrected target', async () => {

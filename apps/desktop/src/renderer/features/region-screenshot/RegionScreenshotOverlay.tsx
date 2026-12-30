@@ -27,7 +27,6 @@ import {
   sameRegion,
   snapCandidates,
   topWindowAt,
-  type CrossDisplayPreview,
   type RegionHandle,
   type RegionPoint,
   type RegionRect,
@@ -62,7 +61,7 @@ import {
   type TextAnnotation,
 } from './annotations';
 import { bitmapToImageData, cropOpaqueImageDataToBitmap, imageDataToBitmap, profiledDesktopBitmap, type RegionScreenshotOverlayBridge } from './bridge';
-import { changedEdits, dragOnDesktop, nudgeOnDesktop, outsideDisplay, readEdits, renderCrossSelection, type SelectionDrag, type SharedEdits } from './crossDisplay';
+import { changedEdits, dragOnDesktop, nudgeOnDesktop, outsideDisplay, readEdits, renderCrossSelection, selectionEdits, type SelectionDrag, type SharedEdits } from './crossDisplay';
 import { colorHex, colorRgb, Magnifier, type PixelColor } from './Magnifier';
 import { ScreenshotAiMenu, ScreenshotModeBar, ScreenshotStyleBar, ScreenshotToolbar, TOOL_SHORTCUTS, type ScreenshotMode } from './ScreenshotToolbar';
 import { SCREENSHOT_INK, SCREENSHOT_OVERLAY, type ScreenshotInk } from './screenshotColors';
@@ -160,7 +159,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
   const [session, setSession] = useState<ActiveSession | null>(null);
-  const [crossPreview, setCrossPreview] = useState<Extract<CrossDisplayPreview, { kind: 'preview' | 'select' }> | null>(null);
+  const [crossPreview, setCrossPreview] = useState<{ kind: 'preview' | 'select'; size: RegionSize; controls: boolean } | null>(null);
   const sharedEdits = useRef<SharedEdits | null>(null);
   const [crossError, setCrossError] = useState(false);
   const crossing = useRef(false);
@@ -345,11 +344,18 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     });
     const offCrossPreview = bridge.onCrossPreview?.(preview => {
       if (state.current.session?.token !== preview.token) return;
-      if (preview.kind === 'edits') {
-        if (!sharedEdits.current) return;
-        const update = readEdits(preview.data, preview.offset, sharedEdits.current);
-        if (!update) return;
-        sharedEdits.current = { ...sharedEdits.current, ...update };
+      if ('data' in preview) {
+        const previous = preview.kind === 'edits' ? sharedEdits.current : null;
+        if (preview.kind === 'edits' && !previous) return;
+        const update = readEdits(preview.data, preview.offset, previous);
+        if (!update) {
+          if (preview.kind !== 'edits') {
+            resetInteraction();
+            setCrossError(true);
+          }
+          return;
+        }
+        sharedEdits.current = { ...(previous ?? selectionEdits(state.current)), ...update };
         if (update.annotations) setAnnotations(update.annotations);
         if (update.undoStack) setUndoStack(update.undoStack);
         if (update.redoStack) setRedoStack(update.redoStack);
@@ -357,7 +363,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         if (update.tool !== undefined) setTool(update.tool);
         if (update.styles) setStyles(update.styles);
         if (update.selectedId !== undefined) setSelectedId(update.selectedId);
-        return;
+        if (preview.kind === 'edits') return;
       }
       if (preview.kind === 'single') {
         crossing.current = false;
@@ -369,18 +375,13 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         return;
       }
       if (preview.local && !crossing.current) return;
-      const s = state.current;
       if (!preview.local) {
         setSelection(preview.rect);
         setHover(null);
         setCaptureMode('image');
-        sharedEdits.current = {
-          annotations: s.annotations, draft: s.draft, undoStack: s.undoStack, redoStack: s.redoStack,
-          selectedId: s.selectedId, styles: s.styles, tool: s.tool,
-        };
-      } else if (preview.kind === 'select') sharedEdits.current = null;
+      }
       crossing.current = true;
-      setCrossPreview(preview);
+      setCrossPreview({ kind: preview.kind, size: preview.size, controls: preview.controls });
     });
     const offClear = bridge.onClear(() => {
       crossing.current = false;
@@ -838,7 +839,11 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     if (current.displayBounds && outsideDisplay(rect, current.viewport)) {
       crossing.current = true;
       setSelection(rect);
-      void bridge.crossDisplay(current.token, { kind: preview ? 'preview' : 'select', rect })
+      const edits = preview ? null : selectionEdits(state.current);
+      if (edits) sharedEdits.current = edits;
+      void bridge.crossDisplay(current.token, edits
+        ? { kind: 'select', rect, data: changedEdits(null, edits)! }
+        : { kind: 'preview', rect })
         .catch(() => false).then(ok => {
           if (ok || preview || state.current.session?.token !== current.token || !crossing.current) return;
           resetCrossDrag();
