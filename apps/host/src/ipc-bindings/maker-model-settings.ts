@@ -1067,7 +1067,7 @@ export function makerModelSettingsIpcBindings(
           requestedOwner.ownerGeneration,
           'active account changed before persisting provider order',
         );
-        const catalogIds = new Set(deps.listProviderIds());
+        const catalogIds = new Set([...deps.listProviderIds(), ...deps.getSelectableCatalog().providers.map(provider => provider.id)]);
         const requestedIds = ids as string[];
         if (requestedIds.some((id) => !catalogIds.has(id))) {
           throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');

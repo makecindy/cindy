@@ -1135,6 +1135,34 @@ it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket whi
   }
 });
 
+it.each([false, true])('reports untrusted enrollment without changing the connection policy (encrypted only: %s)', async (onlyEncrypted) => {
+  state.official = true;
+  state.onlyEncrypted = onlyEncrypted;
+  const changes = vi.fn();
+  const off = onAgentNetIdentityRefusedChange(changes);
+  const legacy = vi.fn();
+  state.officialEnsure.mockRejectedValue(new Error('UNTRUSTED_ENROLLMENT'));
+  try {
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('UNTRUSTED_ENROLLMENT');
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('UNTRUSTED_ENROLLMENT');
+    expect(changes).toHaveBeenCalledTimes(1);
+    expect(agentNetIdentityRefusalReason()).toBe('UNTRUSTED_ENROLLMENT');
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(legacy).not.toHaveBeenCalled();
+
+    state.owner = 'another-account';
+    expect(agentNetIdentityRefusalReason()).toBeNull();
+    state.owner = 'membership-a';
+
+    state.officialEnsure.mockResolvedValueOnce(state.officialApi);
+    await expect(rejoinOfficialAgentNet({ force: true })).resolves.toBe('rejoined');
+    expect(agentNetIdentityRefusalReason()).toBeNull();
+  } finally {
+    clearAgentNetLocalIdentityRefusal();
+    off();
+  }
+});
+
 it('falls back cleanly to Device Link on AGENT_NET_IDENTITY_UNREADABLE when legacy is allowed, and stays fail-closed when encrypted-only is required', async () => {
   const changes = vi.fn();
   const off = onAgentNetIdentityRefusedChange(changes);

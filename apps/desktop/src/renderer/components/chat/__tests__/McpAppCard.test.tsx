@@ -2522,6 +2522,9 @@ it('binds the pet surface after handshake and only trusts movement from its own 
     await act(async () => {
       controller.message({ method: 'ui/notifications/initialized' });
       controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+    });
+    expect(petSurface.connect).toHaveBeenCalledOnce();
+    await act(async () => {
       controller.message({ method: 'ui/notifications/size-changed', params: { height: 1200 } });
     });
     expect(petSurface.connect).toHaveBeenCalledOnce();
