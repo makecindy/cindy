@@ -21,6 +21,7 @@ import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailA
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
+import { marketUpdateCandidates, type PendingUpdate } from './plugin-market/pendingUpdateCore.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
@@ -64,7 +65,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
-import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { createIpcError, isIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 import { CONTRIBUTION_EXECUTION_CHANNELS, type ContributionHandoffCall, type ContributionHandoffClient } from './plugin-contributions/contributionHandoffClientCore.js';
 
@@ -165,15 +166,13 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
-const PLUGIN_APPROVAL_PATHS = new Set([
-  hostIpcPath('ghosts:github-release'),
-  hostIpcPath('ghosts:install'),
-  hostIpcPath('ghosts:install-github-release'),
-  hostIpcPath('ghosts:update'),
-  hostIpcPath('ghosts:request-task-approval'),
-  hostIpcPath('ghosts:request-ui-approval'),
-  hostIpcPath('plugin-ui:actions'),
-]);
+const FETCH_DEFAULT_TIMEOUT_MS = 300_000;
+
+function isHttpTimeout(error: unknown): boolean {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = failure?.cause?.code ?? failure?.code;
+  return code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT';
+}
 
 const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
@@ -186,10 +185,12 @@ const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:resume-members',
 ];
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -203,6 +204,11 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-get',
   'maker:hook-control:shared-prefs-set',
 ];
+
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -271,7 +277,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         body: payload,
       };
       const url = deps.baseUrl + path;
-      const response = (options.timeoutMs === null || PLUGIN_APPROVAL_PATHS.has(path)) && !deps.fetch
+      const response = (options.timeoutMs === null || options.timeoutMs >= FETCH_DEFAULT_TIMEOUT_MS) && !deps.fetch
         ? await requestHttp(url, {
             ...init, method: 'POST', headersTimeout: options.timeoutMs ?? 0, bodyTimeout: options.timeoutMs ?? 0,
           })
@@ -288,7 +294,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         document.signal.throwIfAborted();
       }
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || isHttpTimeout(error)) {
         if (options.acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', 'The Host took the request; its answer never arrived');
         }
@@ -887,7 +893,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -927,6 +933,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
@@ -1025,6 +1055,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           lifetime.writableSelections = takeClientDirectorySelections({
             instance, document: document.wireId, sessionId: wireArgs[0], owner,
           }, caller.signal, wireArgs[1]);
+        } else if (entry.channel === 'local-db:sessions:create:v2') {
+          const { id, writableDirs } = wireArgs[0] as { id?: unknown; writableDirs?: unknown };
+          if (typeof id === 'string' && Array.isArray(writableDirs)) {
+            lifetime.writableSelections = takeClientDirectorySelections({
+              instance, document: document.wireId, sessionId: id, owner,
+            }, caller.signal, writableDirs);
+          }
         } else if (entry.channel === 'local-db:session-import:relocate') {
           const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
           if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {
@@ -1078,6 +1115,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       caller?.signal.throwIfAborted();
       try {
         const result = interpret(entry, reply, instance, acceptedWork);
+        if (entry.channel.startsWith('plugin-market:')) {
+          const items = marketUpdateCandidates(entry.channel, result);
+          const pending = findHostIpcEntry('plugin-market:pending-updates')!;
+          if (items.length && offered.get(pending.channel) === hostIpcFingerprint(pending) && !mismatched.has(pending.channel)) {
+            const updates = await attempt(pending, [], owner, caller, instance, isCurrent).catch(error => {
+              if (!isIpcError(error) || !['UNSUPPORTED_CAPABILITY', 'CONNECTION_TIMEOUT', 'INTERNAL'].includes(error.code)) throw error;
+              caller?.signal.throwIfAborted();
+              if (stream?.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+                  deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())) throw error;
+              return [];
+            });
+            if (!checkHostIpcValue(pending.result, updates)) {
+              for (const item of items) {
+                const update = (updates as PendingUpdate[]).find(row => row.pluginId === item.pluginId && row.releaseId === item.releaseId);
+                if (update) item.pendingUpdateVersion = update.version;
+              }
+            }
+          }
+        }
         return entry.channel === 'maker:provider:models-fetch' ? legacyProviderCatalogResult(wireArgs[0], result) : result;
       } catch (error) {
         if (handoff) await handoff.client.recover(error, handoff.call);

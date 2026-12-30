@@ -233,6 +233,15 @@ export function effectiveSourceIdForModel(
   return nativeDefaultSourceId(sources, agent);
 }
 
+export function fallbackSourceIdForCreditsCheck(
+  providers: readonly ProviderView[] | undefined,
+  draft: { providerId?: string | null; model: string; agentKind: AgentKind },
+): string | null {
+  if (draft.providerId) return draft.providerId;
+  if (providers?.length) return effectiveSourceIdForModel([...providers], null, draft.model, draft.agentKind);
+  return draft.agentKind === 'codex' ? 'openai' : null;
+}
+
 function relocatedAutoSourceId(
   views: readonly ProviderView[],
   providerId: string,

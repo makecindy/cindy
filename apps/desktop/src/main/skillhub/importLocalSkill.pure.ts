@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { parseAndValidateFrontmatter } from './frontmatterValidation.js';
 
@@ -83,7 +83,7 @@ export function extractSkillMetadataFromMd(
 ): { ok: true; metadata: SkillImportMetadata } | { ok: false; errorCode: ImportLocalErrorCode; message: string } {
   let data: Record<string, unknown>;
   try {
-    data = (matter(content).data as Record<string, unknown>) ?? {};
+    data = (parseFrontmatterDocument(content).data as Record<string, unknown>) ?? {};
   } catch (err) {
     return {
       ok: false,

@@ -2,6 +2,7 @@ import { pickModelMetadata } from '@cindy/model-providers';
 
 import { defaultEffortForCapabilities, type CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
+import { CODEX_EFFORTS } from '../../shared/piRuntimeInitialization.js';
 
 
 interface CodexModelRaw {
@@ -19,8 +20,6 @@ interface CodexModelRaw {
   service_tiers?: unknown;
   additional_speed_tiers?: unknown;
 }
-
-const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 const INTERNAL_CODEX_MODEL_IDS: ReadonlySet<string> = new Set(['codex-auto-review']);
 

@@ -12,7 +12,7 @@ import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostPluginAccountPost } from './accountPost.js';
 import { createHostPluginAuthorization } from './authorization.js';
-import { projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
+import { ghostReconnectSuggestion, projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
 
 type AuthorizationOptions = Parameters<typeof createHostPluginAuthorization>[0];
 type OauthDecl = Parameters<ReturnType<typeof createHostPluginAuthorization>['oauth']['getFreshAccessToken']>[2];
@@ -76,7 +76,11 @@ async function host(t: TestContext) {
     return {
       records, pushes,
       refresh: () => authorization.oauth.getFreshAccessToken('target', 'account', decl),
-      suggested: () => projectGhostRoster([ghost])[0]!.oauthReauthorizationSuggested !== undefined,
+      suggested: () => {
+        const listed = projectGhostRoster([ghost])[0]!.oauthReauthorizationSuggested !== undefined;
+        assert.equal(ghostReconnectSuggestion(ghost) !== undefined, listed);
+        return listed;
+      },
       close() { active = false; release(); },
     };
   };

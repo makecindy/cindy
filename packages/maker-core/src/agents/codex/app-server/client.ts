@@ -401,6 +401,7 @@ export interface AppServerClientOptions {
   onOversizedNotification?: (notification: OversizedNotification) => boolean;
   onResponseTiming?: (timing: CodexResponseTiming) => void;
   onTransportError?: (err: Error) => void;
+  onExitConfirmed?: () => void;
   onAuthInvalidated?: (
     reason: string,
     context?: { credentialGeneration?: string | null },
@@ -428,6 +429,7 @@ export class AppServerClient {
   private readonly onOversizedNotification?: AppServerClientOptions['onOversizedNotification'];
   private readonly onResponseTiming?: AppServerClientOptions['onResponseTiming'];
   private readonly onTransportError?: (err: Error) => void;
+  private readonly onExitConfirmed?: () => void;
   private readonly onAuthInvalidated?: AppServerClientOptions['onAuthInvalidated'];
   private readonly captureCredentialGeneration?: () => string | null;
   private authInvalidatedFired = false;
@@ -459,6 +461,7 @@ export class AppServerClient {
     this.onOversizedNotification = opts.onOversizedNotification;
     this.onResponseTiming = opts.onResponseTiming;
     this.onTransportError = opts.onTransportError;
+    this.onExitConfirmed = opts.onExitConfirmed;
     this.onAuthInvalidated = opts.onAuthInvalidated;
     this.captureCredentialGeneration = opts.captureCredentialGeneration;
   }
@@ -483,6 +486,12 @@ export class AppServerClient {
     }
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
+    transport.onExitConfirmed?.(() => {
+      try {
+        this.onExitConfirmed?.();
+      } catch {
+      }
+    });
   }
 
   async initialize(

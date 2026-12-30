@@ -1,5 +1,6 @@
 import type { SecretStorageIo } from './providerSecretStore.js';
 import { migrateGhostSecretAliases } from './ghostSecretAliasMigration.js';
+import { createLegacyPluginAccountRecords } from './legacyPluginAccountRecordCore.js';
 import { ghostSecretStorageKey, ghostSecretHintStorageKey, deriveGhostSecretTail,
   GHOST_SECRET_PREFIX, GHOST_SECRET_HINT_PREFIX } from '../../shared/providerSecrets.js';
 
@@ -37,6 +38,13 @@ function secretKeyWithoutIds(secretKey: string): string {
 export function createGhostSecretStore(io: GhostSecretStorageIo, log: {
   warn(details: Record<string, unknown>, message: string): void;
 }) {
+const { legacyPluginAccountRecord, recordBeforeRemoval } = createLegacyPluginAccountRecords(io, (ghostId, error) => {
+  log.warn(
+    { ghostId, stage: 'legacy-account-record', code: error === undefined ? 'VAULT_WRITE_FAILED' : credentialErrorCode(error) },
+    'record handled legacy plugin account failed',
+  );
+});
+
 function migrateInstalledGhostSecretAliases(target: Parameters<typeof migrateGhostSecretAliases>[0]): boolean {
   return migrateGhostSecretAliases(target, { ...io, read: io.readStrict });
 }
@@ -120,6 +128,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     'ghost_hint__local__' + instanceKey + '_' + secretKey,
   ];
   if (options?.strict) {
+    recordBeforeRemoval(instanceKey, secretKey);
     for (const key of keys) {
       let result: { success: boolean };
       try {
@@ -136,6 +145,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     return;
   }
   try {
+    recordBeforeRemoval(instanceKey, secretKey);
     for (const key of keys) io.remove(key);
   } catch (err) {
     log.warn(
@@ -152,6 +162,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
     `ghost_hint__local__${instanceKey}_`,
   ];
   try {
+    recordBeforeRemoval(instanceKey);
     for (const key of io.list()) {
       if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
       const result = io.remove(key);
@@ -206,6 +217,7 @@ function migrateGhostSecrets(
   storage: SecretStorageIo = io,
 ): () => void {
   if (fromGhostId === toGhostId) return () => {};
+  if (storage === io) recordBeforeRemoval(fromGhostId);
   const pairs = ghostSecretRelocationPrefixes(fromGhostId, toGhostId);
   const moves: Array<{ from: string; to: string; value: string; destinationExisted: boolean }> = [];
   for (const key of storage.list()) {
@@ -257,5 +269,5 @@ function migrateGhostSecrets(
   return rollback;
 }
 
-  return { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets };
+  return { legacyPluginAccountRecord, migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets };
 }

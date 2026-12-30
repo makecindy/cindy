@@ -1,3 +1,4 @@
+import { isCodexModelAccessDeniedMessage } from './modelAccessError.js';
 import type {
   RemoteSchedule,
   RemoteScheduleRun,
@@ -255,7 +256,9 @@ export function summarizeRun(
         ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
         : run.status === 'failed' && isScheduleModelOverloaded(error)
           ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
-          : error || previewText(result) || null,
+          : run.status === 'failed' && isScheduleModelAccessDenied({ failureKind: classifyScheduleFailure(run), errorMsg: error })
+            ? presentationText(localizer, 'session.tail.modelAccessDenied', '当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限')
+            : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -841,6 +844,7 @@ export function isPersistentScheduleExecutionBlocker(message?: string): boolean 
   if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
   if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
   if (isAcpSignInRequiredStartupError(detail)) return true;
+  if (isCodexModelAccessDeniedMessage(detail)) return false;
   const code = parseAgentErrorCode(detail)?.code;
   return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
 }
@@ -900,6 +904,7 @@ export type ScheduleFailureReasonCategory =
   | 'precheck'
   | 'session-rebuild'
   | 'plugin-engine'
+  | 'model-access-denied'
   | 'model-unavailable'
   | 'auth-expired'
   | 'execution';
@@ -914,6 +919,13 @@ export { formatSubscriptionResetTime };
 
 export function stripScheduleAutoResumePrefix(message?: string): string {
   return message?.replace(/^scheduled task auto-resume failed:\s*/, '').trim() ?? '';
+}
+
+export function isScheduleModelAccessDenied(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg'>,
+): boolean {
+  return !run.preRunBlocked && (!run.failureKind || run.failureKind === 'execution') &&
+    isCodexModelAccessDeniedMessage(stripScheduleAutoResumePrefix(run.errorMsg));
 }
 
 export function classifyScheduleFailureReason(
@@ -959,6 +971,9 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'subscription-auth', errorCode: code };
   }
+  if (code === 'MODEL_SELECTION_UNAVAILABLE' && isScheduleModelAccessDenied(run)) {
+    return { category: 'model-access-denied', errorCode: code };
+  }
   if (
     code === 'MODEL_CATALOG_UNCONFIRMED' ||
     code === 'MODEL_SELECTION_UNAVAILABLE' ||
@@ -991,6 +1006,7 @@ export function localizeScheduleSubscriptionError(
 }
 
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {
+  if (isScheduleModelAccessDenied(run)) return 'modelAccessDenied';
   if ((!run.failureKind || run.failureKind === 'execution') && isOneTimeModelRebuildFailure(run.errorMsg)) {
     return 'modelRebuildRetry';
   }

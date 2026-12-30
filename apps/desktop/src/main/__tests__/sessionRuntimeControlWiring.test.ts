@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { finalizeAppliedSessionModelChoice } from '../localDb/sessionModelChoice';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../renderer/components/new-chat/effortChangeQueue';
 import { supportsSubscriptionFastPolicy, type ProviderView } from '@cindy/model-providers';
@@ -385,12 +386,16 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'archived-task', effort, enabled: true, taskChoice,
       updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
-      readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
+      readSessionRuntimeProfiles: async () => ({
+        baseline: { providerId: 'next-provider', agentDeviceId: null },
+        effective: { providerId: 'next-provider', agentDeviceId: null },
+      }),
       getSessionProvider: () => 'next-provider',
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
@@ -551,6 +556,7 @@ describe('active Claude subscription Fast setting', () => {
     const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
     const persistFastMode = vi.fn(async () => {});
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'active-claude-task', enabled: true, sessions: {}, eq: vi.fn(),
       getDbClient: () => ({ drizzle: { select: () => query } }),
       agentSwitchPending: new Map(), readSessionRuntimeProfiles: async () => ({ effective: profile }),
@@ -1319,7 +1325,7 @@ describe('session runtime control wiring', () => {
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
     expect(stage).toBeLessThan(body.indexOf('applyRuntimeSetModelChange({'));
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1336,7 +1342,7 @@ describe('session runtime control wiring', () => {
   it('carries the Pi thinking intent through every staged selection replay', () => {
     const body = setModelSource();
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1423,7 +1429,9 @@ describe('session runtime control wiring', () => {
       expect(body).toContain('return withSendToSessionLock(sessionId');
       expect(body).toContain("runtimeStatus.status !== 'active' && runtimeStatus.status !== 'archived'");
       const archiveStart = body.indexOf("if (runtimeStatus.status === 'archived')");
-      expect(archiveStart).toBeGreaterThan(body.indexOf('if (isUserPendingAgentSwitchIntent(userIntent))'));
+      const pendingSelectionStart = body.indexOf('if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent))');
+      expect(pendingSelectionStart).toBeGreaterThan(-1);
+      expect(archiveStart).toBeGreaterThan(pendingSelectionStart);
       const archiveEnd = body.indexOf('const livePatch:', archiveStart);
       const archive = body.slice(archiveStart, archiveEnd);
       expect(archive).toContain(`await ${persist}();`);
@@ -1683,9 +1691,14 @@ describe('session runtime control wiring', () => {
     const catchOnly = setModel.slice(rehydrateCall, postRehydrate);
     expect(catchOnly).toContain('} catch (error) {');
     expect(catchOnly).toContain('logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);');
-    expect(catchOnly).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
+    expect(catchOnly).toContain('coldPiRehydrationFailed = true;');
+    expect(catchOnly).not.toContain('coldPiRouteWithoutLiveWindowCheck = true;');
     expect(catchOnly).not.toContain('throwIpcError');
     expect(catchOnly).not.toContain('reportColdPiRehydrationFailure');
+    const recovery = setModel.slice(postRehydrate, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
+    expect(recovery).toContain('rehydrationFailed: coldPiRehydrationFailed,');
+    expect(recovery).toContain('liveAfterBootstrap: !!liveSessionBeforeRouteChange,');
+    expect(recovery).toContain("coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';");
   });
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {
@@ -2137,8 +2150,36 @@ function recoveryFixture() {
 }
 
 describe('cold companion compaction request ownership', () => {
-  it.each(['same request', 'new request', 'read failed', 'owner changed', 'cleared', 'lookup limit'] as const)(
-    'handles a request outside the handoff window (%s)', async mode => {
+  it.each<{
+    mode: string;
+    message?: { role: string; content: string; clientId?: string; agentMeta?: Record<string, unknown> };
+    hasProgress?: boolean;
+  }>([
+    { mode: 'same request', message: { role: 'assistant', content: '' } },
+    { mode: 'assistant progress', message: { role: 'assistant', content: 'Continued the task' }, hasProgress: true },
+    { mode: 'tool progress', message: { role: 'tool_result', content: 'Read another image' }, hasProgress: true },
+    {
+      mode: 'failed assistant turn',
+      message: { role: 'assistant', content: 'Partial streamed text', agentMeta: { turnCompleted: false } },
+    },
+    {
+      mode: 'authorization card',
+      message: { role: 'assistant', content: 'Authorize this action', agentMeta: { botAuthorization: {} } },
+    },
+    {
+      mode: 'collaboration entry',
+      message: { role: 'assistant', content: 'Joined the task', clientId: 'collab-entry:worker:target' },
+    },
+    { mode: 'empty assistant array', message: { role: 'assistant', content: '[]' } },
+    { mode: 'empty assistant object', message: { role: 'assistant', content: '{}' } },
+    { mode: 'null tool result', message: { role: 'tool_result', content: 'null' } },
+    { mode: 'new request' },
+    { mode: 'read failed' },
+    { mode: 'owner changed' },
+    { mode: 'cleared' },
+    { mode: 'lookup limit' },
+  ])(
+    'handles a request outside the handoff window ($mode)', async ({ mode, message, hasProgress }) => {
       const { bindings, row, setCurrent, coordinator } = recoveryFixture();
       const sessionId = 'cold-companion';
       const sqlite = new Database(':memory:');
@@ -2149,25 +2190,30 @@ describe('cold companion compaction request ownership', () => {
           tool_use_id TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER);
         INSERT INTO sessions VALUES ('cold-companion', 'bot', 0, 1, 'pi');
       `);
-      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)');
+      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?, ?, ?)');
       const rejection = JSON.stringify({
-        sdkError: '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
+        sdkError: hasProgress ? 'Payload Too Large'
+          : '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
       });
-      insert.run(sessionId, 'a', 'user', 'Request A', null, 2);
-      insert.run(sessionId, 'rebuild-a', 'context_rebuild', '{"sourceUserClientId":"a"}', null,
+      insert.run(sessionId, 'a', 'user', 'Request A', null, null, 2);
+      insert.run(sessionId, 'rebuild-a', 'context_rebuild', '{"sourceUserClientId":"a"}', null, null,
         mode === 'new request' ? 3 : 405);
       if (mode === 'cleared') sqlite.prepare('UPDATE sessions SET cleared_at = 2 WHERE id = ?').run(sessionId);
-      if (mode === 'new request') insert.run(sessionId, 'b', 'user', 'Request B', null, 4);
-      for (let i = 0; i < 400; i++) insert.run(sessionId, `tool-${i}`, 'tool_result', 'result', null, 5 + i);
-      insert.run(sessionId, 'withdrawn', 'user', 'Withdrawn', 406, 405);
-      insert.run('other-session', 'unrelated', 'user', 'Unrelated', null, 405);
+      if (mode === 'new request') insert.run(sessionId, 'b', 'user', 'Request B', null, null, 4);
+      for (let i = 0; i < 400; i++) insert.run(sessionId, `tool-${i}`, 'tool_result', 'result', null, null, 5 + i);
+      insert.run(sessionId, 'withdrawn', 'user', 'Withdrawn', null, 406, 405);
+      insert.run('other-session', 'unrelated', 'user', 'Unrelated', null, null, 405);
       const continues = mode === 'lookup limit' ? 30 : 1;
       for (let i = 0; i < continues; i++) {
         insert.run(sessionId, `continue-${i}`, 'user', JSON.stringify([
           { type: 'text', text: `${UI_ACTION_TRIGGER_PREFIX} continue` },
-        ]), null, 406 + i);
+        ]), null, null, 406 + i);
       }
-      insert.run(sessionId, 'rejection', 'error', rejection, null, 406 + continues);
+      if (message) {
+        insert.run(sessionId, message.clientId ?? 'progress', message.role, message.content,
+          message.agentMeta ? JSON.stringify(message.agentMeta) : null, null, 407);
+      }
+      insert.run(sessionId, 'rejection', 'error', rejection, null, null, 406 + continues);
 
       const dispatchQueued = vi.fn();
       const rebuild = vi.fn(async (_id, _fresh, _explicit, onCommitted: () => Promise<void>) => {
@@ -2199,14 +2245,14 @@ describe('cold companion compaction request ownership', () => {
       setCurrentDbClient(client, 'companion-owner');
       try {
         const recovery = compactSessionFromHost(sessionId);
-        if (mode === 'new request') {
+        if (mode === 'new request' || hasProgress) {
           await expect(recovery).resolves.toEqual({ estimatedTokensAfter: 0 });
           expect(rebuild).toHaveBeenCalledOnce();
           expect(persist).toHaveBeenCalledOnce();
           expect(coordinator.clearError).toHaveBeenCalledOnce();
           expect(dispatchQueued).toHaveBeenCalledOnce();
         } else {
-          const expected = mode === 'same request' ? COMPACT_STILL_TOO_LARGE_MARKER
+          const expected = message ? COMPACT_STILL_TOO_LARGE_MARKER
             : mode === 'owner changed' ? 'The session owner changed during compaction'
             : COMPACT_RECOVERY_FAILED_MARKER;
           await expect(recovery).rejects.toThrow(expected);

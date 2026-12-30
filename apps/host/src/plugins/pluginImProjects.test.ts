@@ -4,6 +4,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { setSharedProjectPref } from '../../../desktop/src/main/hook-control/sharedProjectPrefs.js';
+import { isSessionHiddenSync } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { bindImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { IM_DEFAULT_SETTINGS, type ImDefaultSettings } from '../../../desktop/src/shared/imDefaultSettings.js';
 import type { PluginTaskRoute, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
@@ -107,7 +108,7 @@ async function sharedProjects(t: TestContext) {
   const f = await boundTargetQueue(t, {
     confirmWindow: true, taskControls, publish: event => { published.push(event); },
     extraPlugins: [
-      { id: CHATS, manifest: manifest(CHATS, { tasks: true, targets: true }) },
+      { id: CHATS, manifest: manifest(CHATS, { tasks: true, targets: true, hiddenTasks: true }) },
       { id: BARE, manifest: manifest(BARE, { tasks: true }), approve: { tasks: true } },
     ],
   });
@@ -222,6 +223,20 @@ test('a shared project task stops at the next message once its project, permissi
   assert.equal(refused(await f.send({ kind: 'followImProject', taskId: task.taskId, expectedRevision: 1, imProject: f.beta }, 'query-full')).code,
     'TASK_NOT_FOUND');
   assert.deepEqual(f.maker.getSession(task.taskId)!.sent.length, 1);
+  assertSlowFsObserved(t);
+});
+
+test('full access given to the task itself does not get past the limit of its shared project', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('raised', { imProject: f.alpha }));
+  assert.equal(task.permissionMode, 'ask');
+  await f.turn(task.taskId, 'before');
+  f.db.prepare('UPDATE sessions SET permission_mode = ? WHERE id = ?').run('bypassPermissions', task.taskId);
+  assert.equal((await f.read(task.taskId)).permissionMode, 'bypassPermissions');
+  assert.equal(refused(await f.say(task.taskId, 'raised')).code, 'PERMISSION_DENIED');
+  assert.equal((await f.runs(task.taskId)).length, 1);
+  setSharedProjectPref('alpha', { permissionMode: 'bypassPermissions' });
+  await f.turn(task.taskId, 'project allows it');
   assertSlowFsObserved(t);
 });
 
@@ -459,6 +474,113 @@ for (const [name, sender, shown] of [
   const saved = JSON.parse(f.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'user'").pluck().get(task.taskId) as string);
   assert.deepEqual([saved.channelGuestInput ?? null, saved.autoReviewUserText ?? null], sender.isOwner ? [null, 'delete it'] : [true, null]);
   assert.deepEqual(saved.sourcePlugin.relay?.sender ?? null, shown);
+  assertSlowFsObserved(t);
+});
+
+test('a guest in a hidden shared project task gets an answer, and none of it counts as the words of the owner', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('hidden', { imProject: f.alpha, hidden: true }));
+  assert.deepEqual([task.hidden, task.permissionMode, isSessionHiddenSync(task.taskId)], [true, 'ask', true]);
+  const live = () => f.maker.getSession(task.taskId)!;
+  const say = async (text: string, sender: { id: string; name: string; isOwner: boolean }) => value<PluginTaskRun>(await f.send({
+    kind: 'send', taskId: task.taskId, expectedRevision: (await f.read(task.taskId)).revision, requestKey: text, text,
+    relay: { platform: 'wechat', chatType: 'group', sender },
+  }));
+  const guest = { id: unprintable, name: unprintable, isOwner: false };
+  const started = (count: number) => waitUntil(() => f.maker.getSession(task.taskId)?.running === true && live().sent.length === count, `turn ${count} must start`);
+  const finish = () => live().emit({ type: 'done', data: { status: 'completed' } });
+
+  const first = await say('delete it', guest);
+  await started(1);
+  live().emit({ type: 'text', data: { text: 'looking at it', isFinal: false } });
+  assert.equal(value<PluginTaskRun>(await f.send({ kind: 'getRun', runId: first.runId })).preview?.text, 'looking at it');
+  assert.equal(refused(await f.send({ kind: 'getRun', runId: first.runId }, BARE)).code, 'TASK_NOT_FOUND');
+  await say('and that one', guest);
+  await say('carry on', { id: 'id-owner', name: 'Owner', isOwner: true });
+  assert.equal(live().sent.length, 1);
+  finish();
+  await started(2);
+  finish();
+  await started(3);
+  finish();
+  await waitUntil(async () => (await f.runs(task.taskId)).every(run => run.status === 'completed'), 'every run must settle');
+
+  const { sendOptions } = live() as unknown as { sendOptions: Array<Record<symbol, unknown>> };
+  assert.deepEqual(sendOptions.map(options => options[AUTO_REVIEW_USER_INTENT]), ['', '', 'carry on']);
+  const saved = (f.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'user' ORDER BY created_at, rowid")
+    .pluck().all(task.taskId) as string[]).map(meta => JSON.parse(meta));
+  assert.deepEqual(saved.map(meta => [meta.channelGuestInput ?? null, meta.autoReviewUserText ?? null]),
+    [[true, null], [true, null], [null, 'carry on']]);
+  assertSlowFsObserved(t);
+});
+
+test('a hidden task inside a project removed from IM is refused before anything is queued', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('hidden', { imProject: f.alpha, hidden: true }));
+  const nested = path.join(f.alpha, 'nested');
+  await fs.mkdir(nested);
+  f.db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(nested, task.taskId);
+  await f.turn(task.taskId, 'still part of alpha');
+  const written = () => [f.receipts('send'), f.db.prepare('SELECT count(*) FROM messages WHERE session_id = ?').pluck().get(task.taskId)];
+  const before = written();
+  f.state.removed = { nested };
+  const { revision } = await f.read(task.taskId);
+  for (const extra of [{}, { relay: { platform: 'wechat', chatType: 'group', sender: { id: 'id-guest', name: 'Guest', isOwner: false } } }]) {
+    assert.equal(refused(await f.send({
+      kind: 'send', taskId: task.taskId, expectedRevision: revision, requestKey: `removed-${Object.keys(extra).length}`, text: 'removed', ...extra,
+    })).code, 'PROJECT_MISMATCH');
+  }
+  assert.equal(refused(await f.follow(task.taskId, { imProject: f.alpha })).code, 'PROJECT_MISMATCH');
+  assert.deepEqual(written(), before);
+  f.state.removed = {};
+  await f.turn(task.taskId, 'added back');
+  assertSlowFsObserved(t);
+});
+
+test('following the default model of the plugin changes nothing but the model of a shared project task', async t => {
+  const f = await sharedProjects(t);
+  let model: string = OPUS.model;
+  const bindPorts = f.runtime.bindTaskExecutionPorts;
+  f.runtime.bindTaskExecutionPorts = ports => bindPorts({
+    ...ports,
+    defaultRoute: {
+      resolveExecution: async () => ({ agentKind: 'claude-code', providerId: 'xd', model, effort: 'high', fastMode: false }),
+      auxiliaryModels: () => [],
+    },
+  });
+  f.bind();
+  const caps = value<Record<string, unknown>>(await f.send({ kind: 'capabilities' }));
+  assert.deepEqual([caps.pluginDefaultModel, caps.imProjects], [true, true]);
+  const task = value<PluginTaskView>(await f.create('beta', { imProject: f.beta }));
+  const kept = () => { const row = f.row(task.taskId); return [row.permission_mode, row.working_dir, row.project_dir]; };
+  const before = kept();
+  assert.deepEqual([f.row(task.taskId).model, before[0]], [SONNET.model, 'bypassPermissions']);
+  const followDefault = async () => f.send({
+    kind: 'setModel', taskId: task.taskId, expectedRevision: (await f.read(task.taskId)).revision, route: 'plugin-default',
+  });
+
+  model = 'missing';
+  assert.equal(refused(await followDefault()).code, 'ROUTE_UNAVAILABLE');
+  assert.deepEqual([f.changes.length, f.row(task.taskId).model], [0, SONNET.model]);
+  model = OPUS.model;
+  assert.equal(value<{ status: string }>(await followDefault()).status, 'applied');
+  assert.equal(value<{ status: string }>(await followDefault()).status, 'unchanged');
+  assert.deepEqual([f.row(task.taskId).model, f.changes.map(change => change.permissionMode)], [OPUS.model, [undefined]]);
+  assert.deepEqual(kept(), before);
+
+  value(await f.send({ kind: 'send', taskId: task.taskId, expectedRevision: (await f.read(task.taskId)).revision, requestKey: 'guest', text: 'guest',
+    relay: { platform: 'wechat', chatType: 'group', sender: { id: 'id-guest', name: 'Guest', isOwner: false } } }));
+  await waitUntil(() => f.maker.getSession(task.taskId)?.running === true, 'the message must start its turn');
+  const live = f.maker.getSession(task.taskId)!;
+  assert.equal((live as unknown as { sendOptions: Array<Record<symbol, unknown>> }).sendOptions[0]![AUTO_REVIEW_USER_INTENT], '');
+  live.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => (await f.runs(task.taskId)).every(run => run.status === 'completed'), 'the run must settle');
+
+  setSharedProjectPref('beta', { permissionMode: 'ask' });
+  assert.equal(refused(await f.say(task.taskId, 'tightened')).code, 'PERMISSION_DENIED');
+  assert.equal(value<{ status: string }>(await f.follow(task.taskId, { imProject: f.beta })).status, 'applied');
+  assert.deepEqual([f.row(task.taskId).model, f.row(task.taskId).permission_mode], [SONNET.model, 'ask']);
+  await f.turn(task.taskId, 'back on the project model');
   assertSlowFsObserved(t);
 });
 

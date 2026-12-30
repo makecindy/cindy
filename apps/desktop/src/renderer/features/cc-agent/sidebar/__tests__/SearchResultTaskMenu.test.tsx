@@ -52,6 +52,11 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
+  openSideChatTab: vi.fn(async () => true),
+}));
+
+vi.mock('@/features/right-sidebar/lib/openSideChatTab', () => ({
+  openSideChatTab: mocks.openSideChatTab,
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -61,7 +66,7 @@ vi.mock('@/lib/conversationSearchService', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en' },
-    t: (key: string) => key.split('.').at(-1) ?? key,
+    t: (key: string) => key === 'chat.sideChat.title' ? 'sideChat' : (key.split('.').at(-1) ?? key),
   }),
 }));
 
@@ -196,6 +201,7 @@ beforeEach(() => {
   mocks.deviceLinkInvoke.mockResolvedValue(null);
   mocks.deviceLinkOpenLink.mockResolvedValue(undefined);
   mocks.deviceLinkCloseLink.mockResolvedValue(undefined);
+  mocks.openSideChatTab.mockResolvedValue(true);
   mocks.openSessionInNewWindow.mockResolvedValue(undefined);
   mocks.openSessionInNewWindowIfDroppedOutside.mockResolvedValue(false);
   mocks.beginSessionDragPreview.mockResolvedValue(undefined);
@@ -288,12 +294,51 @@ describe('SearchResultTaskMenu', () => {
       'title',
       'moveToProject',
       'exportShare',
+      'sideChat',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',
       'delete',
     ]);
     expect(onSelect).not.toHaveBeenCalled();
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledWith('task-1');
+  });
+
+  it('passes hydrated remote parent metadata to side chat for an uncached remote search hit', async () => {
+    const pinSpy = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
+    const item = makeResult({
+      id: 'same-id',
+      title: 'Deploy remote search task',
+      deviceLinkDeviceId: 'dev-remote',
+      deviceLinkDeviceName: 'Studio',
+    });
+    const remoteParent = {
+      ...buildFallbackSessionFromSearchSummary(item.session, 'connected'),
+      id: item.session.id,
+      source: 'desktop',
+      status: 'active',
+    } as Session;
+    mocks.deviceLinkInvoke.mockResolvedValue(remoteParent);
+    renderSearchResults({ results: [item], remoteStatuses: { 'dev-remote': 'connected' } });
+
+    const row = document.querySelector('[data-session-id="same-id"]') as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 45, clientY: 75 });
+    await waitFor(() => expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith(
+      'dev-remote', 'local-db:sessions:get', ['same-id'],
+    ));
+    expect(pinSpy).not.toHaveBeenCalled();
+    const sideChat = await screen.findByRole('menuitem', { name: 'sideChat' });
+    await waitFor(() => expect(sideChat.getAttribute('data-disabled')).not.toBe('true'));
+    fireEvent.click(sideChat);
+
+    await waitFor(() => expect(mocks.openSideChatTab).toHaveBeenCalledWith('same-id', {
+      deviceId: 'dev-remote',
+      activateTargetSession: true,
+      parentSession: expect.objectContaining({
+        id: 'same-id',
+        status: 'active',
+        deviceLinkDeviceId: 'dev-remote',
+      }),
+    }));
   });
 
   it('excludes companion canonical and history private chats while allowing companion channel tasks', async () => {
@@ -480,9 +525,10 @@ describe('SearchResultTaskMenu', () => {
 
     const onlineRow = document.querySelector('[data-session-id="remote-online"]') as HTMLElement;
     fireEvent.contextMenu(onlineRow, { clientX: 40, clientY: 40 });
-    expect(pinSpy).toHaveBeenCalledWith('dev-online', 'remote-online');
+    expect(pinSpy).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'openInNewWindow' }));
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith('remote-online', 'dev-online');
+    expect(pinSpy).not.toHaveBeenCalled();
 
     const offlineRow = document.querySelector('[data-session-id="remote-offline"]') as HTMLElement;
     fireEvent.contextMenu(offlineRow, { clientX: 40, clientY: 80 });
@@ -526,6 +572,7 @@ describe('SearchResultTaskMenu', () => {
       'rename',
       'muteNotifications',
       'moveToProject',
+      'sideChat',
       'openInNewWindow',
       'archived',
       'delete',

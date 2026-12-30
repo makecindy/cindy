@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
   - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/pages/TaskContent.ets"
+  - "apps/harmony/entry/src/main/ets/services/homeManagement.js"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
@@ -20,9 +22,11 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
@@ -38,6 +42,9 @@ sources:
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerAttachmentTray.tsx"
+  - "apps/mobile/src/session/mobileLocalAttachmentUpload.ts"
+  - "apps/mobile/src/session/useMobileLocalAttachments.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
@@ -47,8 +54,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -61,6 +68,14 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在远程终端粘贴多行文字
+
+在手机远程终端的快捷键栏点「粘贴」。如果终端已开启多行粘贴保护，文字会先放进输入行。否则，手机会先显示待发送的内容。点「取消」可保留原来的输入，点「发送」后命令可能立即执行。
+
+## Codex 反复压缩上下文后停止了怎么办
+
+点 **错误详情** 查看 Codex 上报的输入量。这个数字不能说明外部操作是否已提交。继续前先检查原任务的排队消息和最后一个有回执的步骤。如果任务涉及下单或付款，先到对应服务查看记录。状态不明时不要重复提交。
 
 ## 在 CarPlay 上继续语音对话
 
@@ -89,7 +104,7 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 
 ## 在手机上试玩电脑里的游戏
 
-保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。网速慢时会一直下载，游戏名下面显示已下载的大小和速度；连接中断后恢复，会接着下载。
 
 支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
 
@@ -98,6 +113,12 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
 
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 给任务添加大视频
+
+在 Android 手机或 iPhone 上打开电脑里的任务。点输入框旁的 **＋**，选择**文件**，再选视频。准备期间可以继续输入。卡片在准备时显示的百分比表示已校验的文件比例。开始上传后，有传输进度时会另显示上传百分比。
+
+如果连续 30 秒没有进度更新，卡片会提示你继续等待。也可以在 **×** 可用时点它取消这份附件，输入的文字会保留。进度恢复后，提示会自动消失。
 
 ## 连续查看图片、视频和文稿
 

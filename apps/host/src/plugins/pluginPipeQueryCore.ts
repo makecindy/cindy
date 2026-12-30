@@ -132,12 +132,36 @@ export interface HostPluginPipeTasksPorts {
     assertAuthorized: () => void,
   ): Promise<{ items: PluginTaskView[]; nextCursor: string | null }>;
   get(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<PluginTaskView>;
+  canWriteAccess?(): boolean;
+  canFullAccessWriteRequest?(): boolean;
   requestWriteAccess?(
     pluginId: string,
     request: Extract<PluginTaskRequest, { kind: 'requestWriteAccess' }>,
     assertWritable: () => void,
   ): Promise<{ granted: false } | { granted: true; task: PluginTaskView }>;
-  getRun(pluginId: string, runId: string, assertAuthorized: () => void): Promise<PluginTaskRun>;
+  canTeam?(): boolean;
+  canReadTeam?(): boolean;
+  startTeam?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'startTeam' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  setTeamPlan?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'setTeamPlan' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  getTeam?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'getTeam' }>,
+    assertAuthorized: () => void,
+  ): Promise<unknown>;
+  releaseWorker?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'releaseWorker' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  getRun(pluginId: string, runId: string, assertAuthorized: () => void, allowPreview?: () => boolean): Promise<PluginTaskRun>;
   listRuns(
     pluginId: string,
     taskId: string,
@@ -158,6 +182,8 @@ export interface HostPluginPipeTasksPorts {
   ): Promise<PluginTaskView>;
   models?(pluginId: string, assertAuthorized: () => void): Promise<unknown>;
   canSetModel?(): boolean;
+  canPluginDefaultModel?(): boolean;
+  canRunPreview?(): boolean;
   setModel?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'setModel' }>, assertWritable: () => void): Promise<unknown>;
   canOpen?(): boolean;
   open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
@@ -190,6 +216,7 @@ export interface HostPluginPipeQueryPorts {
 
 export interface HostPluginPipeQueries {
   flushTaskWrites?(id?: string): Promise<unknown> | undefined;
+  canPluginDefaultModel?(): boolean;
   handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext, signal: AbortSignal): unknown;
   handleObserveRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
@@ -676,7 +703,15 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
       const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
+      const canFullAccessWriteRequest = writable(ports.tasks.requestWriteAccess, ports.tasks.canFullAccessWriteRequest);
+      const canWriteAccess = canFullAccessWriteRequest || writable(ports.tasks.requestWriteAccess, ports.tasks.canWriteAccess);
+      const canTeam = writable(ports.tasks.startTeam, ports.tasks.canTeam)
+        && Boolean(ports.tasks.setTeamPlan && ports.tasks.releaseWorker && ports.tasks.getTeam);
+      const canReadTeam = Boolean(ports.tasks.getTeam && ports.tasks.canReadTeam?.());
       const imProjects = canCreate && canDispatch && writable(ports.tasks.imProject, ports.tasks.canImProjects);
+      const canSetModel = writable(ports.tasks.setModel, ports.tasks.canSetModel);
+      const canPluginDefaultModel = canSetModel && Boolean(ports.tasks.canPluginDefaultModel?.());
+      const canRunPreview = ctx.canWrite() && Boolean(ports.tasks.canRunPreview?.());
       return {
         ok: true,
         data: {
@@ -687,7 +722,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
             ...(ports.tasks.models ? ['models' as const] : []),
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
-            ...(writable(ports.tasks.setModel, ports.tasks.canSetModel) ? ['setModel' as const] : []),
+            ...(canWriteAccess ? ['requestWriteAccess' as const] : []),
+            ...(canTeam ? ['startTeam' as const, 'setTeamPlan' as const, 'releaseWorker' as const] : []),
+            ...(canReadTeam ? ['getTeam' as const] : []),
+            ...(canSetModel ? ['setModel' as const] : []),
             ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
             ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
             ...(writable(ports.tasks.page, ports.tasks.canPage) ? ['createPage' as const, 'updatePage' as const] : []),
@@ -697,17 +735,17 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           maxPageSize: 100,
           exactRoute: canCreate,
           remoteRoutes: false,
-          pluginDefaultModel: false,
+          pluginDefaultModel: canPluginDefaultModel,
           sourceCallContext: false,
           invocationContext: ports.invocationsCarried?.() === true,
           messageContext: false,
           messageRelay: canDispatch,
           autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
           createPermissionMode: canCreate,
-          teamWorkerPermissions: false,
-          teamArchivedWorkers: false,
-          fullAccessWriteRequest: false,
-          runPreview: false,
+          teamWorkerPermissions: canTeam,
+          teamArchivedWorkers: canReadTeam,
+          fullAccessWriteRequest: canFullAccessWriteRequest,
+          runPreview: canRunPreview,
           runProgress: true,
           followUps: false,
           imProjects,
@@ -732,12 +770,36 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           if (!ports.tasks.requestWriteAccess) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
           data = await ports.tasks.requestWriteAccess(id, payload, assertWritable);
           break;
+        case 'startTeam':
+          assertWritable();
+          if (!ports.tasks.startTeam) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.startTeam(id, payload, assertWritable);
+          break;
+        case 'setTeamPlan':
+          assertWritable();
+          if (!ports.tasks.setTeamPlan) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.setTeamPlan(id, payload, assertWritable);
+          break;
+        case 'getTeam':
+          if (!ports.tasks.getTeam) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.getTeam(id, payload, assertAuthorized);
+          break;
+        case 'releaseWorker':
+          assertWritable();
+          if (!ports.tasks.releaseWorker) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.releaseWorker(id, payload, assertWritable);
+          break;
         case 'get':
           data = await ports.tasks.get(id, payload.taskId, assertAuthorized);
           break;
         case 'getRun':
           if (payload.lane !== undefined) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable');
-          data = await ports.tasks.getRun(id, payload.runId, assertAuthorized);
+          data = await ports.tasks.getRun(
+            id,
+            payload.runId,
+            assertAuthorized,
+            () => !disposed && !ctx.isBoundaryPending() && ctx.canWrite() && ctx.isDbOwnerCurrent() && taskRevisionOf(id) === revision,
+          );
           break;
         case 'listRuns':
           if (payload.lane !== undefined) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable');
@@ -821,6 +883,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
   }
 
   return {
+    canPluginDefaultModel: () => !disposed && Boolean(ports.tasks.setModel && ports.tasks.canSetModel?.() && ports.tasks.canPluginDefaultModel?.()),
     handleHostRequest,
     handleObserveRequest,
     handleCompanionsRequest,

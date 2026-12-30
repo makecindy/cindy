@@ -322,10 +322,15 @@ test('an automation message leaves only through a started connection of the same
   const port = runtime.notifications(() => { if (!callerCurrent) throw new Error('caller retired'); });
   await assert.rejects(port.sendToOwner('ou_owner', 'too early'), /IM_NOT_READY/);
   runtime.start();
+  await port.whenReady();
   assert.equal(port.ownerOpenId(), 'ou_owner');
-  await port.sendToOwner('ou_owner', 'report');
+  const order = [];
+  await port.sendToOwner('ou_owner', 'report', async () => { order.push('beforeSend'); });
+  assert.deepEqual(order, ['beforeSend']);
   state.writable = false;
-  await assert.rejects(port.sendToOwner('ou_owner', 'held'), /synthetic hold/);
+  let heldBeforeSendCalled = false;
+  await assert.rejects(port.sendToOwner('ou_owner', 'held', async () => { heldBeforeSendCalled = true; }), /synthetic hold/);
+  assert.equal(heldBeforeSendCalled, false);
   state.writable = true; state.current = false;
   await assert.rejects(port.sendToOwner('ou_owner', 'other account'), /Account changed/);
   state.current = true; callerCurrent = false;

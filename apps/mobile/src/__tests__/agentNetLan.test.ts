@@ -5,6 +5,7 @@ import { decodeUtf8, fromBase64Url, toBase64Url, utf8 } from '@cindy/agent-net/p
 import { BACKGROUND_STOP_GRACE_MS } from '@/device-link/backgroundConnection';
 import { mobileRelayAuthCrypto as crypto } from '@/device-link/relayAuthCrypto';
 import { mobileAgentNetDiscovery } from '@/device-link/agentNetLan';
+import { agentNetNative } from '../../modules/cindy-agent-net/src';
 import { verifyMobileAgentNetDelegation } from '@/device-link/agentNetProtocol';
 import type { MobileAgentNetEngine } from '@/device-link/agentNetNative';
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(randomBytes(size)) }));
@@ -13,7 +14,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 const bridge = vi.hoisted(() => ({
   listener: undefined as ((event: any) => void) | undefined,
   startLan: vi.fn(async (_port: number, _txt: string) => 'unit-lan-handle'), updateLan: vi.fn(async () => undefined),
-  stopLan: vi.fn(async () => undefined), remove: vi.fn(),
+  stopLan: vi.fn(async () => undefined), withdrawLan: vi.fn(async () => undefined), remove: vi.fn(),
 }));
 const appState = vi.hoisted(() => ({
   current: 'active' as 'active' | 'inactive' | 'background' | 'unknown',
@@ -32,7 +33,7 @@ function emitAppState(next: 'active' | 'inactive' | 'background' | 'unknown') {
   for (const listener of [...appState.listeners]) listener(next);
 }
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: {
-  startLan: bridge.startLan, updateLan: bridge.updateLan, stopLan: bridge.stopLan,
+  startLan: bridge.startLan, updateLan: bridge.updateLan, stopLan: bridge.stopLan, withdrawLan: bridge.withdrawLan,
   addListener: (_event: string, listener: (event: any) => void) => { bridge.listener = listener; return { remove: bridge.remove }; },
 } }));
 const close: (() => void)[] = [];
@@ -63,14 +64,15 @@ it('verifies the host delegation and rejects changed membership, expiry and an u
   expect(verifyMobileAgentNetDelegation(trusted, grant, grant.expiresAt)).toBe(false);
   expect(verifyMobileAgentNetDelegation(plain.signingKey, grant)).toBe(false);
 });
-function start(guard = () => undefined, random = async () => 'A'.repeat(43)) {
+function start(guard = () => undefined, random = async () => 'A'.repeat(43), paired = true) {
+  const peers = new Map<string, 'offline' | 'online' | 'direct'>(paired ? [['remote', 'offline']] : []);
   const onCandidate = vi.fn();
   const sign = vi.fn(async (text: string) => toBase64Url(crypto.ed25519Sign(seed, utf8(text))));
   const signer = { identity: { deviceId: 'local', signingKey, transportKey: toBase64Url(new Uint8Array(32).fill(20)) },
     random, sign } as unknown as MobileAgentNetEngine;
-  const discovery = mobileAgentNetDiscovery({ networkId: plain.networkId, port: 3333,
-    certificateFor: device => device === 'remote' ? certificate : undefined, onCandidate }, signer, guard);
-  close.push(discovery.close); discovery.start(); return { discovery, onCandidate, sign };
+  const discovery = mobileAgentNetDiscovery({ networkId: plain.networkId, port: 3333, peers: () => new Map(peers),
+    certificateFor: device => device === 'remote' && peers.has(device) ? certificate : undefined, onCandidate }, signer, guard);
+  close.push(discovery.close); discovery.start(); return { discovery, onCandidate, sign, peers };
 }
 function event(patch: object = {}) {
   const b = { v: 2, network: plain.networkId, device: 'remote', key: plain.transportKey, port: 4444,
@@ -100,7 +102,7 @@ it.each(['closed', 'owner-changed'] as const)('stops a native handle which finis
   finish('late-native-handle');
   await vi.waitFor(() => expect(bridge.stopLan).toHaveBeenCalledWith('late-native-handle'), { interval: 1, timeout: 80 });
 });
-it('refreshes every 5s in foreground, pauses handle/signing in background, resumes cleanly without duplicate timers, and removes AppState listener on close', async () => {
+it('withdraws each short advertisement while browsing, signs fresh retries and pauses all work in background', async () => {
   vi.useFakeTimers();
   let seq = 0;
   bridge.startLan.mockImplementation(async () => `lan-handle-${++seq}`);
@@ -110,6 +112,12 @@ it('refreshes every 5s in foreground, pauses handle/signing in background, resum
   expect(fixture.sign).toHaveBeenCalledTimes(1);
 
   await vi.advanceTimersByTimeAsync(5_000);
+  expect(fixture.sign).toHaveBeenCalledTimes(1);
+  expect(bridge.updateLan).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(bridge.withdrawLan).toHaveBeenCalledWith('lan-handle-1');
+  expect(bridge.stopLan).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(7_000);
   expect(fixture.sign).toHaveBeenCalledTimes(2);
   expect(bridge.updateLan).toHaveBeenCalledTimes(1);
   expect(bridge.updateLan).toHaveBeenLastCalledWith('lan-handle-1', expect.any(String));
@@ -127,7 +135,7 @@ it('refreshes every 5s in foreground, pauses handle/signing in background, resum
   expect(bridge.startLan).toHaveBeenCalledTimes(2);
   expect(fixture.sign).toHaveBeenCalledTimes(3);
 
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(15_000);
   expect(fixture.sign).toHaveBeenCalledTimes(4);
   expect(bridge.updateLan).toHaveBeenCalledTimes(2);
   expect(bridge.updateLan).toHaveBeenLastCalledWith('lan-handle-2', expect.any(String));
@@ -146,6 +154,113 @@ it('refreshes every 5s in foreground, pauses handle/signing in background, resum
   expect(bridge.startLan).toHaveBeenCalledTimes(2);
   expect(fixture.sign).toHaveBeenCalledTimes(4);
 });
+it('stays silent alone and on direct paths, wakes on pairing, network changes and direct loss', async () => {
+  vi.useFakeTimers();
+  const { peers, discovery, sign } = start(undefined, undefined, false);
+  discovery.networkChanged!();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(sign).not.toHaveBeenCalled();
+  peers.set('remote', 'offline');
+  discovery.syncPeers!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(bridge.startLan).toHaveBeenCalledTimes(1);
+  peers.set('remote', 'direct');
+  discovery.syncPeers!();
+  expect(bridge.withdrawLan).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(sign).toHaveBeenCalledTimes(1);
+  discovery.networkChanged!();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sign).toHaveBeenCalledTimes(2);
+  peers.set('remote', 'online');
+  discovery.syncPeers!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sign).toHaveBeenCalledTimes(3);
+  peers.clear();
+  discovery.syncPeers!();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(bridge.updateLan).toHaveBeenCalledTimes(2);
+  expect(bridge.stopLan).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+  peers.set('remote', 'offline');
+  discovery.syncPeers!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(bridge.startLan).toHaveBeenCalledTimes(2);
+});
+it.each([true, false])('continues browsing after a window and rate limits legacy replies with native withdrawal %s', async supported => {
+  vi.useFakeTimers();
+  if (!supported) agentNetNative!.withdrawLan = undefined;
+  try {
+    const { onCandidate, sign } = start();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(bridge.withdrawLan).toHaveBeenCalledTimes(supported ? 1 : 0);
+    bridge.listener!(event({ at: Date.now() - 16_000 }));
+    bridge.listener!(event({ device: 'stranger' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign).toHaveBeenCalledTimes(1);
+    bridge.listener!(event());
+    bridge.listener!(event());
+    bridge.listener!(event({ nonce: 'C'.repeat(16) }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCandidate).toHaveBeenCalledTimes(2);
+    expect(bridge.updateLan).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(sign.mock.calls[1][0])[5]).toBe(Date.now());
+  } finally { agentNetNative!.withdrawLan = bridge.withdrawLan; }
+});
+it('does not spend reply cooldown while the phone is already advertising', async () => {
+  vi.useFakeTimers();
+  const { onCandidate } = start();
+  await vi.advanceTimersByTimeAsync(7_900);
+  bridge.listener!(event());
+  await vi.advanceTimersByTimeAsync(500);
+  expect(bridge.updateLan).not.toHaveBeenCalled();
+  bridge.listener!(event({ nonce: 'D'.repeat(16) }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onCandidate).toHaveBeenCalledTimes(2);
+  expect(bridge.updateLan).toHaveBeenCalledTimes(1);
+});
+it('keeps the reply available if the native update was not submitted', async () => {
+  vi.useFakeTimers();
+  start();
+  await vi.advanceTimersByTimeAsync(9_000);
+  agentNetNative!.updateLan = undefined;
+  try {
+    bridge.listener!(event());
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(bridge.updateLan).not.toHaveBeenCalled();
+  } finally { agentNetNative!.updateLan = bridge.updateLan; }
+  bridge.listener!(event({ nonce: 'E'.repeat(16) }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(bridge.updateLan).toHaveBeenCalledTimes(1);
+});
+it('uses the rebound port once when the network changes and discards pending work in background', async () => {
+  vi.useFakeTimers();
+  const { discovery, sign } = start();
+  await vi.advanceTimersByTimeAsync(9_000);
+  discovery.networkChanged!();
+  await vi.advanceTimersByTimeAsync(100);
+  discovery.updatePort!(42000);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(sign.mock.calls.map(([text]) => JSON.parse(text)[4])).toEqual([3333, 42000]);
+  discovery.networkChanged!();
+  emitAppState('background');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(sign).toHaveBeenCalledTimes(2);
+});
+it('does not publish a late signature after the last peer is revoked', async () => {
+  vi.useFakeTimers();
+  const { discovery, peers, sign } = start();
+  let finish!: (signature: string) => void;
+  sign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await vi.advanceTimersByTimeAsync(0);
+  peers.clear();
+  discovery.syncPeers!();
+  finish('late');
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(bridge.startLan).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('defers LAN start until active when started in background', async () => {
   vi.useFakeTimers();
   appState.current = 'background';
@@ -160,7 +275,7 @@ it('defers LAN start until active when started in background', async () => {
   expect(bridge.startLan).toHaveBeenCalledTimes(1);
   expect(fixture.sign).toHaveBeenCalledTimes(1);
 
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(15_000);
   expect(fixture.sign).toHaveBeenCalledTimes(2);
   expect(bridge.updateLan).toHaveBeenCalledTimes(1);
   fixture.discovery.close();
@@ -189,7 +304,7 @@ it('stops an in-flight startLan handle if backgrounded before it resolves and ig
   await vi.advanceTimersByTimeAsync(0);
   expect(bridge.startLan).toHaveBeenCalledTimes(2);
 
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(15_000);
   expect(finishSign).toBeTypeOf('function');
   emitAppState('background');
   finishSign('late-signature');
@@ -200,7 +315,7 @@ it('stops an in-flight startLan handle if backgrounded before it resolves and ig
   emitAppState('active');
   await vi.advanceTimersByTimeAsync(0);
   expect(bridge.startLan).toHaveBeenCalledTimes(3);
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(15_000);
   expect(bridge.updateLan).toHaveBeenCalledTimes(1);
 });
 it('stops Android discovery immediately and coalesces rapid returns without a background timer', async () => {
@@ -255,7 +370,7 @@ it('retries a failed native start on the next activation without retrying while 
   expect(bridge.startLan).toHaveBeenCalledTimes(1);
   emitAppState('background');
   emitAppState('active');
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(15_000);
   expect(bridge.updateLan).toHaveBeenCalledWith('unit-lan-handle', expect.any(String));
 });
 it.each(['event', 'snapshot'])('cancels pending signing on background %s and can resume', async source => {

@@ -93,7 +93,8 @@ vi.mock('react-native', async () => {
       },
     },
     Keyboard: { dismiss: evidence.keyboardDismiss },
-    ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
+    ScrollView: view('div'), Image: ({ source, onLoad }: { source?: { uri?: string }; onLoad?: () => void }) =>
+      createElement('img', { src: source?.uri, onLoad }), ActivityIndicator: () => null,
     useWindowDimensions: () => window,
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
@@ -1483,6 +1484,22 @@ it('companion permission keeps every field of a change request keyed by path', a
   }
 });
 
+it.each([false, true])('lists every changed file and shows the patch text once (companion=%s)', async (companion) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'permission-patch', toolName: 'apply_patch',
+    input: { grantRoot: '/unique-root', patch: '*** unique-patch', changes: [
+      { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(600) },
+      { path: 'backup.sql', kind: { type: 'delete' } },
+    ] },
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  const text = host.textContent!;
+  expect(text.indexOf('backup.sql')).toBeGreaterThan(-1);
+  expect(text.indexOf('backup.sql')).toBeLessThan(text.indexOf('+x+x'));
+  expect(text.split('unique-patch')).toHaveLength(2);
+  expect(text.split('/unique-root')).toHaveLength(2);
+});
+
 it('companion permission shows the whole input when no single field leads, never the 500-character preview', async () => {
   const tail = 'unique-tail-' + 'y'.repeat(40);
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
@@ -1491,6 +1508,17 @@ it('companion permission shows the whole input when no single field leads, never
   } }]);
   await act(async () => root.render(<Harness companion />));
   expect(host.textContent).toContain(tail);
+});
+
+it.each([
+  ['bash', { command: 'npm test', name: 'browser' }, 'titleCommand', 'npm test'],
+  ['write', { path: '/repo/a.ts', content: 'x', name: 'browser' }, 'titleFileWrite', '/repo/a.ts'],
+  ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' } }, 'titleBrowser', 'status'],
+])('shows the %s permission by tool type', async (toolName, input, title, shown) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'permission', requestId: 'permission-kind', toolName, input } }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.textContent).toContain(i18n.t(`interaction.presentation.permission.${title}`));
+  expect(host.querySelector('[data-testid="interaction.permission.decisionSummary"]')!.textContent).toContain(shown);
 });
 
 it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
@@ -2140,6 +2168,23 @@ it('tracks the specific shared task on the host and guest while retaining collab
   expect(await renderCard(sharedTaskHostPeer('share', 'desktop'), [])).toBe('interaction.panel.answeredByOwner');
   expect(await renderCard('desktop', [])).toBeUndefined();
   expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
+});
+
+it('shows the exact avatar preview and acknowledges only after loading it', async () => {
+  const input = { preview: 'data:image/jpeg;base64,YQ==' };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'avatar-1', toolName: 'cindy.group.avatar', input,
+  } }]);
+  await act(async () => root.render(<Harness />));
+  const picture = host.querySelector('img');
+  expect(picture?.getAttribute('src')).toBe(input.preview);
+  await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  await act(async () => { picture!.dispatchEvent(new Event('load')); });
+  await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('avatar-1', expect.objectContaining({
+    behavior: 'allow', updatedInput: { groupAvatarPreview: 'avatar-1' },
+  }));
 });
 
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {

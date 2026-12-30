@@ -469,6 +469,12 @@ describe('codex gateway config', () => {
     }
   });
 
+  it.each(['oauth-bearer', 'env-key', 'provider-oauth'] as const)('%s 保留 Codex 技能描述', async (mode) => {
+    const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
+    const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
+    expect(args).toContain('features.omit_skill_descriptions=false');
+  });
+
   it('所有认证模式都开启 update_plan', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
@@ -927,6 +933,21 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       setCustomProviderKeyReader(() => null);
       setCustomProviders([]);
     }
+  });
+
+  it.each(['xhigh', 'disabled'])('keeps the native %s value on an explicit seven-level Chat route without a profile', async (effort) => {
+    const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const baseUrl = 'http://127.0.0.1:8080/v1';
+    const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { codex: {
+      baseUrl, wireProtocol: 'openai-chat', models: [{
+        id: 'local', name: 'Local', reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+      }],
+    } } }).models.codex![0];
+    const capabilities = chatBridgeCapabilitiesForRoute(baseUrl, model.id, undefined, undefined, model);
+    const body = { model: model.id, input: 'fixture', reasoning: { effort } };
+    expect(translateResponsesRequest(body, { capabilities })).toMatchObject({ reasoning_effort: effort });
   });
 
   it('only opts custom chat routes with declared levels into reasoning_effort', async () => {
@@ -2726,6 +2747,8 @@ describe('chatBridgeCapabilitiesForRoute', () => {
 
   it.each([
     { locked: 'high', native: 'medium', efforts: ['high'], expected: 'high' },
+    { locked: 'ultra', native: 'xhigh', efforts: ['high', 'xhigh', 'ultra'], expected: 'ultra' },
+    { locked: 'ultra', native: 'xhigh', efforts: ['high', 'xhigh'], expected: 'xhigh' },
     { locked: 'persistent', native: 'disabled', efforts: ['high', 'persistent'], expected: 'disabled' },
     { locked: 'persistent', native: 'high', efforts: ['high', 'persistent'], expected: 'high' },
     { locked: 'persistent', native: 'disabled', efforts: ['high'], expected: 'high' },
@@ -3620,6 +3643,7 @@ describe('codex proxy host', () => {
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function),
+          expect.any(Function),
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
@@ -9180,6 +9204,27 @@ describe('codex proxy host', () => {
     setCustomProviders([]);
   });
 
+  it.each([
+    ['https://example.com/v1', true],
+    ['https://api.openai.com/v1', false],
+    ['https://chatgpt.com/backend-api/codex', false],
+  ] as const)('scopes replayed tool deduplication to third-party Codex Responses at %s', async (upstreamBase, deduplicate) => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
+    const tool = { type: 'function', name: 'exec', parameters: { type: 'object' } };
+    const inline = { type: 'additional_tools', role: 'developer', tools: [tool] };
+    const body = { model: 'k3.1-pro', tools: [tool], input: [inline] };
+    const ctx = { method: 'POST', url: '/responses', headers: {}, upstreamBase, reqId: 31 };
+    let current: unknown = body;
+    for (const transform of transforms) current = transform(current, ctx) ?? current;
+    expect(current).toMatchObject({ tools: [tool], input: [{ ...inline, tools: deduplicate ? [] : [tool] }] });
+  });
+
   it('keeps xhigh effort for non-MiniMax custom Responses providers', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -9458,7 +9503,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(35);
+    expect(transforms).toHaveLength(36);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -11469,7 +11514,16 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     }
   });
 
-  it.each([{ efforts: [] }, { efforts: ['high'] }, { efforts: ['high', 'max'] }] as const)('reconciles frozen namespaced Responses capabilities $efforts over HTTP without rewriting native fields or image JSON', async ({ efforts }) => {
+  const sevenEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+  it.each([
+    { efforts: [], requested: 'max', expected: undefined },
+    { efforts: ['high'], requested: 'max', expected: 'high' },
+    { efforts: ['high', 'max'], requested: 'max', expected: 'max' },
+    { efforts: sevenEfforts, requested: 'ultra', expected: 'ultra' },
+    { efforts: sevenEfforts, requested: 'persistent', expected: 'persistent' },
+    { efforts: sevenEfforts, requested: 'xhigh', expected: 'xhigh' },
+    { efforts: sevenEfforts, requested: 'disabled', expected: 'disabled' },
+  ] as const)('reconciles frozen namespaced Responses capabilities $efforts for $requested over HTTP without rewriting native fields or image JSON', async ({ efforts, requested, expected }) => {
     const received: Array<{ path: string; body: string }> = [];
     const upstream = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -11516,7 +11570,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       host.setCodexAppliedCustomProviderRoutes(deriveCodexCustomProviderRoutes(catalog));
       const body = {
         model: 'codex/native-model', max_tokens: 123, vendor_field: { retain: true },
-        reasoning: { effort: 'max', summary: 'auto' },
+        reasoning: { effort: requested, summary: 'auto' },
         tools: [{ type: 'custom', name: 'exec', format: { type: 'text' } }],
         input: [
           { type: 'custom_tool_call', id: 'fc_legacy', call_id: 'call_same', name: 'exec', input: '你好' },
@@ -11525,7 +11579,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
           { type: 'compaction', encrypted_content: 'opaque' },
         ],
       };
-      const repaired = { ...body, reasoning: { summary: 'auto', ...(efforts.length ? { effort: efforts.at(-1) } : {}) }, input: body.input.map((item, index) => index < 2
+      const repaired = { ...body, reasoning: { summary: 'auto', ...(expected ? { effort: expected } : {}) }, input: body.input.map((item, index) => index < 2
         ? { ...item, id: index === 0 ? 'ctc_legacy' : 'ctco_legacy' } : item) };
       const post = async (path: string, raw: string) => {
         const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/${path}`, {
@@ -11543,7 +11597,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       const imageBody = JSON.stringify({ ...body, model: 'gpt-image-2', prompt: 'draw' }, null, 2);
       await post('images/generations', imageBody);
       expect(received[2]?.body).toBe(imageBody);
-      expect(body.reasoning.effort).toBe('max');
+      expect(body.reasoning.effort).toBe(requested);
     } finally {
       await host.releaseCodexCustomContextProxy('frozen-effort');
       await host.disposeCodexProxy();
@@ -11608,6 +11662,8 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     try {
       await host.ensureCodexCustomContextProxyReady('ns-exec-compat', 'env-key', [route]);
       const endpoint = host.getCodexCustomContextProxyEndpoint('ns-exec-compat');
+      const historyOnly = { type: 'function', name: 'inspect', parameters: { type: 'object' } };
+      const replay = { type: 'additional_tools', role: 'developer', id: 'old-tools' };
       const body = {
         model: 'sensenova-6.9-flash',
         vendor_field: { retain: true },
@@ -11618,6 +11674,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         ],
         tool_choice: { type: 'custom', name: 'exec' },
         input: [
+          { ...replay, tools: [{ type: 'custom', name: 'exec', description: 'old schema' }, historyOnly] },
           { type: 'custom_tool_call', id: 'ctc_prev', call_id: 'call_prev', name: 'exec', input: 'text("prev")' },
           { type: 'custom_tool_call_output', id: 'ctco_prev', call_id: 'call_prev', output: 'prev' },
         ],
@@ -11654,6 +11711,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         ],
         tool_choice: { type: 'function', name: 'exec' },
         input: [
+          { ...replay, tools: [historyOnly] },
           expect.objectContaining({
             type: 'function_call',
             id: 'fc_prev',

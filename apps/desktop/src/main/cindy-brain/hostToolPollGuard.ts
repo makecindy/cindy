@@ -13,6 +13,8 @@ export const READONLY_HISTORY_HELPER_TOOLS: ReadonlySet<string> = new Set([
   'list_teammates',
 ]);
 
+const READONLY_RETRY_TOOLS = new Set([...READONLY_HISTORY_HELPER_TOOLS, 'get_session_runtime']);
+const INVALID_ARGS_BACKOFF_MS = 5_000;
 export const DEFAULT_POLL_WINDOW_MS = 10_000;
 export const DEFAULT_POLL_THRESHOLD = 6;
 export const DEFAULT_POLL_MIN_INTERVAL_MS = 2_500;
@@ -32,7 +34,18 @@ export interface PluginHostToolPollGuardOptions {
   warn?: (message: string, meta: Record<string, unknown>) => void;
 }
 
+export interface PollDecision {
+  paced: boolean;
+  delayMs: number;
+  suppressInfoLog: boolean;
+  isIdlePoll: boolean;
+  rejectInvalidArgs?: boolean;
+  recordResult?: (invalidArgs: boolean) => void;
+}
+
 interface PollBucket {
+  lastInvalidArgsAt?: number;
+  repeatedInvalidArgs?: boolean;
   timestamps: number[];
   pollingActive: boolean;
   nextExecAt: number;
@@ -92,8 +105,8 @@ export class PluginHostToolPollGuard {
     tool: string;
     argsJson: string;
     current: () => boolean;
-  }): Promise<{ paced: boolean; delayMs: number; suppressInfoLog: boolean; isIdlePoll: boolean }> {
-    if (input.server !== 'cindy_helper' || !READONLY_HISTORY_HELPER_TOOLS.has(input.tool)) {
+  }): Promise<PollDecision> {
+    if (input.server !== 'cindy_helper' || !READONLY_RETRY_TOOLS.has(input.tool)) {
       return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };
     }
     if (this.options.isForegroundActive?.(input.pluginId)) {
@@ -104,6 +117,10 @@ export class PluginHostToolPollGuard {
     const nowMs = this.now();
     const key = `${input.pluginId}\0${input.server}\0${input.tool}\0${hashArgs(input.argsJson)}`;
     const bucket = this.getOrCreateBucket(key, nowMs);
+    if (!READONLY_HISTORY_HELPER_TOOLS.has(input.tool)) {
+      bucket.lastTouchedAt = nowMs;
+      return this.decision(bucket, nowMs, 0, false);
+    }
     if (bucket.pollingActive && nowMs - bucket.lastTouchedAt >= this.windowMs) {
       bucket.pollingActive = false;
     }
@@ -114,7 +131,7 @@ export class PluginHostToolPollGuard {
     if (!bucket.pollingActive && bucket.timestamps.length < this.threshold) {
       bucket.nextExecAt = Math.max(bucket.nextExecAt, nowMs + this.minIntervalMs);
       bucket.nextWakeAt = Math.max(bucket.nextWakeAt, bucket.nextExecAt);
-      return { paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false };
+      return this.decision(bucket, nowMs, 0, false);
     }
 
     bucket.pollingActive = true;
@@ -140,12 +157,7 @@ export class PluginHostToolPollGuard {
         bucket.nextExecAt = curNow + this.minIntervalMs;
         bucket.nextWakeAt = Math.max(bucket.nextWakeAt, bucket.nextExecAt);
         bucket.lastTouchedAt = curNow;
-        return {
-          paced: totalDelayMs > 0,
-          delayMs: totalDelayMs,
-          suppressInfoLog: true,
-          isIdlePoll: true,
-        };
+        return this.decision(bucket, curNow, totalDelayMs, true);
       }
 
       const maxScheduledAt = curNow + this.maxDelayMs;
@@ -172,10 +184,30 @@ export class PluginHostToolPollGuard {
     };
   }
 
+  private decision(bucket: PollBucket, now: number, delayMs: number, isIdlePoll: boolean): PollDecision {
+    const paced = delayMs > 0;
+    const lastFailure = bucket.lastInvalidArgsAt;
+    if (bucket.repeatedInvalidArgs && lastFailure !== undefined && now >= lastFailure && now - lastFailure < INVALID_ARGS_BACKOFF_MS) {
+      return { paced, delayMs, suppressInfoLog: true, isIdlePoll: true, rejectInvalidArgs: true };
+    }
+    return {
+      paced, delayMs, suppressInfoLog: isIdlePoll, isIdlePoll,
+      recordResult: invalidArgs => {
+        const at = this.now();
+        const previous = bucket.lastInvalidArgsAt;
+        bucket.repeatedInvalidArgs = invalidArgs && previous !== undefined && at >= previous && at - previous < this.windowMs;
+        bucket.lastInvalidArgsAt = invalidArgs ? at : undefined;
+      },
+    };
+  }
+
   private clearPollingLatch(pluginId: string): void {
     const prefix = `${pluginId}\0`;
     for (const [key, bucket] of this.buckets) {
-      if (key.startsWith(prefix)) bucket.pollingActive = false;
+      if (!key.startsWith(prefix)) continue;
+      bucket.pollingActive = false;
+      bucket.lastInvalidArgsAt = undefined;
+      bucket.repeatedInvalidArgs = false;
     }
   }
 
