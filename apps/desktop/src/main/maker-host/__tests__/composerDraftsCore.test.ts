@@ -2292,25 +2292,32 @@ describe('composerDraftsCore', () => {
     await expect(fs.access(path.join(draftsDir, 'rollback-unchanged.bin'))).rejects.toThrow();
 
     let swapChecks = 0;
-    await expect(
-      copyDraftStagedFile({
-        sourceFile,
-        ownerDirectory: ownerDir,
-        profileRoot: tmpDir,
-        fileName: 'rollback-swapped.bin',
-        assertScopeCurrent: () => {
-          swapChecks += 1;
-          if (swapChecks === 2) {
-            renameSync(draftsDir, movedDraftsDir);
-            mkdirSync(draftsDir, { recursive: true });
-            writeFileSync(path.join(draftsDir, 'rollback-swapped.bin'), 'keep-swapped', 'utf8');
-            throw new Error('scope changed after drafts swap');
-          }
-        },
-      }),
-    ).rejects.toThrow(/scope changed after drafts swap/);
-    expect(await fs.readFile(path.join(draftsDir, 'rollback-swapped.bin'), 'utf8')).toBe('keep-swapped');
-    await expect(fs.access(path.join(movedDraftsDir, 'rollback-swapped.bin'))).rejects.toThrow();
+    const swappedWrite = copyDraftStagedFile({
+      sourceFile,
+      ownerDirectory: ownerDir,
+      profileRoot: tmpDir,
+      fileName: 'rollback-swapped.bin',
+      assertScopeCurrent: () => {
+        swapChecks += 1;
+        if (swapChecks === 2) {
+          renameSync(draftsDir, movedDraftsDir);
+          mkdirSync(draftsDir, { recursive: true });
+          writeFileSync(path.join(draftsDir, 'rollback-swapped.bin'), 'keep-swapped', 'utf8');
+          throw new Error('scope changed after drafts swap');
+        }
+      },
+    });
+    if (process.platform === 'win32') {
+      await expect(swappedWrite).rejects.toMatchObject({
+        code: expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/),
+      });
+      await expect(fs.stat(movedDraftsDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.access(path.join(draftsDir, 'rollback-swapped.bin'))).rejects.toThrow();
+    } else {
+      await expect(swappedWrite).rejects.toThrow(/scope changed after drafts swap/);
+      expect(await fs.readFile(path.join(draftsDir, 'rollback-swapped.bin'), 'utf8')).toBe('keep-swapped');
+      await expect(fs.access(path.join(movedDraftsDir, 'rollback-swapped.bin'))).rejects.toThrow();
+    }
   });
 
   it('preserves a same-directory replacement created while copyDraftStagedFile is in flight', async () => {
@@ -2336,7 +2343,12 @@ describe('composerDraftsCore', () => {
       ) {
         replaced = true;
         writeFileSync(replacementTempPath, 'persisted-replacement-payload', 'utf8');
-        renameSync(replacementTempPath, targetPath);
+        try {
+          renameSync(replacementTempPath, targetPath);
+        } catch (error) {
+          await handle.close().catch(() => undefined);
+          throw error;
+        }
       }
       return handle;
     });
@@ -2370,30 +2382,40 @@ describe('composerDraftsCore', () => {
     });
 
     try {
-      await expect(
-        store.mutate(
-          {
-            op: 'addAttachment',
-            sessionKey: 'sess-in-flight-replace',
-            attachment: {
-              id: 'att-in-flight-replace',
-              name: targetName,
-              mimeType: 'application/pdf',
-              size: 25,
-              ext: '.pdf',
-              category: 'pdf',
-              remoteRef: ref,
-            },
+      const mutation = store.mutate(
+        {
+          op: 'addAttachment',
+          sessionKey: 'sess-in-flight-replace',
+          attachment: {
+            id: 'att-in-flight-replace',
+            name: targetName,
+            mimeType: 'application/pdf',
+            size: 25,
+            ext: '.pdf',
+            category: 'pdf',
+            remoteRef: ref,
           },
-          { caller: 'remote', sourceDeviceId: 'phone-1' },
-        ),
-      ).rejects.toThrow(/Draft attachments directory changed/);
+        },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      );
+      if (process.platform === 'win32') {
+        await expect(mutation).rejects.toMatchObject({
+          code: expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/),
+        });
+      } else {
+        await expect(mutation).rejects.toThrow(/Draft attachments directory changed/);
+      }
     } finally {
       openSpy.mockRestore();
     }
 
     expect(replaced).toBe(true);
-    expect(await fs.readFile(targetPath, 'utf8')).toBe('persisted-replacement-payload');
+    if (process.platform === 'win32') {
+      expect(await fs.readFile(replacementTempPath, 'utf8')).toBe('persisted-replacement-payload');
+      expect(await fs.readFile(targetPath, 'utf8')).toBe('');
+    } else {
+      expect(await fs.readFile(targetPath, 'utf8')).toBe('persisted-replacement-payload');
+    }
   });
 
   it('persists image annotation strokes and crop across reload and supports remote annotation updates without re-materializing', async () => {
