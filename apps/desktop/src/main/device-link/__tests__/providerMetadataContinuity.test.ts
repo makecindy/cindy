@@ -136,6 +136,30 @@ describe('source refresh during metadata admission', () => {
     expect(joinedError).toBe(error);
     expect(metadataScopeChangeOf(error)).toBe('LOCAL_PRECONDITION');
   });
+
+  it('records the concrete change even when a joined waiter settles before the denied initiator', async () => {
+    await read('A', 'maker:get-capabilities', [], catalog);
+    await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const settledOrder: string[] = [];
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => {
+      settledOrder.push('denied');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    const joined = read('A', 'maker:get-capabilities', [], request, () => true, { waitForRefresh: true }).catch((reason: unknown) => {
+      settledOrder.push('joined');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    allowed = false;
+    finish(await catalog());
+    const [deniedOutcome, joinedOutcome] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(settledOrder).toEqual(['joined', 'denied']);
+    expect(deniedOutcome).toMatchObject({ reason: { message: 'Metadata scope changed' }, change: 'LOCAL_PRECONDITION' });
+    expect(joinedOutcome).toEqual({ reason: (deniedOutcome as { reason: unknown }).reason, change: 'LOCAL_PRECONDITION' });
+  });
 });
 
 describe('shared catalog fresh window', () => {

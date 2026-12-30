@@ -548,7 +548,7 @@ export async function invokeProviderMetadataContinuity(
     const originalSource = sourceVersion();
     const originalConnection = connectionVersion();
     try {
-      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, captured, options);
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
       const latestSource = sourceVersion();
@@ -640,6 +640,7 @@ async function readProviderMetadataOnce(
   resolved: ResolvedMetadataRead,
   request: () => Promise<InvokeResultPayload>,
   allowed: () => boolean,
+  captured: ScopeFacts,
   options?: ProviderMetadataReadOptions,
 ): Promise<InvokeResultPayload> {
   const { target, hostTarget, channel, freshEligible } = resolved;
@@ -698,6 +699,9 @@ async function readProviderMetadataOnce(
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
+  };
+  capturedScope.onScopeChanged = (error: Error): void => {
+    noteMetadataScopeChange(error, primaryScopeChange(scopeChanges(target, captured, allowed, hostTarget)));
   };
   if (options?.waitForRefresh) capturedScope.waitForRefresh = true;
   else if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
