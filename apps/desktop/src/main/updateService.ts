@@ -2089,15 +2089,26 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (requiresManagedHost && readyFilePath && !(await packageHasManagedHost(readyFilePath, process.platform))) {
-    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(readyFilePath));
+  const stagedPackage = () => {
     const info = readPatchInfo(getUpdatesDir());
-    if (info?.sha256 && info.fileName === path.basename(readyFilePath)) {
-      hostlessPackageHashes.add(info.sha256.toLowerCase());
-    }
+    return {
+      file: readyFilePath,
+      sha256: readyFilePath && info?.fileName === path.basename(readyFilePath) ? info.sha256?.toLowerCase() : undefined,
+    };
+  };
+  const sameStagedPackage = (other: ReturnType<typeof stagedPackage>): boolean => {
+    const current = stagedPackage();
+    return current.file === other.file && current.sha256 === other.sha256;
+  };
+  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await packageHasManagedHost(checkedPackage.file, process.platform))) {
+    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    // Only a package that is still on disk was really read and found without the Host.
+    if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
     isRelaunching = false;
     autoRelaunchInProgress = false;
-    discardStagedPatchFiles();
+    // A download may have replaced the staged package while it was being read; keep the new one.
+    if (sameStagedPackage(checkedPackage)) discardStagedPatchFiles();
     return;
   }
 
@@ -2177,6 +2188,13 @@ async function executeRelaunchUnguarded(
     || (options?.shouldProceed && !options.shouldProceed())
   ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
+  if (checkedPackage && !sameStagedPackage(checkedPackage)) {
+    log.info('executeRelaunch() cancelled — the staged package changed after the managed Host check');
     isRelaunching = false;
     autoRelaunchInProgress = false;
     return;
