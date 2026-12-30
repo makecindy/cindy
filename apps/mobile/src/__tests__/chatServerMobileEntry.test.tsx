@@ -4565,4 +4565,85 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     releaseLoad();
     await render();
   });
+
+  it('keeps a restored hidden group when /conversations finishes before /conversation-list-state and before opening the group', async () => {
+    let hidden = true;
+    let listRevision = 1;
+    let holdListState: Promise<void> | null = null;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) {
+        if (holdListState) await holdListState;
+        return [{ conversationId: id, hidden, revision: listRevision }];
+      }
+      if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '1' }];
+      return original(path, options);
+    });
+
+    await render();
+    expect(roster.items).toHaveLength(0);
+
+    hidden = false;
+    listRevision += 1;
+    let releaseListState!: () => void;
+    holdListState = new Promise<void>(resolve => { releaseListState = resolve; });
+    h.auth.apiFetch.mockClear();
+    let refreshDone!: Promise<void>;
+    await act(async () => { refreshDone = roster.refresh(); });
+    await vi.waitFor(() => {
+      expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).startsWith('/v1/conversations?'))).toBe(true);
+    });
+    releaseListState();
+    await act(async () => { await refreshDone; });
+    expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+
+    hidden = true;
+    listRevision += 1;
+    holdListState = null;
+    await act(async () => { await roster.refresh(); });
+    expect(roster.items).toHaveLength(0);
+
+    hidden = false;
+    listRevision += 1;
+    showChat = true;
+    await render();
+    expect(chat.state.kind).toBe('ready');
+  });
+
+  it('retries failed activity reads on the 30s poll instead of treating undefined activity as idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const original = h.auth.apiFetch.getMockImplementation()!;
+      const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
+      vi.stubGlobal('WebSocket', class {
+        readyState = 1; onmessage = null; onopen = null; onclose = null; onerror = null;
+        send = vi.fn(); close() {}
+        constructor() { sockets.push(this); }
+      });
+      let failPlans = true;
+      h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+        if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '1' }];
+        if (path === `/v1/conversations/${id}/snapshot`) return { room: { ...room, head: '1' }, members: [], messages: [], cursor: '1', reads: [] };
+        if (path === `/v1/conversations/${id}/plans`) {
+          if (failPlans) throw new Error('TEMP_UNAVAILABLE');
+          return [{ status: 'waiting', creator_id: self }];
+        }
+        return original(path, options);
+      });
+      await render();
+      await act(async () => { sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'ready', actorId: self }) }); });
+      expect(roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity).toBeUndefined();
+
+      failPlans = false;
+      h.auth.apiFetch.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+        for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      });
+      expect(roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase).toBe('needs-interaction');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

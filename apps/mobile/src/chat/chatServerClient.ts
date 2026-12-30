@@ -1635,7 +1635,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
     },
-    async list(): Promise<ChatRoom[]> {
+    async list(options?: { includeHidden?: boolean }): Promise<ChatRoom[]> {
+      const includeHidden = options?.includeHidden === true;
       const rooms = new Map<string, ChatRoom>();
       const cursors = new Set<string>();
       let after: string | undefined;
@@ -1645,7 +1646,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         for (const room of page) {
           chatId(room.id);
           if (!['direct', 'group', 'channel'].includes(room.kind)) throw new Error('INVALID_CHAT_LIST');
-          if (room.state === 'joined' && room.kind === 'group' && !personalList.hidden(room.id)) rooms.set(room.id, room);
+          if (room.state === 'joined' && room.kind === 'group' && (includeHidden || !personalList.hidden(room.id))) rooms.set(room.id, room);
         }
         const next = page.length === 100 ? chatId(page.at(-1)!.id) : undefined;
         if (next) {
@@ -1654,7 +1655,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         }
         after = next;
       } while (after);
-      return [...rooms.values()].filter(room => !personalList.hidden(room.id));
+      return includeHidden ? [...rooms.values()] : [...rooms.values()].filter(room => !personalList.hidden(room.id));
     },
     async me(options?: { allowStale?: boolean; signal?: AbortSignal }): Promise<string> {
       return identity(options);

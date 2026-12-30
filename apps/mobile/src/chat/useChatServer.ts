@@ -387,7 +387,7 @@ export function useChatServerRoster(enabled: boolean) {
       if (!current()) return;
       const [, rawRooms] = await Promise.all([
         api.client.syncListState(refreshMetadata),
-        api.client.list(),
+        api.client.list({ includeHidden: true }),
       ]);
       if (!current()) return;
       const rooms = rawRooms.filter(room => !api.client.personalList.hidden(room.id));
@@ -439,7 +439,7 @@ export function useChatServerRoster(enabled: boolean) {
               readMarkersOnly ? now - prev.at < FULL_READ_REUSE_MS
                 : !fullMetadata && !run.reasons.includes('changed') && !run.reasons.includes('read-markers')
             ));
-            const prevActivityIdle = !prev?.activity || prev.activity.phase === 'idle';
+            const prevActivityIdle = prev?.activity?.phase === 'idle';
             const reuseActivity = reuseRecentConnected
               || (pollOnly && reuseSnapshot && prevActivityIdle)
               || (!readMarkersOnly && reuseSnapshot && prevActivityIdle && now - prev!.at < FULL_READ_REUSE_MS)
@@ -518,7 +518,6 @@ export function useChatServerRoster(enabled: boolean) {
     if (!enabled || !api.enabled) return;
     let stopSocket: (() => void) | undefined;
     let socketState: 'connecting' | 'syncing' | 'subscribed' = 'connecting';
-    let needsActorRefreshOnAvailable = false;
     let lastActorHead: string | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     const start = () => {
@@ -567,13 +566,7 @@ export function useChatServerRoster(enabled: boolean) {
             }
           }
           return read({ reason: markersOnly ? 'read-markers' : 'changed' });
-        }, available: () => {
-          socketState = 'subscribed';
-          if (needsActorRefreshOnAvailable) {
-            needsActorRefreshOnAvailable = false;
-            api.notifyActorsChanged();
-          }
-        }, unavailable: () => { socketState = 'connecting'; needsActorRefreshOnAvailable = true; } });
+        }, available: () => { socketState = 'subscribed'; api.notifyActorsChanged(); }, unavailable: () => { socketState = 'connecting'; } });
       }).catch(() => {});
     };
     const stop = () => {
@@ -993,12 +986,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const started = Date.now();
     let stopTrackingPosts: (() => void) | undefined;
     try {
-      if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
-      const forceListSync = run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason));
+      const forceListSync = run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason))
+        || api.client.personalList.hidden(groupId);
       let listSyncDone = false;
       let loadSettled = false;
       const listSync = waitForRemoteSync(run.signal, () => api.client.syncListState(forceListSync, { signal: run.signal }))
         .then(() => { listSyncDone = true; });
+      if (api.client.personalList.hidden(groupId)) {
+        await listSync;
+        if (!current()) return;
+        if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
+      }
       const previousEntry = page.current?.identity === identity ? page.current : null;
       const previous = previousEntry?.page ?? null;
       const oldest = previous?.messages.filter(message => !threadRootId || message.threadRootId === threadRootId).reduce<string | undefined>((oldest, message) => !oldest || BigInt(message.seq) < BigInt(oldest) ? message.seq : oldest, undefined);
