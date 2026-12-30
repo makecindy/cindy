@@ -14,6 +14,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 const target = { agent: 'codex' as const, providerId: 'openai', modelId: 'gpt-test' };
+const piTarget = { ...target, agent: 'pi' as const };
 const view = (limit: number | null) => ({ limit, isCustomized: limit !== null });
 const get = vi.fn();
 const set = vi.fn();
@@ -31,7 +32,6 @@ beforeEach(() => {
 });
 
 describe('provider refresh during model settings saves', () => {
-  const piTarget = { ...target, agent: 'pi' as const };
   const saved = { ...view(128_000), compaction: { pct: 90, isCustomized: false } };
   const mutations = [
     { name: 'window', start: (hook: ReturnType<typeof useModelContextLimit>) => hook.setLimit(256_000),
@@ -206,6 +206,19 @@ describe('context editor request ownership', () => {
     expect(get).toHaveBeenCalledTimes(2);
     expect(hook.result.current.limit).toBe(500_000);
     expect(hook.result.current.error).toBe(true);
+    hook.unmount();
+  });
+
+  it('keeps the Host pressure reason through a failed rollback read and clears it after retry', async () => {
+    get.mockResolvedValueOnce(view(500_000)).mockRejectedValueOnce(new Error('read failed'));
+    set.mockRejectedValueOnce(Object.assign(new Error('context pressure'), { code: 'MODEL_CONTEXT_LIMIT_HIGH_USAGE' }))
+      .mockResolvedValueOnce(view(null));
+    const hook = renderHook(() => useModelContextLimit(piTarget));
+    await act(async () => {});
+    await act(async () => { await hook.result.current.reset(); });
+    expect(hook.result.current).toMatchObject({ limit: 500_000, errorKey: 'ipcError.MODEL_CONTEXT_LIMIT_HIGH_USAGE' });
+    await act(async () => { await hook.result.current.reset(); });
+    expect(hook.result.current).toMatchObject({ limit: null, error: false, errorKey: null });
     hook.unmount();
   });
 

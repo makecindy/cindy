@@ -20,6 +20,7 @@ import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '.
 import { resetExecutableMediaModelCache } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { hostBlobStore } from '../media-store.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -198,7 +199,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   await start();
   cleanup.after(() => projection.setOwner(null, null, null, 0));
   const call = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
     enterprise: hostEnterpriseMedia,
     captureWriter: () => captureHostMediaWriter(() => 0),
@@ -271,8 +273,66 @@ test('the gate refuses gateway models, invocations prepared elsewhere and local 
     sourceInvocationId: foreign })).errorCode, 'INVOCATION_NOT_FOUND');
   assert.equal(f.state.gatewayPosts, 0);
   assert.equal((await f.call({ action: 'poll', invocationId: 'missing' })).errorCode, 'INVOCATION_NOT_FOUND');
-  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'MEDIA_REFERENCE_INVALID');
   assert.equal((await f.call({ action: 'import_image', path: '/tmp/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+});
+
+test('the Host agent media gate resolves account-owned managed attachments without enterprise catalog and enforces session, symlink, and ownership checks', async t => {
+  const f = await fixture(t);
+  const sessionId = 'beb118ea-ed99-4b76-b6c3-588374638885';
+  const deletedSessionId = '11111111-2222-4333-8444-555555555555';
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(sessionId, 'active', 'desktop', 1, 1);
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(deletedSessionId, 'deleted', 'desktop', 1, 1);
+
+  const sourceSvg = path.join(f.profileDir, 'source-logo.svg');
+  fs.writeFileSync(sourceSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const cache = createImageCacheStore(() => f.profileDir);
+  const stored = await cache.copyFromPath({ sessionId, sourcePath: sourceSvg, originalName: 'Logo.svg' });
+  const deletedStored = await cache.copyFromPath({ sessionId: deletedSessionId, sourcePath: sourceSvg, originalName: 'Deleted.svg' });
+
+  f.removeSnapshot();
+  await f.projection.refreshMedia();
+  assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+
+  const resolved = await f.call({ action: 'resolve_local_path', url: stored.url }, undefined, sessionId);
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.url, stored.url);
+  assert.equal(resolved.local_path, cache.resolveSafe(stored.url).absPath);
+  assert.equal(resolved.mime_type, 'image/svg+xml');
+
+  const crossSessionRestricted = await f.call(
+    { action: 'resolve_local_path', url: stored.url },
+    undefined,
+    'other-session',
+    undefined,
+    undefined,
+    { restrictedToSessionId: 'other-session' },
+  );
+  assert.equal(crossSessionRestricted.errorCode, 'MEDIA_FILE_NOT_FOUND');
+
+  assert.equal((await f.call({ action: 'resolve_local_path', url: deletedStored.url })).errorCode, 'MEDIA_FILE_NOT_FOUND');
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: 'xdt-image://unknown-account-session/logo.svg' })).errorCode,
+    'MEDIA_FILE_NOT_FOUND',
+  );
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: `${stored.url}.xdt-meta.json` })).errorCode,
+    'MEDIA_REFERENCE_INVALID',
+  );
+
+  if (process.platform !== 'win32') {
+    const symlinkName = 'linked-logo.svg';
+    const symlinkPath = path.join(cache.getSessionDir(sessionId), symlinkName);
+    fs.symlinkSync(sourceSvg, symlinkPath);
+    assert.equal(
+      (await f.call({ action: 'resolve_local_path', url: `xdt-image://${sessionId}/${symlinkName}` })).errorCode,
+      'MEDIA_FILE_NOT_FOUND',
+    );
+  }
 });
 
 test('disabled models and a missing snapshot remove enterprise media, and a rejected key reads the snapshot again', async t => {

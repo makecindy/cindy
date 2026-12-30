@@ -2997,4 +2997,18 @@ describe('工具错误遥测', () => {
     await callTool(client, 'read_sheet', { path: 'ghost.csv' });
     expect(warn).toHaveBeenCalled();
   });
+
+  it('authorizeCall.run 抛出自带 code 的错误时保留原错误码', async () => {
+    const client = await connect({
+      authorizeCall: async () => ({
+        ok: true,
+        run: async () => {
+          throw new DocsPathError('PATH_NOT_ALLOWED', '路径控制权已变更', '请重试');
+        },
+      }),
+    });
+    const result = await callTool(client, 'make_docx', { outPath: 'a.docx', markdown: 'hi' });
+    expect(result.ok).toBe(false);
+    expect(result.errorCode).toBe('PATH_NOT_ALLOWED');
+  });
 });

@@ -75,7 +75,7 @@ describe('dispatchTabOp — happy path', () => {
     expect(typeof sent.reqId).toBe('string');
 
     const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
-    handler?.(null, { reqId: sent.reqId, ok: true, tabId: 't-fresh' });
+    handler?.({ sender: wc }, { reqId: sent.reqId, ok: true, tabId: 't-fresh' });
 
     const result = await pending;
     expect(result).toEqual({ reqId: sent.reqId, ok: true, tabId: 't-fresh' });
@@ -92,6 +92,22 @@ describe('dispatchTabOp — happy path', () => {
     const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
     const ack = handler?.(null, { reqId: 'no-such', ok: true, tabId: 't' });
     expect(ack).toEqual({ ok: true });
+  });
+
+  it('accepts confirmation of a pin only from the window that received the request', async () => {
+    const owner = fakeWc();
+    const opts: RendererBridgeOptions = {
+      getHostWebContents: () => owner as unknown as Electron.WebContents,
+      logger: logger(),
+    };
+    registerTabOpResultHandler(opts);
+
+    const pending = dispatchTabOp({ op: 'confirm-pin', tabId: 't1', webContentsId: 42 }, opts);
+    const { reqId } = owner.send.mock.calls[0][1] as { reqId: string };
+    const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
+    expect(handler?.({ sender: fakeWc() }, { reqId, ok: true })).toMatchObject({ ok: false });
+    expect(handler?.({ sender: owner }, { reqId, ok: true })).toEqual({ ok: true });
+    await expect(pending).resolves.toEqual({ reqId, ok: true });
   });
 });
 
@@ -211,7 +227,7 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
     );
     const sent = wc.send.mock.calls[0][1] as { reqId: string };
     getRegisteredHandler('rsb-browser-bridge:tab-op-result')?.(
-      null,
+      { sender: wc },
       { reqId: sent.reqId, ok: true },
     );
 
@@ -281,7 +297,7 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
 
     const sent = wc.send.mock.calls[0][1] as { reqId: string };
     const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
-    handler?.(null, { reqId: sent.reqId, ok: true, tabId: 't1' });
+    handler?.({ sender: wc }, { reqId: sent.reqId, ok: true, tabId: 't1' });
     await expect(pending).resolves.toMatchObject({ ok: true, tabId: 't1' });
   });
 
@@ -327,7 +343,7 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
 
     const sent = popoutWc.send.mock.calls[0][1] as { reqId: string };
     const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
-    handler?.(null, {
+    handler?.({ sender: popoutWc }, {
       reqId: sent.reqId,
       ok: true,
       tabs: [{ tabId: 't-pop', url: 'https://pop.example', title: 'Pop' }],

@@ -216,8 +216,9 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     if (request.target?.kind !== 'project') return false;
     if (request.useWorktree === true && ports.worktrees?.available() !== true) return true;
     const route = request.route as Partial<PluginTargetRoute> | undefined;
-    return !ports.projects || route === undefined || (typeof route === 'object' && route !== null
-      && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));
+    return !ports.projects || (route === undefined && ports.projects.supportsDefaultRoute?.() !== true)
+      || (typeof route === 'object' && route !== null
+        && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));
   };
 
   return {

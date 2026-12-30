@@ -204,6 +204,7 @@ import {
   trustReceivedShareCredentialConsent,
 } from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
+import { createAutoReviewAskText } from './autoReviewAskText.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
@@ -269,6 +270,7 @@ import {
   resolvePiRuntimeModelDescriptor,
   resolvePiGatewayDescriptorProviderId,
 } from './catalog-to-descriptors.js';
+import { getDesktopProviderModelAccessCatalog } from './subscriptionPoolCatalog.desktop.js';
 import { resolveDesktopModelContextProviderId, readStoredSessionContextWindowBudget, resolveConfiguredContextWindow, applySessionContextWindowBudgetToCreateOpts } from './model-context-settings.js';
 import { createClaudeModelResolvers, createCodexModelResolvers } from './engineModelResolvers.js';
 import { createCodexCapabilityRouting } from './codexCapabilityRouting.js';
@@ -323,7 +325,7 @@ import { resolveDesktopClaudeSubagentModelAccess } from './subagent-model-access
 import { claudeSubagentUsageBridge } from './claude-subagent-usage-bridge.js';
 import { createAutoPermissionReviewer } from './auto-permission-reviewer.js';
 import { createToolLoopReviewer } from './tool-loop-reviewer.js';
-import { createCustomAutoReviewFallback, requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { createCustomAutoReviewFallback, requestExplicitUtilityText, requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
@@ -571,6 +573,7 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+  hostAskText: createAutoReviewAskText(t),
 });
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
@@ -2420,7 +2423,7 @@ export function getMaker(): Maker {
           }
           await applySessionContextWindowBudgetToCreateOpts(
             sessionId, opts as Parameters<typeof applySessionContextWindowBudgetToCreateOpts>[1],
-            getActiveCatalog(),
+            getDesktopProviderModelAccessCatalog(),
           );
           await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);
           if (opts.vendorOptions && STARTUP_GHOST_TOOLS_OWNER_KEY in opts.vendorOptions) {
@@ -2662,11 +2665,12 @@ export function getMaker(): Maker {
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
       withRehydrateCloseSuppressed(session.id, () => baseRecyclePiRuntimeIfResourcesDrifted(session));
     installRemoteAgentHost({
+      getTextGenerator: () => requestExplicitUtilityText,
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
       settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
         resolveConfiguredContextWindow(
-          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          getDesktopProviderModelAccessCatalog(), kind, providerId, model, budget, undefined,
           settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
@@ -3150,6 +3154,49 @@ export async function softCloseCcSessionsForHost(
     } catch (e) {
       desktopMakerLogger.warn('softCloseCcSessionsForHost: close failed', {
         sessionId: s.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}
+
+export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'): Promise<void> {
+  const maker = _maker;
+  if (maker) {
+    const closeActiveLocal = async (): Promise<void> => {
+      const active = maker
+        .listActiveSessions()
+        .filter((s) => s.agentKind === kind && !s.remoteHostId && !s.agentDeviceId);
+      for (const session of active) {
+        try {
+          await withRehydrateCloseSuppressed(session.id, async () => {
+            await maker.closeSession(session.id);
+          });
+        } catch (e) {
+          desktopMakerLogger.warn('stopLocalManagedCliRuntime: close session failed', {
+            kind,
+            sessionId: session.id,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+    };
+    await closeActiveLocal();
+    try {
+      await maker.closeLocalAgentSessionsForEngine(kind);
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: close local app sessions failed', {
+        kind,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    await closeActiveLocal();
+  }
+  if (kind === 'codex' && _codexAgent) {
+    try {
+      await _codexAgent.disposeAllLocalHosts('Managed Codex CLI uninstalled');
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex hosts failed', {
         error: e instanceof Error ? e.message : String(e),
       });
     }

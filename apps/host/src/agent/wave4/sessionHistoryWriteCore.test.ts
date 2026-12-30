@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { Maker, Session, type Logger } from '@cindy/maker-core';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, ghostCards, sessionPrRefs } from '../../../../desktop/src/main/localDb/schema.js';
 import { createShadowSavepoint } from '../../../../desktop/src/main/git-snapshot/gitSnapshotService.js';
@@ -45,7 +45,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     });
   }
   const state = {
-    held: false, epoch: 1, document: 'original', busy: false, starts: 0, closes: 0, navigations: 0, rewinds: 0, drains: 0, stops: [] as string[],
+    held: false, epoch: 1, document: 'original', busy: false, canWrite: true, starts: 0, closes: 0, navigations: 0, rewinds: 0, drains: 0, stops: [] as string[],
     onStart() {}, afterRestore() {}, beforeDispatch() {}, afterDispatch() {}, failNative: '' as '' | 'before' | 'after', delivery: () => true,
   };
   const occupancy = await admitHostProfile(profile, profile, {
@@ -174,7 +174,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     restoreWorkspace: workspace,
   };
   let currentEngine: SessionHistoryWriteEngine | null = engine;
-  const controller = new AbortController();
+  let controller = new AbortController();
   const owner = { dataOwnerId: f.owner, ownerGeneration: 1 };
   const active = { ...owner };
   const writes = createSessionHistoryWrites({
@@ -199,6 +199,14 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     request: request as typeof ctx, document: 'original', signal: controller.signal,
     assertCurrent() { if (state.document !== 'original') throw Object.assign(new Error('window replaced'), { code: 'PERMISSION_DENIED' }); },
   });
+  const device = { controllerDeviceId: 'original', channel: 'maker:rewind:commit' };
+  const fromDevice = (source = device, options: object = { allowFileRestore: false }) => runDeviceLinkInvokeContext(source, () => {
+    const origin = getDeviceLinkInvokeContext();
+    return writes('maker:rewind:commit', ['source', 'q', options], { ...call(), assertWritable() {
+      if (!state.canWrite || getDeviceLinkInvokeContext() !== origin)
+        throw Object.assign(new Error('device write retired'), { code: 'PERMISSION_DENIED' });
+    } });
+  });
   const change = (cut: string) => {
     switch (cut) {
       case 'hold': state.held = true; state.epoch++; break;
@@ -221,7 +229,8 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     }
   };
   return {
-    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, reads, lease,
+    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, reads, lease, fromDevice,
+    reconnect() { controller = new AbortController(); },
     navigate: (request?: object) => writes('maker:navigate-session-tree', ['source', 'entry', { summarize: true }], call(request)),
     tree: () => reads('maker:get-session-tree', ['source'], call()),
     rewind: (options: object = { allowFileRestore: false }, request?: object, clientId = 'q') =>
@@ -437,7 +446,8 @@ for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['fin
       a[revoke]();
     };
     await assert.rejects(a.write(action));
-    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length], [1, [], 0]);
+    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length],
+      action === 'rewind' ? [1, ['q', 'reply'], 1] : [1, [], 0]);
     assert.equal(a.delivered(), false);
     b!.call.assertCurrent();
     assert.equal(b!.delivered(), true);
@@ -620,6 +630,43 @@ test('a rewind asked to stop the running task first waits for it and rewinds onc
   assert.equal(fs.readFileSync(file, 'utf8'), 'changed\n');
 });
 
+test('a device of the same account rewinds a live or stopped task once, and a retry returns the first result', async t => {
+  for (const mode of ['live', 'cold'] as const) for (const options of [undefined, { stopIfRunning: true }, { requireLatestUser: true, allowFileRestore: false }]) {
+    const f = await fixture(t, mode);
+    f.state.onStart = () => assert.equal(getDeviceLinkInvokeContext(), null);
+    f.state.canWrite = false;
+    await assert.rejects(f.fromDevice(undefined, options), { code: 'PERMISSION_DENIED' });
+    assert.deepEqual([f.state.rewinds, f.rewound()], [0, []]);
+    f.state.canWrite = true;
+    const first = await f.fromDevice(undefined, options) as { id: string };
+    assert.equal(first.id, 'source');
+    assert.deepEqual(await f.fromDevice(undefined, options), first);
+    assert.deepEqual([f.state.rewinds, f.rewound(), f.events.length], [1, ['q', 'reply'], 1]);
+  }
+});
+
+test('a device that loses write access before the native rewind changes nothing', async t => {
+  const f = await fixture(t, 'live');
+  f.state.beforeDispatch = () => { f.state.canWrite = false; };
+  await assert.rejects(f.fromDevice());
+  assert.deepEqual([f.state.rewinds, f.rewound(), f.events], [0, [], []]);
+});
+
+for (const [caller, mode] of [['device', 'live'], ['device', 'cold'], ['window', 'live'], ['window', 'cold']] as const) {
+  test('a ' + mode + ' rewind whose ' + caller + ' goes away after the native rewind still finishes and stays repeatable', async t => {
+    const f = await fixture(t, mode);
+    const run = () => caller === 'device' ? f.fromDevice() : f.rewind();
+    f.state.afterDispatch = () => { f.state.canWrite = false; f.change('document'); f.change('abort'); };
+    await run().catch(() => {});
+    assert.deepEqual([f.state.rewinds, f.rewound(), f.events.map(event => event.type)], [1, ['q', 'reply'], ['message_deleted']]);
+    f.state.canWrite = true;
+    f.state.document = 'original';
+    f.reconnect();
+    assert.equal((await run() as { id: string }).id, 'source');
+    assert.deepEqual([f.state.rewinds, f.events.length], [1, 1]);
+  });
+}
+
 test('a stale preview target is refused and the restored runtime is closed', async t => {
   const f = await fixture(t);
   f.f.raw.exec("UPDATE messages SET rewind_at=5 WHERE client_id='q'");
@@ -714,8 +761,11 @@ test('refuses other callers, Device Link requests and missing documents without 
     await assert.rejects(f.navigate(request), { code: 'PERMISSION_DENIED' });
     await assert.rejects(f.rewind(undefined, request), { code: 'PERMISSION_DENIED' });
   }
-  await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:rewind:commit' }, () => f.rewind()),
-    { code: 'PERMISSION_DENIED' });
+  const device = { controllerDeviceId: 'original', channel: 'maker:rewind:commit' };
+  await assert.rejects(runDeviceLinkInvokeContext(device, () => f.rewind()), { code: 'PERMISSION_DENIED' });
+  const sharedTask = { taskId: 'task', memberId: 'member' };
+  for (const source of [{ ...device, controllerDeviceId: 'peer' }, { ...device, channel: 'maker:rewind:preview' }, { ...device, sharedTask }])
+    await assert.rejects(f.fromDevice(source as unknown as typeof device), { code: 'PERMISSION_DENIED' }, JSON.stringify(source));
   assert.deepEqual([f.state.starts, f.state.navigations, f.state.rewinds], [0, 0, 0]);
 });
 

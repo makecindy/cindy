@@ -14,6 +14,7 @@
   "reconnect": "重连",
   "restart": "重启",
   "retry": "重试",
+  "confirmMultiline": "欲发送多行文字乎？命令或即行。",
   "send": "发",
   "inputPlaceholder": "书令或入文…",
   "ctrlArmedPlaceholder": "已按 Ctrl — 请入一键（如 d、l、z）…",

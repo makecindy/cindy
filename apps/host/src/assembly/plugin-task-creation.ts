@@ -119,6 +119,7 @@ export function bindPluginTaskCreation(
           if (activeOwnerScopeKey() !== scope) throw ownerChanged();
           return getSelectedNewMakerRoute(scope);
         },
+        readCurrentNewTaskRoute: () => getSelectedNewMakerRoute(activeOwnerScopeKey()),
         availableAgents: () => liveGraph().agents,
         availableModels: agent => liveGraph().maker.getCapabilities(agent).availableModels,
         readProviderRouting: async () => buildLocalProviderRoutingContext(
