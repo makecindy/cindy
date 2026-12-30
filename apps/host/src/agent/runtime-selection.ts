@@ -42,6 +42,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
+  refreshPiModelSettingsUnderLock,
   piModelSelectionUnderLockOptions,
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
@@ -1868,19 +1869,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             targets,
             inferProviderId,
             withSessionLock: withSendToSessionLock,
-            applyPiRefresh: async (sessionId, model, providerId) => {
-              const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-              const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-                source: 'agent',
-                sessionLockHeld: true,
-                applyingUserSelectionOnSend: true,
-                expectedGeneration: generation,
-                refreshPiConfiguration: true,
-              });
-              if (result.contextWindowConfirmationRequired) {
-                throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
-              }
-            },
+            applyPiRefresh: (sessionId, model, providerId) =>
+              refreshPiModelSettingsUnderLock(handleSetModel, sessionId, model, providerId),
             hasPendingSelection: (sessionId) => {
               const pending = getPendingSessionRuntimeMutation(sessionId);
               return !!pendingSwitches.get(sessionId) ||

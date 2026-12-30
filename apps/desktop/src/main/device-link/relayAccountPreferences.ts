@@ -4,10 +4,17 @@ export { AccountPreferenceError } from '../account-preferences/accountPreference
 
 const preferences = createDesktopAccountPreferences('relay');
 
-export function readAccountPreference(key: string): Promise<{ value: unknown; revision: number }> {
-  return preferences.read(key);
+export function readAccountPreference(
+  key: string,
+  assertCurrent?: () => void,
+): Promise<{ value: unknown; revision: number }> {
+  return preferences.read(key, assertCurrent);
 }
 
-export function updateAccountPreference(key: string, update: (value: unknown) => unknown): Promise<void> {
-  return preferences.update(key, update);
+export function updateAccountPreference(
+  key: string,
+  update: (value: unknown) => unknown,
+  assertCurrent?: () => void,
+): Promise<void> {
+  return preferences.update(key, update, assertCurrent);
 }
