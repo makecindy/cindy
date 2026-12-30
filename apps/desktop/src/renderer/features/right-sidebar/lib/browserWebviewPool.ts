@@ -31,9 +31,12 @@ interface PoolEntry {
   lastVisibleSize: { width: number; height: number } | null;
   activeOwner: HTMLElement | null;
   presentationKey: string;
+  pauseOrigin: string | undefined;
+  pauseTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const POOL_CAPACITY = 5;
+const PARKED_PAUSE_DELAY_MS = 10_000;
 const POOL_CONTAINER_ID = 'browser-webview-pool';
 const DEFAULT_PARKED_WIDTH = 1280;
 const DEFAULT_PARKED_HEIGHT = 720;
@@ -101,6 +104,42 @@ class BrowserWebviewPoolImpl {
     }
     entry.wrapper.dataset.poolPresentation = 'parked';
     entry.wrapper.setAttribute('aria-hidden', 'true');
+    this.syncParkedPause(entry);
+  }
+
+  private isOnPauseOrigin(entry: PoolEntry): boolean {
+    if (!entry.pauseOrigin) return false;
+    try {
+      return new URL(entry.webview.getURL()).origin === entry.pauseOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  private syncParkedPause(entry: PoolEntry): void {
+    if (entry.wrapper.dataset.poolPresentation !== 'parked' || this.pinned.has(entry.tabId)) return;
+    if (!this.isOnPauseOrigin(entry)) {
+      this.resume(entry);
+      return;
+    }
+    if (entry.pauseTimer !== null || entry.wrapper.style.visibility === 'hidden') return;
+    entry.pauseTimer = setTimeout(() => {
+      entry.pauseTimer = null;
+      if (this.isOnPauseOrigin(entry)) entry.wrapper.style.visibility = 'hidden';
+    }, PARKED_PAUSE_DELAY_MS);
+  }
+
+  private resume(entry: PoolEntry): void {
+    if (entry.pauseTimer !== null) clearTimeout(entry.pauseTimer);
+    entry.pauseTimer = null;
+    entry.wrapper.style.removeProperty('visibility');
+  }
+
+  setPauseOrigin(tabId: string, pauseOrigin: string | undefined): void {
+    const entry = this.entries.get(tabId);
+    if (!entry || entry.pauseOrigin === pauseOrigin) return;
+    entry.pauseOrigin = pauseOrigin;
+    this.syncParkedPause(entry);
   }
 
   acquire(tabId: string): PoolEntry {
@@ -132,6 +171,8 @@ class BrowserWebviewPoolImpl {
       lastVisibleSize: null,
       activeOwner: null,
       presentationKey: '',
+      pauseOrigin: undefined,
+      pauseTimer: null,
     };
     this.applyParkedPresentation(entry);
     this.lifecycleCleanups.set(tabId, this.observeGuestLifecycle(entry));
@@ -162,6 +203,7 @@ class BrowserWebviewPoolImpl {
     entry.lastVisibleSize = { width, height };
     if (entry.presentationKey === key) return;
     entry.presentationKey = key;
+    this.resume(entry);
     const { style } = entry.wrapper;
     style.left = `${left}px`;
     style.top = `${top}px`;
@@ -203,6 +245,7 @@ class BrowserWebviewPoolImpl {
       this.lifecycleCleanups.delete(tabId);
     }
     e.activeOwner = null;
+    this.resume(e);
     releaseBrowserAudio(e.webview);
     e.wrapper.remove();
     this.entries.delete(tabId);
@@ -215,12 +258,16 @@ class BrowserWebviewPoolImpl {
   pinForAutomation(tabId: string): boolean {
     if (this.pinned.has(tabId)) return false;
     this.pinned.add(tabId);
+    const entry = this.entries.get(tabId);
+    if (entry) this.resume(entry);
     this.firePinChange(tabId, true);
     return true;
   }
 
   unpinForAutomation(tabId: string): boolean {
     if (!this.pinned.delete(tabId)) return false;
+    const entry = this.entries.get(tabId);
+    if (entry) this.syncParkedPause(entry);
     this.firePinChange(tabId, false);
     return true;
   }
@@ -275,18 +322,25 @@ class BrowserWebviewPoolImpl {
     const onStartLoading = () => {
       entry.guestFailure = null;
     };
+    const onGuestCommit = () => {
+      if (entry.pauseOrigin) this.syncParkedPause(entry);
+    };
     const onGuestClose = () => this.fireGuestClose(entry.tabId);
 
     entry.webview.addEventListener('render-process-gone', onRenderProcessGone);
     entry.webview.addEventListener('unresponsive', onUnresponsive);
     entry.webview.addEventListener('responsive', onResponsive);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
+    entry.webview.addEventListener('did-navigate', onGuestCommit);
+    entry.webview.addEventListener('dom-ready', onGuestCommit);
     entry.webview.addEventListener('close', onGuestClose);
     return () => {
       entry.webview.removeEventListener('render-process-gone', onRenderProcessGone);
       entry.webview.removeEventListener('unresponsive', onUnresponsive);
       entry.webview.removeEventListener('responsive', onResponsive);
       entry.webview.removeEventListener('did-start-loading', onStartLoading);
+      entry.webview.removeEventListener('did-navigate', onGuestCommit);
+      entry.webview.removeEventListener('dom-ready', onGuestCommit);
       entry.webview.removeEventListener('close', onGuestClose);
     };
   }
@@ -360,3 +414,4 @@ class BrowserWebviewPoolImpl {
 export const browserWebviewPool = new BrowserWebviewPoolImpl();
 
 export const BROWSER_WEBVIEW_POOL_CAPACITY = POOL_CAPACITY;
+export const BROWSER_WEBVIEW_PARKED_PAUSE_DELAY_MS = PARKED_PAUSE_DELAY_MS;

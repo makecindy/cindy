@@ -85,6 +85,11 @@ function SummaryProbe({ visible }: { visible: boolean }) {
   return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
 }
 
+function IndexToggle() {
+  const topics = useBotDmThreads();
+  return <button type="button" onClick={topics?.toggleIndex}>Topics</button>;
+}
+
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -429,6 +434,34 @@ describe('private topic panel resize', () => {
     }
   });
 
+  it('lists unread topics first with their count and last sentence, and keeps the rows while refreshing', async () => {
+    const topic = (id: string, lastMessageAt: number | null, unreadCount?: number, lastMessagePreview?: string) => ({
+      id, title: id, role: 'thread', status: 'active', updatedAt: 1_000, unreadCount, lastMessageAt, lastMessagePreview,
+      threadRoot: { rootSessionId: 'chat', rootClientId: id } });
+    const sessions = [topic('Read recently', 9_000, 0, 'seen'), topic('Unread older', 2_000, 120, 'older reply'),
+      topic('Unread newer', 3_000, 2, 'newer reply'), topic('Never answered', null)];
+    h.profiles = [{ id: 'bot', sessions }] as unknown as typeof h.profiles;
+    const host = <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>;
+    const view = render(host);
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('Unread newer');
+    const rows = () => [...view.container.querySelectorAll('[data-topic-session]')].map(row => row.getAttribute('data-topic-session'));
+    const unread = () => [...view.container.querySelectorAll('[data-topic-unread]')].map(row => row.textContent);
+    expect(rows()).toEqual(['Unread newer', 'Unread older', 'Read recently', 'Never answered']);
+    expect(unread()).toEqual(['2', '99+']);
+    expect(screen.getByText('newer reply')).toBeTruthy();
+
+    const refreshed = Promise.withResolvers<unknown>();
+    h.getProfile.mockReturnValueOnce(refreshed.promise);
+    h.profiles = [{ id: 'bot', sessions: [...sessions] }] as unknown as typeof h.profiles;
+    view.rerender(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>);
+    expect(rows()).toHaveLength(4);
+    await act(async () => refreshed.resolve({ id: 'bot', sessions: sessions.map(row => ({ ...row, unreadCount: 0 })) }));
+    expect(unread()).toEqual([]);
+    expect(rows()[0]).toBe('Read recently');
+    expect(getBotLastReadAtMap()).toEqual({});
+  });
+
   function restoredTopic() {
     return <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
       rootSessionId="chat" rootClientId="older" state={{ kind: 'ready', sessionId: 'thread-1' }}
@@ -675,4 +708,19 @@ it.each([true, false])('retargets replies without creating a new thread (native 
     }
   }
   expect(h.ensure).not.toHaveBeenCalled();
+});
+
+it('keeps an inline topic the user opened while an older topic link was still loading', async () => {
+  const detail = Promise.withResolvers<unknown>();
+  h.getProfile.mockReturnValue(detail.promise);
+  h.params.set('thread', 'history');
+  const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+    <OpenThreadButton rootClientId="c1" />
+  </BotDmThreadHost>);
+  fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+  const shown = () => view.container.querySelector('[data-thread-session]')?.getAttribute('data-thread-session');
+  await waitFor(() => expect(shown()).toBe('thread-1'));
+  await act(async () => detail.resolve({ id: 'bot', sessions: [{ id: 'history', role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'previous', rootClientId: 'old' } }] }));
+  expect(shown()).toBe('thread-1');
 });

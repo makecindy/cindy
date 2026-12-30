@@ -391,9 +391,14 @@ it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main
   const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
-    content: format === 'json' ? JSON.stringify(result) : result,
+    content: result,
     agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
   });
+  if (format === 'json') {
+    h.sqlite!.prepare("UPDATE messages SET content = ? WHERE session_id = 'main' AND client_id = 'final'").run(
+      JSON.stringify(result),
+    );
+  }
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ say: spoken }) });
 
   await vi.advanceTimersByTimeAsync(650);

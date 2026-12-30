@@ -804,3 +804,70 @@ test('Host manual unread persists across restart, guards higher priority states,
     fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 });
+
+test('Host getPublishableActivityMap stays aligned with replay while legacy getSessionActivityMap preserves pre-hold state', async () => {
+  let now = 100_000;
+  let hidden = false;
+  const tracker = createHostSessionActivityTracker({
+    emit: () => {},
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    isOrcaWorker: (id) => id === 'w-done',
+    isSessionHidden: (id) => hidden && id === 's-hidden',
+    readSessionForManualUnread: async () => ({ status: 'active', archivedAt: null, source: null }),
+  });
+  try {
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-held' } });
+    tracker.handleEvent({ sessionId: 's-held', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-held', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivityMap().get('s-held'), undefined);
+    assert.equal(tracker.getPublishableActivityMap().get('s-held')?.phase, 'running');
+    assert.equal(tracker.getPublishableActivityMap().get('s-held')?.attention, false);
+    tracker.handleEvent({ type: 'session_closed', sessionId: 's-held', reason: 'process-closed' });
+
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-old-unread', session: { agentKind: 'codex' } });
+    tracker.handleEvent({ sessionId: 's-old-unread', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-old-unread', event: { type: 'done', data: {} } });
+    tracker.handleEvent({ type: 'session_closed', sessionId: 's-old-unread', reason: 'process-closed' });
+
+    tracker.handleEvent({ sessionId: 's-hidden', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-hidden', event: { type: 'done', data: {} } });
+    tracker.handleEvent({ type: 'session_closed', sessionId: 's-hidden', reason: 'process-closed' });
+    hidden = true;
+
+    const marked = await tracker.markManualUnread('s-manual');
+    assert.equal(marked.marked, true);
+
+    tracker.handleEvent({ sessionId: 'w-done', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 'w-done', event: { type: 'done', data: {} } });
+
+    tracker.handleEvent({ sessionId: 's-archived', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-archived', event: { type: 'done', data: {} } });
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-archived', patch: { status: 'archived' } });
+
+    const mapNow = tracker.getPublishableActivityMap();
+    assert.equal(mapNow.get('s-held')?.phase, 'running');
+    assert.equal(mapNow.get('s-held')?.attention, false);
+    assert.equal(mapNow.get('s-old-unread')?.phase, 'completed');
+    assert.equal(mapNow.get('s-old-unread')?.attention, true);
+    assert.equal(mapNow.get('s-old-unread')?.agentKind, 'codex');
+    assert.equal(mapNow.get('s-manual')?.phase, 'completed');
+    assert.equal(mapNow.get('s-manual')?.attention, true);
+    assert.equal(mapNow.get('s-manual')?.completionToken, marked.completionToken);
+    assert.equal(mapNow.get('s-manual')?.currentActionSummary, undefined);
+    assert.equal(mapNow.has('s-hidden'), false);
+    assert.equal(mapNow.has('w-done'), false);
+    assert.equal(mapNow.has('s-archived'), false);
+
+    tracker.handleEvent({ sessionId: 's-err', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-err', event: { type: 'error', data: { message: 'boom', isTerminal: true } } });
+    now += 25 * 60 * 60 * 1_000;
+    const mapAfterDay = tracker.getPublishableActivityMap();
+    assert.equal(mapAfterDay.get('s-old-unread')?.phase, 'completed');
+    assert.equal(mapAfterDay.get('s-old-unread')?.attention, true);
+    assert.equal(mapAfterDay.has('s-err'), false);
+  } finally {
+    tracker.dispose();
+  }
+});

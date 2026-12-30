@@ -65,7 +65,7 @@ import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveA
 import { cacheOutboxHistory, observedOutboxHistory, readHistoryAnchor } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
 import { validateOutboxResourceBinding } from './outboxResourceBinding';
-import { findRemoteHistoryView } from "./remoteHistoryViews";
+import { findRemoteHistoryView, subscribeRemoteHistoryViewReadSuccess } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
 import { finishDurableUploadTransfer } from './durableOutboxUpload';
@@ -631,6 +631,15 @@ export function MobileOutboxBridge() {
       delivery.wake(deviceId);
       if (activeWork) run();
     });
+    const offHistoryRead = subscribeRemoteHistoryViewReadSuccess((deviceId, sessionId) => {
+      if (!isCurrent() || !deviceId || !sessionId) return;
+      const records = getCurrentMobileOutboxRecords().filter(record =>
+        record.deviceId === deviceId && record.item.sessionId === sessionId && !record.chat && !record.suspended
+        && (isDurableOutboxHandedOff(record) || !isDurableOutboxUnsent(record) || record.historyConfirmation === 'unconfirmed'));
+      if (records.length === 0) return;
+      delivery.wake(deviceId, sessionId);
+      run();
+    });
     const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
     watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
@@ -685,6 +694,7 @@ export function MobileOutboxBridge() {
       offSessions();
       offUnresponsive();
       offPeerRecovery();
+      offHistoryRead();
       offNetwork();
       offOutboxContinuation();
       offBgUploadComplete();

@@ -181,6 +181,31 @@ describe('host proxies', () => {
     expect(send.body.item.text).toBe('hello');
     expect(send.body.item.model).toBe('m1');
   });
+
+  it('sends only local folder and plugin worktree creations through the calling window', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = { removeHandler() {}, handle: (key: string, handler: never) => { handlers.set(key, handler); } };
+    const direct: unknown[] = [];
+    const client = { request: async (_path: string, body?: unknown) => { direct.push(body); return { id: 'direct' }; } };
+    const trusted = {} as IpcMainInvokeEvent;
+    const createWindowTask = vi.fn(async () => ({ id: 'window' }));
+    registerHostDelegatedIpc({ client, ipcMain: ipcMain as never, createWindowTask, assertTrusted(event) {
+      if (event !== trusted) throw new Error('untrusted page');
+    } });
+    const create = async (body: unknown, event = trusted) => handlers.get('local-db:sessions:create')!(event, body);
+    const local = [{ writableDirs: ['/fixture'] }, { localPluginWorktree: { name: 'tree', sourceBranch: 'main' } }];
+    for (const body of local) {
+      expect(await create(body)).toEqual({ id: 'window' });
+      expect(createWindowTask).toHaveBeenLastCalledWith(trusted, body);
+      await expect(create(body, {} as IpcMainInvokeEvent)).rejects.toThrow('untrusted page');
+    }
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+    expect(direct).toEqual([]);
+    const ordinary = [{ model: 'm' }, { writableDirs: [] }, { writableDirs: ['/fixture'], remoteHostId: 'ssh' }];
+    for (const body of ordinary) expect(await create(body)).toEqual({ id: 'direct' });
+    expect(direct).toEqual(ordinary);
+    expect(createWindowTask).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('host proxy round trip', () => {

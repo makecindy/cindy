@@ -24,7 +24,7 @@ import { runMemoryPressureReleasers } from './memoryPressureRegistry';
 import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { clearWebViewRuntimeCache } from './webviewRuntimeAssets';
 
-import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
+import { MessageHistoryActive, MessageHistoryPositioning, MessageHistoryVisible } from './messageHistoryActivity';
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 type Frame = { left: number; top: number; width: number; height: number };
 type Entry = { key: string; owner: string; children: ReactNode; frame: Frame; paneRight?: number; collapsible: boolean; viewportHeight: number;
@@ -96,7 +96,9 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
       <HomePresentationFocus active={active}>
         <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
           <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-            <MessageHistoryActive.Provider value={active && entry.ready}>{children}</MessageHistoryActive.Provider>
+            <MessageHistoryActive.Provider value={active && entry.ready}>
+              <MessageHistoryVisible.Provider value={active || covered}>{children}</MessageHistoryVisible.Provider>
+            </MessageHistoryActive.Provider>
           </MessageHistoryPositioning.Provider>
         </RemoteSessionStoreSubscriptionGate>
       </HomePresentationFocus>
@@ -349,7 +351,9 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   }, [publish, activeKey, owner, frame, paneFrame, paneRight, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren, syncPaneWidth, viewport.width, viewport.height]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
-      <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>
+      <MessageHistoryActive.Provider value={focused}>
+        <MessageHistoryVisible.Provider value={focused}>{children}</MessageHistoryVisible.Provider>
+      </MessageHistoryActive.Provider>
     </MessageHistoryPositioning.Provider>
   </View>;
   return <View ref={anchor} collapsable={false} pointerEvents={NativeHistorySlot ? 'auto' : 'none'} onLayout={measure} style={styles.container}>

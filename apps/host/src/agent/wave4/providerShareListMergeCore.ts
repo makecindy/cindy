@@ -1,5 +1,5 @@
 import type { SharingRequestOptions } from '@cindy/agent-net';
-import { createProviderShareApi, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
+import { createProviderShareApi, type ProviderShareInvitation, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import type { AgentNetSharingRoute, ProviderShareMemberCommit, ProviderShareMemberIdentity }
   from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { classifyAgentNetSharingError } from '../../../../desktop/src/main/device-link/agentNetSharingDiagnostics.js';
@@ -19,6 +19,7 @@ interface Health { revision: number; evidenceRevision?: number; invalidatedRevis
 type Row = { shareId: string; hostDeviceId?: string; memberId?: string; status?: string; hostDeviceOnline?: boolean; hostOnline?: boolean;
   members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[]; links?: { linkId?: string }[] };
 type Listed = readonly Row[];
+type ListedWithInvitations = Listed & { invitations?: readonly ProviderShareInvitation[] };
 type Settled = { status: 'fulfilled'; value: Listed } | { status: 'rejected'; reason: unknown };
 type MemberStatus = 'active' | 'paused' | 'removed';
 type Aliases = NonNullable<AgentNetSharingRoute['aliases']>;
@@ -64,6 +65,20 @@ const rejected = (reason: unknown): Settled => ({ status: 'rejected', reason });
 function applyMemberChange(shares: readonly ProviderShareOwned[], member: ProviderShareMemberIdentity, status: MemberStatus) {
   return shares.map(share => !matchesProviderShareMember(share, member) ? share : { ...share, members: share.members.flatMap(row =>
     row.memberId !== member.memberId || row.joinedAt !== member.joinedAt ? [row] : status === 'removed' ? [] : [{ ...row, status }]) });
+}
+
+function filterListedRows(listed: Listed, departed: ReadonlySet<string>, received: boolean): Listed {
+  const rawInvitations = received ? (listed as ListedWithInvitations).invitations : undefined;
+  const items = departed.size ? listed.filter(row => !departed.has(row.memberId ?? '')) : listed;
+  if (received && rawInvitations !== undefined) {
+    const filteredInvitations = departed.size
+      ? rawInvitations.filter(invitation => !departed.has(invitation.memberId))
+      : rawInvitations;
+    if (items !== listed || filteredInvitations !== rawInvitations) {
+      Object.defineProperty(items, 'invitations', { value: filteredInvitations, enumerable: false });
+    }
+  }
+  return items;
 }
 
 function unreadableVault(error: unknown): boolean {
@@ -180,7 +195,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       }
       let rows = value;
       if (!received) for (const change of source.memberChanges ?? []) rows = applyMemberChange(rows as ProviderShareOwned[], change.member, change.status);
-      const items = source.departed.size ? rows.filter(row => !source.departed.has(row.memberId ?? '')) : rows;
+      const items = filterListedRows(rows, source.departed, received);
       const seen = new Set<string>();
       for (const row of items) {
         if (seen.has(row.shareId) || owners.has(row.shareId) && owners.get(row.shareId) !== source.key || claimedByOther(source, row.shareId)) {
@@ -240,7 +255,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
         }
         let rows = result.value;
         if (!received) for (const change of source.memberChanges ?? []) rows = applyMemberChange(rows as ProviderShareOwned[], change.member, change.status);
-        const items = source.departed.size ? rows.filter(row => !source.departed.has(row.memberId ?? '')) : rows;
+        const items = filterListedRows(rows, source.departed, received);
         const seen = new Set<string>();
         for (const row of items) {
           if (seen.has(row.shareId) || owners.has(row.shareId) && owners.get(row.shareId) !== source.key || claimedByOther(source, row.shareId)) {
@@ -386,9 +401,11 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     }
     const rows = new Map<string, Row>(), owners = new Map<string, string>(), unavailable = new Set<string>(), retained = new Set<string>();
     const shareBudgets: { shareId: string; remainingMs: number }[] = [];
+    const invitationsByMember = new Map<string, ProviderShareInvitation>();
     for (const { source } of active) {
       if (!usable.has(source.key)) for (const route of known) if (sameOrigin(route, source.route)) unavailable.add(route.resourceId);
-      for (const item of current.lists.get(source.key) ?? []) {
+      const sourceItems = current.lists.get(source.key) ?? [];
+      for (const item of sourceItems) {
         if (rows.has(item.shareId) || rows.size >= 10_000) {
           const all = new Set([...rows.keys(), ...active.flatMap(({ source: other }) => [...ids(current.lists.get(other.key))])]);
           publishUnavailable(all);
@@ -400,11 +417,31 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
         if (failed.has(source.key)) retained.add(item.shareId);
         if (!usable.has(source.key)) unavailable.add(item.shareId);
       }
+      if (received && usable.has(source.key)) {
+        const sourceInvitations = (sourceItems as ListedWithInvitations).invitations;
+        if (sourceInvitations) {
+          for (const invitation of sourceInvitations) {
+            if (!invitationsByMember.has(invitation.memberId)) {
+              invitationsByMember.set(invitation.memberId, invitation);
+            }
+          }
+        }
+      }
     }
+    const invitationsAuthoritative = received
+      && active.some(({ source }) => usable.has(source.key))
+      && active.every(({ source }) => usable.has(source.key) || (
+        Boolean(source.route)
+        && !((current.lists.get(source.key) as ListedWithInvitations | undefined)?.invitations?.length)
+      ));
+    const mergedInvitations = invitationsAuthoritative
+      ? [...invitationsByMember.values()].filter(invitation => !rows.has(invitation.shareId))
+      : undefined;
     assertListScope();
     const fresh = new Set(active.filter(({ i }) => values[i].status === 'fulfilled').map(({ source }) => source.key));
     if (received && !vaultSkipped && fresh.size > 0) onFresh?.(fresh);
-    return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets, authorityCurrent,
+    return { shares: [...rows.values()], ...(mergedInvitations !== undefined ? { invitations: mergedInvitations } : {}),
+      unavailableShareIds: [...unavailable], shareBudgets, authorityCurrent,
       authoritySource: (shareId: string) => owners.get(shareId),
       authorityConfirmed: (sourceKey: string) => confirmed.has(sourceKey),
       ...authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained] } : {},
@@ -427,7 +464,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     const current = live();
     if (!current) return;
     const key = listKey(true, route), cached = current.lists.get(key);
-    if (cached) current.lists.set(key, cached.filter(row => row.memberId !== memberId));
+    if (cached) current.lists.set(key, filterListedRows(cached, new Set([memberId]), true));
     for (const read of current.reads) if (read.key === key) read.departed.add(memberId);
   }
 

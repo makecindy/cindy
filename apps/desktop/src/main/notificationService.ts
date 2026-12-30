@@ -7,7 +7,8 @@ import { getMobileNotifyGeneration, sendMobileSessionNotify } from './device-lin
 import type { PermissionAlert, QuestionAlert } from './device-link/mobileNotify';
 import { notificationPreview } from './notificationPreview';
 import { companionAvatarThumbnail } from './agent-island/companionIdentity';
-import { getDeepLinkMainWindow, openMainWindowChatMessage, openMainWindowSession } from './deepLink';
+import { focusAppWindow, getDeepLinkMainWindow, openMainWindowChatMessage, openMainWindowSession, sendWindowDeepLink } from './deepLink';
+import { findSecondaryWindowForSession, getSecondaryWindowSessionDeviceId } from './secondaryWindowRegistry';
 import { isSessionNotificationsMutedSync } from './localDb/sessionFlagRegistry';
 import type { ChatMessageNotification } from './maker-ipc/chatMessageNotifications';
 import { readSessionNotificationPreview, type SessionNotificationPreview } from './localDb/sessionNotificationPreview';
@@ -386,6 +387,20 @@ function isFeishuReplyPending(key: string, eventId: string | undefined): boolean
 }
 const NOTIFICATION_PREVIEW_WAIT_MS = 1_000;
 
+function matchesNotificationDevice(win: BrowserWindow, deviceId?: string): boolean {
+  return getSecondaryWindowSessionDeviceId(win) === (deviceId?.trim() || 'local');
+}
+
+function isFocusedSecondaryWindowViewing(sessionId: string, deviceId?: string): boolean {
+  const match = findSecondaryWindowForSession({ sessionId, deviceId });
+  if (!match || match.matchKind !== 'direct') return false;
+  const win = match.window;
+  if (!matchesNotificationDevice(win, deviceId)) return false;
+  if (win.isDestroyed() || !win.isFocused()) return false;
+  if (typeof win.isVisible === 'function' && !win.isVisible()) return false;
+  return typeof win.isMinimized !== 'function' || !win.isMinimized();
+}
+
 export function showDesktopSessionEvent(
   getWindow: () => BrowserWindow | null,
   payload: Pick<ShowSessionEventPayload, 'sessionId' | 'title' | 'kind'> & {
@@ -401,6 +416,7 @@ export function showDesktopSessionEvent(
   const isLocalSession = !!sessionId && payload.markAttention !== false;
   if (isLocalSession) markSessionNeedsAttention(sessionId);
   if (isLocalSession && isSessionNotificationsMutedSync(sessionId)) return false;
+  if (sessionId && isFocusedSecondaryWindowViewing(sessionId, payload.deviceId)) return false;
   const safeTitle = title?.trim() || sessionId.slice(0, 8) || getSessionNotificationUntitled();
   const owner = captureDataOwnerBroadcastScope();
   const replyKey = process.platform === 'darwin' && kind === 'done' && sessionId
@@ -410,10 +426,30 @@ export function showDesktopSessionEvent(
   try {
     return showDesktopToast(safeTitle, kind, () => {
       if (!isDataOwnerBroadcastScopeCurrent(owner)) return;
-      if (sessionId) openMainWindowSession(sessionId, {
-        ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
-        ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
-      });
+      if (sessionId) {
+        const link = {
+          type: 'session' as const,
+          id: sessionId,
+          ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+          ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
+        };
+        const secondary = findSecondaryWindowForSession({ sessionId, deviceId: payload.deviceId });
+        if (secondary && matchesNotificationDevice(secondary.window, payload.deviceId)) {
+          const win = secondary.window;
+          const needsNavigation = secondary.matchKind !== 'direct' || Boolean(payload.messageClientId);
+          if (!needsNavigation || sendWindowDeepLink(win, link)) {
+            const alreadyFocused = win.isFocused()
+              && (typeof win.isVisible !== 'function' || win.isVisible())
+              && (typeof win.isMinimized !== 'function' || !win.isMinimized());
+            if (!alreadyFocused) focusAppWindow(win);
+            return;
+          }
+        }
+        openMainWindowSession(sessionId, {
+          ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+          ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
+        });
+      }
     }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId, replyKey, interaction);
   } catch (error) {
     interaction?.release();
@@ -475,6 +511,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       const wantFeishu = channels?.feishu === true;
       if (markAttention) markSessionNeedsAttention(sessionId);
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
+      const isViewingLocalTaskInDetachedWindow = () =>
+        !payload.remoteDeviceId && isFocusedSecondaryWindowViewing(sessionId);
+      if (isViewingLocalTaskInDetachedWindow()) return;
 
       const interactionDelivery = kind === 'needs-reply' && wantDesktop
         ? trackInteractionNotification(sessionId, payload.remoteDeviceId) : undefined;
@@ -501,6 +540,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         };
         let teammateBotId: string | undefined;
         let teammateLinkToCanonical: boolean | undefined;
+        let teammateThreadRoot: SessionNotificationPreview['threadRoot'];
         let postDrainPreviewReady = false;
         let replyEventId = signal?.persistedEventId;
         let lateDesktopTarget: { messageClientId?: string } | undefined;
@@ -524,6 +564,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 if (!finished) {
                   teammateBotId = identity.teammateBotId;
                   teammateLinkToCanonical = identity.linkToTeammate;
+                  teammateThreadRoot = identity.threadRoot;
                   preview = identity;
                   await readAvatar(identity);
                 }
@@ -544,6 +585,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                   };
                   teammateBotId = identity.teammateBotId;
                   teammateLinkToCanonical = identity.linkToTeammate;
+                  teammateThreadRoot = identity.threadRoot;
                   if (identity.teammateAvatar) await readAvatar(identity);
                 }
                 if (!canReadReply()) return;
@@ -558,7 +600,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                     const current = await readSessionNotificationPreview(sessionId, false, false);
                     if (current.suppress || current.eventId !== replyEventId || !canReadReply()) return;
                   }
-                  lateDesktopTarget.messageClientId = result.reply.clientId;
+                  if (!teammateThreadRoot && !result.threadRoot) lateDesktopTarget.messageClientId = result.reply.clientId;
                   return;
                 }
                 preview = result;
@@ -605,13 +647,14 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         const desktopKey = replyNotificationKey(ownerKey, sessionId, 'desktop');
         const mobileKey = replyNotificationKey(generation, sessionId, 'mobile');
         const feishuKey = replyNotificationKey(ownerKey, sessionId, 'feishu');
-        if (markAttention && isSessionNotificationsMutedSync(sessionId)) {
+        if ((markAttention && isSessionNotificationsMutedSync(sessionId)) || isViewingLocalTaskInDetachedWindow()) {
           releasePending();
           return;
         }
         const fallbackBody = teammate && kind === 'done' ? getTeammateNotificationFallback() : undefined;
         const mobileTeammateBotId = preview?.teammateBotId ?? teammateBotId;
         const mobileLinkToTeammate = preview?.linkToTeammate ?? teammateLinkToCanonical;
+        const mobileThreadRoot = preview?.threadRoot ?? teammateThreadRoot;
         const inflightPartner = pendingAlert
           ? inflightCrossWindowPartner(desktopKey, pendingAlert)
           : undefined;
@@ -629,7 +672,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             const desktopEvent = {
               sessionId, title: notificationTitle, kind, teammate, markAttention, avatarJpeg,
               deviceId: payload.remoteDeviceId,
-              messageClientId: preview?.reply?.clientId,
+              messageClientId: mobileThreadRoot ? undefined : preview?.reply?.clientId,
               body: teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined,
             };
             const accepted = showDesktopSessionEvent(getWindow, desktopEvent);
@@ -682,6 +725,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
               ...(mobileTeammateBotId ? { teammateBotId: mobileTeammateBotId } : {}),
               ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
               ...(mobileLinkToTeammate === false ? { linkToTeammate: false } : {}),
+              ...(mobileThreadRoot ? { threadRoot: mobileThreadRoot } : {}),
               ...(markAttention ? {} : { muteExempt: true }),
               ...(payload.remoteDeviceId ? { remoteDeviceId: payload.remoteDeviceId } : {}),
             });
@@ -720,6 +764,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             return true;
           })) return;
           if (!isDataOwnerBroadcastScopeCurrent(ownerScope) || getWindow()?.isFocused()
+            || isViewingLocalTaskInDetachedWindow()
             || isSessionNotificationsMutedSync(sessionId)) return;
         }
         await sendFeishuMessage(feishuIm, safeTitle, kind);
