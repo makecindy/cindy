@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { RemoteAgentLimitsSection } from '../RemoteAgentLimitsSection';
+import { RemoteAgentLimitsSection, type RemoteAgentLimitsDrafts } from '../RemoteAgentLimitsSection';
 
 const command = vi.hoisted(() => vi.fn());
 vi.mock('../../provider-group/providerManagement', () => ({
@@ -69,6 +69,21 @@ describe('RemoteAgentLimitsSection', () => {
     await waitFor(() => expect(input('perDevice').value).toBe('16'));
     expect(command).toHaveBeenLastCalledWith({ action: 'reset-run-limits' }, 'provider-computer');
     expect(button('reset').disabled).toBe(true);
+  });
+
+  it('keeps an unsaved edit per computer while switching providers, until it is saved', async () => {
+    const drafts: RemoteAgentLimitsDrafts = new Map();
+    const open = (provider: string, deviceId?: string) => <RemoteAgentLimitsSection key={provider} deviceId={deviceId} drafts={drafts} />;
+    const page = render(open('a'));
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    fireEvent.change(input('perDevice'), { target: { value: '32' } });
+    page.rerender(open('b', 'other-computer'));
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    page.rerender(open('c'));
+    await waitFor(() => expect(input('perDevice').value).toBe('32'));
+    command.mockResolvedValueOnce(view(32, 64, true));
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(drafts.size).toBe(0));
   });
 
   it('refreshes usage without overwriting an unsaved edit', async () => {

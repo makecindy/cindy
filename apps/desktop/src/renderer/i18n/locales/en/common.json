@@ -699,6 +699,8 @@
       "loadFailed": "Couldn’t load sharing details. Try again in a moment.",
       "gateRemoteControl": "This computer doesn’t allow remote control, so existing shares are paused and you can’t create new links.",
       "gateInvocation": "“Allow remote use” is off for this provider, so existing shares are paused and you can’t create new links.",
+      "unavailable": "This provider can’t be used remotely or shared right now. If it’s disconnected or turned off, go back to its details to fix that first.",
+      "unavailableReceived": "Someone else shared this provider with you, so they manage its sharing settings.",
       "pending": {
         "title": "Pending",
         "applying": "requested access",

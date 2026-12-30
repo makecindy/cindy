@@ -698,6 +698,8 @@
       "loadFailed": "分享資訊未載，請稍後再試。",
       "gateRemoteControl": "此機尚未許遠端控制，既有分享暫不可用，亦不能生新連結。",
       "gateInvocation": "此供方尚未啟「允許遠端呼叫」，既有分享暫不可用，亦不能生新連結。",
+      "unavailable": "此供方今不可遠端用之，亦不可分享。若未連或已停用，請先返詳情處之。",
+      "unavailableReceived": "此供方乃他人分享於君，分享之設由其人掌之。",
       "pending": {
         "title": "待理",
         "applying": "請用",

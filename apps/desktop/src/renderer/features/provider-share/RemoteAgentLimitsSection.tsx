@@ -31,17 +31,26 @@ interface LimitsDraft {
   guestHomeRetentionDays?: string;
 }
 
+export type RemoteAgentLimitsDrafts = Map<string, LimitsDraft>;
+
 export function RemoteAgentLimitsSection({
   deviceId,
+  drafts,
   remoteInvocationEnabled = true,
 }: {
   deviceId?: string;
+  drafts?: RemoteAgentLimitsDrafts;
   remoteInvocationEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const retentionCheckboxId = useId();
   const [view, setView] = useState<RemoteAgentLimitsView | null>(null);
-  const [draft, setDraft] = useState<LimitsDraft | null>(null);
+  const draftKey = deviceId ?? '';
+  const [draft, setDraft] = useState<LimitsDraft | null>(() => drafts?.get(draftKey) ?? null);
+  useEffect(() => {
+    if (draft) drafts?.set(draftKey, draft);
+    else drafts?.delete(draftKey);
+  }, [draft, draftKey, drafts]);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -152,7 +161,7 @@ export function RemoteAgentLimitsSection({
         <Button variant="secondary" size="sm" onClick={() => void load()}>{t(errorKey ? 'providerShare.runLimits.retry' : 'providerShare.runLimits.loading')}</Button>
       ) : (
         <form className="mt-4 flex flex-col gap-3" onSubmit={event => { event.preventDefault(); void save(false); }}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
             {(['perDevice', 'total'] as const).map(key => (
               <FormField key={key} label={t(`providerShare.runLimits.${key}`)}>
                 {control => <Input {...control} type="number" min={1} max={REMOTE_AGENT_LIMIT_MAX} step={1}
@@ -166,7 +175,7 @@ export function RemoteAgentLimitsSection({
             {t('providerShare.runLimits.usage', { used: view.usage.total, total: view.value.total, devices: view.usage.devices, largest: view.usage.largestDevice })}
           </p>
           {idleSupported && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
               <FormField label={t('providerShare.runLimits.idleMinutes')} hint={t('providerShare.runLimits.idleHint')}
                 error={draft?.idleMinutes !== undefined && !idleValid
                   ? t('providerShare.runLimits.idleInvalid', { max: REMOTE_AGENT_IDLE_MINUTES_MAX }) : undefined}>
@@ -198,7 +207,7 @@ export function RemoteAgentLimitsSection({
                 />
                 <span>{t('providerShare.runLimits.guestHomeRetentionEnabled')}</span>
               </label>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
                 <FormField
                   label={t('providerShare.runLimits.guestHomeRetentionDays')}
                   hint={t('providerShare.runLimits.guestHomeRetentionHint')}

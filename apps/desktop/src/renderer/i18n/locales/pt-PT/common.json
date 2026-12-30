@@ -706,6 +706,8 @@
       "loadFailed": "Não foi possível carregar os detalhes da partilha. Tente novamente dentro de momentos.",
       "gateRemoteControl": "Este computador não permite controlo remoto, pelo que as partilhas existentes estão em pausa e não pode criar novas ligações.",
       "gateInvocation": "A opção «Permitir utilização remota» está desativada para este fornecedor, pelo que as partilhas existentes estão em pausa e não pode criar novas ligações.",
+      "unavailable": "De momento, este fornecedor não pode ser utilizado remotamente nem partilhado. Se não estiver ligado ou estiver desativado, volte aos detalhes para resolver isso primeiro.",
+      "unavailableReceived": "Outra pessoa partilhou este fornecedor consigo, pelo que é ela que gere as definições de partilha.",
       "pending": {
         "title": "Pendente",
         "applying": "pediu acesso",
