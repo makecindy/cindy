@@ -177,6 +177,10 @@ function archivePendingImport(paths: LinuxPaths, backup: string, receipt: Return
   } finally { closeSync(fd); }
 }
 
+export function withdrawLinuxCutover(paths: LinuxPaths, id: string) {
+  withdraw(paths, id);
+}
+
 function withdraw(paths: LinuxPaths, id: string) {
   const receipt = boundReceipt(paths);
   if (id !== receipt.id || present(join(paths.receipt, 'registry', 'sealed')) ||
