@@ -453,7 +453,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         ensureReady: ensureRemoteHostReady,
         getHost: (hostId) => getRemoteSshPool().get(hostId),
       });
-      if (!host) return { workdir: null, head: null, source: null };
+      if (!host) return { workdir: null, head: null, source: null, sshProbeFailed: true };
       const telemetryPath = await getSessionGitTelemetryCandidateLive(
         sessionId,
         'linux',

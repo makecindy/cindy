@@ -197,6 +197,23 @@ describe('readSshDraftGitHead', () => {
 });
 
 describe('resolveRemoteSessionGitDir', () => {
+  it('telemetry 路径超时后继续检查 worktree 和 workingDir', async () => {
+    const { host, exec } = makeHost('branch:main\n');
+    exec.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ stdout: '', exitCode: 0 });
+
+    await expect(resolveRemoteSessionGitDir({
+      telemetryPath: '/stale',
+      fallbackWorktreePath: '/worktree',
+      fallbackWorkingDir: '/repo',
+      host,
+    })).resolves.toEqual({
+      workdir: '/repo',
+      head: { kind: 'branch', branch: 'main', shortSha: null },
+      source: 'workingDir',
+    });
+    expect(exec).toHaveBeenCalledTimes(3);
+  });
+
   it('按 worktree → workingDir 顺序尝试远端路径，并保留 workingDir 低可信来源', async () => {
     const exec = vi
       .fn()

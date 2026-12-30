@@ -12,7 +12,7 @@ export interface RemoteGitHost {
       label: string;
       maxOutputBytes: number;
     },
-  ): Promise<{ stdout: string }>;
+  ): Promise<{ stdout: string; exitCode?: number | null }>;
 }
 
 export async function resolveReadyRemoteGitHost(
@@ -64,7 +64,17 @@ export async function probeRemoteGitDir(
   workdir: string,
   savedWorktrees: readonly string[] = [],
 ): Promise<GitHeadInfo | null> {
-  if (!workdir.trim() || host.getStatus() !== 'ready') return null;
+  const head = await probeSessionGitHead(host, workdir, savedWorktrees);
+  return head === 'failed' ? null : head;
+}
+
+async function probeSessionGitHead(
+  host: RemoteGitHost,
+  workdir: string,
+  savedWorktrees: readonly string[] = [],
+): Promise<GitHeadInfo | null | 'failed'> {
+  if (!workdir.trim()) return null;
+  if (host.getStatus() !== 'ready') return 'failed';
 
   const expectedCommon = shellQuote(`${workdir.replace(/\/$/, '')}/.git`);
   const guard = savedWorktrees.length
@@ -86,6 +96,7 @@ export async function probeRemoteGitDir(
       label: 'git context probe',
       maxOutputBytes: 1_024,
     });
+    if ('exitCode' in result && result.exitCode !== 0) return 'failed';
     const line = result.stdout.trim().split('\n', 1)[0] ?? '';
     if (line.startsWith('branch:')) {
       const branch = line.slice('branch:'.length).trim();
@@ -97,7 +108,7 @@ export async function probeRemoteGitDir(
     }
     return null;
   } catch {
-    return null;
+    return 'failed';
   }
 }
 
@@ -144,7 +155,7 @@ export async function resolveRemoteSessionGitDir(input: {
   fallbackWorktreePath: string | null;
   fallbackWorkingDir: string | null;
   host: RemoteGitHost;
-}): Promise<SessionGitDirResult> {
+}): Promise<SessionGitDirResult & { sshProbeFailed?: true }> {
   const candidates = [
     { workdir: input.telemetryPath, source: 'remote' as const },
     { workdir: input.fallbackWorktreePath, source: 'remote' as const },
@@ -154,10 +165,13 @@ export async function resolveRemoteSessionGitDir(input: {
       typeof candidate.workdir === 'string' && candidate.workdir.trim().length > 0,
   );
 
+  let failed = false;
   for (const { workdir, source } of candidates) {
-    const head = await probeRemoteGitDir(input.host, workdir);
-    if (head) return { workdir, head, source };
+    const head = await probeSessionGitHead(input.host, workdir);
+    if (head === 'failed') failed = true;
+    else if (head) return { workdir, head, source };
   }
 
+  if (failed) return { workdir: null, head: null, source: null, sshProbeFailed: true };
   return { workdir: null, head: null, source: null };
 }

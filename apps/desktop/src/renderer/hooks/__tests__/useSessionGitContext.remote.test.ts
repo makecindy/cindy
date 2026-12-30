@@ -19,6 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { useSessionGitContext } from '../useSessionGitContext';
+import { resolveRemoteSessionGitDir } from '../../../main/git-context/remoteSessionDirResolver';
 import { createHostGitWatchClient } from '../../../main/host-git-watch';
 import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
@@ -1073,6 +1074,177 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
       vi.useRealTimers();
     }
   });
+
+  it.each(['local', 'ssh', 'device', 'hidden', 'timeout'])(
+    'coalesces focus during a pending HEAD read and respects visibility and backoff (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      setDocumentVisibility('visible');
+      const gitContext = makeGitContext();
+      const session = {
+        ...sessionBase,
+        id: `focus-pending-${mode}`,
+        remoteHostId: mode === 'ssh' ? 'ssh-1' : null,
+        deviceLinkDeviceId: mode === 'local' || mode === 'ssh' ? undefined : 'dev-focus',
+      };
+      const snapshot = (branch: string) => ({
+        workdir: session.workingDir,
+        head: { kind: 'branch', branch, shortSha: null },
+        source: mode === 'local' ? 'workingDir' : 'remote',
+      });
+      let finish!: () => void;
+      const read = vi.fn().mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => mode === 'timeout'
+          ? reject(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+          : resolve(snapshot('old'));
+      })).mockResolvedValue(snapshot('current'));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      const invoke = (_id: string, channel: string) =>
+        channel === 'git-context:get-for-session' ? read() : Promise.resolve([]);
+      window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('focus'));
+        expect(read).toHaveBeenCalledTimes(1);
+        if (mode === 'hidden') {
+          setDocumentVisibility('hidden');
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+        await act(async () => { finish(); });
+        if (mode === 'hidden' || mode === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(119_999); });
+          expect(read).toHaveBeenCalledTimes(1);
+          await act(async () => {
+            setDocumentVisibility('visible');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await vi.advanceTimersByTimeAsync(1);
+          });
+        }
+        expect(result.current.head?.branch).toBe('current');
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {
+        unmount();
+        setDocumentVisibility('visible');
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['timeout', 'disconnected', 'signal', 'closed', 'empty'])(
+    'SSH focus refresh clears a previous branch only after a successful empty probe (%s)',
+    async (mode) => {
+      const session = { ...sessionBase, id: `ssh-probe-${mode}`, remoteHostId: 'ssh-1' };
+      const gitContext = makeGitContext();
+      let connected = true;
+      const exec = vi.fn().mockResolvedValueOnce({ stdout: 'branch:main\n' });
+      if (mode === 'timeout') exec.mockRejectedValueOnce(new Error('timeout'));
+      else if (mode === 'signal') exec.mockResolvedValueOnce({ stdout: '', exitCode: null });
+      else if (mode === 'closed') exec.mockResolvedValueOnce({ stdout: '', exitCode: undefined });
+      else exec.mockResolvedValueOnce({ stdout: '', exitCode: 0 });
+      const read = vi.fn(() => resolveRemoteSessionGitDir({
+        host: { getStatus: () => connected ? 'ready' : 'disconnected', exec },
+        fallbackWorkingDir: '/repo',
+        fallbackWorktreePath: null,
+      }));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      window.electronAPI = { gitContext } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          connected = mode !== 'disconnected';
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(result.current.head?.branch).toBe(mode === 'empty' ? undefined : 'main');
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it('对端 SSH 超时不触发 Device Link 退避，恢复后聚焦立即刷新', async () => {
+    vi.useFakeTimers();
+    const session = {
+      ...sessionBase, id: 'peer-ssh', deviceLinkDeviceId: 'dev-focus', remoteHostId: 'ssh-1',
+    };
+    const exec = vi.fn().mockResolvedValueOnce({ stdout: 'branch:main\n', exitCode: 0 })
+      .mockRejectedValue(new Error('timeout'));
+    const invoke = (_id: string, channel: string) =>
+      channel === 'git-context:get-for-session'
+        ? resolveRemoteSessionGitDir({
+            host: { getStatus: () => 'ready', exec },
+            fallbackWorkingDir: '/repo',
+            fallbackWorktreePath: null,
+          })
+        : Promise.resolve([]);
+    window.electronAPI = { gitContext: makeGitContext(), deviceLink: { invoke } } as never;
+    const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(exec).toHaveBeenCalledTimes(2);
+      expect(result.current.head?.branch).toBe('main');
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+      expect(result.current.head).toBeNull();
+      exec.mockResolvedValue({ stdout: 'branch:current\n', exitCode: 0 });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(result.current.head?.branch).toBe('current');
+      expect(exec).toHaveBeenCalledTimes(13);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['local', 'ssh', 'device'])(
+    'publishes each success and keeps it cached when a focus refresh times out (%s)',
+    async (mode) => {
+      const gitContext = makeGitContext();
+      const session = {
+        ...sessionBase,
+        id: `focus-cache-${mode}`,
+        remoteHostId: mode === 'ssh' ? 'ssh-1' : null,
+        deviceLinkDeviceId: mode === 'device' ? 'dev-focus' : undefined,
+      };
+      let succeed!: (branch: string) => void;
+      let timeout!: () => void;
+      const read = vi.fn(() => new Promise((resolve, reject) => {
+        succeed = (branch) => resolve({
+          workdir: session.workingDir,
+          head: { kind: 'branch', branch, shortSha: null },
+          source: 'workingDir',
+        });
+        timeout = () => reject(new Error('timeout'));
+      }));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      const invoke = (_id: string, channel: string) =>
+        channel === 'git-context:get-for-session' ? read() : Promise.resolve([]);
+      window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        for (const branch of ['first', 'second']) {
+          window.dispatchEvent(new Event('focus'));
+          await act(async () => { succeed(branch); });
+          expect(result.current.head?.branch).toBe(branch);
+          if (mode === 'local') expect(gitContext.watch).toHaveBeenCalled();
+        }
+        expect(read).toHaveBeenCalledTimes(3);
+        await act(async () => { timeout(); });
+        expect(result.current.head?.branch).toBe('second');
+      } finally {
+        unmount();
+      }
+      const reopened = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        expect(reopened.result.current.head?.branch).toBe('second');
+      } finally {
+        reopened.unmount();
+      }
+    },
+  );
 
   it('prevents concurrent overlapping calls on focus/timer and retries immediately when recovery happens mid-flight', async () => {
     vi.useFakeTimers();
