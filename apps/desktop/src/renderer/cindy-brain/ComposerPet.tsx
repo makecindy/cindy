@@ -9,12 +9,14 @@ import { createPetSurface } from './composerPetSurface';
 import { editorTyping, fieldTyping } from './composerTyping';
 import type { PetTarget } from './ComposerPetSlot';
 
-export default function ComposerPet({ ghost, pet, editor, field, anchor, activity }: PetTarget & {
+export default function ComposerPet({ scope, ghost, pet, editor, field, anchor, activity }: PetTarget & {
+  scope: string;
   ghost: InstalledGhost;
   pet: GhostComposerPet;
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
+  const scopeRef = useRef(scope);
   const [failed, setFailed] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const hasMenu = !!pet.menu?.length;
@@ -23,7 +25,16 @@ export default function ComposerPet({ ghost, pet, editor, field, anchor, activit
   }), [hasMenu, pet.overhang]);
   const typing = useMemo(() => editor ? editorTyping(editor) : field ? fieldTyping(field) : null, [editor, field]);
   useLayoutEffect(() => surface.anchor(anchor ?? null), [surface, anchor]);
-  useLayoutEffect(() => surface.activity(activity), [surface, activity]);
+  useLayoutEffect(() => {
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      setFailed(false);
+      setMenu(null);
+      surface.switchScope(activity);
+      return;
+    }
+    surface.activity(activity);
+  }, [surface, scope, activity]);
   useLayoutEffect(() => failed ? undefined : typing?.listen(() => surface.typing(typing.caretLeft())), [surface, typing, failed]);
   if (failed) return (
     <div role="alert" className="absolute bottom-full right-0 z-page-float mb-1 flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-12 text-[var(--text-secondary)]">

@@ -9,6 +9,7 @@ interface PetSurface extends ComposerPetSurface {
   anchor(next: HTMLElement | null): void;
   menu(id: string): void;
   activity(next: PetActivity): void;
+  switchScope(next: PetActivity): void;
   typing(caret: number | null): void;
 }
 
@@ -44,6 +45,10 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       if (next === activity) return;
       activity = next;
       connection?.activity(next);
+    },
+    switchScope(next) {
+      activity = next;
+      connection?.switchScope(next);
     },
     typing(caret) { connection?.typing(caret); },
     position(left, lift, settled) { connection?.position(left, lift, settled); },
@@ -244,6 +249,11 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         },
         menu: id => emit('menu', { id }),
         activity: state => emit('activity', { state }),
+        switchScope(next) {
+          reset();
+          emit('activity', { state: next, reset: true });
+          syncStatus();
+        },
         typing(caret) {
           if (!live()) return;
           const box = anchor.getBoundingClientRect();

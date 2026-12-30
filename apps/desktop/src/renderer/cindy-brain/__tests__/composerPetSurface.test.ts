@@ -191,3 +191,22 @@ it('ends typing exactly once on blur and when switching to a confirmation card',
   expect(send.mock.calls.filter(([e]) => e.kind === 'typingend')).toHaveLength(2);
   disconnect();
 });
+
+it('cancels active interaction, resets activity quietly and refreshes status on scope switch', () => {
+  const { strip, surface, send, pointer, captured, disconnect } = fixture();
+  surface.activity('running');
+  pointer('down', 290, 390);
+  surface.typing(220);
+  strip.innerHTML = '<div data-running-status-label aria-hidden="false"><span data-pet-status="waiting">private</span></div>';
+  const label = strip.querySelector('span')!;
+  label.getBoundingClientRect = () => new DOMRect(190, 390, 80, 20);
+  send.mockClear();
+  surface.switchScope('idle');
+  expect(captured.size).toBe(0);
+  expect(send).toHaveBeenCalledWith({ kind: 'typingend' });
+  expect(send).toHaveBeenCalledWith({ kind: 'cancel' });
+  expect(send).toHaveBeenCalledWith({ kind: 'leave' });
+  expect(send).toHaveBeenCalledWith({ kind: 'activity', state: 'idle', reset: true });
+  expect(send).toHaveBeenLastCalledWith({ kind: 'status', status: { state: 'waiting', x: 50, y: -20 } });
+  disconnect();
+});
