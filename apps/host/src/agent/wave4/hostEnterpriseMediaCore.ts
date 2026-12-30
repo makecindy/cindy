@@ -1,5 +1,6 @@
 import { isByokProviderId } from '@cindy/model-providers';
 import type { CindyMediaToolRequest } from 'cindy-tools';
+import type { ResolveLocalMediaPathOptions } from '../../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { MediaDownloadError, type MediaDownloadContext } from '../../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import type { MediaInvocationBinding } from '../../../../desktop/src/shared/mediaInvocation.js';
 import type { HostEnterpriseMedia } from '../byok-media.js';
@@ -8,6 +9,7 @@ export type HostEnterpriseMediaInvoke = (
   request: CindyMediaToolRequest,
   context: MediaDownloadContext,
   sessionId?: string,
+  resolveOptions?: ResolveLocalMediaPathOptions,
 ) => Promise<Record<string, unknown>>;
 
 export interface HostEnterpriseMediaGatePorts {
@@ -64,9 +66,24 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
     request: CindyMediaToolRequest,
     incoming?: MediaDownloadContext,
     sessionId?: string,
+    _observeResponse?: (response: unknown) => void,
+    _settlementObserver?: unknown,
+    resolveOptions?: ResolveLocalMediaPathOptions,
   ): Promise<Record<string, unknown>> {
-    if (request.action === 'import_image' || request.action === 'resolve_local_path') {
-      return refuse('UNSUPPORTED_CAPABILITY', `${HOST_SCOPE}，不支持导入本机图片或解析本机媒体路径`);
+    if (request.action === 'import_image') {
+      return refuse('UNSUPPORTED_CAPABILITY', `${HOST_SCOPE}，不支持导入本机图片`);
+    }
+    if (request.action === 'resolve_local_path') {
+      try {
+        const context = bindContext(incoming);
+        const result = await ports.invoke(request, context, sessionId, resolveOptions);
+        context.assertActive();
+        return result;
+      } catch (error) {
+        const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code : 'INTERNAL';
+        return refuse(code, error instanceof Error ? error.message : '本机媒体路径解析失败');
+      }
     }
     const media = ports.enterprise();
     if (!media) return refuse('UNSUPPORTED_CAPABILITY', `${HOST_SCOPE}，当前 Host 尚未加载企业媒体目录`);
