@@ -177,8 +177,6 @@ const { outputFiles: [runnerModule] } = await build({
 });
 const { CINDY_SUBAGENT_RUNNER_SOURCE } = await import(`data:text/javascript;base64,${Buffer.from(runnerModule.text).toString('base64')}`);
 
-// The Host runs the actual runner with a fake Pi. In parallel mode each child waits at a barrier
-// after receiving its own prompt; serial dispatch cannot accidentally pass the test.
 function stageRealRun(root, runId, { ignoreTerm = false, runnerSource = CINDY_SUBAGENT_RUNNER_SOURCE, parallel = false } = {}) {
   const runDir = path.join(root, 'runs', runId);
   fs.mkdirSync(runDir, { recursive: true });
