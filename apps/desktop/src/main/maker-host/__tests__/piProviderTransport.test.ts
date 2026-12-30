@@ -1210,3 +1210,22 @@ it('sets reasoning_effort to none for GPT-6 Luna Chat requests with function too
   expect((await sendWith('gpt-6-sol', true)).reasoning_effort).toBe('max');
   expect((await sendWith('gpt-6-luna', true, 'openai-responses')).reasoning).toMatchObject({ effort: 'max' });
 });
+
+it('preserves Hugging Face DeepSeek-V4.1-Flash thinkingLevelMap off mapping over snapshot predecessors', () => {
+  const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'huggingface')!;
+  const provider = buildUserProvider({
+    id: 'fixture-hf-off',
+    name: 'Hugging Face',
+    runtimes: {
+      pi: {
+        ...preset.runtimes.pi!,
+        catalogPresetId: 'huggingface',
+        models: [{ id: 'deepseek-ai/DeepSeek-V4.1-Flash', name: 'DeepSeek V4.1 Flash' }],
+      },
+    },
+  }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const model = provider.models.pi![0]!;
+  expect(model.reasoningRequired).toBe(false);
+  const record = invocationModelRecord(model, model.route?.baseUrl ?? provider.routing.pi!.upstream!, 'openai-completions')!;
+  expect(record.execution.pi.thinkingLevelMap?.off).toBe('none');
+});

@@ -226,6 +226,7 @@ export function providerModelAdapterId(row: ProviderModelRecord, presetId?: stri
 }
 
 export function providerModelMetadata(row: ProviderModelRecord): ModelMetadata {
+  const off = row.execution.pi.thinkingLevelMap?.off;
   return {
     ...pickModelMetadata(row),
     name: row.name,
@@ -236,9 +237,11 @@ export function providerModelMetadata(row: ProviderModelRecord): ModelMetadata {
     ...(row.supportsFastMode !== undefined ? { supportsFastMode: row.supportsFastMode } : {}),
     efforts: row.efforts,
     defaultEffort: row.defaultEffort,
-    ...(row.execution.pi.thinkingLevelMap?.off === null
+    ...(off === null
       ? { reasoningRequired: true }
-      : {}),
+      : typeof off === 'string' && row.reasoningRequired === undefined
+        ? { reasoningRequired: false }
+        : {}),
   };
 }
 

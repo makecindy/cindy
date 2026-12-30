@@ -3,7 +3,7 @@ import { previousModelGenerations } from '../modelGeneration.js';
 import { buildUserProvider, DEFAULT_CUSTOM_CONTEXT_WINDOW } from '../user-provider.js';
 import { isChatEligible } from '../classification.js';
 import { BUNDLED_CATALOG } from '../builtin.js';
-import { providerModelGenerationRecord, providerModelRecord, providerPresetModelRecord, providerModelAdapterId } from '../providerModelCatalog.js';
+import { providerModelGenerationRecord, providerModelMetadata, providerModelRecord, providerPresetModelRecord, providerModelAdapterId } from '../providerModelCatalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
 import type { ModelRegistry } from '../modelAccessBean.js';
@@ -563,6 +563,38 @@ describe('dated model snapshot inheritance', () => {
       const mmdd = withImportPath.models[agent]![1]!;
       expect(mmdd.contextWindow).not.toBe(512000);
       expect(mmdd.supportsImageInput).not.toBe(true);
+    }
+  });
+
+  it('preserves exact reasoning-off support on Hugging Face DeepSeek-V4.1-Flash over earlier mandatory-reasoning snapshots', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'huggingface')!;
+    const base = 'https://router.huggingface.co/v1';
+    const predecessor = providerModelRecord('deepseek-ai/DeepSeek-V4-Flash-0731', base, 'openai-completions')!;
+    const target = providerModelRecord('deepseek-ai/DeepSeek-V4.1-Flash', base, 'openai-completions')!;
+    expect(providerModelMetadata(predecessor).reasoningRequired).toBe(true);
+    expect(providerModelMetadata(target).reasoningRequired).toBe(false);
+
+    const buildHuggingFace = (modelId: string) => buildUserProvider({
+      id: 'fixture-huggingface',
+      name: 'Hugging Face',
+      runtimes: Object.fromEntries(
+        (['claude-code', 'codex', 'pi'] as const).map(agent => [agent, {
+          ...preset.runtimes[agent]!,
+          catalogPresetId: 'huggingface',
+          models: [{ id: modelId, name: modelId }],
+        }]),
+      ),
+    }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+
+    const exact = buildHuggingFace('deepseek-ai/DeepSeek-V4.1-Flash');
+    const ymdSnapshot = buildHuggingFace('deepseek-ai/DeepSeek-V4.1-Flash-2026-12-14');
+    const laterMmddSnapshot = buildHuggingFace('deepseek-ai/DeepSeek-V4.1-Flash-1214');
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      expect(exact.models[agent]![0]!.reasoningRequired, `exact/${agent}`).toBe(false);
+    }
+    for (const agent of ['claude-code', 'pi'] as const) {
+      expect(ymdSnapshot.models[agent]![0]!.reasoningRequired, `ymd/${agent}`).toBe(false);
+      expect(laterMmddSnapshot.models[agent]![0]!.reasoningRequired, `mmdd/${agent}`).toBe(true);
     }
   });
 });

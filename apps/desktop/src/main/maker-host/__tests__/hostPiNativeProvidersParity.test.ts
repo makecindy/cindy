@@ -764,6 +764,39 @@ describe('Host and desktop Pi native providers', () => {
     }
   });
 
+  it('preserves Hugging Face DeepSeek-V4.1-Flash thinkingLevelMap off support in native Pi projection', async () => {
+    const model = 'deepseek-ai/DeepSeek-V4.1-Flash';
+    const cfg = {
+      id: 'huggingface-deepseek-off', name: 'Hugging Face', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'huggingface', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://router.huggingface.co/v1',
+        models: [{ id: model, name: 'DeepSeek V4.1 Flash' }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+
+      const ctx = { workingDir: workingDir(), sessionId: 'hf-deepseek-off', providerId: cfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === cfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === cfg.id)?.models[0]).toEqual(native);
+      expect(native.thinkingLevelMap?.off).toBeUndefined();
+      expect(native.thinkingLevelMap).toMatchObject({ low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' });
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
   it('preserves pinned interface reasoning metadata when switching to another real preset interface', async () => {
     const previous = h.customs;
     const base = getBaseOfficialCatalog();
