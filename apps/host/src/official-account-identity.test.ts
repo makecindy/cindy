@@ -237,6 +237,24 @@ test('a merged request ledger over the limit is cut to the limit even when only 
   assert.equal(entries.some(entry => entry.requestId === 'current0'), false, 'the oldest record is the one that goes');
 });
 
+test('records the request ledger itself would discard neither count against the limit nor push out valid sent records', t => {
+  const { entries: limit } = HOOK_REQUEST_LEDGER_LIMITS;
+  const root = ownerRoot(t);
+  const now = Date.now();
+  const damaged = (index: number) => ({ ...finished(to, `damaged${index}`, 'sent', now + 1_000 + index), ack: null });
+  writeJson(root, 'hook-request-ledger.json', {
+    version: 1, entries: [
+      finished(from, 'valid-old', 'sent', now),
+      ...Array.from({ length: limit }, (_, index) => damaged(index)),
+    ],
+  });
+  assert.equal(adopt(root).requests, 1);
+  const ledger = requestsOf(root);
+  assert.equal(ledger.get(lane(to), 'valid-old')?.delivery, 'sent');
+  const entries: HookTerminalRecord[] = readJson(root, 'hook-request-ledger.json').entries;
+  assert.equal(entries.some(entry => entry.requestId.startsWith('damaged')), false);
+});
+
 test('damaged or absent record files are left alone', t => {
   const root = ownerRoot(t);
   assert.deepEqual(adopt(root), { settings: false, conversations: 0, requests: 0 });

@@ -88,7 +88,7 @@ function isCompanionUnavailableTerminal(requestId: string, ack: TaskAckPayload, 
     && turnEnd.sessionId === null;
 }
 
-function isTerminalRecord(value: unknown): value is HookTerminalRecord {
+export function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   if (!isRecord(value)) return false;
   if (
     typeof value.connectionId !== 'string' ||

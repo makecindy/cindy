@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.js';
 import { officialAccountFingerprint } from '../../desktop/src/main/hook-control/accountFingerprint.js';
-import { HOOK_REQUEST_LEDGER_LIMITS } from '../../desktop/src/main/hook-control/requestLedger.js';
+import { HOOK_REQUEST_LEDGER_LIMITS, isTerminalRecord } from '../../desktop/src/main/hook-control/requestLedger.js';
 import {
   readAtomicFileSync, renameSyncWithRetry, stageExclusiveFileSync,
 } from '../../desktop/src/main/utils/atomicWriteFile.js';
@@ -130,7 +130,7 @@ export function adoptPreviousOfficialAccount({ ownerRoot, settingsFile, from, to
     const ledger = read(file, target => readAtomicFileSync(target, { repair: false }));
     let through = requestsAfter;
     if (ledger?.version !== 1 || !Array.isArray(ledger.entries)) return { count: 0, through };
-    const entries = ledger.entries.filter(isRow);
+    const entries = ledger.entries.filter(isRow).filter(isTerminalRecord);
     const previous = entries.filter(entry => renamed(entry.connectionId));
     const key = (connectionId: unknown, requestId: unknown) => JSON.stringify([connectionId, requestId]);
     const current = new Map(entries.filter(entry => !renamed(entry.connectionId))
