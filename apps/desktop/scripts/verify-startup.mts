@@ -103,7 +103,9 @@ async function main() {
         commitSha: info.commitSha,
       });
     }
-    const totalSeconds = launchSeconds * 2 + (hasManagedHost ? 120 : 60);
+    // 带 Host 的包有三个各自限时 launchSeconds 的阶段(首次启动、内置 Host 启动、附着重启),再加停止与收尾余量;
+    // 总看门狗必须覆盖三段,否则慢速但有效的运行(如 Rosetta 下的 x64)会在 relaunch 完成前被误杀。
+    const totalSeconds = hasManagedHost ? launchSeconds * 3 + 120 : launchSeconds * 2 + 60;
     console.log(
       hasManagedHost
         ? `==> 启动带 Host 最终包两次(含实启内置 Host 与客户端附着): ${target}${support.translated ? ',通过 Rosetta' : ''}`
