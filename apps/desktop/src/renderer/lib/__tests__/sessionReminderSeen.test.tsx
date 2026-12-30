@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   local: new Map<string, { isRunning: boolean; turnStartedAt: number; pendingRequestKeys: string[] }>(),
   remotePhase: null as string | null,
+  openedDevice: undefined as string | undefined,
   failedRuns: [] as string[],
   successRuns: [] as string[],
   workerSignals: [] as string[],
@@ -32,6 +33,7 @@ vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  useStickyRemoteSessionDeviceId: (id?: string) => (id ? mocks.openedDevice : undefined),
   remoteProjectsStore: {
     subscribe,
     subscribePatches: () => () => {},
@@ -69,6 +71,7 @@ import { useSessionRowHighlight } from '@/features/cc-agent/sidebar/useSessionRo
 import {
   forgetReminderSeen,
   markReminderSeen,
+  useReminderViewed,
   useRemindersSeen,
   useSessionReminderTone,
 } from '../sessionReminderSeen';
@@ -109,12 +112,18 @@ function SeenProbe({ kind, sessions }: { kind: string; sessions: { id: string }[
   return <output>{String(useRemindersSeen(sessions, kind))}</output>;
 }
 
+function ActiveRowProbe({ session }: { session: { id: string; deviceLinkDeviceId?: string } }) {
+  useReminderViewed(session, 'error', true);
+  return null;
+}
+
 beforeEach(() => {
   windowFocused = true;
   vi.spyOn(document, 'hasFocus').mockImplementation(() => windowFocused);
   localStorage.clear();
   mocks.local.clear();
   mocks.remotePhase = null;
+  mocks.openedDevice = undefined;
   mocks.failedRuns = [];
   mocks.successRuns = [];
   mocks.workerSignals = [];
@@ -272,6 +281,30 @@ describe('useRemindersSeen', () => {
       for (const listener of mocks.listeners) listener();
     });
     expect(remote.container.textContent).toBe('false');
+  });
+
+  it('records only the copy on the opened device when two rows share a task id', () => {
+    mocks.openedDevice = 'device';
+    render(<><ActiveRowProbe session={task} /><ActiveRowProbe session={remoteTask} /></>);
+    const local = render(<SeenProbe kind="error" sessions={[task]} />);
+    const remote = render(<SeenProbe kind="error" sessions={[remoteTask]} />);
+    expect([local.container.textContent, remote.container.textContent]).toEqual(['false', 'true']);
+  });
+
+  it('reminds again when a remote task viewed mid-run starts its next turn', () => {
+    mocks.remotePhase = 'running';
+    act(() => markReminderSeen(remoteTask, 'awaiting'));
+    const view = render(<SeenProbe kind="awaiting" sessions={[remoteTask]} />);
+    act(() => {
+      mocks.remotePhase = 'completed';
+      notify();
+    });
+    expect(view.container.textContent).toBe('true');
+    act(() => {
+      mocks.remotePhase = 'running';
+      notify();
+    });
+    expect(view.container.textContent).toBe('false');
   });
 
   it('keeps a group reminding until every failed task was viewed', () => {

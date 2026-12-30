@@ -6,7 +6,10 @@ import {
 } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import { subscribeAllWorkerProjections } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { listOrcaLeadWorkerSignals } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  remoteProjectsStore,
+  useStickyRemoteSessionDeviceId,
+} from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
@@ -29,10 +32,9 @@ export type ReminderSession = Pick<Session, 'id' | 'deviceLinkDeviceId'>;
 interface SeenReminder {
   session: ReminderSession;
   kinds: ReadonlySet<SessionReminderKind>;
-  activity: Set<string>;
+  activity: ReadonlySet<string>;
 }
 
-const WORKER_SIGNAL = 'worker:';
 const seenReminders = new Map<string, SeenReminder>();
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | null = null;
@@ -41,7 +43,7 @@ function reminderKey(session: ReminderSession): string {
   return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
 }
 
-function currentActivity(session: ReminderSession): Set<string> {
+function currentActivity(session: ReminderSession): ReadonlySet<string> {
   const { id, deviceLinkDeviceId } = session;
   const activity = new Set<string>();
   const statuses = makerChatStore.getRunningSnapshot();
@@ -54,7 +56,7 @@ function currentActivity(session: ReminderSession): Set<string> {
     for (const request of requests) activity.add(request);
   }
   for (const signal of listOrcaLeadWorkerSignals(id, deviceLinkDeviceId)) {
-    activity.add(WORKER_SIGNAL + signal);
+    activity.add(`worker:${signal}`);
   }
   const schedule = deviceLinkDeviceId
     ? remoteProjectsStore.getSessionScheduleInfo(id, deviceLinkDeviceId)
@@ -76,10 +78,10 @@ function dropSupersededReminders(): void {
   let changed = false;
   for (const [key, seen] of seenReminders) {
     const activity = currentActivity(seen.session);
-    for (const item of seen.activity) {
-      if (item.startsWith(WORKER_SIGNAL) && !activity.has(item)) seen.activity.delete(item);
+    if ([...activity].every((item) => seen.activity.has(item))) {
+      seen.activity = activity;
+      continue;
     }
-    if ([...activity].every((item) => seen.activity.has(item))) continue;
     seenReminders.delete(key);
     changed = true;
   }
@@ -144,9 +146,11 @@ export function useRemindersSeen(sessions: readonly ReminderSession[], kind: str
 
 export function useReminderViewed(session: ReminderSession, kind: string, shown: boolean): boolean {
   const enabled = useStrongReminderEnabled();
-  const viewed = useSyncExternalStore(subscribeWindowFocus, () => shown && document.hasFocus());
-  const seen = useRemindersSeen([session], kind);
   const { id, deviceLinkDeviceId } = session;
+  const openedDeviceId = useStickyRemoteSessionDeviceId(shown ? id : undefined);
+  const opened = shown && (openedDeviceId ?? null) === (deviceLinkDeviceId ?? null);
+  const viewed = useSyncExternalStore(subscribeWindowFocus, () => opened && document.hasFocus());
+  const seen = useRemindersSeen([session], kind);
   useEffect(() => {
     if (enabled && viewed && !seen && isSessionReminderKind(kind)) {
       markReminderSeen({ id, deviceLinkDeviceId }, kind);

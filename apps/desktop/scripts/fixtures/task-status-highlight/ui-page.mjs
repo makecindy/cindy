@@ -195,6 +195,13 @@ export default {
       await paneStatus('error').waitFor();
       await failedFrame.waitFor();
       assert.equal(await tint('report'), localTint, 'The local copy keeps its own status');
+      await page.evaluate(() => window.__failFixtureTask('report'));
+      await page.waitForFunction(() =>
+        document.querySelector('aside [data-session-id="report"]')?.getAttribute('data-session-tint') === 'error');
+      await open('report');
+      await open('selected');
+      assert.equal(await failedFrame.count(), 0, 'The opened remote copy was viewed');
+      assert.notEqual(await reminder('report'), null, 'Opening the remote copy leaves the local reminder');
     }
   },
 };
