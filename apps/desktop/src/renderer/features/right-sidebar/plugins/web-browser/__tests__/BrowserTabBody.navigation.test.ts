@@ -13,6 +13,10 @@ import {
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
 import {
+  applyBrowserAutomationFeedback,
+  resetBrowserAutomationFeedback,
+} from '../../../lib/browserAutomationFeedback';
+import {
   clearAllBrowserTabNavigations,
   queueBrowserTabNavigation,
   settleBrowserTabNavigation,
@@ -111,6 +115,7 @@ vi.mock('../../../lib/browserWebviewPool', () => ({
     release: vi.fn(),
     park: vi.fn(),
     projectToSlot: vi.fn(),
+    setPauseOrigin: vi.fn(),
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
@@ -157,6 +162,7 @@ function renderBrowserTab(
     title: string;
     favicon: string | null;
     isAudible: boolean;
+    pluginPreview: { instanceId: string; dataOwnerId: string; slot?: string; pauseOrigin?: string };
   }> = {},
   deviceLinkDeviceId?: string | null,
 ): ReactElement {
@@ -240,6 +246,40 @@ describe('BrowserTabBody navigation', () => {
     );
     expect(sharedWrapper.isConnected).toBe(false);
     expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('passes the plugin pause origin to the page pool when the pooled wrapper changes', () => {
+    const pauseOrigin = 'http://localhost:8792';
+    const studio = `${pauseOrigin}/_studio/`;
+    const setPauseOrigin = vi.mocked(browserWebviewPool.setPauseOrigin);
+    const show = (url: string, pauseOrigin?: string) => {
+      browserState = makeBrowserState({ url });
+      return renderBrowserTab(url, vi.fn(), true, {
+        pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', slot: 'studio', ...(pauseOrigin ? { pauseOrigin } : {}) },
+      });
+    };
+    const view = render(show(studio));
+    expect(setPauseOrigin).toHaveBeenLastCalledWith('tab-browser', undefined);
+    view.rerender(show(studio, pauseOrigin));
+    expect(setPauseOrigin).toHaveBeenLastCalledWith('tab-browser', pauseOrigin);
+    const calls = setPauseOrigin.mock.calls.length;
+    view.rerender(show('https://www.taptap.cn/', pauseOrigin));
+    expect(setPauseOrigin).toHaveBeenCalledTimes(calls);
+
+    browserState = makeBrowserState({ url: studio, wrapper: document.createElement('div') });
+    view.rerender(renderBrowserTab(studio, vi.fn(), true, {
+      pluginPreview: { instanceId: '_root__taptap-play', dataOwnerId: 'owner', pauseOrigin },
+    }));
+    expect(setPauseOrigin.mock.calls.slice(calls)).toEqual([['tab-browser', pauseOrigin]]);
+  });
+
+  it('keeps the pause request when a saved tab is restored', () => {
+    const plugin = getTabKind('web-browser')!;
+    const pluginPreview = { instanceId: '_root__taptap-play', dataOwnerId: 'owner', slot: 'studio', pauseOrigin: 'http://localhost:8792' };
+    const restore = (preview: unknown) =>
+      (hydrateTabState(plugin, { url: 'http://localhost:8792/', title: '', favicon: null, pluginPreview: preview }) as { pluginPreview: unknown }).pluginPreview;
+    expect(restore(pluginPreview)).toEqual(pluginPreview);
+    expect(restore({ ...pluginPreview, pauseOrigin: 1 })).not.toHaveProperty('pauseOrigin');
   });
 
   it('ignores browser shortcuts when a different guest has keyboard focus', () => {
@@ -1382,5 +1422,87 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
 
     view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, true));
     expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
+  });
+});
+
+describe('BrowserTabBody automation visual feedback', () => {
+  beforeEach(() => {
+    resetBrowserAutomationFeedback();
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn(() => vi.fn()),
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetBrowserAutomationFeedback();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('shows inner glow and enlarged cursor inside the browser slot while controlled, and hides on clear, bookmarks, crash, or inactive tab', () => {
+    browserState = makeBrowserState({ url: 'https://demo.example/app' });
+    const view = render(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+
+    const slot = view.container.querySelector('[data-browser-tab-slot="tab-browser"]');
+    expect(slot?.getAttribute('data-agent-controlling')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    act(() => {
+      applyBrowserAutomationFeedback({
+        kind: 'control-state',
+        tabId: 'tab-browser',
+        active: true,
+      });
+      applyBrowserAutomationFeedback({
+        kind: 'cursor',
+        tabId: 'tab-browser',
+        cursor: { x: 210, y: 150, action: 'click', pressed: true, seq: 1 },
+      });
+    });
+
+    expect(slot?.getAttribute('data-agent-controlling')).toBe('true');
+    expect(screen.getByTestId('browser-agent-control-glow')).toBeTruthy();
+    expect(screen.getByTestId('browser-agent-cursor').getAttribute('data-cursor-x')).toBe('210');
+
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), false));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-cursor')).toBeNull();
+
+    browserState = makeBrowserState({
+      url: 'https://demo.example/app',
+      crash: { reason: 'crashed' },
+    });
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    browserState = makeBrowserState({ url: 'about:blank' });
+    view.rerender(renderBrowserTab('about:blank', vi.fn(), true));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    browserState = makeBrowserState({ url: 'https://demo.example/app' });
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+    expect(screen.getByTestId('browser-agent-control-glow')).toBeTruthy();
+
+    act(() => {
+      applyBrowserAutomationFeedback({
+        kind: 'control-state',
+        tabId: 'tab-browser',
+        active: false,
+      });
+    });
+    expect(slot?.getAttribute('data-agent-controlling')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-cursor')).toBeNull();
   });
 });

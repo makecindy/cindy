@@ -82,6 +82,7 @@ vi.mock('../providerShareApi.js', () => ({
       return state.unavailableReceived.length ? Object.assign([...state.received],
         { unavailableShareIds: state.unavailableReceived, authorityIncomplete: true }) : state.received;
     },
+    acceptInvitation: vi.fn(),
     leave: vi.fn(async (memberId: string) => {
       state.received = state.received.filter((share) => share.memberId !== memberId);
     }),
@@ -2423,15 +2424,15 @@ it('skips standby prepare on the share owner device or when remote control is of
   await refreshProviderShareHost('test');
   vi.mocked(prepareShareAvailability).mockClear();
 
-  await ensureProviderSharePeerKnown(guest('m1'));
+  await ensureProviderSharePeerKnown(guest('m1'), prepareShareAvailability);
   expect(prepareShareAvailability).not.toHaveBeenCalled();
 
   state.remoteControl = false;
-  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'), prepareShareAvailability);
   expect(prepareShareAvailability).not.toHaveBeenCalled();
 
   state.remoteControl = true;
-  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'), prepareShareAvailability);
   expect(prepareShareAvailability).toHaveBeenCalledExactlyOnceWith(
     providerShareGuestPeer('other-share', 'm2', 'laptop'),
     { opportunistic: true, forLinkOpen: true },
@@ -2808,5 +2809,165 @@ it('pulls a pending slow Host poll earlier when an authority observation narrows
     stopProviderShareHost();
     list.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+it('keeps guest invitations isolated from received shares and refreshes on accept or decline', async () => {
+  const {
+    acceptProviderShareInvitation,
+    findReceivedShare,
+    getReceivedShares,
+    getReceivedSharesSnapshot,
+    leaveProviderShare,
+    refreshReceivedShares,
+    startProviderShareGuest,
+    stopProviderShareGuest,
+  } = await import('../providerShareGuest.js');
+  const invitation = {
+    shareId: 'share-inv-main',
+    memberId: 'mem-inv-main',
+    providerId: 'anthropic',
+    providerLabel: 'Claude',
+    hostDeviceId: 'host-1',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  let accepted = false;
+  let declined = false;
+  const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => {
+    const shares = accepted ? [{
+      shareId: invitation.shareId,
+      memberId: invitation.memberId,
+      providerId: invitation.providerId,
+      providerLabel: invitation.providerLabel,
+      hostDeviceId: invitation.hostDeviceId,
+      deviceName: invitation.deviceName,
+      owner: invitation.owner,
+      status: 'active' as const,
+      hostOnline: true,
+      hostCapable: true,
+    }] : [];
+    const listing = [...shares];
+    Object.defineProperty(listing, 'invitations', {
+      value: !accepted && !declined ? [invitation] : [],
+      enumerable: false,
+    });
+    return listing;
+  });
+  const acceptSpy = vi.spyOn(providerShareApi, 'acceptInvitation').mockImplementation(async (memberId) => {
+    accepted = true;
+    return { shareId: invitation.shareId, memberId, status: 'active' as const, ownerPaused: false };
+  });
+  const leaveMock = vi.mocked(providerShareApi.leave).mockImplementation(async () => {
+    declined = true;
+  });
+  try {
+    startProviderShareGuest({ changed: () => undefined, settled: () => undefined });
+    await refreshReceivedShares('test');
+    expect(getReceivedShares()).toEqual([]);
+    expect(findReceivedShare(invitation.shareId)).toBeNull();
+    expect(getReceivedSharesSnapshot().received).toEqual([]);
+    expect(getReceivedSharesSnapshot().invitations).toEqual([invitation]);
+
+    const result = await acceptProviderShareInvitation(invitation.memberId);
+    expect(result).toEqual({ shareId: invitation.shareId, memberId: invitation.memberId, status: 'active', ownerPaused: false });
+    expect(acceptSpy).toHaveBeenCalledWith(invitation.memberId);
+    expect(getReceivedShares().map((s) => s.shareId)).toEqual([invitation.shareId]);
+    expect(getReceivedSharesSnapshot().invitations).toBeUndefined();
+
+    accepted = false;
+    declined = false;
+    await refreshReceivedShares('test-decline');
+    expect(getReceivedSharesSnapshot().invitations).toEqual([invitation]);
+    await leaveProviderShare(invitation.memberId);
+    expect(leaveMock).toHaveBeenCalledWith(invitation.memberId);
+    expect(getReceivedSharesSnapshot().invitations).toBeUndefined();
+  } finally {
+    stopProviderShareGuest();
+    list.mockRestore();
+    acceptSpy.mockRestore();
+  }
+});
+
+it('retains cached invitations when offline expiry omits invitations and clears them on authoritative reconnect', async () => {
+  const invitation = {
+    shareId: 'share-inv-offline',
+    memberId: 'mem-inv-offline',
+    providerId: 'anthropic',
+    providerLabel: 'Claude',
+    hostDeviceId: 'host-1',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  let phase: 'initial' | 'expired' | 'reconnected' = 'initial';
+  const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => {
+    const listing: ProviderShareReceived[] = [];
+    if (phase === 'initial') {
+      Object.defineProperty(listing, 'invitations', { value: [invitation], enumerable: false });
+    } else if (phase === 'reconnected') {
+      Object.defineProperty(listing, 'invitations', { value: [], enumerable: false });
+    }
+    return listing;
+  });
+  const invitationsChanged = vi.fn();
+  try {
+    startProviderShareGuest({ changed: () => undefined, invitationsChanged, settled: () => undefined });
+    await refreshReceivedShares('initial');
+    expect(getReceivedSharesSnapshot().invitations).toEqual([invitation]);
+    expect(invitationsChanged).toHaveBeenCalledTimes(1);
+    expect(invitationsChanged).toHaveBeenLastCalledWith([invitation]);
+
+    phase = 'expired';
+    await refreshReceivedShares('offline-expired');
+    expect(getReceivedSharesSnapshot().invitations).toEqual([invitation]);
+    expect(invitationsChanged).toHaveBeenCalledTimes(1);
+
+    phase = 'reconnected';
+    await refreshReceivedShares('reconnected');
+    expect(getReceivedSharesSnapshot().invitations).toBeUndefined();
+    expect(invitationsChanged).toHaveBeenCalledTimes(2);
+    expect(invitationsChanged).toHaveBeenLastCalledWith([]);
+  } finally {
+    stopProviderShareGuest();
+    list.mockRestore();
+  }
+});
+
+it('completes received refresh without retry storm when invitationsChanged throws', async () => {
+  const invitation = {
+    shareId: 'share-inv-throw',
+    memberId: 'mem-inv-throw',
+    providerId: 'anthropic',
+    providerLabel: 'Claude',
+    hostDeviceId: 'host-1',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => {
+    const listing: ProviderShareReceived[] = [];
+    Object.defineProperty(listing, 'invitations', { value: [invitation], enumerable: false });
+    return listing;
+  });
+  const changed = vi.fn();
+  const invitationsChanged = vi.fn(() => {
+    throw new Error('notification listener failed');
+  });
+  try {
+    startProviderShareGuest({ changed, invitationsChanged, settled: () => undefined });
+    await refreshReceivedShares('throw-guard');
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(invitationsChanged).toHaveBeenCalledTimes(1);
+    expect(getReceivedSharesSnapshot().invitations).toEqual([invitation]);
+    expect(getReceivedSharesSnapshot().confirmedRegions).toEqual(['global']);
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareGuest();
+    list.mockRestore();
   }
 });

@@ -24,6 +24,7 @@ import { clearOrcaManualInterruptTestingState, isKnownOrcaWorkerSession, markKno
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
+import { applyRemoteDirectoryGrantUpdate } from '../../maker-ipc/remoteDirectoryGrantUpdate';
 import { sendToSessionLocks, withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { sessionCreateToRow } from '../../localDb/mapper';
 import { createScopedDesktopRecycler } from '../managedRecycle';
@@ -176,6 +177,47 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(getForRead(id)).toMatchObject({ path: meta.path, sourceBranch: 'main', branch: meta.branch, ownerStamp: { dataOwnerId: owner } });
   expect(getForRead(id)?.pendingCommit).toBeUndefined();
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+}, 30_000);
+
+it('applies a library grant queued during checkout without terminating the task', async () => {
+  const { id, snapshot } = await reserve();
+  const query = { requested: false, snapshot };
+  const initial = {
+    id, agentKind: 'codex' as const, model: 'test', async send() { query.requested = true; },
+    async steer() {}, async abort() {}, async close() {}, setInteractionResolver() {},
+    async setExtraDirs() {},
+    async *events() { yield { type: 'done' as const, data: {} }; },
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+  };
+  const next = { ...initial, send: vi.fn(async () => {}), setExtraDirs: vi.fn(async () => {}) };
+  const handle = withProjectCheckout(initial, query, async () => next);
+  const terminate = vi.fn(() => handle.close());
+  const activate = snapshot.activate;
+  let sync: Promise<unknown> | undefined;
+  snapshot.activate = async signal => {
+    sync = withSendToSessionLock(id, () => applyRemoteDirectoryGrantUpdate('extraDirs', ['/library'], {
+      setExtraDirs: dirs => handle.setExtraDirs!(dirs),
+      setWritableDirs: async () => {},
+    }, {
+      validate: async valid => ({ valid, rejected: [] }),
+      readExtraDirs: async () => [], readWritableDirs: async () => [],
+      excludeConflicts: async dirs => [...dirs], persist: async () => {}, terminate,
+    })).catch(error => error);
+    await activate(signal);
+  };
+  try {
+    await handle.send({ type: 'user', content: 'Edit project' });
+    for await (const event of handle.events()) {
+      expect(event.type).not.toBe('error');
+      if (event.type === 'status') {
+        await expect(handle.send({ type: 'user', content: 'Another edit' })).rejects.toThrow('Project checkout in progress');
+      }
+    }
+    expect(await sync).toMatchObject({ dirs: ['/library'] });
+    expect(terminate).not.toHaveBeenCalled();
+    expect(next.send).toHaveBeenCalledOnce();
+    expect(next.setExtraDirs).toHaveBeenCalledWith(['/library']);
+  } finally { await handle.close(); }
 }, 30_000);
 
 it.each(['.DS_Store', '._.git', 'keep.txt', 'during-unlink', 'during-rmdir'])(

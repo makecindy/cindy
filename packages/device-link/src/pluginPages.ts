@@ -1,3 +1,5 @@
+import type { PluginComputerPreviewIntent } from "./pluginPreview.js";
+
 export const PLUGIN_COLLECTION = "plugins";
 export const PLUGIN_PAGE_PRIMITIVE = "plugin-page";
 export type PluginPageSurface = "panel" | "mainView" | "settings";
@@ -328,7 +330,7 @@ export type PluginNativeIntent = {
   ghostName: string;
 } & (
   | { kind: "task"; taskId: string }
-  | { kind: "preview"; url: string }
+  | { kind: "preview"; url: string; computer?: PluginComputerPreviewIntent }
   | { kind: "schedule"; name: string; prompt: string; intervalMs?: number; preRunPlugin?: { pluginId: string; onFailure: "allow" } }
   | { kind: "simulator" }
   | { kind: "media"; path: string; mediaKind: "image" | "video" }

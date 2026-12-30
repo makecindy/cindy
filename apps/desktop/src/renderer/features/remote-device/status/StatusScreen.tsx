@@ -112,7 +112,7 @@ function Detail({ page, entryById }: Pick<StatusView, 'page' | 'entryById'>) {
 
 export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ...shell }: StatusScreenProps) {
   const { t } = useTranslation();
-  const { signedIn, s, peerLinks, identityConflict, sshHosts, freshIds } = shell;
+  const { signedIn, s, peerLinks, identityConflict, sshHosts, freshIds, v2 } = shell;
   const cloud = useSyncExternalStore(cloudSlots.subscribe, cloudSlots.read, cloudSlots.read);
   const devices = signedIn ? s.devices : null;
   const selectedId = shell.page.deviceId;
@@ -188,6 +188,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
       issue: connectionIssue,
       twin: identityConflict !== null,
       standby: s.standby,
+      untrustedEnrollment: v2.enabled && v2.identityRefusedReason === 'enrollment-untrusted',
     })
     : 'connecting';
   const issue = signedIn ? knownIssue : null;

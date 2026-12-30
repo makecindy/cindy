@@ -90,6 +90,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
       readAgain = true;
       return reading;
     }
+    if (snapshot.status === 'unavailable' || snapshot.status === 'unreadable') publish(LOADING);
     reading = (async () => {
       try {
         do {

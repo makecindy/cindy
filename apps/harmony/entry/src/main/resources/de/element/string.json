@@ -3296,6 +3296,10 @@
       "value": "Freigabe beenden"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "Beim Öffnen einer anderen Aufgabe werden dein Entwurf und die Anhänge verworfen. Fortfahren?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "Nach dem Verlassen hast du keinen Zugriff mehr auf diese geteilte Aufgabe. Wirklich verlassen?"
     },

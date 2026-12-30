@@ -70,8 +70,8 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('historyTouchTriggeredRef.current = true');
     expect(source).toContain('onTouchStart={handleHistoryTouchStart}');
     expect(source).toContain('onTouchMove={handleHistoryTouchMove}');
-    expect(source).toContain('onTouchEnd={handleHistoryTouchEnd}');
-    expect(source).toContain('onTouchCancel={handleHistoryTouchCancel}');
+    expect(source).toMatch(/onTouchEnd=\{\(event\) => \{\s*handleHistoryTouchEnd\(event\);/);
+    expect(source).toMatch(/onTouchCancel=\{\(\) => \{\s*handleHistoryTouchCancel\(\);/);
     expect(listSource).not.toContain('onTouchMove={handleHistoryTouchMove}');
     expect(source).toContain('if (readingOlderRef.current || queuedLoadEarlierRef.current) return;');
     expect(source).toContain('const firstItemKey = itemKeys[0] ?? null;');
@@ -86,7 +86,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('transaction.anchorStable = true');
     expect(source).toContain('loadingEarlierRef.current || !transaction.promiseSettled');
     expect(source).toContain('setLoadEarlierEvaluationVersion((version) => version + 1);');
-    expect(source).toContain('[attemptAutoLoadEarlier, loadEarlierEvaluationVersion]');
+    expect(source).toMatch(/useEffect\(\(\) => \{\s*attemptAutoLoadEarlier\(\);\s*\}, \[[^\]]*historyProgressKey,[^\]]*onLoadEarlier, loadEarlierEvaluationVersion\]\);/);
     expect(source).toContain('mobileMessageHistoryOnlyExpandedFirstWorkGroup(');
     expect(source).toContain('regroupedHistoryContinuationRef.current = transaction.continueAfterRegroup');
     expect(source).toContain('const continueAfterRegroup = userScrolledForOlder');
@@ -110,7 +110,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     const touchStartEnd = source.indexOf('const maybeTriggerHistoryTouch', touchStartStart);
     const touchStartSource = source.slice(touchStartStart, touchStartEnd);
     expect(touchStartSource).toContain('handoffHistoryPrependToUser(false)');
-    const triggerTouchStart = source.indexOf('const maybeTriggerHistoryTouch = useCallback');
+    const triggerTouchStart = source.indexOf('const maybeTriggerHistoryTouch = (');
     const triggerTouchEnd = source.indexOf('const handleHistoryTouchMove', triggerTouchStart);
     expect(source.slice(triggerTouchStart, triggerTouchEnd)).toContain('handoffHistoryPrependToUser();');
     const maybeFinishStart = source.indexOf('const maybeFinishHistoryPrependTransaction = useCallback');
@@ -125,13 +125,13 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('queuedLoadEarlierRef.current = true');
     expect(source).toContain('isMomentumScrollingRef.current');
     expect(listSource).toContain('onMomentumScrollBegin={handleMomentumScrollBegin}');
-    expect(listSource).toContain('onMomentumScrollEnd={handleMomentumScrollEnd}');
-    const beginLoadEarlierStart = source.indexOf('const beginLoadEarlier = useCallback');
+    expect(listSource).toMatch(/onMomentumScrollEnd=\{\(event\) => \{\s*handleMomentumScrollEnd\(event\);/);
+    const beginLoadEarlierStart = source.indexOf('const beginLoadEarlier = (');
     const beginLoadEarlierEnd = source.indexOf('const flushQueuedLoadEarlier', beginLoadEarlierStart);
     const beginLoadEarlierSource = source.slice(beginLoadEarlierStart, beginLoadEarlierEnd);
     expect(beginLoadEarlierSource).toContain('if (userScrollForOlderRef.current)');
     expect(beginLoadEarlierSource).toContain('nearBottomRef.current = false');
-    const dragStart = source.indexOf('const handleScrollBeginDrag = useCallback');
+    const dragStart = source.indexOf('const handleScrollBeginDrag = usePositionBoundHandler');
     const dragEnd = source.indexOf('const handleScrollEndDrag', dragStart);
     const dragSource = source.slice(dragStart, dragEnd);
     expect(dragSource).not.toContain('readingOlderRef.current = false');
@@ -140,7 +140,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     const touchStart = source.indexOf('const handleHistoryTouchStart = useCallback');
     const touchMove = source.indexOf('const maybeTriggerHistoryTouch', touchStart);
     expect(source.slice(touchStart, touchMove)).toContain('isMomentumScrollingRef.current = false');
-    const scrollStart = source.indexOf('const handleScroll = useCallback');
+    const scrollStart = source.indexOf('const handleScroll = (');
     const scrollEnd = source.indexOf('const handleHistoryTouchStart', scrollStart);
     const scrollSource = source.slice(scrollStart, scrollEnd);
     expect(scrollSource.indexOf('if (readingOlderRef.current)'))

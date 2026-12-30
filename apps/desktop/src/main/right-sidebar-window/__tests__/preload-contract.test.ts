@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MAKER_PUSH } from '../../maker-ipc/channels';
 import {
@@ -23,10 +23,19 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: vi.fn() },
 }));
 
-it('delivers the original member notification generation to the detached sidebar', async () => {
+beforeAll(async () => {
   const previous = process.argv;
-  process.argv = [...previous, '--cindy-host-client-mode'];
+  process.argv = [...previous, '--cindy-host-client-mode', '--cindy-share-base-url=https://share.example.test/site'];
   try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+});
+
+it('recognizes group share links in a detached topic without synchronous endpoint IPC', () => {
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.clientEndpoints.shareBaseUrl).toBe('https://share.example.test/site');
+  expect(bridge.sendSync).not.toHaveBeenCalledWith('client-endpoints:get-sync');
+});
+
+it('delivers the original member notification generation to the detached sidebar', () => {
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
   const receive = vi.fn();
   const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
