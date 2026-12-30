@@ -2252,14 +2252,21 @@ describe('Bot canonical Session lifecycle', () => {
       await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
       const { api, calls } = fakeApi(() => ({}));
       const saved = await readCompanionActorProfile(bot.id);
+      const { readCompanionAvatarForUpload } = await import('../../../companionPresetAvatar');
+      const uploadAvatar = vi.fn(async () => 'https://cdn.example/cat.png');
       await publishCompanionActorProfile({
-        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+        actor, ...saved, api, assertCurrent() {}, readAvatar: readCompanionAvatarForUpload, uploadAvatar,
+      });
+      expect(uploadAvatar).toHaveBeenCalledWith({
+        buffer: readFileSync(resolve(__dirname, '../../../../../resources/companion-preset-avatars/cindy.png')),
+        mimeType: 'image/png',
       });
       expect(calls).toContainEqual({
         route: '/actors/cloud-actor/profile', method: 'POST',
-        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
+        data: { name: actor.name, avatar: 'https://cdn.example/cat.png', avatarSource: createHash('sha256').update(cat).digest('hex') }, actorId: undefined,
       });
-      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect((await readCompanionActorProfile(bot.id)).profile.avatar).toBe(cat);
+      await expect(restoreCloudAvatar(cat)).resolves.toEqual({ portable: cat });
       expect(download).toHaveBeenCalledTimes(1);
     } finally { download.mockRestore(); }
   });

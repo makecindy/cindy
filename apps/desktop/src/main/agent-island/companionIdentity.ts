@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { app } from 'electron';
+import { readCompanionPresetAvatar } from '../companionPresetAvatar.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { AgentIslandCompanionSnapshot } from '../../shared/agentIsland.js';
 import { getSharp } from '../utils/lazySharp.js';
@@ -19,13 +18,6 @@ export interface AgentIslandCompanionIdentity {
 }
 
 const COMPANION_SPEAKING_ROLES = ['canonical', 'history', 'thread', 'group', 'channel'] as const;
-
-const PRESET_AVATAR_FILES: Readonly<Record<string, string>> = {
-  'cindy://avatar/preset/cindy': 'companion-preset-avatars/cindy.png',
-  'cindy://avatar/live/blackcat': 'companion-preset-avatars/cindy.png',
-  'cindy://avatar/preset/dash': 'legacy-teammate-avatars/dash.png',
-  'cindy://avatar/preset/lizi': 'legacy-teammate-avatars/lizi.png',
-};
 
 type CompanionAvatarResolver = (request: { avatar: string; deviceId: string | null; fetch: boolean }) => Promise<string | null>;
 let resolveCompanionAvatarCopy: CompanionAvatarResolver | null = null;
@@ -106,11 +98,8 @@ async function encodeAvatarThumbnail(avatar: string, deviceId: string | null): P
 }
 
 async function readAvatarBytes(avatar: string, deviceId: string | null): Promise<Buffer | undefined> {
-  const preset = PRESET_AVATAR_FILES[avatar.toLowerCase()];
-  if (preset) {
-    const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
-    return readFile(path.join(root, preset));
-  }
+  const preset = await readCompanionPresetAvatar(avatar);
+  if (preset) return preset;
   let local: string | null = isManagedBotAvatarUrl(avatar) && !deviceId ? avatar : null;
   if (!local && (deviceId || avatar.startsWith('https://'))) {
     local = (await resolveCompanionAvatarCopy?.({ avatar, deviceId, fetch: true })) ?? null;

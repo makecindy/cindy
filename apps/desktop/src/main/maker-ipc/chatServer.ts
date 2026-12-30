@@ -30,7 +30,7 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { onQuit } from '../lifecycle.js';
 import { signalBotProfilesChanged, subscribeBotProfilesChanged } from './botProfilesChangedSignal.js';
 import { t } from '../i18n.desktop.js';
-import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
+import { readCompanionAvatarForUpload } from '../companionPresetAvatar.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { createGroupListReads } from './chatGroupListReads.js';
@@ -1434,7 +1434,7 @@ function createChatServer(
       if (keptLocal(profile.id)) throw new Error('TEAMMATE_KEPT_LOCAL');
     };
     await publishCompanionActorProfile({
-      actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
+      actor: found, ...saved, assertCurrent, api: request, readAvatar: readCompanionAvatarForUpload,
       async uploadAvatar(media) {
         const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
           { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
