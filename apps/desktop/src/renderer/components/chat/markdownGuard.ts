@@ -1,6 +1,10 @@
+import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+
 export const LIST_ITEM_DEGRADE_THRESHOLD = 10_000;
 export const PLAIN_TEXT_FALLBACK_CHUNK_LINES = 200;
 export const MAX_BLOCKQUOTE_NESTING_DEPTH = 200;
+const MAX_FALLBACK_RICH_BLOCKS = 8;
+const MAX_FALLBACK_RICH_CHARS = 32_768;
 
 const UNICODE_LIST_MARKER_RE = /^\u2003*[•◦▪][\t ]+\S/;
 
@@ -224,6 +228,19 @@ export function shouldDegradeMarkdownToPlainText(
   ) {
     return false;
   }
+  return scanMarkdown(content, listItemThreshold);
+}
+
+interface RootFenceVisitor {
+  open(start: number, nextLine: number): 'inline' | 'open' | undefined;
+  close(start: number, nextLine: number): void;
+}
+
+function scanMarkdown(
+  content: string,
+  listItemThreshold: number,
+  visitor?: RootFenceVisitor,
+): boolean {
   let fence: OpenFence | null = null;
   const listStack: ListContainer[] = [];
   let listItems = 0;
@@ -242,6 +259,7 @@ export function shouldDegradeMarkdownToPlainText(
         if (col <= 3) {
           const closeMatch = matchFenceAt(line, pos);
           if (closeMatch && isClosingFence(closeMatch, fence)) {
+            visitor?.close(lineStart, lineBreak ? lineBreaks.lastIndex : len);
             fence = null;
           }
         }
@@ -274,7 +292,7 @@ export function shouldDegradeMarkdownToPlainText(
         popExitedListContainers(listStack, 0, 0, true);
       } else {
         const { depth, afterQuotes } = parseLeadingBlockquotes(line);
-        if (depth > MAX_BLOCKQUOTE_NESTING_DEPTH) return true;
+        if (!visitor && depth > MAX_BLOCKQUOTE_NESTING_DEPTH) return true;
         const { pos, col } = advanceIndent(afterQuotes, 0, 0);
         const isBlank = pos === afterQuotes.length;
         popExitedListContainers(listStack, depth, col, isBlank);
@@ -286,7 +304,10 @@ export function shouldDegradeMarkdownToPlainText(
               : 0;
           const directFence =
             col <= currentContainerIndent + 3 ? matchFenceAt(afterQuotes, pos) : null;
-          if (directFence && isOpeningFence(directFence)) {
+          const answer = directFence && depth === 0 && currentContainerIndent === 0
+            ? visitor?.open(lineStart, lineBreak ? lineBreaks.lastIndex : len)
+            : undefined;
+          if (directFence && answer !== 'inline' && (answer === 'open' || isOpeningFence(directFence))) {
             fence = {
               marker: directFence.marker,
               length: directFence.length,
@@ -343,6 +364,69 @@ export function shouldDegradeMarkdownToPlainText(
   return false;
 }
 
+type DegradedAnswerPart =
+  | { kind: 'plain'; key: number; source: string; startLine: number }
+  | { kind: 'rich'; key: number; source: string; complete: true };
+
+export function degradedAnswerParts(source: string, renderRichAnswers = false, emitSourceLines = false): DegradedAnswerPart[] {
+  if (!renderRichAnswers || !/cindy-ui/i.test(source)) {
+    return [{ kind: 'plain', key: 0, source, startLine: 1 }];
+  }
+  const normalized = source.replace(/\r(?!\n)/g, '\n');
+  const result: DegradedAnswerPart[] = [];
+  let remaining = MAX_FALLBACK_RICH_CHARS;
+  let blocks = 0;
+  let start = 0;
+  let startLine = 1;
+  let cursor = 0;
+  const text: string[] = [];
+  const flush = (end: number) => {
+    text.push(source.slice(cursor, end));
+    const content = text.join('');
+    if (content) result.push({ kind: 'plain', key: start, source: content, startLine });
+    text.length = 0;
+  };
+  const addBlock = (key: number, end: number, body?: string) => {
+    if (body === undefined || blocks >= MAX_FALLBACK_RICH_BLOCKS || body.length > remaining) {
+      text.push(source.slice(cursor, key));
+      if (emitSourceLines) text.push(source.slice(key, end).replace(/[^\r\n]+/g, ''));
+    } else {
+      flush(key);
+      result.push({ kind: 'rich', key, source: body, complete: true });
+      blocks++;
+      remaining -= body.length;
+      if (emitSourceLines) {
+        const breaks = /\r\n?|\n/g;
+        breaks.lastIndex = start;
+        while (breaks.lastIndex < end && breaks.exec(source)) startLine++;
+      }
+      start = end;
+    }
+    cursor = end;
+  };
+  let pending: { key: number; bodyStart: number } | undefined;
+  scanMarkdown(normalized, Infinity, {
+    open(key, nextLine) {
+      const [part] = splitRichAnswer(normalized.slice(key, nextLine));
+      if (part?.kind !== 'rich' || part.bodyStart === undefined) return;
+      if (part.complete) {
+        addBlock(key, nextLine, part.source);
+        return 'inline';
+      }
+      pending = { key, bodyStart: key + part.bodyStart };
+      return 'open';
+    },
+    close(lineStart, nextLine) {
+      if (!pending) return;
+      addBlock(pending.key, nextLine, normalized.slice(pending.bodyStart, lineStart));
+      pending = undefined;
+    },
+  });
+  if (pending) addBlock(pending.key, source.length);
+  flush(source.length);
+  return result;
+}
+
 function splitChunkAtAnchorLine(chunk: PlainTextChunk, anchorLine: number): PlainTextChunk[] {
   if (anchorLine <= chunk.startLine) return [chunk];
   const linesBeforeAnchor = anchorLine - chunk.startLine;
@@ -363,6 +447,7 @@ export function splitPlainTextChunks(
   source: string,
   linesPerChunk = PLAIN_TEXT_FALLBACK_CHUNK_LINES,
   anchorLine?: number,
+  startLine = 1,
 ): PlainTextChunk[] {
   if (source.length === 0) return [];
   const content = source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source;
@@ -374,7 +459,7 @@ export function splitPlainTextChunks(
   const chunks: PlainTextChunk[] = [];
   const len = content.length;
   let chunkStart = 0;
-  let chunkStartLine = 1;
+  let chunkStartLine = startLine;
   let lineCount = 0;
   let cursor = 0;
 

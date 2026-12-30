@@ -129,7 +129,7 @@ async function authorize(ports: Ports, entry: Entry, check: () => void): Promise
           void shown.catch(() => entry.stop.abort());
         }
       }, { beforeCommit: async () => { await shown; await beforeCommit(); check(); } });
-      if (!result.ok) return { ok: false, reason: 'login_cancelled' };
+      if (!result.ok) return { ok: false, reason: result.reason === 'login_cancelled' ? 'login_cancelled' : 'login_failed' };
       try {
         check();
         if (result.identityChanged) {

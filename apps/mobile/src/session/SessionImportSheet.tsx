@@ -131,7 +131,7 @@ subscribeSelfHostedRelayRoute(() => {
 
 interface Candidate {
   key: string; source: ImportSourceKey; title: string; group: string; groupName: string; dialogue: boolean;
-  updatedAt: number; archived: boolean; sizeBytes: number; missingDir: boolean; unsupported: boolean;
+  updatedAt: number; archived: boolean; sizeBytes: number; missingDir: boolean; directoryUnconfirmed?: boolean; unsupported: boolean;
 }
 interface ScanData { kind: 'scan'; total: number; candidates: Candidate[]; hiddenTotal: number }
 interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; harnessLabel?: string | null; issue: string | null; sessionId: string | null }
@@ -362,7 +362,8 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
         {groups.map(([group, items]) => <View key={group} style={styles.group}>
           <View style={styles.groupHead}>
             <Text numberOfLines={1} style={[styles.groupName, styles.flex]}>{group === 'dialogue' ? tr('dialogue') : items[0]!.groupName}</Text>
-            {items.some(c => c.missingDir) ? <Text style={styles.warn}>{tr('folderMissing')}</Text> : null}
+            {items.some(c => c.missingDir) ? <Text style={styles.warn}>{tr('folderMissing')}</Text>
+              : items.some(c => c.directoryUnconfirmed) ? <Text style={styles.warn}>{tr('folderUnconfirmed')}</Text> : null}
             <Text style={styles.count}>{tr('groupTasks', { count: items.length })}</Text>
           </View>
           <View style={styles.box}>

@@ -235,15 +235,21 @@ export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
 export interface OrcaPeerDelivery {
   peerRole: 'peer';
   steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
+  reclaimedSteerUuid?: string;
   steerMessageUuid?: string;
   steerSessionInstanceId?: string;
   steerTurnGeneration?: number;
   messageKind?: OrcaPeerMessageKind;
   expectsReply?: boolean;
   replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
   correctsMessageId?: string;
   assignmentId?: string;
   linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
 }
 
 export function isOrcaPeerDeliveryItem(
@@ -258,6 +264,19 @@ export function isUncertainPeerSteerItem(
   item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
 ): boolean {
   return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
+}
+
+export function isUncertainIsolatedQueueItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery' | 'deliveryUncertain'> | null | undefined,
+): boolean {
+  return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
 }
 
 export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -304,6 +323,7 @@ export interface AgentInputQueuedMessage {
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  deliveryUncertain?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;

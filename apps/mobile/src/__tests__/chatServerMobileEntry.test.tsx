@@ -35,7 +35,8 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///fixtures/',
@@ -61,6 +62,7 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
@@ -130,6 +132,35 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
+it.each(['roster', 'group'])('loads the %s when iOS confirms foreground after a background launch', async entry => {
+  h.appState = 'background';
+  showChat = entry === 'group';
+  const close = vi.fn();
+  const opened = vi.fn();
+  vi.stubGlobal('WebSocket', class { constructor() { opened(); } close = close; });
+  try {
+    await render();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(h.appState).toBe('background');
+    if (showChat) {
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
+    } else {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+      expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.startsWith('/v1/conversations?'))).toHaveLength(1);
+    }
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    h.appState = 'active';
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;
@@ -846,6 +877,7 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   let loading!: Promise<void>;
   await act(async () => { loading = chat.loadOlder!(); });
   expect(chat.loadingOlder).toBe(true);
+  expect(chat.loadOlder!()).toBe(loading);
   await act(async () => { finishPreview([{ ...initial[0], id: '00000000-0000-4000-8000-000000000301', seq: '301', threadRootId: initial[0].id }]); });
   await act(async () => { finishOlder([older]); await loading; });
   expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false } });
@@ -4376,5 +4408,85 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     expect(peekChatMessages(idleRoomId)).toBeNull();
     expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
     expect(chat.state.kind).toBe('ready');
+  });
+
+  it('shows other members reactions on snapshot-covered topic replies when opening a group topic', async () => {
+    const otherMemberId = '00000000-0000-4000-8000-000000000801';
+    const rootId = '00000000-0000-4000-8000-000000000802';
+    const replyId = '00000000-0000-4000-8000-000000000803';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: otherMemberId, kind: 'human', state: 'joined', name: 'Alex', ownerActorId: otherMemberId, ownerName: '', role: 'member', avatar: null },
+    ];
+    const rootMsg = {
+      id: rootId,
+      seq: '1',
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'Topic root' }],
+      createdAt: '2026-12-20T01:00:00Z',
+      deleted: false,
+      threadRootId: null,
+    };
+    const replyMsg = {
+      id: replyId,
+      seq: '2',
+      authorId: otherMemberId,
+      author: { kind: 'human', name: 'Alex' },
+      content: [{ type: 'text', text: 'Reply inside topic' }],
+      createdAt: '2026-12-20T01:01:00Z',
+      deleted: false,
+      threadRootId: rootId,
+    };
+    const threadPageRequests: string[] = [];
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) {
+        return {
+          room,
+          members,
+          messages: [replyMsg, rootMsg],
+          reactions: [{ message_id: replyId, emoji: '👍', count: 1, me: false }],
+          cursor: '2',
+        };
+      }
+      if (path === `/v1/conversations/${id}/messages?limit=100`) {
+        return [{ ...rootMsg, replyCount: 1, reactions: [] }];
+      }
+      if (path === `/v1/conversations/${id}/messages/${rootId}`) {
+        return { ...rootMsg, replyCount: 1, reactions: [] };
+      }
+      if (path.includes('/messages?') && path.includes(`threadRootId=${rootId}`)) {
+        threadPageRequests.push(path);
+        return [{ ...replyMsg, reactions: [{ emoji: '👍', count: 1, me: false }] }];
+      }
+      if (path.includes('/changes?')) return { cursor: '2', changes: [] };
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    showChat = true;
+    threadRootId = undefined;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === rootId)).toBe(true);
+    });
+
+    threadRootId = rootId;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === replyId)).toBe(true);
+    });
+
+    expect(threadPageRequests).toEqual([]);
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') {
+      const renderedReply = chat.state.group.messages.find(message => message.id === replyId);
+      expect(renderedReply?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
+    }
   });
 });

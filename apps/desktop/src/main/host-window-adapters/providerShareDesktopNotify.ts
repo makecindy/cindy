@@ -9,8 +9,14 @@ import { createProviderShareDesktopNotifier } from './providerShareDesktopNotify
 
 const log = createLogger('provider-share');
 
+export function isProviderShareAppInForeground(): boolean {
+  return BrowserWindow.getAllWindows().some(
+    (win) => isFocusedAppContentWindow(win) && win.isVisible() && !win.isMinimized(),
+  );
+}
+
 const sharedNotify = createProviderShareDesktopNotifier({
-  appInForeground: () => BrowserWindow.getAllWindows().some((win) => isFocusedAppContentWindow(win) && win.isVisible()),
+  appInForeground: isProviderShareAppInForeground,
   isSupported: () => Notification.isSupported(),
   isNotificationsEnabled: () => getDesktopNotificationsEnabled(),
   isPrivacyScreenActive: () => isLocalPrivacyScreenActive(),

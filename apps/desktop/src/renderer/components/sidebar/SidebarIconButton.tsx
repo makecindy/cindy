@@ -64,7 +64,12 @@ export function SidebarIconButton({
   );
 
   return (
-    <Tip text={title ?? label} side="right" controlledOpen={panelOpen ? false : undefined}>
+    <Tip
+      text={title ?? label}
+      side="right"
+      controlledOpen={panelOpen ? false : undefined}
+      resetHoverOnControlChange
+    >
       {disabled ? (
         <span
           role="button"
