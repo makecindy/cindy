@@ -5,6 +5,10 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ModelGroupRouteExceptions.tsx"
+  - "apps/desktop/src/shared/modelGroupRouteFor.ts"
+  - "apps/desktop/src/shared/modelGroups.ts"
+  - "apps/desktop/src/main/model-groups/turnRouting.ts"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
@@ -43,6 +47,18 @@ If a pending model switch is blocked because Cindy cannot verify context usage, 
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
+## Choose a model by time of day
+
+Suppose your provider offers off-peak pricing for model B from 23:00 until 08:00 the next day.
+
+1. In **Settings → Providers → Smart routing**, use **New route** to create two smart model routes. Put only model A in “Everyday” and only model B in “Off-peak”.
+2. Open “Everyday”. Under **Exceptions → Add an exception**, choose **A time of day**. Set the hours to 23:00 and 08:00, select “Off-peak” under **Use instead**, and click **Add**.
+3. Choose “Everyday” when starting a new task. New tasks use model B from 23:00 and switch back to model A at 08:00.
+
+The time zone is local to the computer that runs the routing rules. Leave the days blank for every day. If you select only Friday, the early hours of Saturday count as part of Friday night.
+
+An ongoing task may keep its current model to reuse cached context. If **Switch sources automatically when one fails** is off, a task may also keep using model B after off-peak hours end. To apply the current time slot immediately, start a new task and choose “Everyday”.
+
 ## Keep backup sources in reserve
 
 Choose **Auto** and set each source to **Primary**, **Backup** or **Fallback**. New sources start as Primary. If any primary source can handle the request, it stays in use even when its quota is low. Backup sources take over only when no primary source is available. Fallback sources are last.
@@ -54,6 +70,8 @@ To use a subscription before a metered connection, set the subscription to **Pri
 When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
 
 On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
+
+If a source has just one subscription account on the task computer and its quota runs out, new tasks from your phone won’t fall back to that account to use remaining credits without your approval. Choose another available source or retry when the quota resets.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

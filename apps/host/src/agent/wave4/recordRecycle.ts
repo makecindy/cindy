@@ -8,6 +8,7 @@ import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { removeWorktreeDependencyPrep } from '../../../../desktop/src/main/worktree/dependencyPrepCore.js';
 import { withWorktreeGitAdmission } from '../../../../desktop/src/main/worktree/gitExec.js';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from '../../../../desktop/src/main/worktree/liveSessionRefs.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
@@ -131,10 +132,14 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
       return result;
     }, signal, check);
     return {
-      request: (disposition?: true | 'keep') => run(async () => {
-        if (originalDirectory && !isManagedWorktreePath(directory, baseRepo, [directory])) refused('Unmanaged worktree');
-        await recycler.requestWorktreeRecycle(sessionId, [directory], disposition);
-      }),
+      async request(disposition?: true | 'keep') {
+        check();
+        if (disposition !== 'keep') await removeWorktreeDependencyPrep(directory);
+        return run(async () => {
+          if (originalDirectory && !isManagedWorktreePath(directory, baseRepo, [directory])) refused('Unmanaged worktree');
+          await recycler.requestWorktreeRecycle(sessionId, [directory], disposition);
+        });
+      },
       async reclaim() {
         deliver();
         if (!getForRead(sessionId) && directoryId(directory) === null) {

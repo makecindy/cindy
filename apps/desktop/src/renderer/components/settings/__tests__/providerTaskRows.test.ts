@@ -198,6 +198,46 @@ describe('provider tasks in use', () => {
 
   });
 
+  it.each([
+    task('native'),
+    task('plugin', { agentKind: 'acp' as Session['agentKind'], providerId: 'acp-plugin:example:a@openai' }),
+  ])('names the new ACP engine when switching from $id on the same host', session => {
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self'),
+      engineIdentities: [
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:a', name: 'Engine A', models: [] } },
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:b', name: 'Engine B', models: [] } },
+      ],
+    };
+    const next = resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: 'acp', model: session.model, providerId: 'acp-plugin:example:b@openai',
+    });
+    expect(next).toEqual({
+      kind: 'pendingSwitch', modelName: session.model, source: providers[0], agentKind: 'acp', engineName: 'Engine B',
+    });
+  });
+
+  it('names the destination host when the same ACP engine switches providers', () => {
+    const engine = { providerId: 'acp-plugin:example:engine', name: 'Example engine', models: [] };
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self'),
+      engineIdentities: [{ deviceId: null, engine }],
+    };
+    const session = task('host-switch', { agentKind: 'acp' as Session['agentKind'], providerId: engine.providerId + '@openai' });
+    const target = { agentKind: 'acp' as const, providerId: engine.providerId + '@xd', model: session.model };
+    const expected = { kind: 'pendingSwitch', modelName: session.model, source: providers[2] };
+    expect(attributeProviderTask(session, index)?.pluginEngine?.name).toBe(engine.name);
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: target.agentKind, model: target.model, providerId: target.providerId,
+    })).toEqual(expected);
+    expect(resolveProviderTaskNextTurn({ ...session, modelGroupBinding: {
+      selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true, alignmentTarget: target,
+    } }, index, { routes: [] }, null)).toEqual(expected);
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: 'acp', model: target.model, providerId: engine.providerId,
+    })?.source).toBe(engine.name);
+  });
+
   it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {
     const model = 'gpt-5.5';
     const namedProvider = (name: string, displayName: string) => provider('openai', { name, models: {
