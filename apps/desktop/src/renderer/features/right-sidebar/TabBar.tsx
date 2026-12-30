@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
 import { subscribeRevealSessionTab } from './globalTabs';
+import { useBrowserTabControlled } from './lib/browserAutomationFeedback';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
@@ -657,6 +658,7 @@ function TabPill({
   const TitleNode = plugin?.TabPillTitle;
   const IconNode = plugin?.TabPillIcon;
   const hydratedState = hydrateTabState(plugin, tab.state);
+  const agentControlling = useBrowserTabControlled(tab.kind === 'web-browser' ? tab.id : null);
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active) return;
@@ -667,6 +669,7 @@ function TabPill({
       ref={pillRef}
       data-pinned={pinned || undefined}
       data-tab-pill={tab.id}
+      data-agent-controlling={agentControlling ? 'true' : undefined}
       onContextMenu={onContextMenu}
       onAuxClick={(e) => {
         if (e.button !== 1) return;
@@ -686,6 +689,7 @@ function TabPill({
               pillVariant === 'chip' ? 'border' : 'border-l border-r border-t',
             )
           : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]',
+        agentControlling && 'rsb-browser-tab-pill-controlling',
       )}
     >
       <button

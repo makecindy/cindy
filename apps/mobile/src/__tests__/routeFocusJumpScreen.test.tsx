@@ -121,23 +121,33 @@ async function coldOpen(w: World) {
 
 describe('opening an early-message link right after the app starts', () => {
   it('still lands on the message when the page is unfocused at first, the focus flag arrives late and the first sync replaces messages', async () => {
-    let firstSync = true;
-    const w = world(async () => {
-      if (firstSync) {
-        firstSync = false;
-        w.messageAuthority.epoch += 1;
-      }
-      return [early, successor];
-    });
-    await coldOpen(w);
-    expect(w.step).not.toBe('cancelled');
-    await show(w, true);
-    w.screenFocusEffectRan.current = true;
-    await vi.waitFor(() => expect(w.onFocus).toHaveBeenCalledWith('early'));
-    expect(w.step).toBe('done');
-    expect(w.around.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(w.onNotFound).not.toHaveBeenCalled();
-    expect(w.onError).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      let firstSync = true;
+      const w = world(async () => {
+        if (firstSync) {
+          firstSync = false;
+          w.messageAuthority.epoch += 1;
+        }
+        return [early, successor];
+      });
+      await coldOpen(w);
+      expect(w.step).not.toBe('cancelled');
+      await show(w, true);
+      w.screenFocusEffectRan.current = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(w.step).toBe('retrying');
+      expect(w.onFocus).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(w.onFocus).toHaveBeenCalledWith('early');
+      expect(w.step).toBe('done');
+      expect(w.around.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(w.onNotFound).not.toHaveBeenCalled();
+      expect(w.onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('tells the user a missing message cannot be found instead of staying silent', async () => {

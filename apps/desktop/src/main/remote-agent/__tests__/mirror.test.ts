@@ -20,8 +20,9 @@ import {
   collectProjectInstructionFiles,
 } from '../controller/projectFiles';
 import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
+import { mapExecServerParams, mapExecServerResult } from '../controller/execServerRelay';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
-import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
+import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { createWorkspaceLayoutStore } from '../host/workspaceLayout';
@@ -31,6 +32,7 @@ import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegmen
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
+const posixAgentPathToFileURL = (agentPath: string): string => new URL(`file://${agentPath}`).href;
 
 let root: string;
 
@@ -75,6 +77,51 @@ it('propagates strict standby cleanup failure without an owner usage-ledger entr
     current: { purgeControllers, activeControllers: () => [] }, ownerScope: () => 'owner',
     ownerDeviceId: () => 'M', isCurrent: () => true, hasAccess: () => false });
   await expect(purge(peer => peer === controller, true)).rejects.toThrow('standby history busy');
+});
+
+it.each([
+  { change: 'owner', strict: true },
+  { change: 'host', strict: false },
+  { change: 'device', strict: true },
+])('preserves the replacement guest index when the $change changes during member cleanup', async ({ change, strict }) => {
+  const controller = providerShareGuestPeer('s', 'm', 'G');
+  const runsRoot = path.join(root, 'remote-agent');
+  const index = path.join(runsRoot, 'guest-sessions.json');
+  const snapshot = (peer: string) => JSON.stringify({
+    [createHash('sha256').update(peer).digest('hex').slice(0, 32)]: {
+      controller: peer, hostSessionIds: [randomUUID()], nativeIds: [],
+    },
+  });
+  write(index, snapshot(controller));
+  const replacement = snapshot(providerShareGuestPeer('other', 'm', 'G'));
+  let changed = false;
+  const replace = () => {
+    changed = true;
+    write(index, replacement);
+  };
+  const current = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
+    runsRoot, isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
+    isControllerAuthorized: () => false, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    purgeHostedTranscripts: async () => { if (change !== 'device') replace(); },
+  });
+  const purge = createProviderShareMemberPurger({ userDataDir: root, current,
+    usage: createProviderShareUsageStore(path.join(root, 'usage.json')),
+    ownerScope: () => changed && change === 'owner' ? 'other' : 'owner',
+    ownerDeviceId: () => changed && change === 'device' ? 'N' : 'M',
+    isCurrent: () => !(changed && change === 'host'), hasAccess: () => false });
+  const writeFile = fsp.writeFile.bind(fsp);
+  const spy = vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...args) => {
+    await writeFile(target, ...args);
+    if (change === 'device' && String(target).startsWith(index + '.')) replace();
+  });
+  try {
+    await expect(purge(peer => peer === controller, strict)).rejects.toThrow('cleanup owner changed');
+    expect(fs.readFileSync(index, 'utf8')).toBe(replacement);
+  } finally {
+    spy.mockRestore();
+    await current.dispose();
+  }
 });
 
 describe('reapproved member cleanup admission', () => {
@@ -341,6 +388,302 @@ describe('shadowAliases', () => {
 
     const uncDepth1 = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, '\\\\server\\share\\proj', []);
     expect(uncDepth1.some((alias) => /^\\\\server\\share\\?$/i.test(alias.to))).toBe(false);
+  });
+
+  it('projects home and tmp paths through mirrorRoot/home and mirrorRoot/tmp instead of deep ancestor segments', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const previousMirrorRoot = '/runs/old/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = os.homedir();
+    const project = path.join(home, 'work', 'repo-a', 'worktree-b');
+    const skillPath = path.join(home, 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md');
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases({
+      shadowDir,
+      mirrorRoot,
+      previousMirrorRoots: [previousMirrorRoot],
+      virtualWorkspace: true,
+    }, project, []));
+    workspace.setVirtualRoot(mirrorRoot, [previousMirrorRoot]);
+
+    const expectedHomeSkill = path.posix.join(mirrorRoot, 'home', 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md');
+    const skillTextPath = skillPath.replace(/\\/g, '/');
+    expect(workspace.toAgentPath(skillPath)).toBe(expectedHomeSkill);
+    expect(workspace.mapTextForAgent(`Read ${skillTextPath}`)).toBe(`Read ${expectedHomeSkill}`);
+    expect(workspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
+
+    const legacyAncestorSkill = path.posix.join(
+      mirrorRoot,
+      'workspace',
+      ...LEGACY_WORKSPACE_SEGMENTS.slice(0, -3),
+      'Library',
+      'Application Support',
+      'Cindy',
+      'skills',
+      'pr',
+      'SKILL.md',
+    );
+    expect(workspace.localPathFromAgent(legacyAncestorSkill)).toBe(skillPath);
+    expect(workspace.toAgentPath(path.join(project, 'src', 'app.ts'))).toBe(path.posix.join(shadowDir, 'src', 'app.ts'));
+    expect(workspace.toAgentPath(path.join(os.tmpdir(), 'probe.log'))).toBe(path.posix.join(mirrorRoot, 'tmp', 'probe.log'));
+
+    const homeWorkspace = new ExecutorWorkspace({ workingDir: home });
+    homeWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, home, []));
+    homeWorkspace.setVirtualRoot(mirrorRoot);
+    expect(homeWorkspace.toAgentPath(skillPath)).toBe(expectedHomeSkill);
+    expect(homeWorkspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
+  });
+
+  it('keeps symlinked tmp paths out of managed skill overlays when tmpdir is the workspace', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const tmpLink = path.join(root, 'tmp-link');
+    const managedSkill = path.join(root, 'managed-skills', 'foo');
+    linkDir(root, tmpLink);
+    write(path.join(root, 'probe.log'), 'probe');
+    fs.mkdirSync(managedSkill, { recursive: true });
+    const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(tmpLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: root });
+      workspace.setAliases(shadowAliases(
+        { shadowDir, mirrorRoot, virtualWorkspace: true },
+        root,
+        [{ relative: '.claude/skills/foo', local: managedSkill, managed: true }],
+      ));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const expected = path.posix.join(mirrorRoot, 'tmp', 'probe.log');
+      expect(workspace.toAgentPath(path.join(tmpLink, 'probe.log'))).toBe(expected);
+      expect(workspace.mapTextForAgent(`Read ${path.join(tmpLink, 'probe.log')}`)).toBe(`Read ${expected}`);
+      expect(workspace.localPathFromAgent(expected)).toBe(path.join(root, 'probe.log'));
+      const requested = path.join(tmpLink, '.claude', 'skills', 'foo', 'new.txt');
+      const projected = path.posix.join(mirrorRoot, 'tmp', '.claude', 'skills', 'foo', 'new.txt');
+      expect(workspace.mapTextForAgent(`Write ${requested}`)).toBe(`Write ${projected}`);
+      expect(workspace.resolve(projected)).toBe(path.join(root, '.claude', 'skills', 'foo', 'new.txt'));
+    } finally {
+      tmpdir.mockRestore();
+    }
+  });
+
+  it('keeps symlinked home paths out of managed skill overlays when home is the workspace', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const managedSkill = path.join(root, 'managed-skills', 'foo');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(managedSkill, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: home });
+      workspace.setAliases(shadowAliases(
+        { shadowDir, mirrorRoot, virtualWorkspace: true },
+        home,
+        [{ relative: '.claude/skills/foo', local: managedSkill, managed: true }],
+      ));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const expected = path.posix.join(mirrorRoot, 'home', '.claude', 'skills', 'foo', 'new.txt');
+      for (const spelling of [homeLink, home]) {
+        const requested = path.join(spelling, '.claude', 'skills', 'foo', 'new.txt');
+        expect(workspace.mapTextForAgent(`Write ${requested}`)).toBe(`Write ${expected}`);
+      }
+      expect(workspace.resolve(expected)).toBe(path.join(home, '.claude', 'skills', 'foo', 'new.txt'));
+    } finally {
+      homedir.mockRestore();
+    }
+  });
+
+  it.each(['home', 'tmp'] as const)('preserves historical %s roots when reopening a native task', async name => {
+    const physical = path.join(root, 'physical');
+    const entry = path.join(root, 'link');
+    const project = path.join(root, 'outside');
+    fs.mkdirSync(physical, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(physical, entry);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir').mockReturnValue(entry);
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const previous = '/runs/workspaces/0123456789abcdef/parent/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      const legacy = new ExecutorWorkspace({ workingDir: project });
+      legacy.setAliases([{ from: path.posix.join(mirrorRoot, name), to: entry }]);
+      legacy.setVirtualRoot(mirrorRoot);
+      const saved = legacy.mapTextForAgent(entry, 'path');
+      expect(saved).toBe(path.posix.join(mirrorRoot, name));
+
+      const resumed = new ExecutorWorkspace({ workingDir: project });
+      const aliases = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true, previousMirrorRoots: [previous] }, project, []);
+      resumed.setAliases(aliases);
+      resumed.setVirtualRoot(mirrorRoot, [previous]);
+      for (const reconnect of [false, true]) {
+        if (reconnect) resumed.addAliases(aliases, new Set());
+        for (const historical of [saved, path.posix.join(previous, name)]) {
+          for (const suffix of ['', '/', '///']) {
+            expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical + suffix) }, resumed, 'fs/remove'))
+              .toEqual({ path: pathToFileURL(entry).href });
+          }
+        }
+      }
+      expect(resumed.resolve(resumed.toAgentPath(physical))).toBe(physical);
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
+  it.each(['home', 'tmp'] as const)('reads children of canonicalized %s roots after reconnect', async name => {
+    const physical = path.join(root, 'physical');
+    const entry = path.join(root, 'link');
+    const project = path.join(root, 'project');
+    write(path.join(physical, 'probe.txt'), 'sample');
+    linkDir(physical, entry);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir').mockReturnValue(entry);
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      const aliases = shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []);
+      workspace.setAliases(aliases);
+      workspace.setVirtualRoot(mirrorRoot);
+      const canonical = await mapExecServerResult({ path: pathToFileURL(physical).href }, workspace, 'fs/canonicalize');
+      const projected = posixAgentPathToFileURL(path.posix.join(mirrorRoot, 'additional', `${name}-real`));
+      expect(canonical).toEqual({ path: projected });
+      workspace.addAliases(aliases, new Set());
+      expect(mapExecServerParams({ path: projected + '/probe.txt' }, workspace, 'fs/readFile'))
+        .toEqual({ path: pathToFileURL(path.join(physical, 'probe.txt')).href });
+      expect(workspace.toAgentPath(path.join(physical, 'probe.txt'))).toBe(path.posix.join(mirrorRoot, name, 'probe.txt'));
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
+  it('round-trips a final home symlink entry separately from its target through outbound projection', async () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const project = path.join(home, 'project');
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const homeEntry = path.posix.join(mirrorRoot, 'additional', 'home-entry');
+      const shortHome = path.posix.join(mirrorRoot, 'home');
+      for (const suffix of ['/', '///']) {
+        const projected = workspace.mapTextForAgent(homeLink + suffix, 'path');
+        expect(projected).toBe(homeEntry + suffix);
+        expect(workspace.mapTextForAgent(`Remove ${homeLink}${suffix}`)).toBe(`Remove ${projected}`);
+        expect(mapExecServerParams({ path: posixAgentPathToFileURL(projected) }, workspace, 'fs/remove'))
+          .toEqual({ path: pathToFileURL(homeLink).href });
+      }
+      expect(workspace.toAgentPath(homeLink)).toBe(homeEntry);
+      expect(workspace.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
+      expect(workspace.toAgentPath(path.join(homeLink, 'project'))).toBe(path.posix.join(shortHome, 'project'));
+      const physicalHome = path.posix.join(mirrorRoot, 'additional', 'home-real');
+      expect(workspace.toAgentPath(home)).toBe(physicalHome);
+      expect(workspace.resolve(homeEntry)).toBe(homeLink);
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(homeEntry) }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(homeLink).href });
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(path.posix.join(homeEntry, 'probe.log')) }, workspace, 'fs/readFile'))
+        .toEqual({ path: pathToFileURL(path.join(homeLink, 'probe.log')).href });
+      expect(workspace.resolve(path.posix.join(homeEntry, 'probe.log'))).toBe(path.join(homeLink, 'probe.log'));
+      const projection = await workspace.prepareAgentProjection();
+      expect(projection.toAgentPath(homeLink)).toBe(homeEntry);
+      expect(projection.toAgentPath(home)).toBe(physicalHome);
+      expect(projection.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(projection.toAgentPath(home)) }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(home).href });
+      expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
+    } finally {
+      homedir.mockRestore();
+    }
+  });
+
+  it.each(['home', 'tmp'] as const)('keeps distinct %s workspace entries separate from the physical root', async name => {
+    const physical = path.join(root, 'physical');
+    const ancestor = path.join(root, 'workspace-link');
+    const other = path.join(root, 'other-link');
+    const project = path.join(ancestor, 'project');
+    fs.mkdirSync(path.join(physical, 'project'), { recursive: true });
+    linkDir(physical, ancestor);
+    linkDir(physical, other);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir');
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      for (const target of [physical, ancestor, other]) {
+        dedicated.mockReturnValue(target);
+        const workspace = new ExecutorWorkspace({ workingDir: project });
+        workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+        workspace.setVirtualRoot(mirrorRoot);
+        const projection = await workspace.prepareAgentProjection();
+        for (const entry of new Set([ancestor, physical, target])) {
+          const projected = workspace.toAgentPath(entry);
+          expect(projection.mapTextForAgent(`Remove ${entry}`)).toBe(`Remove ${projected}`);
+          expect(mapExecServerParams({ path: posixAgentPathToFileURL(projected) }, workspace, 'fs/remove'))
+            .toEqual({ path: pathToFileURL(entry).href });
+        }
+        expect(workspace.toAgentPath(physical)).toBe(target === physical
+          ? path.posix.join(mirrorRoot, name) : path.posix.join(mirrorRoot, 'additional', `${name}-real`));
+        expect(workspace.toAgentPath(path.join(ancestor, 'shared'))).toBe(path.posix.join(mirrorRoot, name, 'shared'));
+      }
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
+  it('forwards native lookup shortcuts for the exact home and tmp entry roots', () => {
+    const mirrorRoot = path.join(root, 'mirror');
+    const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
+    const shortcut = createExecServerShortcut({ mirrorRoot, mappedRoot });
+    for (const name of ['home-entry', 'tmp-entry']) {
+      for (const method of ['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory']) {
+        const request = JSON.stringify({
+          id: 10,
+          method,
+          params: { path: pathToFileURL(path.join(mirrorRoot, 'additional', name)).href },
+        });
+        expect(shortcut(request)).toBeNull();
+      }
+    }
+  });
+
+  it('preserves both short-root projection and working-directory spelling when the workspace is below a symlinked tmpdir', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const tmpLink = path.join(root, 'tmp-link');
+    const project = path.join(root, 'project');
+    linkDir(root, tmpLink);
+    write(path.join(project, 'probe.log'), 'probe');
+    write(path.join(root, 'shared.log'), 'shared');
+    const tmpdir = vi.spyOn(os, 'tmpdir');
+    try {
+      tmpdir.mockReturnValue(root);
+      const symlinkWorkspace = new ExecutorWorkspace({ workingDir: path.join(tmpLink, 'project') });
+      symlinkWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, path.join(tmpLink, 'project'), []));
+      symlinkWorkspace.setVirtualRoot(mirrorRoot);
+      const shortShared = path.posix.join(mirrorRoot, 'tmp', 'shared.log');
+      expect(symlinkWorkspace.toAgentPath(path.join(tmpLink, 'shared.log'))).toBe(shortShared);
+      expect(symlinkWorkspace.mapTextForAgent(`Read ${path.join(tmpLink, 'shared.log')}`)).toBe(`Read ${shortShared}`);
+      expect(symlinkWorkspace.localPathFromAgent(path.posix.join(mirrorRoot, 'tmp', 'project', 'probe.log')))
+        .toBe(path.join(tmpLink, 'project', 'probe.log'));
+
+      tmpdir.mockReturnValue(tmpLink);
+      const canonicalWorkspace = new ExecutorWorkspace({ workingDir: project });
+      canonicalWorkspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      canonicalWorkspace.setVirtualRoot(mirrorRoot);
+      expect(canonicalWorkspace.toAgentPath(path.join(root, 'shared.log'))).toBe(shortShared);
+      expect(canonicalWorkspace.localPathFromAgent(shortShared)).toBe(path.join(root, 'shared.log'));
+      expect(canonicalWorkspace.localPathFromAgent(path.posix.join(mirrorRoot, 'tmp', 'project', 'probe.log')))
+        .toBe(path.join(root, 'project', 'probe.log'));
+    } finally {
+      tmpdir.mockRestore();
+    }
   });
 });
 
@@ -963,6 +1306,78 @@ describe('shadow on the other computer', () => {
       expect(after.toAgentPath(path.join(second, file))).toBe(retained);
     } finally {
       host.dispose();
+    }
+  });
+
+  it.each([true, false])('round-trips startup home entries with Host entry support %s', async supportsEntries => {
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const project = path.join(root, 'outside-project');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const instructions = [
+      `Remove ${homeLink}.`,
+      `Read ${path.join(homeLink, 'project', 'AGENTS.md')}.`,
+      `Physical home ${home}.`,
+      `Project instructions ${path.join(project, 'AGENTS.md')}.`,
+    ].join('\n');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('codex', {
+        sessionId: 'task-home-link', workingDir: project, model: 'gpt-5', permissionMode: 'default',
+      }, {
+        invoke: async (args) => {
+          const request = JSON.parse(JSON.stringify(args[0]));
+          if (request.op === 'open' && !supportsEntries) delete request.payload.json.workspace.homeDirRealPath;
+          return JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null));
+        },
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        collectPersonal: async () => ({ personal: { files: [], instructions }, roots: [] }),
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+
+      const input = inputs[0]!;
+      expect(input.workspace.homeDir).toBe(homeLink);
+      expect(input.workspace.homeDirRealPath).toBe(supportsEntries ? home : undefined);
+      const shortHome = path.join(input.mirrorRoot, 'home');
+      const homeEntry = supportsEntries ? path.join(input.mirrorRoot, 'additional', 'home-entry') : shortHome;
+      expect(input.personalInstructions).toBe([
+        `Remove ${homeEntry}.`,
+        `Read ${path.join(input.mirrorRoot, 'home', 'project', 'AGENTS.md')}.`,
+        `Physical home ${supportsEntries ? path.join(input.mirrorRoot, 'additional', 'home-real') : path.join(path.dirname(input.shadowDir), 'real-home')}.`,
+        `Project instructions ${path.join(input.shadowDir, 'AGENTS.md')}.`,
+      ].join('\n'));
+
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({
+        shadowDir: input.shadowDir, mirrorRoot: input.mirrorRoot, virtualWorkspace: true,
+      }, project, []));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      expect(mapExecServerParams({ path: pathToFileURL(shortHome).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(homeLink).href });
+      expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(homeLink).href });
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+      homedir.mockRestore();
     }
   });
 

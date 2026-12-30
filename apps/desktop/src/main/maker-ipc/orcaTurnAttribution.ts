@@ -1,7 +1,7 @@
 import { formatOrcaCommunicationMessage } from '@cindy/orca-workflow';
 import {
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   type AgentInputQueuedMessage,
   type OrcaPeerDelivery,
   type OrcaPeerMessageKind,
@@ -20,9 +20,11 @@ export interface DeliveredTurnInputPeerMeta {
   readonly messageKind?: OrcaPeerMessageKind;
   readonly expectsReply?: boolean;
   readonly replyToMessageId?: string;
+  readonly replyToMessageIds?: readonly string[];
   readonly correctsMessageId?: string;
   readonly assignmentId?: string;
   readonly linkEpoch?: number;
+  readonly teamMessageId?: string;
 }
 
 export interface DeliveredTurnInput {
@@ -31,6 +33,7 @@ export interface DeliveredTurnInput {
   readonly sourceKind: DeliveredTurnInputSourceKind;
   readonly senderSessionId?: string;
   readonly senderLabel?: string;
+  readonly retrySourceClientId?: string;
   readonly mergedClientIds?: readonly string[];
   readonly orcaPeer?: DeliveredTurnInputPeerMeta;
 }
@@ -103,6 +106,9 @@ export function classifyDeliveredTurnInputSource(
   if (isOrcaPeerDeliveryItem(item)) return 'orca-peer';
   if (item.orcaReportDelivery) return 'orca-worker-report';
   if (item.origin?.kind === 'orca') {
+    if (item.origin.followUpEvent === true) {
+      return 'other';
+    }
     if (item.origin.autoBridge || isPersistedWorkerOrcaRecord(item.persistedContent)) {
       return 'orca-worker-report';
     }
@@ -142,25 +148,62 @@ export function classifyDeliveredTurnInput(
     ? [...new Set(item.mergedDeliveryClientIds.filter((id) => id && id !== item.clientId))]
     : undefined;
   const peer = isOrcaPeerDeliveryItem(item) ? item.orcaPeerDelivery : undefined;
+  const normalizedReplyIds = peer?.replyToMessageIds?.length
+    ? [...new Set(peer.replyToMessageIds.filter((id) => typeof id === 'string' && id.trim().length > 0))]
+    : undefined;
   const orcaPeer: DeliveredTurnInputPeerMeta | undefined = peer
     ? {
         ...(peer.messageKind !== undefined ? { messageKind: peer.messageKind } : {}),
         ...(peer.expectsReply !== undefined ? { expectsReply: peer.expectsReply } : {}),
         ...(peer.replyToMessageId !== undefined ? { replyToMessageId: peer.replyToMessageId } : {}),
+        ...(normalizedReplyIds?.length ? { replyToMessageIds: normalizedReplyIds } : {}),
         ...(peer.correctsMessageId !== undefined ? { correctsMessageId: peer.correctsMessageId } : {}),
         ...(peer.assignmentId !== undefined ? { assignmentId: peer.assignmentId } : {}),
         ...(peer.linkEpoch !== undefined ? { linkEpoch: peer.linkEpoch } : {}),
+        ...(peer.teamMessageId !== undefined ? { teamMessageId: peer.teamMessageId } : {}),
       }
     : undefined;
+  const retrySourceClientId =
+    (typeof item.retrySourceClientId === 'string' && item.retrySourceClientId.trim().length > 0
+      ? item.retrySourceClientId.trim()
+      : undefined)
+    ?? (typeof item.supersedesUserClientId === 'string' && item.supersedesUserClientId.trim().length > 0
+      ? item.supersedesUserClientId.trim()
+      : undefined);
   return {
     clientId: item.clientId,
     delivery,
     sourceKind,
     ...(senderSessionId ? { senderSessionId } : {}),
     ...(senderLabel ? { senderLabel } : {}),
+    ...(retrySourceClientId ? { retrySourceClientId } : {}),
     ...(mergedClientIds?.length ? { mergedClientIds } : {}),
     ...(orcaPeer ? { orcaPeer } : {}),
   };
+}
+
+export function resolveCanonicalLeadAssignmentId(entry: DeliveredTurnInput): string {
+  return entry.orcaPeer?.assignmentId ?? entry.retrySourceClientId ?? entry.clientId;
+}
+
+export function resolveEnteredLeadAssignmentIds(
+  inputs: readonly DeliveredTurnInput[],
+  resumedLeadIds?: ReadonlySet<string>,
+): string[] {
+  const entered = new Set<string>();
+  for (const entry of inputs) {
+    if (entry.sourceKind !== 'orca-lead' || entry.delivery !== 'turn') continue;
+    entered.add(resolveCanonicalLeadAssignmentId(entry));
+  }
+  for (const entry of inputs) {
+    if (entry.sourceKind !== 'orca-lead' || entry.delivery !== 'steer') continue;
+    if (entry.orcaPeer?.assignmentId) {
+      entered.add(entry.orcaPeer.assignmentId);
+    } else if (entered.size === 0 && (resumedLeadIds?.size ?? 0) === 0) {
+      entered.add(resolveCanonicalLeadAssignmentId(entry));
+    }
+  }
+  return [...entered];
 }
 
 export function isLeadAuthoredOrcaQueueItem(
@@ -198,6 +241,8 @@ export function validatePeerQueueMerge(
   if (!caller) return { ok: false, reason: 'SENDER_MISMATCH' };
 
   let baselineExpectsReply: boolean | undefined;
+  let hasBaselineAssignment = false;
+  let baselineAssignmentId = '';
   let baselineEpoch: number | undefined;
   let hasBaselineEpoch = false;
   for (const item of targets) {
@@ -205,21 +250,26 @@ export function validatePeerQueueMerge(
       return { ok: false, reason: 'NON_PEER_ITEM' };
     }
     if (item.held === true) return { ok: false, reason: 'HELD_ITEM' };
-    if (isUncertainPeerSteerItem(item)) return { ok: false, reason: 'UNCERTAIN_ITEM' };
+    if (isUncertainIsolatedQueueItem(item)) return { ok: false, reason: 'UNCERTAIN_ITEM' };
     if (item.origin.senderSessionId !== caller) {
       return { ok: false, reason: 'SENDER_MISMATCH' };
     }
     const peer = item.orcaPeerDelivery!;
+    const itemAssignmentId = peer.assignmentId !== undefined ? peer.assignmentId.trim() : '';
+    if (!hasBaselineAssignment) {
+      hasBaselineAssignment = true;
+      baselineAssignmentId = itemAssignmentId;
+    } else if (baselineAssignmentId !== itemAssignmentId) {
+      return { ok: false, reason: 'INDEPENDENT_ASSIGNMENT' };
+    }
     if (
       peer.messageKind === 'reply'
       || peer.messageKind === 'correction'
       || Boolean(peer.replyToMessageId)
+      || Boolean(peer.replyToMessageIds?.length)
       || Boolean(peer.correctsMessageId)
     ) {
       return { ok: false, reason: 'SPECIAL_MESSAGE_KIND' };
-    }
-    if (peer.assignmentId !== undefined && peer.assignmentId.trim().length > 0) {
-      return { ok: false, reason: 'INDEPENDENT_ASSIGNMENT' };
     }
     const expectsReply = peer.expectsReply ?? (peer.messageKind !== 'notice');
     if (baselineExpectsReply === undefined) {
@@ -227,13 +277,19 @@ export function validatePeerQueueMerge(
     } else if (baselineExpectsReply !== expectsReply) {
       return { ok: false, reason: 'EXPECTS_REPLY_MISMATCH' };
     }
-    if (opts.expectedLinkEpoch !== undefined && peer.linkEpoch !== opts.expectedLinkEpoch) {
+    const itemEpoch = typeof peer.linkEpoch === 'number' && Number.isInteger(peer.linkEpoch) && peer.linkEpoch > 0
+      ? peer.linkEpoch
+      : undefined;
+    if (peer.linkEpoch !== undefined && itemEpoch === undefined) {
+      return { ok: false, reason: 'LINK_EPOCH_MISMATCH' };
+    }
+    if (opts.expectedLinkEpoch !== undefined && itemEpoch !== opts.expectedLinkEpoch) {
       return { ok: false, reason: 'LINK_EPOCH_MISMATCH' };
     }
     if (!hasBaselineEpoch) {
-      baselineEpoch = peer.linkEpoch;
       hasBaselineEpoch = true;
-    } else if (baselineEpoch !== peer.linkEpoch) {
+      baselineEpoch = itemEpoch;
+    } else if (baselineEpoch !== itemEpoch) {
       return { ok: false, reason: 'LINK_EPOCH_MISMATCH' };
     }
   }
@@ -258,6 +314,7 @@ function peerInputExpectsReply(entry: DeliveredTurnInput): boolean {
     || peer.messageKind === 'reply'
     || peer.messageKind === 'correction'
     || Boolean(peer.replyToMessageId)
+    || Boolean(peer.replyToMessageIds?.length)
     || Boolean(peer.correctsMessageId)
   ) {
     return false;
@@ -400,7 +457,12 @@ export function formatOrcaPeerAgentText(params: {
   const details: string[] = [`message_id: ${params.clientId}`];
   if (params.workerId) details.push(`worker_id: ${params.workerId}`);
   if (params.peer?.messageKind) details.push(`kind: ${params.peer.messageKind}`);
-  if (params.peer?.replyToMessageId) details.push(`reply_to: ${params.peer.replyToMessageId}`);
+  const replyIds = params.peer?.replyToMessageIds?.length
+    ? [...new Set(params.peer.replyToMessageIds.filter(Boolean))]
+    : params.peer?.replyToMessageId
+      ? [params.peer.replyToMessageId]
+      : [];
+  if (replyIds.length > 0) details.push(`reply_to: ${replyIds.join(',')}`);
   if (params.peer?.correctsMessageId) details.push(`corrects: ${params.peer.correctsMessageId}`);
   if (params.peer?.assignmentId) details.push(`assignment_id: ${params.peer.assignmentId}`);
   return `[From Orca Peer ${params.senderLabel} (${details.join(', ')})]\n${params.rawContent}`;

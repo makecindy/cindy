@@ -14,7 +14,7 @@ import type {
   GhostSetupEnsureRequest,
   GhostSetupEnsureResult,
 } from '../../cindy-brain/ghostSetupCoordinator';
-import { t } from '../../i18n.desktop';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 import { Session } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -55,12 +55,14 @@ const { completeForgePackStagingMock } = vi.hoisted(() => ({
   })),
 }));
 const {
+  publishTicketPeekMock,
   publishTicketConsumeMock,
   releaseForgePackStagingMock,
   startPluginPublishMock,
   currentPublisherIdentityMock,
   currentPublishTargetsMock,
 } = vi.hoisted(() => ({
+  publishTicketPeekMock: vi.fn(),
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
   startPluginPublishMock: vi.fn<typeof startPluginPublish>(() => ({ transferId: 'transfer-1', uploadId: null })),
@@ -275,7 +277,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
 }));
 vi.mock('../../cindy-brain/forge.js', () => ({
-  FORGE_GUIDE: 'guide',
+  loadForgeGuide: async () => ({ FORGE_GUIDE: 'guide', FORGE_PAGE_MANUAL: 'pages' }),
   packGhostDir: packGhostDirMock,
   prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
@@ -283,6 +285,7 @@ vi.mock('../../cindy-brain/forge.js', () => ({
 vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
   completeForgePackStaging: completeForgePackStagingMock,
   getForgePackStagingController: () => ({
+    peek: publishTicketPeekMock,
     consume: publishTicketConsumeMock,
     releaseStaging: releaseForgePackStagingMock,
   }),
@@ -292,11 +295,21 @@ vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionFsSnapshot: sessionSnapshotMock,
 }));
+const audienceApi = vi.hoisted(() => ({
+  publishContext: vi.fn<() => Promise<unknown>>(async () => ({ exists: false })),
+  visibilitySummary: vi.fn(),
+  updateVisibility: vi.fn(),
+}));
+vi.mock('../../plugin-author/host.js', () => ({
+  pluginAuthorOrganizationScope: () => ({ id: 'acme', lease: 'acme-member-1' }),
+  createPluginAuthorApi: () => audienceApi,
+}));
 vi.mock('../../plugin-publisher/host.js', () => ({
   currentPublisherIdentity: currentPublisherIdentityMock,
   currentPublishTargets: currentPublishTargetsMock,
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
+  confirmVisibilityChange: vi.fn(async (_id, audience) => ({ confirmed: true, visibilityAudience: audience.initial })),
 }));
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ mimeForExt: (ext: string) => (['.csv', ''].includes(ext) ? null : 'image/png') }));
 vi.mock('../../cindy-media/ledger.js', () => ({
@@ -315,9 +328,12 @@ vi.mock('../ghostAttachmentResolve.js', () => ({
 
 const communityReadMock = vi.fn();
 const communitySubmitMock = vi.fn();
+const communityDelistMock = vi.fn();
 const communityPreparedMock = vi.fn();
 vi.mock('../../plugin-contributions/host.js', () => ({
   listMyPlugins: (...args: unknown[]) => communityReadMock(...args),
+  myPluginDetail: (...args: unknown[]) => communityReadMock(...args),
+  delistPlugin: (...args: unknown[]) => communityDelistMock(...args),
   submitContribution: (...args: unknown[]) => communitySubmitMock(...args),
   mapContributionError: (error: unknown) => { throw error; },
 }));
@@ -590,15 +606,18 @@ beforeEach(() => {
     },
   });
   completeForgePackStagingMock.mockClear();
+  publishTicketPeekMock.mockReset();
   publishTicketConsumeMock.mockReset();
-  publishTicketConsumeMock.mockReturnValue({
+  const publishTicket = {
     owner: { mode: 'cloud', dataOwnerId: 'member-1', generation: 7 },
     operationKind: 'install',
     stagingPath: '/host/staging/demo.cindy',
     packageSha256: 'a'.repeat(64),
     manifestId: 'demo',
     packExpiresAt: Date.now() + 600_000,
-  });
+  };
+  publishTicketPeekMock.mockReturnValue(publishTicket);
+  publishTicketConsumeMock.mockReturnValue(publishTicket);
   releaseForgePackStagingMock.mockClear();
   startPluginPublishMock.mockClear();
   currentPublishTargetsMock.mockReset();
@@ -942,6 +961,148 @@ describe('Forge session workdir gate', () => {
       intent: 'publish',
     });
     expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
+  });
+
+  it('uses the task file authorization for a CSV sent outside the workspace and opens no file picker', async () => {
+    const attachment = path.join(tmpUserData, 'audience-attachment.csv');
+    fs.writeFileSync(attachment, 'email\nchat@example.test');
+    const workdir = fs.realpathSync.native(outsideDir);
+    sessionSnapshotMock.mockResolvedValue({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null, reviewAction,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+      const result = await makeDeps().forgeAudience!({ action: 'preview', ghost_id: 'demo', mode: 'replace', email_file: attachment });
+      expect(result).toMatchObject({ ok: true, after: { emails: 1 } });
+      expect(JSON.stringify(result)).not.toContain('chat@example.test');
+    });
+    expect(reviewAction).toHaveBeenCalledOnce();
+    expect(audienceApi.updateVisibility).not.toHaveBeenCalled();
+  });
+
+  it('discovers, previews, applies and checks a bulk audience through the MCP client without publishing', async () => {
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const rows = Array.from({ length: 5000 }, (_, i) => 'person' + i + '@example.test');
+    fs.writeFileSync(path.join(workdir, '名单.csv'), ['邮箱', ...rows].join('\n'));
+    let saved = { type: 'matchAny', emails: [rows[0]], departmentIds: ['d1'] };
+    const read = async () => ({ exists: true, canEdit: true, pluginId: 'p1', status: 'active', visibilityAudience: saved,
+      visibilityAudienceMembers: [], visibilityAuthority: 'admin', visibilityRevision: 'b'.repeat(64) });
+    audienceApi.publishContext.mockImplementationOnce(read);
+    audienceApi.visibilitySummary.mockImplementationOnce(async () => ({
+      exists: true, current: { type: saved.type, emails: saved.emails.length, departments: saved.departmentIds.length, members: 0, roles: 0 },
+    }));
+    audienceApi.updateVisibility.mockImplementationOnce(async (_id, _authority, body) => {
+      saved = body.visibilityAudience;
+      return saved;
+    });
+    sessionSnapshotMock.mockResolvedValue({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'audience-management', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const name = 'ghost_forge_audience';
+      expect((await client.listTools()).tools.map(t => t.name)).toContain(name);
+      const call = async (action: string, fields = {}) => {
+        const result = await client.callTool({ name, arguments: { action, ghost_id: 'demo', ...fields } });
+        const receipt = (result.content as Array<{ text: string }>)[0].text;
+        expect(receipt).not.toContain('@example.test');
+        return JSON.parse(receipt);
+      };
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        const preview = await call('preview', { mode: 'append', email_file: '名单.csv' });
+        expect(preview).toMatchObject({ ok: true, added: 4999, duplicates: 1, after: { emails: 5000, departments: 1 } });
+        expect(await call('apply', { preview_token: preview.previewToken })).toMatchObject({ verified: true, changed: true });
+        expect(await call('inspect')).toMatchObject({ current: { emails: 5000, departments: 1 } });
+      });
+      expect(audienceApi.updateVisibility).toHaveBeenCalledWith('p1', 'admin',
+        expect.objectContaining({ expectedVisibilityRevision: 'b'.repeat(64) }), expect.anything());
+      expect(startPluginPublishMock).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('rejects account actions from guests and stale or read-only sessions', async () => {
+    const request = { ghost_id: 'demo', action: 'preview' as const, mode: 'all' as const };
+    const allowed = { permissionMode: 'auto', isCurrent: () => true, contributionAccountAllowed: async () => true };
+    for (const state of [null, { ...allowed, isCurrent: () => false }, { ...allowed, permissionMode: 'plan' },
+      { ...allowed, remoteHostId: 'other' }, { ...allowed, contributionAccountAllowed: async () => false }]) {
+      liveGrantStateMock.mockReturnValue(state);
+      expect(await makeDeps().forgeAudience!(request)).toMatchObject({ ok: false });
+    }
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a staged package for a corrected preview and consumes both tickets only once', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { createForgePackStagingController } = await vi.importActual<typeof import('../../cindy-brain/forgePackStaging.js')>(
+      '../../cindy-brain/forgePackStaging.js');
+    const staging = createForgePackStagingController({ getTempDir: () => tmpUserData });
+    const pack = (manifestId: string) => staging.stage({
+      buf: Buffer.from('packed bytes'), manifestId, operationKind: 'install',
+      owner: { mode: 'cloud', dataOwnerId: 'member-1', generation: 7 },
+    });
+    publishTicketPeekMock.mockImplementation(staging.peek);
+    publishTicketConsumeMock.mockImplementation(staging.consume);
+    const deps = makeDeps();
+    const staged = pack('demo');
+    try {
+      const preview = await deps.forgeAudience!({ ghost_id: 'demo', action: 'preview', mode: 'all' });
+      const other = await deps.forgeAudience!({ ghost_id: 'other', action: 'preview', mode: 'all' });
+      if (!preview.ok || !other.ok) throw new Error('preview failed');
+      const token = staged.ticket;
+      appSessionBoundaryPendingMock.mockReturnValueOnce(true);
+      expect(await deps.forgePublish({ token, audienceToken: preview.previewToken })).toMatchObject({ errorCode: 'SESSION_BOUNDARY_PENDING' });
+      expect(await makeDeps('claude-code', 's2').forgePublish({ token, audienceToken: preview.previewToken }))
+        .toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+      for (const audienceToken of ['missing', other.previewToken]) {
+        expect(await deps.forgePublish({ token, audienceToken })).toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+        expect(staging.peek(token)?.stagingPath).toBe(staged.stagingPath);
+      }
+      expect(publishTicketConsumeMock).not.toHaveBeenCalled();
+      expect(releaseForgePackStagingMock).not.toHaveBeenCalled();
+      expect(startPluginPublishMock).not.toHaveBeenCalled();
+      const audienceToken = preview.previewToken;
+      expect(await deps.forgePublish({ token: 'missing', audienceToken })).toMatchObject({ errorCode: 'PUBLISH_TOKEN_INVALID' });
+      expect(await deps.forgePublish({ token, audienceToken })).toMatchObject({ ok: true });
+      expect(staging.peek(token)).toBeNull();
+      expect(await deps.forgePublish({ token })).toMatchObject({ errorCode: 'PUBLISH_TOKEN_INVALID' });
+      const second = pack('demo');
+      expect(await deps.forgePublish({ token: second.ticket, audienceToken })).toMatchObject({ errorCode: 'AUDIENCE_PREVIEW_INVALID' });
+      expect(staging.peek(second.ticket)).not.toBeNull();
+      expect(startPluginPublishMock).toHaveBeenCalledTimes(1);
+    } finally {
+      staging.invalidateAll();
+      staging.releaseStaging(staged.stagingPath);
+    }
+  });
+
+  it('opens the publish confirmation with the exact preview from the same task', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const deps = makeDeps();
+    const preview = await deps.forgeAudience!({
+      ghost_id: 'demo', action: 'preview', mode: 'replace', emails: ['a@example.test'],
+    });
+    expect(preview).toMatchObject({ ok: true, after: { emails: 1 } });
+    if (!preview.ok) throw new Error('preview failed');
+    expect(await deps.forgeAudience!({ ghost_id: 'demo', action: 'apply', preview_token: preview.previewToken }))
+      .toMatchObject({ ok: false, message: expect.stringContaining('ghost_forge_publish') });
+    const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceToken: preview.previewToken });
+    expect(result).toMatchObject({ ok: true, transferId: 'transfer-1' });
+    expect(startPluginPublishMock).toHaveBeenCalledWith(expect.anything(), null, expect.objectContaining({
+      preparedAudience: expect.objectContaining({ expectedVisibilityRevision: 'new', context: expect.objectContaining({ initial: { type: 'matchAny', emails: ['a@example.test'] } }) }),
+      assertCurrent: expect.any(Function),
+    }), undefined, expect.anything());
+    expect(JSON.stringify(result)).toContain('确认');
   });
 
   it('binds the consumed publish ticket and confirmation to the originating task instance', async () => {
@@ -3312,6 +3473,87 @@ describe('Cindy media 本机路径揭示', () => {
       errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
     });
     expect(noSession).not.toHaveProperty('local_path');
+    expect(callCindyMediaMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects resolve_local_path before media lookup when session authority is stale, scopes guest turns, and blocks symlink reveal', async () => {
+    const url = 'xdt-image://guest-sess/logo.svg';
+    liveGrantStateMock.mockReturnValueOnce({
+      permissionMode: 'ask',
+      remoteHostId: null,
+      isCurrent: () => false,
+    });
+    const stale = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(stale).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+
+    liveGrantStateMock.mockReturnValueOnce(null);
+    const expiredInstance = await makeDeps('claude-code', 'guest-sess', 'replaced-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(expiredInstance).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+
+    const realFile = path.join(outsideDir, 'real-logo.svg');
+    fs.writeFileSync(realFile, '<svg/>');
+    callCindyMediaMock.mockResolvedValue({
+      ok: true,
+      url,
+      local_path: realFile,
+      mime_type: 'image/svg+xml',
+    });
+
+    const releaseGuest = beginChannelToolScope({
+      sessionId: 'guest-sess',
+      sessionInstanceId: 'guest-inst',
+      scope: {
+        channel: 'wecom',
+        botId: 'bot',
+        laneUserId: 'g/chat',
+        chatId: 'chat',
+        chatKind: 'group',
+        requesterIsOwner: false,
+        companion: true,
+      },
+    });
+    try {
+      await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+    } finally {
+      releaseGuest();
+    }
+    expect(callCindyMediaMock).toHaveBeenLastCalledWith(
+      { action: 'resolve_local_path', url },
+      undefined,
+      'guest-sess',
+      undefined,
+      undefined,
+      { restrictedToSessionId: 'guest-sess' },
+    );
+
+    if (process.platform !== 'win32') {
+      const linkPath = path.join(outsideDir, 'linked-logo.svg');
+      fs.symlinkSync(realFile, linkPath);
+      callCindyMediaMock.mockResolvedValueOnce({
+        ok: true,
+        url,
+        local_path: linkPath,
+        mime_type: 'image/svg+xml',
+      });
+      const symlinkResult = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+      expect(symlinkResult).toMatchObject({ ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' });
+      expect(symlinkResult).not.toHaveProperty('local_path');
+    }
   });
 });
 
@@ -4748,6 +4990,22 @@ describe('personal contribution account surface', () => {
     await expect(check()).rejects.toThrow('PERMISSION_DENIED');
   });
 
+  it.each(['allow', 'deny'] as const)('requires an owner confirmation even for a security report (%s)', async behavior => {
+    communityDelistMock.mockReset();
+    communityReadMock.mockResolvedValue({ plugin: { name: 'Pending name', pluginId: 'p', market: { name: 'Listed name', version: '1.0.0' }, listingRevision: 'a'.repeat(64) } });
+    const permission = vi.fn().mockResolvedValue({ kind: 'permission', behavior });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    await makeDeps('codex', 'author', 'author-instance', {}, undefined, permission).communityContribution!({
+      action: 'delist', pluginId: 'p', reason: '发现安全隐患', expectedListingRevision: 'a'.repeat(64),
+    });
+    expect(permission).toHaveBeenCalledWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_delist_plugin', description: expect.stringContaining('Listed name\np\n1.0.0'),
+      metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+    }), expect.any(AbortSignal));
+    expect(communityDelistMock).toHaveBeenCalledTimes(behavior === 'allow' ? 1 : 0);
+  });
+
   it.each(['allow', 'block'] as const)('honors Auto %s for the exact public bytes', async (verdict) => {
     const permission = vi.fn();
     const reviewAction = vi.fn<(action: { description: string }) => Promise<{ verdict: typeof verdict; reason: string }>>()
@@ -5114,9 +5372,45 @@ describe('local Agent plugin uninstall', () => {
     });
     expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
       metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      description: t('settings.ghosts.uninstallConfirm.description'),
       input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
     }), expect.any(AbortSignal));
     expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('includes permanent data deletion and Library preservation warning in host uninstall confirmation', async () => {
+    const previousLocale = getResolvedMainLocale();
+    try {
+      const f = fixture();
+      liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+      const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+
+      setMainLocale('zh-CN');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const zhRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(zhRequest?.description).toContain('永久删除');
+      expect(zhRequest?.description).toContain('设置');
+      expect(zhRequest?.description).toContain('登录信息');
+      expect(zhRequest?.description).toContain('文件');
+      expect(zhRequest?.description).toMatch(/无法撤销|不可撤销|不能撤销/);
+      expect(zhRequest?.description).toContain('作品库');
+      expect(zhRequest?.description).not.toContain('原位复活');
+
+      setMainLocale('en');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const enRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(enRequest?.description).toMatch(/permanently deleted/i);
+      expect(enRequest?.description).toMatch(/settings/i);
+      expect(enRequest?.description).toMatch(/sign-in/i);
+      expect(enRequest?.description).toMatch(/files/i);
+      expect(enRequest?.description).toMatch(/cannot be undone/i);
+      expect(enRequest?.description).toContain('Library');
+      expect(enRequest?.description).not.toContain('restored if you install it again');
+    } finally {
+      setMainLocale(previousLocale);
+    }
   });
 
   it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {

@@ -7,6 +7,7 @@ import {
   type WorktreeSparseProfileOption,
 } from '../../shared/worktreeSparseProfile.js';
 import { createLogger } from '../logger';
+import { readOnlyGitOptions } from './readOnlyGit.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 
 const log = createLogger('WorktreeSparseProfiles');
@@ -199,13 +200,14 @@ async function hasSparseCheckoutInfo(repoReal: string): Promise<boolean> {
 async function readJsonFromHeadBlob(
   repoReal: string,
   relPosixPath: string,
+  gitOptions: GitExecOpts,
 ): Promise<Record<string, unknown> | null> {
   let lsOut: string;
   try {
     ({ stdout: lsOut } = await gitExec(
       ['ls-tree', '-z', 'HEAD', '--', relPosixPath],
       repoReal,
-      { timeoutMs: 5_000, maxBuffer: 16 * 1024 },
+      { ...gitOptions, timeoutMs: 5_000, maxBuffer: 16 * 1024 },
     ));
   } catch {
     return null;
@@ -220,7 +222,7 @@ async function readJsonFromHeadBlob(
   const { stdout: sizeOut } = await gitExec(
     ['cat-file', '-s', oid],
     repoReal,
-    { timeoutMs: 5_000, maxBuffer: 1024 },
+    { ...gitOptions, timeoutMs: 5_000, maxBuffer: 1024 },
   );
   const size = Number(sizeOut.trim());
   if (!Number.isFinite(size) || size > MAX_CONFIG_FILE_BYTES) {
@@ -229,7 +231,7 @@ async function readJsonFromHeadBlob(
   const { stdout: blobText } = await gitExec(
     ['cat-file', 'blob', oid],
     repoReal,
-    { timeoutMs: 5_000, maxBuffer: MAX_CONFIG_FILE_BYTES + 1024 },
+    { ...gitOptions, timeoutMs: 5_000, maxBuffer: MAX_CONFIG_FILE_BYTES + 1024 },
   );
   return parseConfigJsonObject(blobText, relPosixPath);
 }
@@ -238,6 +240,7 @@ async function readContainedJsonFile(
   repoReal: string,
   relPosixPath: string,
   isSparseCheckout: () => Promise<boolean>,
+  gitOptions: GitExecOpts,
 ): Promise<Record<string, unknown> | null> {
   const candidate = path.join(repoReal, ...relPosixPath.split('/'));
   let realFile: string;
@@ -246,7 +249,7 @@ async function readContainedJsonFile(
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       if (await isSparseCheckout()) {
-        return readJsonFromHeadBlob(repoReal, relPosixPath);
+        return readJsonFromHeadBlob(repoReal, relPosixPath, gitOptions);
       }
       return null;
     }
@@ -265,7 +268,7 @@ async function readContainedJsonFile(
   return parseConfigJsonObject(await fs.readFile(realFile, 'utf8'), relPosixPath);
 }
 
-async function loadWorktreeSparseProfiles(baseRepo: string): Promise<LoadedSparseProfiles> {
+async function loadWorktreeSparseProfiles(baseRepo: string, gitOptions: GitExecOpts = {}): Promise<LoadedSparseProfiles> {
   const empty: LoadedSparseProfiles = { profiles: [], byId: new Map() };
   if (typeof baseRepo !== 'string' || !baseRepo.trim() || !path.isAbsolute(baseRepo) || baseRepo.includes('\0')) {
     return empty;
@@ -287,7 +290,7 @@ async function loadWorktreeSparseProfiles(baseRepo: string): Promise<LoadedSpars
 
   let rootConfig: Record<string, unknown> | null;
   try {
-    rootConfig = await readContainedJsonFile(repoReal, WORKTREE_PROFILES_CONFIG_REL_PATH, isSparseCheckout);
+    rootConfig = await readContainedJsonFile(repoReal, WORKTREE_PROFILES_CONFIG_REL_PATH, isSparseCheckout, gitOptions);
   } catch (err) {
     log.warn(
       `[sparseProfiles] failed reading ${WORKTREE_PROFILES_CONFIG_REL_PATH} in ${baseRepo}:`,
@@ -305,7 +308,7 @@ async function loadWorktreeSparseProfiles(baseRepo: string): Promise<LoadedSpars
       return empty;
     }
     try {
-      const delegated = await readContainedJsonFile(repoReal, delegatedRel, isSparseCheckout);
+      const delegated = await readContainedJsonFile(repoReal, delegatedRel, isSparseCheckout, gitOptions);
       if (delegated && isPlainObject(delegated.profiles)) {
         for (const [id, entry] of Object.entries(delegated.profiles)) {
           rawEntries.set(id, entry);
@@ -354,6 +357,17 @@ async function loadWorktreeSparseProfiles(baseRepo: string): Promise<LoadedSpars
   return {
     profiles,
     byId,
+    ...(defaultProfile ? { defaultProfile } : {}),
+  };
+}
+
+export async function listDetailedSparseProfiles(baseRepo: string) {
+  const { profiles, defaultProfile } = await loadWorktreeSparseProfiles(baseRepo, readOnlyGitOptions());
+  return {
+    profiles: profiles.map(({ id, label, summary, pathCount, sparsePaths, lfsInclude, lfsExclude }) => ({
+      id, label, summary, pathCount, sparsePaths,
+      skipLfsSmudge: shouldSkipLfsSmudgeForSparseProfile({ lfsInclude, lfsExclude }),
+    })),
     ...(defaultProfile ? { defaultProfile } : {}),
   };
 }
