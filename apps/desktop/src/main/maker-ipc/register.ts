@@ -25973,7 +25973,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     rehydrateColdPiRuntimeForWindowVerification,
     closeSession: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
     drainPersistQueue,
-    commitRebuild: (sessionId, handoff, meta, signal) => commitContextRecoveryWithPorts({
+    commitRebuild: (sessionId, handoff, meta, signal, assertBeforeCommit) => commitContextRecoveryWithPorts({
       captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
       getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
       get sessions() { return sessions; },
@@ -25984,14 +25984,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDbMessage: (...args) => createDbMessage(...args),
       createId: (...args) => createId(...args),
       log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
-    }, sessionId, handoff, meta, signal),
-    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+    }, sessionId, handoff, meta, signal, assertBeforeCommit),
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit) => clearNativeSessionRecoveryWithPorts({
       captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
       getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
       isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
       clearUnusedNativeSessionInDb: (...args) => clearUnusedNativeSessionInDb(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
-    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit),
     setPendingHandoff: (...args) => agentHandoffPending.set(...args),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
@@ -30635,9 +30635,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         findLatestRebuildMeta: findLatestContextRebuildMeta,
         findLatestUser: findLatestUserMessageForRebuild,
         getLiveSession: (id) => maker.getSession(id),
-        rebuildSession: async (onCommitted) => {
+        rebuildSession: async (onCommitted, guardMutation, guardCommit) => {
           if (!contextOverflowRolloverHolder) return false;
-          return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted, undefined, assertRecoveryOwner);
+          return contextOverflowRolloverHolder.prepareUnhealthySession(
+            sessionId,
+            undefined,
+            true,
+            onCommitted,
+            undefined,
+            { beforeMutation: guardMutation, beforeCommit: guardCommit },
+          );
         },
         markErrorDiagnosticOnly: async (errorClientId, diagnosticContent) => {
           const updated = await updateMessageContent(sessionId, errorClientId, diagnosticContent, undefined, {
@@ -30656,6 +30663,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         beforeMutation,
         beforeDelivery: beforeDelivery ? () => beforeDelivery() : undefined,
+        beforeCommit: assertRecoveryOwner,
         log,
       });
       if (companionRecovery.handled) return companionRecovery.result;

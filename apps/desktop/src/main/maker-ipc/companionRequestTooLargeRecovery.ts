@@ -40,11 +40,16 @@ export interface CompanionRequestTooLargeRecoveryDeps {
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
   ): Promise<{ tokensBefore?: number; estimatedTokensAfter?: number; noop?: boolean } | null | undefined>;
-  rebuildSession(onCommitted?: () => Promise<void>): Promise<boolean>;
+  rebuildSession(
+    onCommitted?: () => Promise<void>,
+    beforeMutation?: () => Promise<void>,
+    beforeCommit?: () => void,
+  ): Promise<boolean>;
   persistCompactRecovery(): Promise<void>;
   onCompactRecovered(sessionId: string): void;
   beforeMutation?: () => Promise<void>;
   beforeDelivery?: () => Promise<void>;
+  beforeCommit?: () => void;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
@@ -154,6 +159,16 @@ export async function compactOversizedCompanionSession(
         }
       }
     : undefined;
+  const wrappedBeforeCommit = deps.beforeCommit
+    ? () => {
+        try {
+          deps.beforeCommit!();
+        } catch (err) {
+          guardFailed = true;
+          throw err;
+        }
+      }
+    : undefined;
   const persistOnce = async () => {
     if (persisted) return;
     await wrappedBeforeMutation?.();
@@ -215,7 +230,7 @@ export async function compactOversizedCompanionSession(
   let rebuilt = false;
   let rebuildError: unknown;
   try {
-    rebuilt = await deps.rebuildSession(persistOnce);
+    rebuilt = await deps.rebuildSession(persistOnce, wrappedBeforeMutation, wrappedBeforeCommit);
   } catch (err) {
     if (guardFailed || persistFailed) throw err;
     rebuildError = err;
@@ -283,7 +298,11 @@ export interface OversizedCompanionCompactPorts {
   ) => Promise<Pick<OverflowSourceMessage, 'clientId' | 'createdAt' | 'rowid'> | null>;
   readonly getLiveSession: (sessionId: string) => OversizedCompanionLiveSession | null | undefined;
   readonly checkLiveProvider?: (live: OversizedCompanionLiveSession) => Promise<void>;
-  readonly rebuildSession: (onCommitted?: () => Promise<void>) => Promise<boolean>;
+  readonly rebuildSession: (
+    onCommitted?: () => Promise<void>,
+    beforeMutation?: () => Promise<void>,
+    beforeCommit?: () => void,
+  ) => Promise<boolean>;
   readonly markErrorDiagnosticOnly: (
     errorClientId: string,
     diagnosticContent: Record<string, unknown>,
@@ -291,6 +310,7 @@ export interface OversizedCompanionCompactPorts {
   readonly onCompactRecovered: (sessionId: string) => void;
   readonly beforeMutation?: () => Promise<void>;
   readonly beforeDelivery?: (live?: OversizedCompanionLiveSession) => Promise<void>;
+  readonly beforeCommit?: () => void;
   readonly log: CompanionRequestTooLargeRecoveryDeps['log'];
 }
 
@@ -401,6 +421,7 @@ export async function tryCompactOversizedCompanionWithPorts(
       await ports.beforeDelivery?.(liveForDelivery);
       await ports.assertCurrent();
     },
+    beforeCommit: ports.beforeCommit,
     log: ports.log,
   });
   return { handled: true, result };

@@ -25,7 +25,11 @@ export interface HostCompanionCompactRecoveryPorts {
   readonly getLiveSession: (sessionId: string) => OversizedCompanionLiveSession | null | undefined;
   readonly checkLiveProvider?: (live: OversizedCompanionLiveSession) => Promise<void>;
   readonly drainHistory: () => Promise<void>;
-  readonly rebuildSession: (onCommitted?: () => Promise<void>) => Promise<boolean>;
+  readonly rebuildSession: (
+    onCommitted?: () => Promise<void>,
+    beforeMutation?: () => Promise<void>,
+    beforeCommit?: () => void,
+  ) => Promise<boolean>;
   readonly clearError: (sessionId: string) => void;
   readonly publishEvent?: (event: Record<string | symbol, unknown>) => void;
   readonly readOwnerStamp?: () => unknown;
@@ -123,6 +127,7 @@ export async function tryCompactHostOversizedCompanion(
     onCompactRecovered: ports.clearError,
     beforeMutation: ports.beforeMutation,
     beforeDelivery: ports.beforeDelivery,
+    beforeCommit: assertSnapshotCurrentSync,
     log: ports.log,
   });
 }
