@@ -626,6 +626,9 @@ async function createJointFixture(t: TestContext, options: {
       allows: () => true,
       read: () => ({ models: null, providerModels: null }),
     }),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => path.join(tmp, 'pi-home'),
     bindLocalGroupFastPolicy: guestRuntime.bindLocalGroupFastPolicy,
   });
@@ -651,6 +654,7 @@ async function createJointFixture(t: TestContext, options: {
 
   const runHost: RemoteAgentHost = createRemoteAgentHost({
     ...binding.remoteAgentHostDeps,
+    checkHostedReserve: builtin.checkHostedReserve,
     runsRoot: path.join(tmp, 'runs'),
     captureOwner,
     isOwnerCurrent: () => currentFlag && !held,
@@ -701,6 +705,9 @@ test('dormant contract: group relay & owner inbound keep zero production importe
     readProviders: async () => [],
     isRemoteProviderInvocationAllowed: () => true,
     modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => os.tmpdir(),
   });
   await assert.rejects(
@@ -722,6 +729,9 @@ test('dormant contract: group relay & owner inbound keep zero production importe
     readProviders: async () => [],
     isRemoteProviderInvocationAllowed: () => true,
     modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => os.tmpdir(),
     bindLocalGroupFastPolicy: async (providerId, hostSessionId) => { withOptInCalls.push(`${providerId}:${hostSessionId}`); },
   });

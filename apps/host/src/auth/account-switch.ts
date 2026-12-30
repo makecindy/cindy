@@ -107,9 +107,8 @@ export interface HostAccountSwitcherDeps {
     realm: AuthRegion;
   }) => Promise<void>;
   readonly commitVolatileCloud: (ownerId: string) => void;
+  readonly persistCloudSessionMode?: () => Promise<void> | void;
   readonly enterErrorState: (reason: HostStartFailureReason) => void;
-  readonly hasLocalModeTransition?: () => boolean;
-  readonly leaveLocalStartup?: () => void;
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
   readonly publishAuthChanged: () => void;
@@ -428,16 +427,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     return { pair, realm, metadata };
   }
 
-  function leaveLocalStartup(): void {
-    try {
-      deps.leaveLocalStartup?.();
-    } catch (error) {
-      deps.log?.('warn', 'signed in, but the local startup mode was not updated', {
-        code: toFixedErrorCode(error, 'LOCAL_STARTUP_UNCHANGED'),
-      });
-    }
-  }
-
   async function commitAndActivateAccount(input: {
     store: AuthVaultStore;
     pair: AuthTokenPair;
@@ -616,7 +605,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     if (await deps.isProfileHeld()) {
       throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     }
-    if (deps.hasLocalModeTransition?.()) throw new HostAccountError('PRECONDITION_FAILED', 409);
     hadRunningTurns = deps.hasRunningTurns();
     if (input.requireInterruptConfirm && hadRunningTurns && input.interruptConfirmed !== true) {
       throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
@@ -627,6 +615,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+        await deps.persistCloudSessionMode?.();
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { }
         await restoreSessionRecordToPrevious();
@@ -654,7 +643,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         deps.publishAuthChanged();
         throw new HostAccountError(reason, 409);
       }
-      leaveLocalStartup();
       deps.clearUnavailable();
       deps.resumeOwnerRequests?.();
       deps.clearEvents();
@@ -705,7 +693,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       if (commitPhase?.kind === 'committed-next') {
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
-          leaveLocalStartup();
+          await deps.persistCloudSessionMode?.();
           deps.clearUnavailable();
           outcome = { kind: 'success' };
         } catch (openError) {

@@ -11,6 +11,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { writeImportedBotInvitation } from '../../../desktop/src/main/localDb/ipc/botImportedInvitationCore.js';
 import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
 import { parseJson } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
+import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.js';
 import { ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { createRoutineAutomations, type RoutineAutomationPorts } from '../../../desktop/src/main/maker-ipc/botRoutineAutomationsCore.js';
@@ -18,17 +19,19 @@ import { createCompanionSecretIo } from '../../../desktop/src/main/secrets/compa
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { SUPPORTED_LOCALES } from '../../../desktop/src/shared/locale.js';
 import { captureInvitationAdmission, enqueueCompanionInvitation, type CompanionProfileIpcPorts } from '../ipc-bindings/companion-profile.js';
+import { createHostCompanionImportPorts, type HostCompanionImportSources } from './companion-import.js';
 import { createHostCompanionMemory, createHostCompanionProfileWriter } from './companion-local.js';
 
-export interface HostCompanionPackagePorts {
+export interface HostCompanionPackagePorts extends HostCompanionImportSources {
   packageRoot(): string;
   memory: Parameters<typeof createHostCompanionMemory>[1];
   automationLoader(): Awaited<ReturnType<RoutineAutomationPorts['loader']>>;
   automationScheduler(): Awaited<ReturnType<RoutineAutomationPorts['scheduler']>>;
-  credentials(authorize: () => void): { encrypt(value: string): string; decrypt(value: string): string } | null;
+  credentials(authorize: () => void): { encrypt(value: string): string } | null;
+  readCredentials(authorize: () => void): { decrypt(value: string): string } | null;
+  isHandedOver(): boolean;
+  resumeImports(): Promise<void>;
 }
-
-const unsupported = async (): Promise<never> => { throw new CompanionImportError('INVALID_REQUEST'); };
 
 export function installHostCompanionPackages(profileDir: string, profile: CompanionProfileIpcPorts, ports: HostCompanionPackagePorts): void {
   const captureOwner = () => {
@@ -44,31 +47,50 @@ export function installHostCompanionPackages(profileDir: string, profile: Compan
     assertCurrent();
     return { ...owner, assertCurrent };
   };
-  const codec = () => {
-    const current = ports.credentials(() => {});
-    if (!current) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
-    return current;
+  const available = <T>(credentials: T | null): T => {
+    if (!credentials) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
+    return credentials;
   };
   const secrets = createCompanionSecretIo({
     dir: () => path.join(profileDir, 'safe-storage'),
-    isAvailable: () => ports.credentials(() => {}) !== null,
+    isAvailable: () => ports.readCredentials(() => {}) !== null,
     cipher: {
-      encrypt: value => Buffer.from(codec().encrypt(value), 'base64'),
-      decrypt: value => codec().decrypt(value.toString('base64')),
+      encrypt: value => Buffer.from(available(ports.credentials(() => {})).encrypt(value), 'base64'),
+      decrypt: value => available(ports.readCredentials(() => {})).decrypt(value.toString('base64')),
     },
   });
-  const environment = createCompanionEnvironmentStore({
+  const store = createCompanionEnvironmentStore({
     ...secrets,
+    write(key, value, assertOwner) {
+      const { assertCurrent } = joined(assertOwner ?? (() => {}));
+      return secrets.write(key, value, assertCurrent);
+    },
     async removeResources(botId, assertOwner) {
       await removeCompanionMemoryReferences(botId, captureOwner().client.drizzle, assertOwner);
       await secrets.removeResourceFiles(companionEnvironmentKey(botId), assertOwner);
     },
   });
+  const environment: typeof store = {
+    ...store,
+    readDiscovery: async (...args) => ports.isHandedOver() ? store.readDiscovery(...args) : undefined,
+  };
   const memory = createHostCompanionMemory(captureOwner, () => ports.memory());
   const routines = createRoutineAutomations({
     loader: async () => ports.automationLoader(), scheduler: async () => ports.automationScheduler(),
   });
   const { t } = createMainI18n(() => []);
+
+  const readBot = async (botId: string) => {
+    const snapshot = getCurrentDbClientSnapshot();
+    const scope = activeOwnerScopeKey();
+    if (!snapshot) throw new CompanionImportError('OWNER_CHANGED');
+    const [row] = await snapshot.client.drizzle.select({
+      status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId, currentVersion: botProfiles.currentVersion,
+    }).from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+    if (getCurrentDbClientSnapshot() !== snapshot || activeOwnerScopeKey() !== scope) throw new CompanionImportError('OWNER_CHANGED');
+    if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
+    return { ...row, canonicalSessionId: row.canonicalSessionId ?? undefined };
+  };
 
   setCompanionImportPorts({
     home: () => os.homedir(),
@@ -84,11 +106,7 @@ export function installHostCompanionPackages(profileDir: string, profile: Compan
         return !!row;
       });
     },
-    readCronDatabase: unsupported,
-    createMessage: unsupported,
-    importMedia: unsupported,
-    verifyAutomation: unsupported,
-    im: { connect: unsupported, target: unsupported, takeOver: unsupported },
+    ...createHostCompanionImportPorts(ports, { captureOwner, environment, readBot }),
     companions: {
       async list() {
         const { client, assertCurrent } = captureOwner();
@@ -97,17 +115,7 @@ export function installHostCompanionPackages(profileDir: string, profile: Compan
         assertCurrent();
         return rows;
       },
-      async read(botId) {
-        const snapshot = getCurrentDbClientSnapshot();
-        const scope = activeOwnerScopeKey();
-        if (!snapshot) throw new CompanionImportError('OWNER_CHANGED');
-        const [row] = await snapshot.client.drizzle.select({
-          status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId, currentVersion: botProfiles.currentVersion,
-        }).from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-        if (getCurrentDbClientSnapshot() !== snapshot || activeOwnerScopeKey() !== scope) throw new CompanionImportError('OWNER_CHANGED');
-        if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
-        return { ...row, canonicalSessionId: row.canonicalSessionId ?? undefined };
-      },
+      read: readBot,
       create(input, assertCaller) {
         const owner = joined(assertCaller);
         return createHostCompanionProfileWriter({
@@ -119,7 +127,16 @@ export function installHostCompanionPackages(profileDir: string, profile: Compan
           },
         }).createBotProfile(input);
       },
-      createConversation: unsupported,
+      createConversation(input) {
+        const captured = captureOwner();
+        const owner = { ...captured, assertWritable: captured.assertCurrent };
+        return createBotCanonicalSessionCore({
+          captureOwner: () => owner,
+          readPrimaryRoute: async config => (await profile.readEffectiveBotModelChain(config))[0] ?? null,
+          reconcileProfileFolder: () => reconcileBotProfileFolderCore(input.botId, owner, profileDir, profile.log.warn),
+          closeSession: profile.closeSession, onChanged: profile.onChanged, warn: profile.log.warn,
+        })(input);
+      },
       reconcile(botId, assertCaller) {
         const owner = joined(assertCaller);
         return reconcileBotProfileFolderCore(botId, { ...owner, assertWritable: owner.assertCurrent }, profileDir, profile.log.warn);

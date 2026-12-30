@@ -12,6 +12,12 @@ import { parseToolResultPayload, extractTurnFiles, isDeliveryTool } from '@cindy
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths.js';
 import { findPathMatches } from '../../shared/bareFilePathTokens.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
+import { createBlobStore } from '../cindy-media/blobStore.js';
+import { sessionCanRead } from '../cindy-media/ledger.js';
+import { legacyImageCacheRoot } from '../imageCacheStore.js';
+import { getUserDataDir } from '../userDataPath.js';
+import { isProfileTaskFile, matchInsidePaths, resolveRealTarget } from './deviceProfileBoundary.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 
 const markdown = unified().use(remarkParse);
@@ -54,12 +60,12 @@ function toolResultFailed(content: unknown): boolean {
   }
 }
 
-function references(content: unknown, role: string, includeText: boolean): string[] {
+function references(content: unknown, role: string, includeText: boolean, filesOnly: boolean): string[] {
   const body = record(content);
   if (role === 'tool_use') {
     const tool = parseMessageToolUse({ role, content });
     const descriptor = describeToolUse(tool.toolName, tool.input);
-    if (descriptor.kind === 'command') return extractCommandOutputPathCandidates(descriptor.command);
+    if (descriptor.kind === 'command') return filesOnly ? [] : extractCommandOutputPathCandidates(descriptor.command);
     return createdPathsFromDescriptor(descriptor);
   }
   if (role === 'tool_result') {
@@ -71,6 +77,7 @@ function references(content: unknown, role: string, includeText: boolean): strin
     const delivered = [...extractTurnFiles('deliver_files', text), ...extractTurnFiles('ghost_call', text)];
     return [...delivered.map(file => file.url), ...produced, ...models].filter((url): url is string => typeof url === 'string');
   }
+  if (filesOnly && role !== 'user') return [];
   const result: string[] = [];
   for (const key of ['files', 'images']) {
     if (!Array.isArray(body?.[key])) continue;
@@ -122,8 +129,34 @@ function referencePath(reference: string, workingDir: string): string | null {
   } catch { return null; }
 }
 
+const profileDir = () => resolveBusinessUserDataDir(getUserDataDir());
+const { resolveHashRef } = createBlobStore({ getUserDataDir: profileDir });
+
+function isGuestWritable(meta: Record<string, unknown> | null): boolean {
+  const pluginId = record(meta?.sourcePlugin)?.pluginId;
+  return Boolean(meta?.sharedTaskAuthor) || (typeof pluginId === 'string' && pluginId.startsWith('mcp-app:'));
+}
+
+async function isStoredAttachment(requested: string, sessionId: string): Promise<boolean> {
+  const uploads = path.join(legacyImageCacheRoot(profileDir()), sessionId);
+  const [file, stored] = await Promise.all([resolveRealTarget(requested), resolveRealTarget(uploads)]);
+  return matchInsidePaths([stored])(file) || isReadableBlob(file, sessionId);
+}
+
+async function isReadableBlob(file: string, sessionId: string): Promise<boolean> {
+  const ext = path.extname(file);
+  try {
+    const blob = resolveHashRef(path.basename(file, ext), ext);
+    return await resolveRealTarget(blob.absPath) === file && await sessionCanRead(blob.hash, sessionId);
+  } catch { return false; }
+}
+
+export async function isTaskStorage(file: string, sessionId: string): Promise<boolean> {
+  return isProfileTaskFile(await resolveRealTarget(profileDir()), file, sessionId) || isReadableBlob(file, sessionId);
+}
+
 export async function sharedTaskReferencesFile(
-  requested: string, workingDir: string, capture: SharedTaskPeerCapture,
+  requested: string, workingDir: string, capture: SharedTaskPeerCapture, filesOnly = false,
 ): Promise<boolean> {
   const name = path.basename(requested);
   const encodedName = encodeURIComponent(name);
@@ -144,10 +177,12 @@ export async function sharedTaskReferencesFile(
       const meta = row.agentMeta ? record(decode(row.agentMeta)) : null;
       if (row.role === 'user' && row.agentMeta && !meta) continue;
       const content = decode(row.content);
-      if (!references(content, row.role, row.role !== 'user' || !meta?.sharedTaskAuthor).some((reference) => {
+      const guestWritable = row.role === 'user' && isGuestWritable(meta);
+      if (!references(content, row.role, !filesOnly && !guestWritable, filesOnly).some((reference) => {
         const candidate = referencePath(reference, workingDir);
         return candidate !== null && path.relative(requested, candidate) === '';
       })) continue;
+      if (guestWritable && !await isStoredAttachment(requested, capture.author.sessionId)) continue;
       if (row.role === 'tool_result') {
         if (!row.toolUseId) continue;
         const uses = await getDbClient().query<{ content: string; agentMeta: string | null }>(

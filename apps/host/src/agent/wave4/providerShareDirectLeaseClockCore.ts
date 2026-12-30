@@ -50,7 +50,7 @@ export function createShareDirectLeaseClock(clock: Clock = { wall: Date.now, mon
       const deadline = pin(key(previous, reply.generation), { wall: clock.wall() + duration, mono: clock.mono() + duration });
       const remaining = Math.min(deadline.wall - clock.wall(), deadline.mono - clock.mono());
       if (!(remaining > 0)) throw new Error('Direct lease already expired');
-      return clock.wall() + remaining;
+      return Math.floor(clock.wall() + remaining);
     },
     forget(route: Route) {
       deadlines.delete(key(route));

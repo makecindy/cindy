@@ -11,6 +11,7 @@ import type {
   VoiceTaskDispatchResult,
 } from '../taskBridge.js';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx.js';
+import { isVoiceCallTaskMessage } from '../../../shared/voiceConversation.js';
 
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
@@ -391,9 +392,14 @@ it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main
   const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
-    content: format === 'json' ? JSON.stringify(result) : result,
+    content: result,
     agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
   });
+  if (format === 'json') {
+    h.sqlite!.prepare("UPDATE messages SET content = ? WHERE session_id = 'main' AND client_id = 'final'").run(
+      JSON.stringify(result),
+    );
+  }
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ say: spoken }) });
 
   await vi.advanceTimersByTimeAsync(650);
@@ -851,6 +857,22 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   });
   await vi.advanceTimersByTimeAsync(100);
   expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
+});
+
+it('refuses speech before dialing and hands realtime work to the remote companion without local generation', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  await expect(start()).rejects.toThrow('The model is on another computer. Speech synthesis is not supported yet.');
+  expect(storedRecord()).toBeUndefined();
+  expect(h.emit).not.toHaveBeenCalled();
+  const call = new CompanionCallDialogue({
+    callId: 'remote-realtime', botId: 'bot', sessionId: 'main', mode: 'realtime', emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '核对测试结果', true);
+  expect(await call.nativeHandoff('u1', '核对测试结果')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  expect(h.generate).not.toHaveBeenCalled();
 });
 
 it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
@@ -1541,4 +1563,109 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   expect(
     call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
   ).toContain('重连后的下一句');
+});
+
+it('dispatches two distinct native handoffs from one turn with separate receipts and settles both results', async () => {
+  const results: Array<{ taskId: string; text: string }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-multi',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeResult: (taskId, text) => results.push({ taskId, text }),
+  });
+  calls.push(call);
+  await call.start();
+
+  const dispatched: VoiceTaskDispatchInput[] = [];
+  h.dispatchWithReceipt = async (input) => {
+    dispatched.push(input);
+    if (dispatched.length === 1) {
+      return {
+        ok: true,
+        delivery: 'started',
+        activeTurnRunning: true,
+        canSteer: true,
+        queuedMessageId: input.clientId,
+      };
+    }
+    return {
+      ok: true,
+      delivery: 'queued',
+      queuedMessageId: input.clientId,
+      queuePosition: dispatched.length - 2,
+      activeTurnRunning: true,
+      canSteer: true,
+    };
+  };
+
+  call.nativeTurn('u1', 'user', '查一下明天的天气，再给小王发消息说会议改到三点', true);
+  const [r1, r2, r2Dup] = await Promise.all([
+    call.nativeHandoffWithReceipt('u1', '', '查一下明天的天气'),
+    call.nativeHandoffWithReceipt('u1', '', '给小王发消息说会议改到三点'),
+    call.nativeHandoffWithReceipt('u1', '重复线索', '给小王发消息说会议改到三点'),
+  ]);
+
+  expect(dispatched).toHaveLength(2);
+  expect(dispatched.map((item) => ({ clientId: item.clientId, persistedContent: item.persistedContent }))).toEqual([
+    { clientId: 'voice-task:call-multi:u1', persistedContent: '查一下明天的天气' },
+    { clientId: 'voice-task:call-multi:2:u1', persistedContent: '给小王发消息说会议改到三点' },
+  ]);
+  for (const item of dispatched) {
+    expect(
+      isVoiceCallTaskMessage(item.clientId, item.targetSessionId, item.persistedContent, {
+        kind: item.autoReviewUserText.kind,
+        request: {
+          ...item.autoReviewUserText.request,
+          userText: item.persistedContent,
+        },
+      }),
+    ).toBe(true);
+  }
+  expect(r1).toEqual(
+    expect.objectContaining({
+      accepted: true,
+      delivery: 'started',
+      taskId: 'voice-task:call-multi:u1',
+    }),
+  );
+  expect(r2).toEqual(
+    expect.objectContaining({
+      accepted: true,
+      delivery: 'queued',
+      taskId: 'voice-task:call-multi:2:u1',
+      queuedMessageId: 'voice-task:call-multi:2:u1',
+      queuePosition: 0,
+    }),
+  );
+  expect(r2Dup).toEqual(r2);
+
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-multi:u1',
+    role: 'user',
+    content: '查一下明天的天气',
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'a-weather',
+    role: 'assistant',
+    content: '明天北京晴，22度。',
+    agentMeta: { replyToClientId: 'voice-task:call-multi:u1', turnCompleted: true },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-multi:2:u1',
+    role: 'user',
+    content: '给小王发消息说会议改到三点',
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'a-message',
+    role: 'assistant',
+    content: '已通知小王会议改到下午三点。',
+    agentMeta: { replyToClientId: 'voice-task:call-multi:2:u1', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+
+  expect(results).toEqual([
+    { taskId: 'voice-task:call-multi:u1', text: '明天北京晴，22度。' },
+    { taskId: 'voice-task:call-multi:2:u1', text: '已通知小王会议改到下午三点。' },
+  ]);
 });

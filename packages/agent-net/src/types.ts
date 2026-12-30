@@ -45,7 +45,7 @@ export interface PeerChannel {
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  setPathPreference?(preference: PathPreference): void;
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
   directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
@@ -80,6 +80,13 @@ export interface SessionWire {
   onDrain?(handler: () => void): void;
 }
 export const DRAIN_LOW_WATER_BYTES = 128 * 1024;
+export const DEFAULT_DIAL_TIMEOUT_MS = 3_000;
+export const MAX_DIAL_TIMEOUT_MS = 30_000;
+export function dialTimeoutMs(requested: unknown): number {
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DIAL_TIMEOUT_MS, Math.max(100, Math.round(requested)))
+    : DEFAULT_DIAL_TIMEOUT_MS;
+}
 export interface RelayRoute {
   via: 'udp' | 'websocket';
   rttMs: number | null;
@@ -236,7 +243,8 @@ export type UdpRebindReason = 'network-changed' | 'send-errors' | 'udp-blackhole
 export interface TransportOptions {
   admit(remoteId: string): boolean;
   onIncoming(channel: PeerChannel): void;
-  relay?: { uplink: Pick<AgentNetUplink, 'kind' | 'send' | 'onDatagram' | 'close'>; deviceId: string;
+  relay?: { uplink: Pick<AgentNetUplink, 'kind' | 'send' | 'onDatagram' | 'close'>; deviceId: string; isAvailable?(peerDeviceId: string): boolean;
+    guest?: { hostDeviceId: string; canSend(deviceId: string): boolean };
     udpCredentials?(): { session: Uint8Array; key: Uint8Array; probe?: boolean } | null };
   relayUdpServer?: string;
   relayIdOf?(remoteId: string): string | undefined;

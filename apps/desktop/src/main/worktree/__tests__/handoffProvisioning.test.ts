@@ -275,6 +275,24 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-busy')).toBe(false);
   });
 
+  it('preserves the selected sparse profile through retry and rejects a full registration', async () => {
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockResolvedValueOnce({ ok: false, message: 'checkout failed' })
+      .mockResolvedValueOnce({ ok: true, sessionId: 'sparse', meta: { ...makeMeta('sparse'), sparseProfile: 'docs' } });
+    let registered: WorktreeMeta | null = null;
+    const h = await createHarness({ createWorktree: create, isQueueBusy: async () => true, getRegisteredWorktree: () => registered });
+    await h.service.beginProvisioning({ sessionId: 'sparse', baseRepo: '/repo', workingDir: '/repo', sparseProfile: 'docs' });
+    await h.service.whenIdle('sparse');
+    registered = makeMeta('sparse');
+    expect(await h.service.retryProvisioning('sparse')).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.boundWorktrees.has('sparse')).toBe(false);
+    registered = null;
+    expect(await h.service.retryProvisioning('sparse')).toMatchObject({ ok: true });
+    await h.service.whenIdle('sparse');
+    expect(create.mock.calls.map(([req]) => req.sparseProfile)).toEqual(['docs', 'docs']);
+    expect(h.boundWorktrees.get('sparse')?.sparseProfile).toBe('docs');
+  });
+
   it('keeps lock held on async failure, redacts secrets, and binds & unlocks on explicit retry', async () => {
     const firstGate = deferred<PrepareHandoffWorktreeResult>();
     const secondGate = deferred<PrepareHandoffWorktreeResult>();

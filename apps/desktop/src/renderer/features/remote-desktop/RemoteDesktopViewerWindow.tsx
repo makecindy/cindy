@@ -20,6 +20,7 @@ import {
   Keyboard,
   Scaling,
   Maximize2,
+  PictureInPicture2,
   Clipboard,
   Shield,
   Languages,
@@ -62,6 +63,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
+import { FloatingViewerToolbar } from './FloatingViewerToolbar';
 import { CustomResolution } from './CustomResolution';
 import { formatRemoteDisplayLabel, supportsWindowDisplay } from './displayChoices';
 import { remoteSystemShortcuts } from './keyboardShortcuts';
@@ -121,6 +123,9 @@ export function RemoteDesktopViewerWindow() {
   const clearOpenSelects = useCallback(() => {
     setOpenSelects((current) => (Object.keys(current).length > 0 ? {} : current));
   }, []);
+  const [floating, setFloating] = useState(false);
+  const floatingBusy = useRef(false);
+  const floatingError = useCallback(() => setNotice(i18n.t('remoteDesktop.viewer.actionFailed')), []);
   const [toolbarRevealed, setToolbarRevealed] = useState(false);
   const [systemInset, setSystemInset] = useState(0);
   const [modes, setModes] = useState<RemoteDesktopDisplayMode[]>([]);
@@ -245,6 +250,8 @@ export function RemoteDesktopViewerWindow() {
     const off = api.onActive((value) => {
       if (value.generation !== generation.current || !value.active) {
         activeDragCancelRef.current?.();
+        floatingBusy.current = false;
+        setFloating(false);
         setCloseGeneration(null);
         setSettings(null);
         setTabContextMenu(null);
@@ -331,6 +338,33 @@ export function RemoteDesktopViewerWindow() {
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
   const sourceDisplay = state?.caps?.displays.find((item) => item.id === state.displayId);
   const display = state?.fittedDisplay ?? sourceDisplay;
+  const changeFloating = async (enter: boolean) => {
+    if (!api.floating || floatingBusy.current || !controller.current) return;
+    const owner = generation.current;
+    floatingBusy.current = true;
+    if (enter) {
+      activeDragCancelRef.current?.();
+      setSettings(null);
+      clearOpenSelects();
+      setTabContextMenu(null);
+      (document.activeElement as HTMLElement | null)?.blur();
+      controller.current.setFloating(true);
+    }
+    try {
+      await api.floating(owner, enter
+        ? { kind: 'enter', aspect: display ? display.width / display.height : 16 / 9 }
+        : { kind: 'leave' });
+      if (generation.current !== owner) return;
+      setFloating(enter);
+      if (!enter) controller.current?.setFloating(false);
+    } catch {
+      if (generation.current !== owner) return;
+      if (enter) controller.current?.setFloating(false);
+      floatingError();
+    } finally {
+      if (generation.current === owner) floatingBusy.current = false;
+    }
+  };
   const multipleDisplays =
     !state?.target?.handoff && !state?.target?.screen && (state?.caps?.displays.length ?? 0) > 1;
   const canMultiDisplay =
@@ -522,7 +556,7 @@ export function RemoteDesktopViewerWindow() {
   };
   const hasMultipleVisibleTabs = visibleTabDisplays.length > 1;
   useEffect(() => {
-    if (!hasMultipleVisibleTabs || !state?.ready || state.closing) return;
+    if (floating || !hasMultipleVisibleTabs || !state?.ready || state.closing) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -555,7 +589,7 @@ export function RemoteDesktopViewerWindow() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasMultipleVisibleTabs, isMac, state?.ready, state?.closing]);
+  }, [floating, hasMultipleVisibleTabs, isMac, state?.ready, state?.closing]);
   const hasTabContextMenuActions =
     canMultiDisplay &&
     Boolean(state?.ready) &&
@@ -740,6 +774,18 @@ export function RemoteDesktopViewerWindow() {
         }
       }}
     >
+      {floating ? (
+        <FloatingViewerToolbar
+          name={state?.target?.name ?? t('remoteDesktop.title')}
+          live={Boolean(state?.ready && !state.error)}
+          generation={generation.current}
+          interactive={Boolean(state?.ready && !state.error && !state.closing && closeGeneration === null)}
+          onRestore={() => void changeFloating(false)}
+          onClose={requestClose}
+          closeLabel={t(isChildWindow ? 'remoteDesktop.viewer.returnToMainWindow' : 'remoteDesktop.disconnect')}
+          onError={floatingError}
+        />
+      ) : (
       <header
         ref={toolbar}
         className="remote-viewer-toolbar"
@@ -1560,6 +1606,12 @@ export function RemoteDesktopViewerWindow() {
           >
             {preference('privacyScreen')}
             {preference('lockOnExit')}
+            {state?.ready && state.caps && !state.caps.clipboardSync && !showClipboardPanel && (
+              <div className="remote-viewer-preference">
+                <span className="remote-viewer-toggle-row">{t('remoteDesktop.clipboardSync')}</span>
+                <p>{t('remoteDesktop.settingUnsupported')}</p>
+              </div>
+            )}
             {!state?.caps?.hostIdle && (
               <FormField
                 label={t('remoteDesktop.idleLock')}
@@ -1654,6 +1706,15 @@ export function RemoteDesktopViewerWindow() {
             </div>
           </ViewerPanel>
         </div>}
+        {desktop && !stopped && api.floating && (
+          <ViewerTool
+            label={t('remoteDesktop.viewer.floatingWindow')}
+            disabled={!state?.ready || state.closing || state.controlPending || !state.controlling}
+            onClick={() => void changeFloating(true)}
+          >
+            <PictureInPicture2 size={17} />
+          </ViewerTool>
+        )}
         {!isMac && (
           <div className="flex gap-0.5">
             <WindowControls onClose={requestClose} hideClose={isChildWindow} />
@@ -1672,8 +1733,9 @@ export function RemoteDesktopViewerWindow() {
           </div>
         )}
       </header>
+      )}
       <div ref={root} className="remote-viewer-content">
-        <div id="stage" tabIndex={0} aria-label={t('remoteDesktop.title')}>
+        <div id="stage" inert={floating} tabIndex={floating ? -1 : 0} aria-label={t('remoteDesktop.title')}>
           <div id="bg" aria-hidden="true">
             <canvas id="bg-canvas" />
           </div>
@@ -1693,6 +1755,7 @@ export function RemoteDesktopViewerWindow() {
           )}
           <textarea
             id="keyboard-input"
+            disabled={floating}
             autoCapitalize="off"
             autoComplete="off"
             autoCorrect="off"
@@ -1700,6 +1763,13 @@ export function RemoteDesktopViewerWindow() {
             aria-label={t('remoteDesktop.viewer.inputHint')}
           />
         </div>
+        {floating && (
+          <div
+            aria-hidden="true"
+            className="remote-viewer-floating-surface"
+            onDoubleClick={() => void changeFloating(false)}
+          />
+        )}
         <div id="file-target" className="remote-file-target" hidden>
           {t('remoteDesktop.viewer.fileDropHere')}
         </div>
@@ -1807,13 +1877,13 @@ export function RemoteDesktopViewerWindow() {
               )}
             </div>
           )}
-        {showConnectionInfo && network && (
+        {!floating && showConnectionInfo && network && (
           <div className="remote-viewer-network-overlay">{network}</div>
         )}
         <span className="sr-only" role="status">
           {state?.safety.privacyActive ? t(privacyActiveKey) : ''}
         </span>
-        {windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
+        {!floating && windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
           <div className="remote-viewer-feedback" role="status">
             <Button variant="secondary" onClick={() => controller.current?.selectDisplay(windowTarget.id)}>
               {t('remoteDesktop.windowOnDisplay', { display: windowTarget.name })}
@@ -1949,6 +2019,7 @@ export function RemoteDesktopViewerWindow() {
           if (!open) setCloseGeneration(null);
         }}
         title={t('remoteDesktop.viewer.confirmDisconnect')}
+        textClassName={floating ? 'text-13' : undefined}
         description={
           (hasSiblingWindows
             ? t('remoteDesktop.viewer.confirmDisconnectAllHint')

@@ -3,6 +3,10 @@ import {
   type AnnotationMark,
 } from '@cindy/maker-shared/image-annotation-marks';
 import { readChatReplyQuote, type ChatReplyQuote } from '../../shared/chatReplyQuote';
+import {
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape';
 import { isValidAttachmentIntegrity } from '@cindy/device-link';
 import {
   parsePersistedSessionReferenceMetadata,
@@ -30,6 +34,7 @@ export interface PersistedImageRef extends ImageRef {
 export interface FileRef {
   name: string;
   path: string;
+  url?: string;
   size?: number;
   sha256?: string;
 }
@@ -70,7 +75,9 @@ export function parseUserContent(content: unknown): UserMessageContent {
     if (first === '{' || first === '[') {
       try {
         const parsed = JSON.parse(content) as unknown;
-        return parseUserContent(parsed);
+        if (isStructuredUserContentObject(parsed) || isStructuredContentBlockArray(parsed)) {
+          return parseUserContent(parsed);
+        }
       } catch {
         return { text: content, images: [], files: [] };
       }

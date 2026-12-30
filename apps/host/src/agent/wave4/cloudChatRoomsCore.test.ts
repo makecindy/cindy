@@ -34,7 +34,7 @@ function makeFixture() {
       groupMemberAvatar: 1, groupAvatar: 1, messageReaders: 1, groupNotificationSettings: 1, groupMemberInvites: 1,
       groupMemberMentionAll: 1, groupMentionAudiences: 1, personalMentionHistory: 1, independentReplies: 1,
       groupPublicAddress: 1, groupThreadIndex: 1, groupBotReplyInThread: 1, groupTopicMode: 1, groupMessageDelete: 1,
-      groupSlowmode: 1, groupTopicLock: 1, personalMask: 1, groupAssistant: 1, groupAssistantDevice: 1,
+      groupSlowmode: 1, groupTopicLock: 1, personalMask: 1, groupAssistant: 1, groupAssistantDevice: 1, groupJoinControl: 1,
     },
   };
 
@@ -472,4 +472,136 @@ test('authority revocation mid-flight withholds reply and throws IPC error', asy
     }),
     error => isIpcError(error) && error.code === 'OWNER_CHANGED',
   );
+});
+
+test('join-control request accept, join request management, withdraw without bound room, and org_members invite permission', async () => {
+  const f = makeFixture();
+  const requestId = randomUUID();
+  const expiresAt = '2026-01-03T00:00:00.000Z';
+
+  f.state.handlers.set('POST /invite-links/request', call => {
+    const body = call.body as Record<string, unknown>;
+    assert.equal(body.token, 'A'.repeat(43));
+    assert.equal(body.note, 'please approve');
+    assert.equal(typeof body.operationId, 'string');
+    return { groupId: f.groupId, status: 'pending', requestId, expiresAt };
+  });
+  const pendingLink = await f.core.acceptInvite(f.makeCtx(), {
+    link: f.shareLink,
+    clientId: randomUUID(),
+    mode: 'request',
+    note: '  please approve  ',
+  });
+  assert.deepEqual(pendingLink, { ok: true, groupId: f.groupId, status: 'pending', requestId, expiresAt });
+  assert.deepEqual(f.subscribed, []);
+
+  f.state.handlers.set('POST /public-addresses/request', call => {
+    const body = call.body as Record<string, unknown>;
+    assert.equal(body.address, 'team-room');
+    assert.equal(body.note, 'hello');
+    assert.equal(typeof body.operationId, 'string');
+    return { groupId: f.groupId, status: 'joined' };
+  });
+  const joinedPublic = await f.core.acceptInvite(f.makeCtx(), {
+    link: 'https://share.invalid/g/team-room',
+    clientId: randomUUID(),
+    mode: 'request',
+    note: 'hello',
+  });
+  assert.deepEqual(joinedPublic, { ok: true, groupId: f.groupId, status: 'joined' });
+  assert.deepEqual(f.subscribed, [f.groupId]);
+
+  f.state.handlers.set('POST /invite-links/request', () => ({ groupId: f.groupId }));
+  const invalidStatus = await f.core.acceptInvite(f.makeCtx(), {
+    link: f.shareLink,
+    clientId: randomUUID(),
+    mode: 'request',
+  });
+  assert.deepEqual(invalidStatus, { ok: false, errorCode: 'CHAT_RESPONSE_INVALID' });
+  assert.deepEqual(f.subscribed, [f.groupId]);
+
+  const oversizeNote = await f.core.acceptInvite(f.makeCtx(), {
+    link: f.shareLink,
+    clientId: randomUUID(),
+    mode: 'request',
+    note: 'x'.repeat(201),
+  });
+  assert.deepEqual(oversizeNote, { ok: false, errorCode: 'INVALID_INPUT' });
+
+  f.changed.length = 0;
+  f.state.handlers.set(`GET /conversations/${f.groupId}/join-requests?status=pending`, () => ({
+    requests: [{
+      id: requestId,
+      groupId: f.groupId,
+      status: 'pending',
+      actorId: f.otherHumanId,
+      displayName: 'Peer',
+      avatarUrl: null,
+      sourceKind: 'invite_link',
+      note: 'please approve',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      expiresAt,
+    }],
+    hasMore: false,
+    nextBefore: null,
+  }));
+  const listed = await f.core.manage(f.makeCtx({ room: f.groupId }), {
+    groupId: f.groupId,
+    action: { type: 'listJoinRequests' },
+  });
+  assert.equal(listed.ok, true);
+  if (listed.ok) assert.equal(listed.joinRequests?.requests.length, 1);
+  assert.deepEqual(f.changed, []);
+
+  f.state.handlers.set(`POST /conversations/${f.groupId}/join-requests/${requestId}/decide`, () => ({
+    decidedBy: f.selfId,
+    finalStatus: 'approved',
+    extraField: 'ignored',
+  }));
+  const decided = await f.core.manage(f.makeCtx({ room: f.groupId }), {
+    groupId: f.groupId,
+    action: { type: 'decideJoinRequest', requestId, decision: 'approve' },
+  });
+  assert.deepEqual(decided, { ok: true, decidedBy: f.selfId, finalStatus: 'approved' });
+  assert.deepEqual(f.changed, [f.groupId]);
+
+  let withdrawCalled = false;
+  f.state.handlers.set(`DELETE /conversations/${f.groupId}/join-requests/mine`, () => {
+    withdrawCalled = true;
+    return {};
+  });
+  const withdrawn = await f.core.manage(f.makeCtx(), {
+    groupId: f.groupId,
+    action: { type: 'withdrawJoinRequest' },
+  });
+  assert.deepEqual(withdrawn, { ok: true });
+  assert.equal(withdrawCalled, true);
+  assert.deepEqual(f.changed, [f.groupId]);
+
+  const externalMemberSnapshot: Snapshot = structuredClone(f.baseSnapshot);
+  externalMemberSnapshot.room.allow_member_invites = true;
+  externalMemberSnapshot.room.member_invite_permission = 'org_members';
+  externalMemberSnapshot.members[0] = {
+    ...externalMemberSnapshot.members[0]!,
+    role: 'member',
+    external: true,
+  };
+  const deniedInvite = await f.core.createInvite(f.makeCtx({ room: f.groupId, snapshot: externalMemberSnapshot }), {
+    groupId: f.groupId,
+    clientId: randomUUID(),
+  });
+  assert.deepEqual(deniedInvite, { ok: false, errorCode: 'ROLE_REQUIRED' });
+
+  const orgMemberSnapshot: Snapshot = structuredClone(externalMemberSnapshot);
+  orgMemberSnapshot.members[0] = { ...orgMemberSnapshot.members[0]!, external: false };
+  f.state.handlers.set(`POST /conversations/${f.groupId}/invite-links`, () => ({
+    token: 'B'.repeat(43),
+    expiresAt,
+    reusable: true,
+  }));
+  const allowedInvite = await f.core.createInvite(f.makeCtx({ room: f.groupId, snapshot: orgMemberSnapshot }), {
+    groupId: f.groupId,
+    clientId: randomUUID(),
+  });
+  assert.equal(allowedInvite.ok, true);
 });

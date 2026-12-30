@@ -4,6 +4,7 @@ import {
   resolveSharedImProjectConfig,
   sharedImProjectDefaultsFingerprint,
 } from '../../../desktop/src/main/hook-control/session-runner.js';
+import { setControlProjectCatalogSource, type ControlProjectCatalog } from '../../../desktop/src/main/im/shared/controlProjects.js';
 import {
   getImProjectPorts,
   setImProjectPorts,
@@ -12,7 +13,9 @@ import {
 
 export interface HostImProjectPortsDeps {
   workspaces(): Readonly<Record<string, string>>;
+  removedProjects(): Readonly<Record<string, string>>;
   syncWorkspaces(): Promise<unknown>;
+  loadCatalog(): Promise<ControlProjectCatalog | null>;
   routePorts: Parameters<typeof resolveSharedImProjectConfig>[0];
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   isCurrent(): boolean;
@@ -20,14 +23,27 @@ export interface HostImProjectPortsDeps {
   log: { warn(message: string): void };
 }
 
-export function createHostImProjectPorts(deps: HostImProjectPortsDeps): ImProjectPorts {
+export interface HostImProjectPorts extends ImProjectPorts {
+  loadCatalog(): Promise<ControlProjectCatalog | null>;
+}
+
+export function createHostImProjectPorts(deps: HostImProjectPortsDeps): HostImProjectPorts {
   return {
     projectWorkspaces: () => (deps.isCurrent() ? deps.workspaces() : {}),
+    removedProjects: () => (deps.isCurrent() ? deps.removedProjects() : {}),
     async syncProjectWorkspaces() {
       deps.assertCurrent();
       await deps.syncWorkspaces();
     },
-    projectPermissionMode: alias => (deps.isCurrent() ? getSharedProjectPref(alias).permissionMode : null),
+    async loadCatalog() {
+      if (!deps.isCurrent()) return null;
+      const catalog = await deps.loadCatalog();
+      return deps.isCurrent() ? catalog : null;
+    },
+    projectPermissionMode(alias) {
+      deps.assertCurrent();
+      return getSharedProjectPref(alias).permissionMode;
+    },
     projectFingerprint: alias => sharedImProjectDefaultsFingerprint(alias),
     async resolveProject(alias, providers, options) {
       deps.assertCurrent();
@@ -44,9 +60,12 @@ export function createHostImProjectPorts(deps: HostImProjectPortsDeps): ImProjec
   };
 }
 
-export function installHostImProjectPorts(ports: ImProjectPorts): () => void {
+export function installHostImProjectPorts(ports: HostImProjectPorts): () => void {
   setImProjectPorts(ports);
+  setControlProjectCatalogSource(() => ports.loadCatalog());
   return () => {
-    if (getImProjectPorts() === ports) setImProjectPorts(null);
+    if (getImProjectPorts() !== ports) return;
+    setImProjectPorts(null);
+    setControlProjectCatalogSource(null);
   };
 }

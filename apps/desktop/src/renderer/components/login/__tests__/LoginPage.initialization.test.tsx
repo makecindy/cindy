@@ -50,12 +50,14 @@ let epoch: number;
 function Harness({
   addAccount = false,
   credentialStoreUnavailable = false,
+  localSessionBlock,
   recoveringSession = false,
   hostUnavailableReason,
   initialState = null,
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
   recoveringSession?: boolean;
   hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
@@ -65,6 +67,7 @@ function Harness({
   auth.value = {
     loginState,
     credentialStoreUnavailable,
+    localSessionBlock,
     recoveringSession,
     ...(hostUnavailableReason !== undefined
       ? { hostUnavailableReason }
@@ -268,6 +271,14 @@ describe('login initialization ownership', () => {
     expect(screen.getByTestId('login-error-text').textContent).toBe(
       'login.errors.AUTH_SERVICE_UNAVAILABLE',
     );
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+  });
+
+  it.each(['other-instance', 'unavailable'] as const)('explains local recovery for %s', (reason) => {
+    render(<Harness recoveringSession localSessionBlock={reason} />);
+    expect(screen.getByText(reason === 'other-instance' ? 'login.quitOtherInstance' : 'login.localRetry')).toBeTruthy();
+    expect(screen.getByTestId('login-recovering-retry')).toBeTruthy();
+    expect(screen.getByTestId('login-recovering-manual')).toBeTruthy();
     expect(auth.loadLoginState).not.toHaveBeenCalled();
   });
 

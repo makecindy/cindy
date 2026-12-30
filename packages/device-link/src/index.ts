@@ -101,6 +101,7 @@ export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
 export * from "./sshTunnel.js";
 export * from "./webTunnel.js";
+export * from "./pluginPreview.js";
 export * from "./peerAppUpdate.js";
 export * from "./deviceRemoteSettings.js";
 export * from "./wol.js";
@@ -110,7 +111,7 @@ export * from "./remoteTerminal.js";
 export * from "./composerDraft.js";
 export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
-export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, diagnosticResourceCollection, shortDeviceRef } from './stallDiagnostics.js';
+export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticRequestRef, isInteractionDiagnosticChannel, diagnosticOperation, diagnosticResourceCollection, shortDeviceRef } from './stallDiagnostics.js';
 
 export * from "./viewPackageTransfer.js";
 export * from "./viewPackageCache.js";

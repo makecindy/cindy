@@ -2281,6 +2281,7 @@ it.each([
   ['light', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['dark', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['light', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+  ['light', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'mcpApps.remoteDeviceUnsupported'],
 ])('shows the remote placeholder in %s mode for %s', async (mode, reason, key) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -2334,6 +2335,7 @@ it.each([
 it.each([
   ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
+  ['open', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'mcpApps.remoteDeviceUnsupported'],
   ['open', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED', 'mcpApps.pluginCspRejected'],
   ['sandbox', 'MCP_APP_SANDBOX_FAILED', 'mcpApps.loadFailed'],
   ['initialize', 'MCP_APP_INITIALIZATION_FAILED', 'mcpApps.loadFailed'],
@@ -2520,6 +2522,9 @@ it('binds the pet surface after handshake and only trusts movement from its own 
     await act(async () => {
       controller.message({ method: 'ui/notifications/initialized' });
       controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+    });
+    expect(petSurface.connect).toHaveBeenCalledOnce();
+    await act(async () => {
       controller.message({ method: 'ui/notifications/size-changed', params: { height: 1200 } });
     });
     expect(petSurface.connect).toHaveBeenCalledOnce();

@@ -117,15 +117,19 @@ export function getPluginIdleUpgradeBlockReason(
 }
 
 export interface PluginIdleUpgradeTarget {
+  activityOnly?: boolean;
+  prepared?: { releaseId: string; version: string };
   key: string;
   ownerKey: string;
   runtimeId: string;
   statefulPlugin: boolean;
 }
 
+type UpgradeTarget = Pick<PluginIdleUpgradeTarget, 'runtimeId' | 'statefulPlugin' | 'activityOnly' | 'prepared'>;
+
 export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgradeTarget> {
-  readSyncGlobalBusy: () => boolean;
-  readAsyncGlobalBusy: () => Promise<boolean>;
+  readSyncGlobalBusy: (activityOnly: boolean) => boolean;
+  readAsyncGlobalBusy: (activityOnly: boolean) => Promise<boolean>;
   readPluginBusy: (runtimeId: string) => boolean;
   readPluginLastActivityAt: (runtimeId: string) => number | null;
   readPluginLastAutonomousActivityAt?: (runtimeId: string) => number | null;
@@ -134,6 +138,8 @@ export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgra
     idleTimeSeconds: number;
   };
   currentOwnerKey: () => string | null;
+  onDiscard?: (entry: TEntry) => void;
+  onBusyChange?: () => void;
   drainReady: (entries: TEntry[]) => Promise<void>;
   now?: () => number;
   setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
@@ -184,9 +190,9 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
       deps.statefulSystemIdleSeconds ?? PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS;
   }
 
-  private safeSyncGlobalBusy(): boolean {
+  private safeSyncGlobalBusy(activityOnly: boolean): boolean {
     try {
-      const busy = this.deps.readSyncGlobalBusy();
+      const busy = this.deps.readSyncGlobalBusy(activityOnly);
       if (busy) this.lastGlobalBusyAtMs = this.now();
       return busy;
     } catch {
@@ -195,10 +201,10 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     }
   }
 
-  private async safeAsyncGlobalBusy(): Promise<boolean> {
-    if (this.safeSyncGlobalBusy()) return true;
+  private async safeAsyncGlobalBusy(activityOnly: boolean): Promise<boolean> {
+    if (this.safeSyncGlobalBusy(activityOnly)) return true;
     try {
-      if (await this.deps.readAsyncGlobalBusy()) {
+      if (await this.deps.readAsyncGlobalBusy(activityOnly)) {
         this.lastGlobalBusyAtMs = this.now();
         return true;
       }
@@ -206,7 +212,7 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
       this.lastGlobalBusyAtMs = this.now();
       return true;
     }
-    return this.safeSyncGlobalBusy();
+    return this.safeSyncGlobalBusy(activityOnly);
   }
 
   private safePluginBusy(runtimeId: string): boolean {
@@ -249,11 +255,17 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     }
   }
 
-  private evaluateWithGlobalBusy(
-    target: { runtimeId: string; statefulPlugin: boolean },
+  private evaluate(
+    target: UpgradeTarget,
     trigger: PluginIdleUpgradeTrigger,
     globalTasksBusy: boolean,
+    stage: 'queue' | 'commit',
   ): PluginIdleUpgradeBlockReason | null {
+    if (globalTasksBusy) return 'global-tasks-busy';
+    if (target.activityOnly) {
+      if (stage === 'queue' && !target.prepared) return null;
+      return this.safePluginBusy(target.runtimeId) ? 'plugin-busy' : null;
+    }
     const nowMs = this.now();
     const systemIdle =
       target.statefulPlugin && trigger !== 'owner-ready'
@@ -281,9 +293,15 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
 
   private noteBlockReason(
     entry: PluginIdleUpgradeTarget,
-    reason: PluginIdleUpgradeBlockReason,
+    reason: PluginIdleUpgradeBlockReason | null,
   ): void {
-    if (this.lastLoggedBlockReason.get(entry.key) === reason) return;
+    const previous = this.lastLoggedBlockReason.get(entry.key);
+    if (previous === reason) return;
+    if (entry.prepared && (previous === 'plugin-busy' || reason === 'plugin-busy')) this.deps.onBusyChange?.();
+    if (!reason) {
+      this.lastLoggedBlockReason.delete(entry.key);
+      return;
+    }
     this.lastLoggedBlockReason.set(entry.key, reason);
     this.deps.log?.info?.('idle plugin upgrade waiting', {
       key: entry.key,
@@ -294,30 +312,43 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
   }
 
   async evaluateAsync(
-    target: { runtimeId: string; statefulPlugin: boolean },
+    target: UpgradeTarget,
     trigger: PluginIdleUpgradeTrigger,
   ): Promise<PluginIdleUpgradeBlockReason | null> {
-    const globalTasksBusy = await this.safeAsyncGlobalBusy();
-    return this.evaluateWithGlobalBusy(target, trigger, globalTasksBusy);
+    const globalTasksBusy = await this.safeAsyncGlobalBusy(target.activityOnly === true);
+    return this.evaluate(target, trigger, globalTasksBusy, 'queue');
   }
 
   evaluateSyncForCommit(
-    target: { runtimeId: string; statefulPlugin: boolean },
+    target: UpgradeTarget,
     trigger: PluginIdleUpgradeTrigger,
   ): PluginIdleUpgradeBlockReason | null {
-    const globalTasksBusy = this.safeSyncGlobalBusy();
-    return this.evaluateWithGlobalBusy(target, trigger, globalTasksBusy);
+    const globalTasksBusy = this.safeSyncGlobalBusy(target.activityOnly === true);
+    return this.evaluate(target, trigger, globalTasksBusy, 'commit');
   }
 
   defer(entry: TEntry, reason?: PluginIdleUpgradeBlockReason): void {
     if (this.disposed) return;
+    const previous = this.pending.get(entry.key);
+    if (previous && previous !== entry) this.deps.onDiscard?.(previous);
     this.pending.set(entry.key, entry);
     if (reason) this.noteBlockReason(entry, reason);
     this.ensureTimer();
   }
 
+  get(key: string): TEntry | undefined {
+    return this.pending.get(key);
+  }
+
+  find(predicate: (entry: TEntry) => boolean): TEntry | undefined {
+    for (const entry of this.pending.values()) if (predicate(entry)) return entry;
+    return undefined;
+  }
+
   resolve(key: string): void {
+    const entry = this.pending.get(key);
     this.pending.delete(key);
+    if (entry) this.deps.onDiscard?.(entry);
     this.lastLoggedBlockReason.delete(key);
     if (this.pending.size === 0) this.clearTimer();
   }
@@ -325,8 +356,7 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
   resolveWhere(predicate: (entry: TEntry) => boolean): void {
     for (const [key, entry] of this.pending) {
       if (predicate(entry)) {
-        this.pending.delete(key);
-        this.lastLoggedBlockReason.delete(key);
+        this.resolve(key);
       }
     }
     if (this.pending.size === 0) this.clearTimer();
@@ -354,8 +384,7 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
   }
 
   notifyOwnerChanged(): void {
-    this.pending.clear();
-    this.lastLoggedBlockReason.clear();
+    this.resolveWhere(() => true);
     this.clearTimer();
   }
 
@@ -363,15 +392,13 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     if (this.disposed || this.draining || this.pending.size === 0) return;
     const activeOwnerKey = this.deps.currentOwnerKey();
     if (!activeOwnerKey) {
-      this.pending.clear();
-      this.lastLoggedBlockReason.clear();
+      this.resolveWhere(() => true);
       this.clearTimer();
       return;
     }
     for (const [key, entry] of this.pending) {
       if (entry.ownerKey !== activeOwnerKey) {
-        this.pending.delete(key);
-        this.lastLoggedBlockReason.delete(key);
+        this.resolve(key);
       }
     }
     if (this.pending.size === 0) {
@@ -380,17 +407,15 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     }
     this.draining = true;
     try {
-      if (await this.safeAsyncGlobalBusy()) {
-        for (const entry of this.pending.values()) {
-          if (entry.ownerKey === activeOwnerKey) this.noteBlockReason(entry, 'global-tasks-busy');
-        }
-        return;
-      }
+      const queued = [...this.pending.values()];
+      const idleBlocked = queued.some(entry => !entry.activityOnly) && await this.safeAsyncGlobalBusy(false);
+      const updateBlocked = queued.some(entry => entry.activityOnly) && await this.safeAsyncGlobalBusy(true);
       const ready: TEntry[] = [];
-      for (const entry of this.pending.values()) {
-        if (entry.ownerKey !== activeOwnerKey) continue;
-        const reason = this.evaluateWithGlobalBusy(entry, 'idle-drain', false);
+      for (const entry of queued) {
+        if (entry.ownerKey !== activeOwnerKey || this.pending.get(entry.key) !== entry) continue;
+        const reason = this.evaluate(entry, 'idle-drain', entry.activityOnly ? updateBlocked : idleBlocked, 'queue');
         if (reason === null) {
+          this.noteBlockReason(entry, null);
           ready.push(entry);
         } else {
           this.noteBlockReason(entry, reason);
@@ -414,8 +439,7 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
 
   dispose(): void {
     this.disposed = true;
-    this.pending.clear();
-    this.lastLoggedBlockReason.clear();
+    this.resolveWhere(() => true);
     this.clearTimer();
   }
 

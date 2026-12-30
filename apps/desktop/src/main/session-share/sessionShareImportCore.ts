@@ -38,12 +38,13 @@ import {
   type XdtshareManifest,
   type XdtshareOrcaWorkerManifest,
 } from './xdtshareFormat.pure.js';
-import { buildLooseUrl, parseImageUrl, rewriteMediaUrls } from './mediaUrlRewrite.pure.js';
+import { buildLooseUrl, collectMediaUrls, parseImageUrl, rewriteMediaUrls } from './mediaUrlRewrite.pure.js';
 import type { MediaMapEntry } from './sessionShareExportCore.js';
 
 import type { LedgerDb, removeSessionRefs, removeSessionRefsIfDeleted } from '../cindy-media/ledger.js';
-import type { createMediaIngest } from '../cindy-media/ingestCore.js';
+import type { createMediaIngest, IngestRef } from '../cindy-media/ingestCore.js';
 import type { ImportSharedCodexThreadParams, ImportSharedCodexThreadResult } from '../maker-host/codexLocalSessionsCore.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 import type { createWorktree, detectCwd, removeWorktreeForSession, suggestName } from '../worktree/WorktreeManager.js';
 
 export interface SessionShareImportPorts {
@@ -1297,6 +1298,9 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
 
       if (opts.useWorktree && manifest.workspaceKind === 'project') {
         const detect = await guarded(() => ports.detectCwd(workingDir).catch(() => null));
+        if (detect?.dubiousOwnership) {
+          throw codedError('SHARE_WORKTREE_FAILED', UNTRUSTED_REPOSITORY_HINT);
+        }
         if (!detect?.isGitRepo || !detect.repoRoot) {
           throw codedError(
             'SHARE_WORKTREE_NOT_GIT',
@@ -1338,6 +1342,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           if (!entry) throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
           return entry.async('nodebuffer');
         }), peerCopy.stageImage) : [];
+      const mediaOwners = [{ id: newId, messages }, ...workerPlans.map((plan) => ({ id: plan.newId, messages: plan.messages }))]
+        .map(({ id, messages: rows }) => ({ id, urls: new Set(rows.flatMap((row) => collectMediaUrls(row.content).map(({ url }) => url))) }));
       for (const entry of peerCopy ? [] : mediaMap) {
         if (!entry.zipPath) continue;
         const file = zip.file(entry.zipPath);
@@ -1347,6 +1353,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           entry,
           buffer,
           newSessionId: newId,
+          refs: mediaOwners.filter(({ urls }) => urls.has(entry.url)).map(({ id }) => (
+            { refKind: 'import', refId: id, originSessionId: id, originKind: 'user' })),
           sharedMediaRoot,
           journal,
           db: mediaDb,
@@ -1373,7 +1381,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       }
       if (blobRefsWritten) {
         journal.push(async () => {
-          await ports.removeSessionMediaRefs(newId, mediaDb).catch(() => undefined);
+          for (const { id } of mediaOwners) await ports.removeSessionMediaRefs(id, mediaDb).catch(() => undefined);
         });
       }
 
@@ -1851,6 +1859,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     entry: MediaMapEntry;
     buffer: Buffer;
     newSessionId: string;
+    refs: IngestRef[];
     sharedMediaRoot: string;
     journal: Array<() => Promise<void>>;
     db: LedgerDb;
@@ -1869,7 +1878,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           {
             buffer,
             mimeType,
-            refs: [{ refKind: 'import', refId: newSessionId, originKind: 'user' }],
+            refs: params.refs,
             assertStillValid: params.assertStillValid,
             refCompensationScope: params.refCompensationScope,
           },
@@ -1930,7 +1939,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           {
             buffer,
             mimeType,
-            refs: [{ refKind: 'import', refId: params.newSessionId, originKind: 'user' }],
+            refs: params.refs,
             assertStillValid: params.assertStillValid,
             refCompensationScope: params.refCompensationScope,
           },

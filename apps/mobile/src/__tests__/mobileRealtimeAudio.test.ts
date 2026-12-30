@@ -848,6 +848,77 @@ describe('mobileRealtimeAudio', () => {
     expect(native.start.mock.calls[2]?.[0]).not.toHaveProperty('allowBackground');
   });
 
+  it.each([
+    { caller: 'current', nativeRounds: true },
+    { caller: 'current', nativeRounds: false },
+    { caller: 'previous', nativeRounds: true },
+    { caller: 'previous', nativeRounds: false },
+  ])('keeps mute working across a reopen with a $caller caller and nativeRounds=$nativeRounds', async ({ caller, nativeRounds }) => {
+    const current = caller === 'current';
+    let onNativeChunk!: (event: unknown) => void;
+    let native = { muted: false, round: 0 };
+    const packet = (chunkIndex: number) => ({
+      chunkIndex, base64Pcm16: '6APoAw==', capturedAt: 10, sampleRate: 16000, durationMs: .125,
+      ...(nativeRounds ? { captureRound: native.round } : {}),
+    });
+    const start = vi.fn(async (options: { captureMuted?: boolean; captureRound?: number }) => {
+      native = nativeRounds
+        ? { muted: options.captureMuted ?? false, round: options.captureRound ?? 0 }
+        : { muted: false, round: 0 };
+      onNativeChunk(packet(0));
+      return { inputPortTypes: [], ...(nativeRounds ? { captureRound: native.round } : {}) };
+    });
+    const setCaptureMuted = vi.fn(async (...args: [muted: boolean, round?: number]) => {
+      if (args.length > (nativeRounds ? 2 : 1)) throw new Error('Received too many arguments.');
+      const [muted, round = native.round + (muted === native.muted ? 0 : 1)] = args;
+      native = { muted, round };
+    });
+    vi.mocked(requireNativeModule).mockReturnValue({
+      start,
+      setCaptureMuted,
+      stop: vi.fn(async () => undefined),
+      enqueuePlayback: vi.fn(async () => true),
+      stopPlayback: vi.fn(async () => ({ itemId: null, playedMs: 0 })),
+      addListener: vi.fn((name: string, callback: (event: unknown) => void) => {
+        if (name === 'onAudioChunk') onNativeChunk = callback;
+        return { remove: vi.fn() };
+      }),
+    });
+    const { startMobileVoiceCallAudio } = await import('@/session/mobileRealtimeAudio');
+    let wanted = { muted: false, round: 0 };
+    const rounds: unknown[] = [];
+    const open = () => startMobileVoiceCallAudio({
+      ...(current ? { captureState: () => wanted } : {}),
+      onChunk: (chunk) => { rounds.push('captureRound' in chunk ? chunk.captureRound : 'none'); },
+    });
+    const change = async (handle: Awaited<ReturnType<typeof open>>, muted: boolean) => {
+      wanted = { muted, round: wanted.round + 1 };
+      if (current) await handle.setCaptureMuted(muted, wanted.round);
+      else await handle.setCaptureMuted(muted);
+    };
+
+    const first = await open();
+    expect(first.captureRound).toBe(nativeRounds ? 0 : undefined);
+    expect('captureRound' in first).toBe(nativeRounds);
+    await change(first, true);
+    await first.stop();
+    const second = await open();
+    if (!nativeRounds || !current) await second.setCaptureMuted(true);
+    expect(native.muted).toBe(true);
+    await change(second, false);
+    onNativeChunk(packet(1));
+    expect(native.muted).toBe(false);
+    await second.stop();
+
+    expect(start.mock.calls.map(([options]) => [options.captureMuted, options.captureRound])).toEqual(
+      current ? [[false, 0], [true, 1]] : [[undefined, undefined], [undefined, undefined]],
+    );
+    expect(setCaptureMuted.mock.calls).toEqual(
+      nativeRounds && current ? [[true, 1], [false, 2]] : [[true], [true], [false]],
+    );
+    expect(rounds).toEqual(nativeRounds ? (current ? [0, 1, 2] : [0, 0, 2]) : ['none', 'none', 'none']);
+  });
+
   it('restarts native capture once when no first chunk arrives and stops mic cleanly if restart still produces no audio', async () => {
     vi.useFakeTimers();
     try {

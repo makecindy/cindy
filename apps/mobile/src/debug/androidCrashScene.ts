@@ -46,11 +46,11 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
   }
 
   return {
-    work() {
+    work(linkStopped = false) {
       if (!states.length) return;
       const elapsed = Date.now() - last;
       const active = states[states.length - 1] === 'active';
-      if (!active && (elapsed >= 10_000 || elapsed < 0)) return sample();
+      if (!active && (linkStopped || elapsed >= 10_000 || elapsed < 0)) return sample();
       if (workDue || changeDue) return;
       const delay = Math.max(0, 10_000 - elapsed);
       if (timer && !active) return;

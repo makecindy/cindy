@@ -1,5 +1,5 @@
 import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
-import { evaluateAutoReviewPolicy, resolveHostExecutionSubject } from '@cindy/maker-shared/execution-policy';
+import { adaptAutoReviewToExecutionSubject, evaluateAutoReviewPolicy } from '@cindy/maker-shared/execution-policy';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -35,7 +35,7 @@ const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
   + 'Actions that need review still require your confirmation.';
 
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
-  'Auto-review could not reach a decision, so actions that need review now need your '
+  'Auto-review could not reach a decision, so this action needs your '
   + 'confirmation. Switch this task to Full access if you would rather not be interrupted. '
   + 'That mode is higher risk.';
 
@@ -518,14 +518,9 @@ export async function resolveAutoReviewDecision(
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
   const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
-  const requesterAuthority = request.authorizationContext?.requesterAuthority;
-  const isExternalRequester =
-    requesterAuthority === 'guest'
-    || (requesterAuthority === 'unknown' && request.authorizationContext?.source === 'group');
-  const reviewSubject = resolveHostExecutionSubject({
-    accountScopeActive: !isExternalRequester,
-    outlet: request.delegatedTask?.source === 'approved-plugin' ? 'plugin-task' : 'desktop',
-    channelGuest: isExternalRequester,
+  const reviewSubject = adaptAutoReviewToExecutionSubject({
+    authorizationContext: request.authorizationContext,
+    delegatedTaskSource: request.delegatedTask?.source,
     sessionId: request.sessionId,
   });
   const reviewPolicy = evaluateAutoReviewPolicy(reviewSubject, {
@@ -656,17 +651,37 @@ function withCurrentAttachments(
     : intent;
 }
 
+function delegatedAuthorizationMessages(intent: AutoReviewUserIntent | undefined): string[] {
+  if (intent === undefined) return [];
+  if (typeof intent === 'string') return intent.trim() ? [intent] : [];
+  return [...intent.earlierUserMessages, intent.currentUserMessage].filter((message) => message.trim().length > 0);
+}
+
+function restoredExtendsLiveAuthorization(
+  previous: AutoReviewUserIntent | undefined,
+  restored: AutoReviewUserIntent,
+): boolean {
+  const live = delegatedAuthorizationMessages(previous);
+  if (live.length === 0) return false;
+  const latest = delegatedAuthorizationMessages(restored);
+  return live.length < latest.length && live.every((message, index) => message === latest[index]);
+}
+
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
   const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
-  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
-    if (leadAuthorizationRevoked(restored)) return restored;
-    if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
-  }
   const channelReferences = sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences;
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
   const attachReferences = (intent: AutoReviewUserIntent): AutoReviewUserIntent => channelReferences
     ? intentProjection.withReferences(intent, channelReferences)
     : withCurrentAttachments(intent, typeof content === 'string' ? sourceContent : content);
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
+    if (leadAuthorizationRevoked(restored)) return restored;
+    if (leadAuthorizationRevoked(previous)) return previous;
+    if (restored !== undefined && restoredExtendsLiveAuthorization(previous, restored)) {
+      return attachReferences(normalizeAutoReviewUserIntent(restored));
+    }
+    if (previous !== undefined) return normalizeAutoReviewUserIntent(previous);
+  }
   if (restored !== undefined) return attachReferences(normalizeAutoReviewUserIntent(restored));
   const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
   const hasAttachments = channelReferences

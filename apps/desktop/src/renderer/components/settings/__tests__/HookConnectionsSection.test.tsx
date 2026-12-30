@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
+import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackHookView } from '../../../../shared/hookControlIpc';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const ipc = vi.hoisted(() => ({
   get: vi.fn(),
@@ -24,6 +26,8 @@ const ipc = vi.hoisted(() => ({
   openExternal: vi.fn(),
   setProviderDefaultWorkspace: vi.fn(),
   addProject: vi.fn(),
+  removeProject: vi.fn(),
+  imExistingTasksList: vi.fn(),
   showOpenDirectoryDialog: vi.fn(),
   setXCompanion: vi.fn(),
   imDefaultSettingsGet: vi.fn(),
@@ -316,6 +320,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
         openProviderAction: ipc.openProviderAction,
         setProviderDefaultWorkspace: ipc.setProviderDefaultWorkspace,
         addProject: ipc.addProject,
+        removeProject: ipc.removeProject,
         setXCompanion: ipc.setXCompanion,
       },
       maker: {
@@ -2667,6 +2672,73 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     await waitFor(() => expect(ipc.addProject).toHaveBeenCalledWith('/code/new-project'));
     expect(await screen.findByText('new-project')).toBeTruthy();
     expect(screen.queryByText('blog')).toBeNull();
+  });
+
+  it('项目可从 IM 移除并加回: 先说明影响, 取消不动, 对话行没有移除', async () => {
+    const buddy = '/profile/owners/o1/bots/bot_1/workspace';
+    const listed = { ...hookWithWorkdirs('cindy'), workspaces: { cindy: '/code/cindy', 'Buddy A': buddy }, removedProjects: {} };
+    const removed = { ...hookWithWorkdirs(null), workspaces: { 'Buddy A': buddy }, removedProjects: { cindy: '/code/cindy' } };
+    ipc.get.mockResolvedValue({ hook: listed });
+    ipc.removeProject.mockResolvedValue({ hook: removed });
+    ipc.addProject.mockResolvedValue({ hook: listed });
+    const maker = (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker;
+    maker.imExistingTasksFollowDefault = vi.fn();
+    maker.imExistingTasksList = ipc.imExistingTasksList;
+    ipc.imExistingTasksList.mockResolvedValue({
+      tasks: [{ sessionId: 's1', title: 'T', channel: 'feishu', personal: false, workspace: 'cindy', followsDefault: true }],
+      projectUses: [{ workspace: 'cindy', channel: 'telegram', scope: 'chat', name: '产品群' }],
+    });
+    const key = (name: string) => `settings.remoteControl.hook.removeProject.${name}`;
+    const effects = () => {
+      const { content } = dialog.confirm.mock.lastCall![0] as { content: ReactElement };
+      const view = render(content);
+      const lines = [...view.container.querySelectorAll('li')].map((line) => line.textContent);
+      view.unmount();
+      return lines;
+    };
+    render(<HookConnectionsSection show="projects" />);
+    await screen.findByText('cindy');
+    await waitFor(() => expect(ipc.imExistingTasksList).toHaveBeenCalled());
+    const buttons = screen.getAllByRole('button', { name: key('aria') });
+    expect(buttons).toHaveLength(2);
+
+    dialog.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(buttons[1]);
+    await waitFor(() => expect(dialog.confirm).toHaveBeenCalledTimes(1));
+    expect(dialog.confirm.mock.lastCall![0]).toMatchObject({ description: key('descriptionBuddy') });
+    expect(effects()).toEqual([key('effectChats')]);
+    expect(ipc.removeProject).not.toHaveBeenCalled();
+
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(ipc.removeProject).toHaveBeenCalledWith('/code/cindy'));
+    expect(dialog.confirm.mock.lastCall![0]).toMatchObject({ description: key('description') });
+    expect(effects()).toEqual([key('effectDefault'), key('effectChosen'), key('effectTasks'), key('effectChats')]);
+
+    fireEvent.click(await screen.findByText(key('removedTitle')));
+    fireEvent.click(await screen.findByRole('button', { name: key('restoreAria') }));
+    await waitFor(() => expect(ipc.addProject).toHaveBeenCalledWith('/code/cindy'));
+    await waitFor(() => expect(screen.queryByText(key('removedTitle'))).toBeNull());
+  });
+
+  it('确认框打开期间换了账号: 旧确认作废, 不移除', async () => {
+    ipc.get.mockResolvedValue({ hook: { ...hookWithWorkdirs('cindy'), removedProjects: {} } });
+    const answer = Promise.withResolvers<boolean>();
+    dialog.confirm.mockReturnValueOnce(answer.promise);
+    render(<HookConnectionsSection show="projects" />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'settings.remoteControl.hook.removeProject.aria' }))[0]);
+    await waitFor(() => expect(dialog.confirm).toHaveBeenCalled());
+    const owner = getDataOwnerGeneration();
+    setDataOwnerGeneration('another-owner', owner.generation + 1);
+    await act(async () => { answer.resolve(true); await answer.promise; });
+    expect(ipc.removeProject).not.toHaveBeenCalled();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 2);
+  });
+
+  it('另一端版本较旧、没有移除能力时不显示移除', async () => {
+    ipc.get.mockResolvedValue({ hook: hookWithWorkdirs('cindy') });
+    render(<HookConnectionsSection show="projects" />);
+    await screen.findByText('cindy');
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.hook.removeProject.aria' })).toBeNull();
   });
 
   it('设置页不再提示旧版全局默认, 也不从界面发起重置', async () => {

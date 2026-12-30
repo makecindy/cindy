@@ -8,7 +8,7 @@ import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import type { ListCustomizationsResult, Maker, PiRuntimeCapabilityStatus } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { registryService, type StoredInstall } from './registry';
@@ -144,7 +144,7 @@ export async function readSkillContent(params: { mdPath: string } & SkillReadGra
 
   try {
     const raw = fs.readFileSync(resolvedMdPath, 'utf-8');
-    const parsed = matter(raw);
+    const parsed = parseFrontmatterDocument(raw);
     return { success: true, content: parsed.content };
   } catch (err) {
     return {
@@ -570,10 +570,10 @@ export async function renameLocalSkill(params: {
         }
       };
       verify();
-      const parsed = matter(fs.readFileSync(oldSkillMd, 'utf-8'));
+      const parsed = parseFrontmatterDocument(fs.readFileSync(oldSkillMd, 'utf-8'));
       const data = (parsed.data && typeof parsed.data === 'object' ? parsed.data : {}) as Record<string, unknown>;
       data.name = newName;
-      temporary = stageExclusiveFileSync(oldSkillMd, matter.stringify(parsed.content, data), Number(skillMdStat.mode & 0o777n), '.xdt-tmp');
+      temporary = stageExclusiveFileSync(oldSkillMd, stringifyFrontmatterDocument(parsed.content, data), Number(skillMdStat.mode & 0o777n), '.xdt-tmp');
       verify();
       renameSyncWithRetry(absolutePath, newAbsolutePath, true);
       renamed = true;

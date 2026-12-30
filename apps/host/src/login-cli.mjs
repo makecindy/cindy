@@ -1,7 +1,8 @@
 import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGuestSaved,markCloudGuestSaved} from '@cindy/auth-client/linux-cloud';
 import { readHostProcessStatus } from './control.mjs';
-import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
+import { hasAdoptedDesktopProfileMarker, readSessionDeviceId, resolveAdoptedOrHostDeviceId } from './auth/device-identity.mjs';
 
+import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,6 +26,7 @@ import {
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.ts';
+import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { createDesktopScanner } from './agent/profile-coexistence.ts';
 import { allowSkillProjectionOwnerCommit, commitLoginSessionAndOwner } from './agent/skill-projection-owner.ts';
@@ -195,7 +197,16 @@ export async function runLoginCommand(argv, io = {}) {
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   });
 
-  const deviceId = getOrCreateHostDeviceId(userDataDir);
+  const adopted = hasAdoptedDesktopProfileMarker(userDataDir);
+  const deviceId = resolveAdoptedOrHostDeviceId(
+    userDataDir,
+    () => resolveRuntimeDeviceId(
+      deps.machineIdSync ?? createRequire(import.meta.url)('node-machine-id').machineIdSync,
+      '',
+      userDataDir,
+    ),
+    adopted,
+  );
   const createRealm = (region) => {
     const endpoints = readAuthEndpoints(region);
     const options = {

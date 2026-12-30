@@ -146,31 +146,33 @@ export function mergeModelMetadata(
   ...layers: (ModelMetadata | undefined)[]
 ): ModelMetadata {
   const result: ModelMetadata = {};
-  for (const layer of layers) {
-    if (layer === undefined) continue;
-    const fields = pickModelMetadata(layer);
-    Object.assign(result, fields);
-    for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
-      const flag = fields[flagKey];
-      if (flag !== undefined && fields.modalities === undefined && result.modalities) {
-        const hasModality = result.modalities.input.includes(modality);
-        if (flag === false && hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: result.modalities.input.filter((item) => item !== modality),
-          };
-        } else if (flag === true && !hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: [...result.modalities.input, modality],
-          };
-        }
-      } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
-        result[flagKey] = fields.modalities.input.includes(modality);
+  for (const layer of layers) mergeModelMetadataLayer(result, layer);
+  return result;
+}
+
+export function mergeModelMetadataLayer(result: ModelMetadata, layer: ModelMetadata | undefined): void {
+  if (layer === undefined) return;
+  const fields = pickModelMetadata(layer);
+  Object.assign(result, fields);
+  for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
+    const flag = fields[flagKey];
+    if (flag !== undefined && fields.modalities === undefined && result.modalities) {
+      const hasModality = result.modalities.input.includes(modality);
+      if (flag === false && hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: result.modalities.input.filter((item) => item !== modality),
+        };
+      } else if (flag === true && !hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: [...result.modalities.input, modality],
+        };
       }
+    } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
+      result[flagKey] = fields.modalities.input.includes(modality);
     }
   }
-  return result;
 }
 export function findBaseModel(
   registry: ModelRegistry | undefined,
@@ -485,6 +487,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  nativeApiInferred?: true;
   openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
@@ -500,15 +503,18 @@ export interface DiscoveredModel {
 export function mergeDiscoveredModelMetadata(
   previous: ModelMetadata | undefined,
   incoming: ModelMetadata,
-  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true; nativeApiInferred?: true },
 ): ModelMetadata {
   const merged = mergeModelMetadata(previous, incoming);
-  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
-    if (source.openRouterTextOnly) delete merged.mode;
-    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
-        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
-      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
-    }
+  if (source.nativeApiInferred && previous && validModelMetadataField('nativeApi', previous.nativeApi)) {
+    merged.nativeApi = previous.nativeApi;
+  }
+  if (source.openRouterTextOnly && incoming.mode === undefined) {
+    merged.mode = 'chat';
+  } else if (previous?.mode === 'image_generation' && incoming.mode === undefined &&
+      source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+      incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+    merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
   }
   return merged;
 }
@@ -532,7 +538,7 @@ export function mergeDiscoveredRuntimeModels(
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
-      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly, nativeApiInferred: model.nativeApiInferred,
     });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
@@ -561,7 +567,7 @@ export function mergeDiscoveredRuntimeModels(
         ...(hideNew ? { defaultEnabled: false } : {}),
       });
     else {
-      const { discoveredCost: _staleCost, ...existingModel } = models[index];
+      const { discoveredCost: _staleCost, missingUpstream: _missing, ...existingModel } = models[index];
       models[index] = {
         ...existingModel,
         ...accountCapabilities,

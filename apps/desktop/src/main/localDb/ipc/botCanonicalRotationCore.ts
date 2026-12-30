@@ -4,6 +4,7 @@ import { readRotationContext } from '../../maker-ipc/botRotationContext.js';
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { invalidateShownCards } from '../../git-context/shownCards.js';
 import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
@@ -138,6 +139,20 @@ export interface BotCanonicalRotationPorts {
     info?(message: string, fields?: Record<string, unknown>): void;
     warn?(message: string, fields?: Record<string, unknown>): void;
   };
+}
+
+type BotCanonicalPendingHandoffPorts = {
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'clear'>;
+};
+
+function clearPendingHandoffIfUnchanged(
+  pendingHandoff: BotCanonicalPendingHandoffPorts['pendingHandoff'],
+  sessionId: string,
+  generation: number,
+): void {
+  if (isSessionClearInProgress(sessionId)) return;
+  if (pendingHandoff.readGeneration(sessionId) !== generation) return;
+  pendingHandoff.clear(sessionId);
 }
 
 type NativeRotationPorts = BotCanonicalRotationPorts & {
@@ -346,7 +361,7 @@ async function resolveRestoreChain(
   };
 }
 
-type BotCanonicalRestorePorts = BotCanonicalRotationPorts & ScheduleOriginRestorePorts & {
+type BotCanonicalRestorePorts = BotCanonicalRotationPorts & BotCanonicalPendingHandoffPorts & ScheduleOriginRestorePorts & {
   ensureQueueRestored(sessionId: string): Promise<boolean>;
   hasPendingInput(sessionId: string): boolean;
 };
@@ -426,6 +441,10 @@ export async function restoreRotatedBotCanonicalSessions(
         async () => {
           ports.assertCurrent();
           if (ports.hasPendingInput(candidate.currentSessionId)) return null;
+          const handoffGenerations = new Map<string, number>();
+          for (const id of new Set([chain.targetSessionId, ...chain.transientSessionIds])) {
+            handoffGenerations.set(id, ports.pendingHandoff.readGeneration(id));
+          }
           const [targetRow] = await ports.client.drizzle
             .select({
               id: sessions.id,
@@ -508,11 +527,15 @@ export async function restoreRotatedBotCanonicalSessions(
             },
             undefined,
             ports.assertWritable,
-          );
+          ).finally(() => invalidateShownCards(ports.client, chain.targetSessionId));
           if (!txResult.restored || !txResult.canonicalSessionId) return null;
           for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
 
           ports.assertCurrent();
+          for (const id of new Set([txResult.canonicalSessionId, ...chain.transientSessionIds])) {
+            const generation = handoffGenerations.get(id);
+            if (generation !== undefined) clearPendingHandoffIfUnchanged(ports.pendingHandoff, id, generation);
+          }
           const effectiveUpdatedIso = new Date(txResult.updatedAt ?? now).toISOString();
           const baseRestoredPatch = txResult.restoredPatch ?? {};
           try {

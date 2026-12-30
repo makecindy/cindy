@@ -16,6 +16,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -29,6 +30,7 @@ import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
 import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
+import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -876,7 +878,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, noteUserAnswer() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
@@ -1521,6 +1523,109 @@ describe('maker SEND transaction', () => {
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { step: 'user stops while the old session closes', ends: 'stopped' },
+    { step: 'user stops while a rejected live input is retried', ends: 'stopped' },
+    { step: 'user stops after switching to Plan mode', ends: 'stopped' },
+    { step: 'user stops before the replacement writes', ends: 'stopped' },
+    { step: 'automation pauses while the old session closes', ends: 'paused' },
+    { step: 'automation pauses before the replacement writes', ends: 'paused' },
+    { step: 'preparation times out', ends: 'timed-out' },
+    { step: 'user stops after the message may have arrived', ends: 'unconfirmed' },
+    { step: 'user stops as the replacement send fails', ends: 'quota' },
+    { step: 'replacement fails to start', ends: 'quota' },
+  ] as const)('settles an automation switching shared accounts when $step', async ({ step, ends }) => {
+    const quota = new RemoteAgentRemoteError({
+      code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+    }, 'start');
+    const timedOut = new SnapshotOperationDeadlineError();
+    const unconfirmed = new TurnDispatchUnconfirmedError('fixture confirmation lost');
+    const input = new AbortController();
+    const run = new AbortController();
+    let stopped = false;
+    const interrupt = () => {
+      if (ends === 'paused') run.abort();
+      else {
+        stopped = true;
+        input.abort();
+      }
+    };
+    const live = step === 'user stops while a rejected live input is retried';
+    const closing = live || step.endsWith('while the old session closes');
+    const startFails = step === 'replacement fails to start';
+    const onSharedReconnectFailed = vi.fn();
+    const { deps, session } = createDeps({
+      onSharedReconnectFailed,
+      readScheduledPermissions: async () => {
+        if (step !== 'user stops after switching to Plan mode') return { permissionMode: 'ask', planModeEnabled: false };
+        interrupt();
+        return { permissionMode: 'ask', planModeEnabled: true };
+      },
+      beforeProviderStart: async () => { if (ends === 'timed-out') throw timedOut; },
+    }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+    const replacement = createSession({
+      instanceId: 'replacement', agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'new-native',
+    });
+    const reachProvider = vi.mocked(replacement.send).getMockImplementation()!;
+    vi.mocked(replacement.send).mockImplementation(async (message, options) => {
+      await reachProvider(message, options);
+      interrupt();
+      if (ends === 'unconfirmed') throw unconfirmed;
+      if (ends === 'quota') throw new Error('fixture replacement send failed');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    let evidence: SharedReconnectSendEvidence | undefined;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal: new AbortController().signal, isCurrent: () => true, dispose: vi.fn(), takeOffer: vi.fn(),
+      captureOffer: (send, captured) => { evidence ??= captured; return send(); },
+      close: async () => {
+        vi.mocked(deps.getSession).mockReturnValue(undefined);
+        if (closing) interrupt();
+        return true;
+      },
+    };
+    deps.captureSharedReconnectRecovery = () => recovery;
+    vi.mocked(session.send).mockImplementation(async (_message, options) => {
+      await options?.onAccepted?.();
+      if (live) evidence!.liveQuotaRejection = { callId: 'old-call', error: quota };
+      else evidence!.reopenQuotaRejection = { error: quota, offer: { publish: vi.fn(), assertBeforeOpen: vi.fn() } };
+      throw quota;
+    });
+    vi.mocked(deps.bootstrapSession).mockImplementation(async () => {
+      if (startFails) throw new Error('fixture replacement start failed');
+      vi.mocked(deps.getSession).mockReturnValue(replacement);
+      return { session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+
+    const sent = createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'scheduled input', {
+      id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+    }, {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' },
+      persistUserMessage: { clientId: 'scheduled-input', content: 'scheduled input' },
+      signal: input.signal,
+      reconnectRecovery: {
+        signal: input.signal, schedulerRunSignal: run.signal, wasStopped: () => stopped,
+        isCurrent: () => !input.signal.aborted && !run.signal.aborted,
+        ...(live ? {
+          liveQuota: { session, nativeId: 'old-native', recovery },
+          retryLiveQuota: <T>(_rejection: unknown, _signal: AbortSignal, retry: () => Promise<T>) => retry(),
+        } : { reopenQuota: true }),
+      },
+    });
+
+    if (ends === 'stopped' || ends === 'paused') {
+      await expect(sent).resolves.toMatchObject({ accepted: false, outcome: { reason: 'cancelled-before-dispatch' } });
+      expect(onSharedReconnectFailed.mock.calls).toEqual(ends === 'paused' ? [] : [[session.id, 'run', quota, true]]);
+    } else {
+      const failure = { 'timed-out': timedOut, unconfirmed, quota }[ends];
+      await expect(sent).rejects.toBe(failure);
+      expect(onSharedReconnectFailed).toHaveBeenCalledExactlyOnceWith(session.id, 'run', failure, undefined);
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledTimes(closing || startFails ? 0 : 1);
+  });
 
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
@@ -2358,6 +2463,44 @@ describe('maker SEND transaction', () => {
       files: [],
     } as unknown as AgentInputQueuedMessage, false);
     expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+  });
+
+  it('gives a queued Worker the latest Lead authorization instead of the one it kept in memory', async () => {
+    const limit = 'Run node --test once.';
+    const grant = 'That limit covered the last round only; run node --check once.';
+    const queuedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'lead-1',
+          role: 'user',
+          createdAt: 1,
+          content: limit,
+          agentMeta: { delivery: 'turn', autoReviewUserText: limit },
+        },
+        {
+          clientId: 'lead-2',
+          role: 'user',
+          createdAt: 2,
+          content: grant,
+          agentMeta: { delivery: 'turn', autoReviewUserText: grant },
+        },
+      ]),
+    });
+    await createMakerSendTransaction(queuedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Check the syntax now.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const sendOpts = vi.mocked(queuedHarness.session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(limit, 'Check the syntax now.', sendOpts)).toEqual({
+      earlierUserMessages: [limit],
+      currentUserMessage: grant,
+    });
   });
 
   it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
@@ -4841,6 +4984,48 @@ describe('maker SEND transaction', () => {
       accepted: false,
     });
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {
@@ -8950,6 +9135,98 @@ describe('session-agent-switch handoff injection', () => {
     },
   );
 
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
+
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({
       peekPendingHandoff: vi.fn(async () => handoff ? 'assistant handoff '.repeat(500) : null),
@@ -9926,7 +10203,7 @@ describe('session-agent-switch handoff injection', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
     const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
       providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
-    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model, getEffort: () => null, getFastMode: () => false,
       setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
     const pending = createPendingAgentSwitchRegistry();
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',

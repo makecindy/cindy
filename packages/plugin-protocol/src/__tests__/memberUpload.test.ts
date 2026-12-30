@@ -88,6 +88,12 @@ describe('member upload contract', () => {
     const visibilityAudience = { type: 'matchAny' as const, departmentIds: ['dept-1'], membershipIds: ['member-1'] };
     expect(parsePreparePluginMemberUploadRequest({ sizeBytes: 1, sha256: SHA256, visibilityAudience }))
       .toEqual({ sizeBytes: 1, sha256: SHA256, visibilityAudience });
+    for (const revision of ['new', 'a'.repeat(64)]) {
+      const input = { sizeBytes: 1, sha256: SHA256, visibilityAudience, expectedVisibilityRevision: revision };
+      expect(parsePreparePluginMemberUploadRequest(input)).toEqual(input);
+      expect(() => parsePreparePluginMemberUploadRequest({ ...input, visibilityAudience: undefined })).toThrow(/expectedVisibilityRevision/);
+      expect(() => parsePreparePluginMemberUploadRequest({ ...input, expectedVisibilityRevision: 'bad' })).toThrow(/expectedVisibilityRevision/);
+    }
     for (const value of [null, [], 'all']) {
       expect(() => parsePreparePluginMemberUploadRequest({ sizeBytes: 1, sha256: SHA256, visibilityAudience: value }))
         .toThrow(/visibilityAudience/);
@@ -320,12 +326,21 @@ describe('member upload contract', () => {
       sizeBytes: number;
       sha256: string;
       visibilityAudience?: VisibilityAudience;
+      expectedVisibilityRevision?: string;
     }>();
     expectTypeOf<CommitPluginMemberUploadRequest>().toEqualTypeOf<Record<string, never>>();
   });
 });
 
 describe('visibility audience rules', () => {
+  it('allows 5,000 visibility emails but keeps the 500 member and department limits', () => {
+    const emails = Array.from({ length: 5000 }, (_, i) => `u${i}@e.com`);
+    expect(parseVisibilityAudience({ type: 'matchAny', emails })).toEqual({ type: 'matchAny', emails: [...emails].sort() });
+    for (const field of ['departmentIds', 'membershipIds']) {
+      expect(() => parseVisibilityAudience({ type: 'matchAny', [field]: Array(501).fill('a') })).toThrow(/500/);
+    }
+  });
+
   it('normalizes like plugin-server and rejects what it rejects', () => {
     expect(parseVisibilityAudience({ type: 'all', membershipIds: ['ignored'] })).toEqual({ type: 'all' });
     expect(parseVisibilityAudience({
@@ -342,7 +357,7 @@ describe('visibility audience rules', () => {
       [{ type: 'matchAny', departmentUnitIds: ['u1'] }, /departmentUnitIds/],
       [{ type: 'matchAny', roles: ['model_admin'] }, /roles\[0\]/],
       [{ type: 'matchAny', membershipIds: ['x'.repeat(129)] }, /membershipIds\[0\]/],
-      [{ type: 'matchAny', emails: Array.from({ length: 501 }, (_, i) => `u${i}@e.com`) }, /500/],
+      [{ type: 'matchAny', emails: Array.from({ length: 5001 }, (_, i) => `u${i}@e.com`) }, /5000/],
     ] as const) {
       expect(() => parseVisibilityAudience(value)).toThrow(message);
     }

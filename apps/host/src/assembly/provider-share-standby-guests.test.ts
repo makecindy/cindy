@@ -472,10 +472,10 @@ test('scope and caller cancellation both stop late writes', async () => {
 
 test('dormant assembly is not registered by other Host modules', () => {
   const files = fs.readdirSync('src', { recursive: true }).map(String).filter(file => file.endsWith('.ts') &&
-    !file.endsWith('.test.ts') && /provider-share-standby-guests|providerShareStandbyGuestsCore|createHostStandbyGuests|createStandbyGuestsCore/.test(
+    !file.endsWith('.test.ts') && !file.startsWith('test-support') && /provider-share-standby-guests|providerShareStandbyGuestsCore|createHostStandbyGuests|createStandbyGuestsCore/.test(
       fs.readFileSync(path.join('src', file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareStandbyGuestsCore.ts', 'assembly/provider-share-standby-guests.ts',
-    'assembly/provider-share-standby-members.ts']
+    'assembly/provider-share-standby-members.ts', 'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-executor-guest.ts']
     .map(file => path.normalize(file)).sort());
 });
 

@@ -3,6 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResource, RemoteResourceBlock } from '@cindy/device-link';
 import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
+import { COMPANION_IMPORT_OPEN_ACTION, openCompanionImport } from '../../../desktop/src/main/bot-import/remoteResourceCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
@@ -25,7 +26,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 interface ChatMe {
   actor: { id: string };
   deviceId?: string | null;
-  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number };
+  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number; companionLiveBlackCatAvatar?: number };
 }
 
 export interface HostCompanionHome {
@@ -46,6 +47,7 @@ interface HomeSnapshot {
   directRoomClaim: boolean;
   companionStore: boolean;
   companionDeleteDisposition?: boolean;
+  supportsLiveBlackCat?: boolean;
   registeredActors: CompanionRuntimeActor[];
   actors: HomeActors;
 }
@@ -205,7 +207,8 @@ export function createHostCompanionEntry(ports: {
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1,
-        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1 };
+        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1,
+        supportsLiveBlackCat: me.capabilities?.companionLiveBlackCatAvatar === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
       const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);
@@ -395,7 +398,10 @@ export function createHostCompanionEntry(ports: {
       return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, revision: items.map(item => item.revision).join('|'), items };
     },
     async get(context, request) {
-      if (request.ref.id === 'create') return createEditor(context, request);
+      if (request.ref.id === 'create') {
+        const resource = await createEditor(context, request);
+        return { ...resource, actions: [...(resource.actions ?? []), COMPANION_IMPORT_OPEN_ACTION] };
+      }
       const scope = readScope();
       const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
@@ -446,6 +452,7 @@ export function createHostCompanionEntry(ports: {
       });
     },
     async invokeSettingsAction(context, request, assertAccess) {
+      if (ports.createCompanion && request.actionId === COMPANION_IMPORT_OPEN_ACTION.id && request.resourceRef?.id === 'create') return openCompanionImport();
       if (request.actionId === 'pin') {
         const botId = request.resourceRef?.id;
         const pinned = request.input?.pinned;
