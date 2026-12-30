@@ -36,6 +36,7 @@ export interface HostGuestAdoptionAssemblyPorts {
   readonly isHeldForDesktop: () => boolean;
   readonly getProfileAdmission: () => { readonly profile: string; assertCurrent: () => void } | null;
   readonly getOwnerGeneration: () => number;
+  readonly getHoldGeneration: () => number;
   readonly captureAuth: () => HostGuestAdoptionAuthSnapshot;
   readonly restoreAuth: (snapshot: HostGuestAdoptionAuthSnapshot) => void;
   readonly ensureRuntimeForAdoption: (ownerId: string) => Promise<void>;
@@ -87,6 +88,16 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
         throw new HostProfileInUseError('profile admission mismatch during local profile adoption');
       }
     }
+  };
+
+  const captureWritableGuard = (ownerId: string, allowBoundary: boolean) => {
+    const holdGeneration = ports.getHoldGeneration();
+    return () => {
+      assertWritable(ownerId, allowBoundary);
+      if (ports.getHoldGeneration() !== holdGeneration) {
+        throw new HostProfileInUseError('profile hold changed during local profile adoption');
+      }
+    };
   };
 
   const markAwaitingOwner = (ownerId: string) => {
@@ -149,10 +160,12 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
       && !ports.isBoundaryPending(),
     isOwnerDbOpen: (ownerId) => ports.getActiveOwner() === ownerId && ports.isSessionStorageOpen(),
     assertWritableForClient: (ownerId) => assertWritable(ownerId, false),
+    captureWritableGuard: (ownerId) => captureWritableGuard(ownerId, false),
     activateDeferredCloudRuntime: (ownerId) =>
       reopenOrRestoreAwaiting(ownerId, { linuxCommands: true, recoverSkills: true }),
-    adoptIntoEmptyOpenCloudRuntime: (ownerId, runAdoption) => {
+    adoptIntoEmptyOpenCloudRuntime: (ownerId, runAdoption, afterBoundaryReleased) => {
       const saved = ports.captureAuth();
+      const boundaryGuard = captureWritableGuard(ownerId, true);
       return runHostEmptyCloudAdoptionBoundary({
         ownerId,
         beginHandoff: ports.beginHandoff,
@@ -173,7 +186,8 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
         disposeRuntime: ports.disposeRuntime,
         restoreAuth: () => ports.restoreAuth(saved),
         markAwaitingOnError: () => markAwaitingOwner(ownerId),
-        runAdoption: () => runAdoption(() => assertWritable(ownerId, true)),
+        runAdoption: () => runAdoption(boundaryGuard),
+        afterRelease: afterBoundaryReleased,
         shouldReopen: shouldReopenAfterHostEmptyCloudAdoption,
         reopenRuntime: () => reopenOrRestoreAwaiting(ownerId, { linuxCommands: true }),
         onReopened: () => {

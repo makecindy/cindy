@@ -960,6 +960,7 @@ test('activateDeferredCloudRuntime failure leaves awaiting state intact so retri
     isHeldForDesktop: () => false,
     getProfileAdmission: () => null,
     getOwnerGeneration: () => 1,
+    getHoldGeneration: () => 0,
     captureAuth: () => ({ user: { id: accountUserId }, token: 'tok', deviceId: 'dev', realm: 'global' }),
     restoreAuth: (saved) => {
       accountUserId = (saved.user as { id: string | null } | null)?.id ?? null;
@@ -1055,6 +1056,7 @@ test('late adoption reattaches remote daemon after releasing the adoption bounda
     isHeldForDesktop: () => false,
     getProfileAdmission: () => null,
     getOwnerGeneration: () => 1,
+    getHoldGeneration: () => 0,
     captureAuth: () => ({ user: { id: accountUserId }, token: 'tok', deviceId: 'dev', realm: 'global' }),
     restoreAuth: (saved) => {
       accountUserId = (saved.user as { id: string | null } | null)?.id ?? null;
@@ -1296,4 +1298,90 @@ test('cloud login without desktop and desktop quit during unanswered prompt both
   await reader.cancel().catch(() => undefined);
   await disconnected;
   assert.deepEqual(transitions, [true, false]);
+});
+
+test('late adoption settles pending native subscription transfer after the boundary is released and before the runtime reopens', async () => {
+  const calls: string[] = [];
+  await runHostEmptyCloudAdoptionBoundary({
+    ownerId: 'cloud-native-transfer',
+    beginHandoff: async () => () => { calls.push('release'); },
+    freezeOwnerRequests: () => {},
+    resumeOwnerRequests: () => {},
+    runBoundary: async (steps) => {
+      await steps.beforeDispose();
+      await steps.dispose();
+      return { result: await steps.afterDispose(), errors: [] };
+    },
+    beforeDispose: async () => {},
+    disposeRuntime: async () => {},
+    restoreAuth: () => {},
+    markAwaitingOnError: () => {},
+    runAdoption: async () => ({ kind: 'adopted' } as const),
+    afterRelease: async () => { calls.push('settle'); },
+    reopenRuntime: async () => { calls.push('reopen'); },
+  });
+  assert.deepEqual(calls, ['release', 'settle', 'reopen']);
+});
+
+test('an unanswered prompt keeps the clean-open fallback off even when a supported desktop re-attaches without an event stream', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-prompt-no-rearm-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-prompt-no-rearm';
+  let timer: (() => void) | null = null;
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    hasNativeClient: () => false,
+    startupFallbackDelayMs: 15_000,
+    scheduleTimer: (fn) => {
+      timer = fn;
+      return () => { if (timer === fn) timer = null; };
+    },
+    isOwnerRuntimeReady: () => false,
+    isAwaitingOwner: (id) => id === ownerId,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => {},
+    activateDeferredCloudRuntime: async () => { assert.fail('must not open a clean database while the prompt is unanswered'); },
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: profileDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? (() => false),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  assert.deepEqual(await coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'decision-required' });
+  assert.ok(timer, 'no desktop has attached yet, so the fallback is armed');
+  const offer = await coordinator.ensureReadyForClient(ownerId, undefined);
+  assert.equal(offer.ready, false);
+  assert.ok('guestAdoption' in offer);
+  assert.equal(timer, null);
+  coordinator.onClientAttachment(true);
+  assert.equal(timer, null);
+});
+
+test('guest adoption on the client path uses one writable guard captured when the request starts', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-ga-captured-guard-');
+  seedLocalProfile(profileDir);
+  const ownerId = 'cloud-captured-guard';
+  let captures = 0;
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    isOwnerRuntimeReady: () => false,
+    isAwaitingOwner: (id) => id === ownerId,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => { assert.fail('the captured guard must replace the per-call check'); },
+    captureWritableGuard: () => {
+      captures += 1;
+      return () => { throw new Error('profile hold changed during local profile adoption'); };
+    },
+    activateDeferredCloudRuntime: async () => { assert.fail('adoption must not continue after the profile hold changed'); },
+  });
+  t.after(() => coordinator.dispose());
+  const reply = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection: { ...ALL_FALSE_SELECTION, tasks: true } });
+  assert.equal(reply.ready, false);
+  assert.ok('error' in reply);
+  assert.equal(reply.error.code, 'DB_INIT_FAILED');
+  assert.equal(captures, 1);
 });

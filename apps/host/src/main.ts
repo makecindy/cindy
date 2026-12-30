@@ -5919,6 +5919,7 @@ const hostGuestAdoption = assembleHostGuestAdoption({
   getActiveOwner: () => activeOwner, runtime, isSessionStorageOpen: () => sessionStorage !== null,
   isHeldForDesktop: () => inputQueue.isHeldForDesktop(), getProfileAdmission: () => profileOccupancy.admission,
   getOwnerGeneration: () => getActiveDataOwnerPushStamp().ownerGeneration,
+  getHoldGeneration: () => inputQueue.profileHoldGeneration(),
   captureAuth: () => ({ user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm }),
   restoreAuth: (saved) => {
     accountUser = saved.user as typeof accountUser; currentSessionToken = saved.token;

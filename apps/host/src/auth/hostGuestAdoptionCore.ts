@@ -74,10 +74,12 @@ export interface HostGuestAdoptionCoordinatorPorts {
   readonly isAwaitingOwner: (ownerId: string) => boolean;
   readonly isOwnerDbOpen: (ownerId: string) => boolean;
   readonly assertWritableForClient: (ownerId: string) => void;
+  readonly captureWritableGuard?: (ownerId: string) => () => void;
   readonly activateDeferredCloudRuntime: (ownerId: string) => Promise<void>;
   readonly adoptIntoEmptyOpenCloudRuntime?: (
     ownerId: string,
     runAdoption: (assertBoundaryWritable: () => void) => Promise<GuestAdoptionResolution>,
+    afterBoundaryReleased?: () => Promise<void>,
   ) => Promise<GuestAdoptionResolution>;
   readonly onDecisionSettled?: (ownerId: string) => void;
   readonly log?: {
@@ -255,6 +257,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   let clientCapability: 'unknown' | 'supported' | 'legacy' = 'unknown';
   let awaitingOwnerId: string | null = null;
   let recoveryPending = false;
+  let promptDelivered = false;
   let cancelTimer: (() => void) | null = null;
   let disposed = false;
 
@@ -314,7 +317,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   };
 
   const reconcileFallbackTimer = (reason: 'no-desktop-attached' | 'desktop-disconnected') => {
-    if (disposed || !awaitingOwnerId || recoveryPending) {
+    if (disposed || !awaitingOwnerId || recoveryPending || (reason === 'no-desktop-attached' && promptDelivered)) {
       cancelFallbackTimer();
       return;
     }
@@ -374,6 +377,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       cancelFallbackTimer();
       awaitingOwnerId = null;
       recoveryPending = false;
+      promptDelivered = false;
       const normalized = ownerId.trim();
       if (!normalized || normalized === LOCAL_PROFILE_DATA_OWNER_ID) return { kind: 'proceed' };
       assertWritable();
@@ -434,7 +438,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       const readyOpen = ports.isOwnerRuntimeReady(normalized);
       const awaiting = ports.isAwaitingOwner(normalized);
       if (!readyOpen && !awaiting) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
-      const assertWritable = () => ports.assertWritableForClient(normalized);
+      const assertWritable = ports.captureWritableGuard?.(normalized) ?? (() => ports.assertWritableForClient(normalized));
       if (readyOpen) {
         if (normalized === LOCAL_PROFILE_DATA_OWNER_ID) return { ready: true };
         let offer: GuestAdoptionOffer | null = null;
@@ -463,14 +467,16 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
               normalized,
               request,
               (phase, fraction, resumed) => onProgress?.({ phase, fraction, resumed }),
-            ));
+            ),
+            async () => {
+              const deps = buildDeps(assertWritable, () => false);
+              if (parseGuestAdoptionRecord(deps.readRecord(normalized))?.nativeTransferPending !== true) return;
+              await resolveGuestAdoption(deps, normalized, undefined);
+            });
         } catch (error) {
           if (!isWritable(assertWritable) && !ports.isAwaitingOwner(normalized)) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
           awaitingOwnerId = ports.isAwaitingOwner(normalized) ? normalized : null;
           recoveryPending = parseGuestAdoptionRecord(buildDeps(() => {}, () => false).readRecord(normalized))?.status === 'adopting';
-          if (awaitingOwnerId && !recoveryPending && ports.hasNativeClient && !ports.hasNativeClient()) {
-            reconcileFallbackTimer('desktop-disconnected');
-          }
           ports.log?.warn?.('guest content adoption into empty cloud runtime failed', {
             ownerId: normalized,
             step: error instanceof GuestAdoptionStepError ? error.step : 'unexpected',
@@ -486,9 +492,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
         }
         if (openResolution.kind === 'decision-required') {
           awaitingOwnerId = ports.isAwaitingOwner(normalized) ? normalized : null;
-          if (awaitingOwnerId && !recoveryPending && ports.hasNativeClient && !ports.hasNativeClient()) {
-            reconcileFallbackTimer('desktop-disconnected');
-          }
+          promptDelivered = awaitingOwnerId !== null;
           return { ready: false, guestAdoption: openResolution.offer };
         }
         if (openResolution.kind === 'waiting') {
@@ -513,9 +517,6 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
         if (!isWritable(assertWritable) || !ports.isAwaitingOwner(normalized)) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
         awaitingOwnerId = normalized;
         recoveryPending = parseGuestAdoptionRecord(buildDeps(() => {}, () => false).readRecord(normalized))?.status === 'adopting';
-        if (!recoveryPending && ports.hasNativeClient && !ports.hasNativeClient()) {
-          reconcileFallbackTimer('desktop-disconnected');
-        }
         ports.log?.warn?.('guest content adoption failed; waiting for retry or skip', {
           ownerId: normalized,
           step: error instanceof GuestAdoptionStepError ? error.step : 'unexpected',
@@ -525,9 +526,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       }
       if (resolution.kind === 'decision-required') {
         awaitingOwnerId = normalized;
-        if (ports.hasNativeClient && !ports.hasNativeClient()) {
-          reconcileFallbackTimer('no-desktop-attached');
-        }
+        promptDelivered = true;
         return { ready: false, guestAdoption: resolution.offer };
       }
       if (resolution.kind === 'waiting') return fail(GUEST_ADOPTION_DECISION_REQUIRED, GUEST_ADOPTION_WAITING_MESSAGE);
@@ -547,6 +546,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       }
       awaitingOwnerId = null;
       recoveryPending = false;
+      promptDelivered = false;
       ports.onDecisionSettled?.(normalized);
       return ports.isOwnerRuntimeReady(normalized) ? { ready: true } : fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
     });
@@ -556,6 +556,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
     cancelFallbackTimer();
     awaitingOwnerId = null;
     recoveryPending = false;
+    promptDelivered = false;
   };
   const dispose = () => {
     disposed = true;
@@ -581,6 +582,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
   readonly markAwaitingOnError: () => void;
   readonly runAdoption: () => Promise<T>;
   readonly shouldReopen?: (result: T) => boolean;
+  readonly afterRelease?: () => Promise<void>;
   readonly reopenRuntime: () => Promise<void>;
   readonly onReopened?: () => void;
   readonly log?: {
@@ -669,6 +671,12 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
       return result;
     }
     releaseBoundary();
+    await ports.afterRelease?.().catch((error: unknown) => {
+      ports.log?.warn?.('post-boundary guest adoption settlement failed', {
+        ownerId: ports.ownerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     await ports.reopenRuntime();
     reopened = true;
     return result;
