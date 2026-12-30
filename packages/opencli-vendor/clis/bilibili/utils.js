@@ -315,27 +315,83 @@ export async function getSelfUid(page) {
         throw new AuthRequiredError('bilibili.com');
     return String(mid);
 }
-export async function resolveUid(page, input) {
-    if (/^\d+$/.test(input))
-        return input;
-    // Search for user by name
+const MAX_USER_SEARCH_CANDIDATES = 5;
+
+function cleanSearchUname(raw) {
+    return String(raw ?? '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;|&#x27;|&apos;/gi, "'")
+        .trim();
+}
+
+function formatUserCandidates(items) {
+    return items.slice(0, MAX_USER_SEARCH_CANDIDATES).map((item) => `${item.name} (${item.mid})`).join(', ');
+}
+
+export async function resolveUser(page, input) {
+    const trimmed = String(input ?? '').trim();
+    if (!trimmed) {
+        throw new ArgumentError('Bilibili user identifier cannot be empty');
+    }
+    if (/^\d+$/.test(trimmed))
+        return { mid: trimmed, name: '' };
     const payload = await apiGet(page, '/x/web-interface/wbi/search/type', {
-        params: { search_type: 'bili_user', keyword: input },
+        params: { search_type: 'bili_user', keyword: trimmed },
         signed: true,
     });
     if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data) || !Object.hasOwn(payload.data, 'result')) {
-        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);
+        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);
     }
     const results = payload.data.result;
     if (!Array.isArray(results)) {
-        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);
+        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);
     }
-    if (results.length > 0) {
-        const mid = String(results[0]?.mid ?? '').trim();
-        if (!mid) {
-            throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${input}`);
+    if (results.length === 0) {
+        throw new EmptyResultError(`bilibili user search: ${trimmed}`, 'User may not exist or username may have changed.');
+    }
+    const exactMatches = [];
+    const seenExactMids = new Set();
+    const candidates = [];
+    const seenCandidateMids = new Set();
+    for (const item of results) {
+        const uname = cleanSearchUname(item?.uname);
+        const mid = String(item?.mid ?? '').trim();
+        if (uname === trimmed) {
+            if (!/^\d+$/.test(mid)) {
+                throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${trimmed}`);
+            }
+            if (!seenExactMids.has(mid)) {
+                seenExactMids.add(mid);
+                exactMatches.push({ mid, name: uname });
+            }
+            continue;
         }
-        return mid;
+        if (uname && /^\d+$/.test(mid) && !seenCandidateMids.has(mid)) {
+            seenCandidateMids.add(mid);
+            candidates.push({ mid, name: uname });
+        }
     }
-    throw new EmptyResultError(`bilibili user search: ${input}`, 'User may not exist or username may have changed.');
+    if (exactMatches.length === 1) {
+        return exactMatches[0];
+    }
+    if (exactMatches.length > 1) {
+        throw new ArgumentError(
+            `Multiple Bilibili users matched "${trimmed}": ${formatUserCandidates(exactMatches)}. Pass a numeric UID instead.`,
+        );
+    }
+    if (candidates.length > 0) {
+        throw new ArgumentError(
+            `No exact Bilibili user match for "${trimmed}". Candidates: ${formatUserCandidates(candidates)}. Pass an exact username or numeric UID.`,
+        );
+    }
+    throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);
+}
+
+export async function resolveUid(page, input) {
+    const { mid } = await resolveUser(page, input);
+    return mid;
 }

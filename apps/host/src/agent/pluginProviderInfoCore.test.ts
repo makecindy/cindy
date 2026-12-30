@@ -333,14 +333,14 @@ for (const declared of [false, true]) {
     const engine = { key: 'demo:engine', ghostId: 'demo', name: 'Demo', availability: { state: 'available' }, accounts: { methods: [{ id: 'browser' }] },
       ...(declared ? { models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] } : {}) };
     t.mock.method(getPluginHarnessRegistry(), 'list', () => [engine] as never);
-    const models = t.mock.fn((_providerId: string, _pending?: Promise<unknown>[], _options?: { passive?: boolean }) => []);
+    const models = t.mock.fn((_providerId: string, _pending?: Promise<unknown>[], _options?: { cachedOnly?: boolean }) => []);
     t.after(registerPluginEnginesIpc({
       handle() {}, assertTrusted() {}, broadcast() {}, notifyRemoteChanged() {},
       accountProviders: { list: () => [{ suffix: 'second' }], models, onChange: () => () => {} },
     }));
     models.mock.resetCalls();
     await host.inspect({ providerId: 'openai' });
-    assert.deepEqual(models.mock.calls.map(call => call.arguments[2]?.passive), [true, true]);
+    assert.deepEqual(models.mock.calls.map(call => call.arguments[2]?.cachedOnly), [true, true]);
   });
 }
 

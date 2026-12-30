@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
   isReviewSensitiveCredentialSelector,
   isSensitiveCredentialPath,
 } from "./sensitive-credential-paths.js";
@@ -136,5 +139,188 @@ describe("credential path policy", () => {
         "**/id_ed25519",
       ]),
     );
+  });
+
+  it("recognizes Claude and Codex worktree roots while rejecting credential roots and containers", () => {
+    for (const allowed of [
+      "/repo/.claude/worktrees/topic",
+      "/repo/.claude/worktrees/topic/packages/app",
+      "/home/alice/.codex/worktrees/ab12/repo",
+      "C:\\repo\\.claude\\worktrees\\topic",
+      "C:\\Users\\alice\\.codex\\worktrees\\ab12\\repo",
+      "\\\\server\\share\\repo\\.claude\\worktrees\\topic",
+    ]) {
+      expect(isReviewSensitiveCredentialRoot(allowed), allowed).toBe(false);
+    }
+
+    for (const denied of [
+      "/home/alice/.claude",
+      "/home/alice/.codex",
+      "/home/alice/.ssh",
+      "/home/alice/.aws",
+      "/home/alice/.docker",
+      "/home/alice/.claude/worktrees",
+      "/home/alice/.codex/worktrees",
+      "/home/alice/.claude/worktrees/",
+      "/home/alice/.claude/settings.json",
+      "/home/alice/.codex/auth.json",
+      "/home/alice/.ssh/worktrees/topic",
+      "/home/alice/.ssh/.claude/worktrees/topic",
+      "/repo/.claude/worktrees/.env",
+      "/repo/.claude/worktrees/topic/.claude",
+      "/repo/.claude/worktrees/topic/.claude/settings.json",
+      "/repo/.claude/worktrees/topic/.codex/auth.json",
+      "/repo/.claude/worktrees/topic/..",
+      "/repo/.claude/worktrees/topic/.",
+      ".claude/worktrees/topic",
+      "C:\\Users\\alice\\.claude\\worktrees",
+      "C:\\Users\\alice\\.claude",
+    ]) {
+      expect(isReviewSensitiveCredentialRoot(denied), denied).toBe(true);
+    }
+  });
+
+  it("evaluates paths relative to an allowed worktree root without weakening nested or outside denials", () => {
+    const posixRoot = "/repo/.claude/worktrees/topic";
+    expect(isReviewSensitiveCredentialPathWithinRoot(posixRoot, posixRoot)).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(`${posixRoot}/src/index.ts`, posixRoot),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(`${posixRoot}/src/../lib/index.ts`, posixRoot),
+    ).toBe(false);
+
+    for (const denied of [
+      `${posixRoot}/.env`,
+      `${posixRoot}/.env.local`,
+      `${posixRoot}/.claude/settings.json`,
+      `${posixRoot}/.codex/auth.json`,
+      `${posixRoot}/.aws/credentials`,
+      `${posixRoot}/.cargo/credentials.toml`,
+      `${posixRoot}/.git/config`,
+      `${posixRoot}/node_modules/pkg/index.js`,
+      `${posixRoot}/.claude/../src/index.ts`,
+      `${posixRoot}/.env/..`,
+      `${posixRoot}/../../settings.json`,
+      "/repo/.claude/worktrees/topic2/src/index.ts",
+      "/home/alice/.claude/credentials.json",
+      ".env",
+      ".claude/settings.json",
+    ]) {
+      expect(isReviewSensitiveCredentialPathWithinRoot(denied, posixRoot), denied).toBe(true);
+    }
+
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot("/home/alice/.claude/settings.json", "/home/alice/.claude"),
+    ).toBe(true);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        "/home/alice/.claude/worktrees/topic/src/index.ts",
+        "/home/alice/.claude/worktrees",
+      ),
+    ).toBe(true);
+
+    const winRoot = "C:\\Users\\alice\\.codex\\worktrees\\ab12\\repo";
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        "c:/Users/alice/.codex/worktrees/ab12/repo/src/index.ts",
+        winRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        "C:\\Users\\alice\\.codex\\worktrees\\ab12\\repo\\.env",
+        winRoot,
+      ),
+    ).toBe(true);
+    expect(
+      isReviewSensitiveCredentialPathWithinAnyRoot(
+        "/private/repo/.claude/worktrees/topic/src/index.ts",
+        [posixRoot, "/private/repo/.claude/worktrees/topic"],
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinAnyRoot(
+        "/private/repo/.claude/worktrees/topic/.env",
+        [posixRoot, "/private/repo/.claude/worktrees/topic"],
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves full-path credential matches that span the review root", () => {
+    for (const [root, target] of [
+      ["/home/alice/.config", "/home/alice/.config/gh/hosts.yml"],
+      ["/home/alice/.cargo", "/home/alice/.cargo/credentials.toml"],
+      ["/home/alice/.m2", "/home/alice/.m2/settings.xml"],
+      ["/home/alice/.gemini", "/home/alice/.gemini/antigravity-cli/antigravity-oauth-token"],
+      ["/repo/apps", "/repo/apps/claude-code-bin/darwin-arm64/claude"],
+      ["/repo/.claude/worktrees/topic/.config", "/repo/.claude/worktrees/topic/.config/gh/hosts.yml"],
+      ["/repo/.claude/worktrees/topic/.cargo", "/repo/.claude/worktrees/topic/.cargo/credentials.toml"],
+      ["/repo/.claude/worktrees/topic/.m2", "/repo/.claude/worktrees/topic/.m2/settings.xml"],
+    ] as const) {
+      expect(isReviewSensitiveCredentialPathWithinRoot(target, root), `${root} -> ${target}`).toBe(
+        true,
+      );
+    }
+  });
+
+  it("includes UNC volume and share names in non-exempt credential checks", () => {
+    const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    const allowedForwardUncRoot = "//server/share/.claude/worktrees/topic";
+    expect(isReviewSensitiveCredentialRoot(allowedUncRoot)).toBe(false);
+    expect(isReviewSensitiveCredentialRoot(allowedForwardUncRoot)).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedForwardUncRoot}/src/index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedForwardUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedForwardUncRoot}/.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+
+    for (const deniedUncRoot of [
+      "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "//server/.ssh/.claude/worktrees/topic",
+      "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "//server/.aws/.claude/worktrees/topic",
+      "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
+      "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "//server/.config/gh/.claude/worktrees/topic",
+      "\\\\server\\.claude\\worktrees\\topic",
+      "//server/.claude/worktrees/topic",
+      "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+      "//.ssh/share/.claude/worktrees/topic",
+    ]) {
+      expect(isReviewSensitiveCredentialRoot(deniedUncRoot), deniedUncRoot).toBe(true);
+      expect(
+        isReviewSensitiveCredentialPathWithinRoot(
+          `${deniedUncRoot}\\src\\index.ts`,
+          deniedUncRoot,
+        ),
+        `${deniedUncRoot}\\src\\index.ts`,
+      ).toBe(true);
+    }
   });
 });

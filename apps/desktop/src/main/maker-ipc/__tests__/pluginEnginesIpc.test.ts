@@ -830,14 +830,17 @@ describe('plugin engines with accounts', () => {
     }));
     reads.length = 0;
     const speedsOf = (views: PluginEngineView[]) => views[0]?.models.map((model) => model.speeds);
-    expect(speedsOf(listPluginEngineViews({ passive: true }))).toEqual([['standard', 'ultrafast']]);
+    expect(speedsOf(listPluginEngineViews({ cachedOnly: true }))).toEqual([['standard', 'ultrafast']]);
     expect(speedsOf(listPluginEngineViews({ allowStaleModels: true }))).toEqual([['standard', 'ultrafast']]);
     expect(speedsOf(listPluginEngineViews())).toEqual([['standard', 'ultrafast']]);
     expect(pluginEngineStartFastMode(providerId, 'deepseek-v4', 'ultrafast')).toBe('ultrafast');
-    expect(reads).toEqual([{ passive: true }, { allowStale: true }, undefined, { allowStale: true }]);
+    expect(reads).toEqual([
+      { passive: true, allowStale: false, cachedOnly: true }, { passive: true, allowStale: true },
+      { passive: true, allowStale: false }, { allowStale: true },
+    ]);
 
     host.harnesses = [dsh({ models })];
-    expect(speedsOf(listPluginEngineViews({ passive: true }))).toEqual([['standard', 'fast']]);
+    expect(speedsOf(listPluginEngineViews({ cachedOnly: true }))).toEqual([['standard', 'fast']]);
     expect(reads).toHaveLength(4);
   });
 
@@ -870,6 +873,7 @@ describe('plugin engines with accounts', () => {
     await usage({}, KEY);
     expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
       reportWorkerFailure: false,
+      onWorkerFailure: expect.any(Function),
     });
     readUsageSpy.mockRestore();
   });

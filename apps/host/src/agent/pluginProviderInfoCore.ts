@@ -99,7 +99,7 @@ function hostPorts(sources: HostProviderInfoSources): ProviderInfoPorts {
     overview: () => overview(sources),
     shares: null,
     listProviders: sources.listProviders,
-    pluginEngines: () => listPluginEngineViews({ passive: true }),
+    pluginEngines: () => listPluginEngineViews({ cachedOnly: true }),
     savedCapacity: false,
     payAsYouGo: accountId => apiKeyPoolMember(accountId) !== undefined,
     boundAccount: readSessionBoundSubscriptionAccount,

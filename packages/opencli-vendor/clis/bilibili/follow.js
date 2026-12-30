@@ -9,7 +9,7 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { ArgumentError, CommandExecutionError, EmptyResultError } from '@jackwener/opencli/errors';
 import { parseSpaceMidUrl, fetchRelationAttribute, waitForRelation } from './relation.js';
-import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';
+import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';
 
 /**
  * Pull a uid out of a `space.bilibili.com/<uid>` URL before falling back to the
@@ -17,7 +17,7 @@ import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';
  * this short-circuit a profile URL would get sent to the user-search endpoint
  * and likely return nothing.
  */
-async function resolveTargetMid(page, raw) {
+async function resolveTargetUser(page, raw) {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) {
         throw new ArgumentError('bilibili follow target cannot be empty');
@@ -27,12 +27,12 @@ async function resolveTargetMid(page, raw) {
         if (!mid) {
             throw new ArgumentError('bilibili follow target must be a valid space.bilibili.com/<uid> URL');
         }
-        return mid;
+        return { mid, name: '' };
     }
     try {
-        return await resolveUid(page, trimmed);
+        return await resolveUser(page, trimmed);
     } catch (error) {
-        if (error instanceof EmptyResultError) throw error;
+        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;
         throw new ArgumentError(
             `Cannot resolve Bilibili target from input: ${trimmed}`,
             error instanceof Error ? error.message : String(error),
@@ -60,7 +60,7 @@ cli({
         if (!page) {
             throw new CommandExecutionError('Browser session required for bilibili follow');
         }
-        const mid = await resolveTargetMid(page, kwargs.target);
+        const { mid, name } = await resolveTargetUser(page, kwargs.target);
         const self = await getSelfUid(page);
         if (mid === self) {
             throw new ArgumentError('Cannot follow yourself');
@@ -68,7 +68,7 @@ cli({
         const attribute = await fetchRelationAttribute(page, mid);
         const url = `https://space.bilibili.com/${mid}`;
         if (attribute === 2 || attribute === 6) {
-            return [{ mid, name: '', status: 'already-following', url }];
+            return [{ mid, name, status: 'already-following', url }];
         }
         if (attribute === 128) {
             throw new CommandExecutionError(
@@ -83,6 +83,6 @@ cli({
         });
         requireOkPayload(payload, 'relation modify');
         await waitForRelation(page, mid, (nextAttribute) => nextAttribute === 2 || nextAttribute === 6, 'following');
-        return [{ mid, name: '', status: 'followed', url }];
+        return [{ mid, name, status: 'followed', url }];
     },
 });

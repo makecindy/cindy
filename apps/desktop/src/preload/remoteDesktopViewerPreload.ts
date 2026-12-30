@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
     fullscreen: () => ipcRenderer.invoke(REMOTE_VIEWER.FULLSCREEN),
+    floating: (generation, command) => ipcRenderer.invoke(REMOTE_VIEWER.FLOATING, generation, command),
     resize: (generation, width, height) =>
       ipcRenderer.invoke(REMOTE_VIEWER.RESIZE, generation, width, height),
     rendererReady: () => ipcRenderer.invoke(REMOTE_VIEWER.READY),

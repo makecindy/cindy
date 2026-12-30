@@ -1684,7 +1684,7 @@ describe('ProviderConnectionDialog accessibility', () => {
     expect(document.body.textContent).not.toContain('configured-header-secret');
   });
 
-  it.each(['endpoint', 'headers'])('does not reference the saved provider when an ad-hoc test changes the %s', async change => {
+  it('does not reference the saved provider when an ad-hoc test changes the endpoint', async () => {
     const initial: CustomProviderConfig = {
       id: 'configured-headers-provider',
       name: 'Configured headers provider',
@@ -1706,28 +1706,57 @@ describe('ProviderConnectionDialog accessibility', () => {
     renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
     await screen.findByText('settings.providers.custom.fields.apiKeySaved');
     await waitForInitialDialogFocus();
-    if (change === 'headers') {
-      await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'), 'X-Debug');
-      await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'), '1');
-    } else {
-      const baseUrl = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
-      await user.clear(baseUrl);
-      await user.type(baseUrl, 'https://changed.example.test/v1');
-    }
+    const baseUrl = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+    await user.clear(baseUrl);
+    await user.type(baseUrl, 'https://changed.example.test/v1');
     await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
 
     await waitFor(() => expect(testProviderConnection).toHaveBeenCalledOnce());
     expect(testProviderConnection.mock.calls[0]?.[0]).toMatchObject({
       kind: 'adhoc',
-      spec: expect.objectContaining(change === 'headers' ? {
-        baseUrl: 'https://configured.example.test/v1',
-        headers: { 'X-Debug': '1' },
-      } : {
+      spec: expect.objectContaining({
         baseUrl: 'https://changed.example.test/v1',
         apiKey: null,
       }),
     });
     expect(testProviderConnection.mock.calls[0]?.[0]).not.toHaveProperty('savedProviderId');
+  });
+
+  it('references the saved provider when an ad-hoc test adds incremental headers on the same endpoint', async () => {
+    const initial: CustomProviderConfig = {
+      id: 'configured-headers-provider',
+      name: 'Configured headers provider',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://configured.example.test/v1',
+          models: [{ id: 'test-model', name: 'Test Model' }],
+          headersState: 'configured',
+        },
+      },
+    };
+    customProviderMocks.readCustomProviderKey.mockResolvedValue('saved-key');
+    const testProviderConnection = vi
+      .fn<(request: unknown) => Promise<{ ok: true; latencyMs: number }>>()
+      .mockResolvedValue({ ok: true, latencyMs: 1 });
+    window.electronAPI.maker.testProviderConnection = testProviderConnection;
+    const user = userEvent.setup();
+    renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByText('settings.providers.custom.fields.apiKeySaved');
+    await waitForInitialDialogFocus();
+    await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerNamePlaceholder'), 'X-Debug');
+    await user.type(screen.getByPlaceholderText('settings.providers.custom.fields.headerValuePlaceholder'), '1');
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.test.button' }));
+
+    await waitFor(() => expect(testProviderConnection).toHaveBeenCalledOnce());
+    expect(testProviderConnection.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'adhoc',
+      savedProviderId: initial.id,
+      spec: expect.objectContaining({
+        baseUrl: 'https://configured.example.test/v1',
+        headers: { 'X-Debug': '1' },
+      }),
+    });
   });
 
   it('places the provider image capability below headers in a collapsed accessible disclosure', async () => {

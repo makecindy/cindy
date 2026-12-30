@@ -16,6 +16,7 @@ class CindyBackgroundServiceLifecycleTest {
     val events = mutableListOf<String>()
     val failed = handleUploadServiceStart(
       promoteForeground = { events.add("promote-fail"); false },
+      markStartDelivered = { events.add("delivered") },
       hasActiveUploads = { events.add("check-active"); true },
       stopSelfForStart = { events.add("stop-start-id") },
     )
@@ -25,20 +26,36 @@ class CindyBackgroundServiceLifecycleTest {
     events.clear()
     val idle = handleUploadServiceStart(
       promoteForeground = { events.add("promote-ok"); true },
+      markStartDelivered = { events.add("delivered") },
       hasActiveUploads = { events.add("check-idle"); false },
       stopSelfForStart = { events.add("stop-start-id") },
     )
     assertFalse(idle)
-    assertEquals(listOf("promote-ok", "check-idle", "stop-start-id"), events)
+    assertEquals(listOf("promote-ok", "delivered", "check-idle", "stop-start-id"), events)
 
     events.clear()
     val active = handleUploadServiceStart(
       promoteForeground = { events.add("promote-ok"); true },
+      markStartDelivered = { events.add("delivered") },
       hasActiveUploads = { events.add("check-active"); true },
       stopSelfForStart = { events.add("stop-start-id") },
     )
     assertTrue(active)
-    assertEquals(listOf("promote-ok", "check-active"), events)
+    assertEquals(listOf("promote-ok", "delivered", "check-active"), events)
+  }
+
+  @Test
+  fun idleUploadServiceStopsOnlyTheStartItHasPromoted() {
+    val stopped = mutableListOf<Int>()
+
+    stopIdleUploadService(deliveredStartId = null, hasActiveUploads = { false }, stopSelfForStart = { stopped.add(it) })
+    assertEquals(emptyList<Int>(), stopped)
+
+    stopIdleUploadService(deliveredStartId = 3, hasActiveUploads = { true }, stopSelfForStart = { stopped.add(it) })
+    assertEquals(emptyList<Int>(), stopped)
+
+    stopIdleUploadService(deliveredStartId = 3, hasActiveUploads = { false }, stopSelfForStart = { stopped.add(it) })
+    assertEquals(listOf(3), stopped)
   }
 
   @Test

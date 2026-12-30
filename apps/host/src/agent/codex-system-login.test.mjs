@@ -867,6 +867,7 @@ test.after(() => fs.rmSync(renewalLogDir, { recursive: true, force: true }));
 
 function logLines() {
   initLogger({ logDir: renewalLogDir, level: 'info', isPackaged: true, version: 'renewed-login-fixture' });
+  flushMainLogSync({ enterSyncMode: true });
   const read = () => { flushMainLogSync(); return fs.readFileSync(getCurrentMainLogPath(), 'utf8').split('\n').filter(line => line.includes('codex-renewed-login')); };
   const before = read().length;
   return () => read().slice(before);
