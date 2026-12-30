@@ -5278,6 +5278,74 @@ test('same-owner drafts import clean changes, reject stale pushes and keep local
   assert.equal(store.get(JSON.stringify(['account','desk','task','draft'])),'keep local');
 });
 
+test('a host edit during a phone send stays visible and blocks stale saves until resolved', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('composer-send-conflict');
+  app.show({ device:'desk', task:'task', linked:true });
+  const snapshot = (text, revision) => ({ sessionKey:'task', revision, op:'setText', updatedAt:1,
+    draft:{ sessionKey:'task', text, revision, updatedAt:1, attachments:[] } });
+  const writes = [];
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:composer-draft:get') return snapshot('original', 1);
+    writes.push(args);
+  };
+  await app.syncComposer('task');
+  const sync = app.composerSync;
+  app.sending = Promise.resolve();
+  sync.receive(snapshot('host edit', 2));
+  await sync.chain;
+  assert.equal(app.state.draft, 'original');
+  assert.equal(app.state.draftConflict, true);
+  assert.equal(app.state.remotePreview, 'host edit');
+  await assert.rejects(app.resolveDraft(true));
+  app.sending = null;
+  app.editDraft('local edit');
+  await app.flushDraft();
+  await sync.chain;
+  assert.deepEqual(writes, []);
+  await app.resolveDraft(true);
+  assert.equal(app.state.draft, 'host edit');
+  assert.equal(app.state.draftConflict, false);
+});
+
+test('ACP plan and default selections replace prior full access only after successful creation', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('acp-last-permission');
+  app.show({ device:'desk', linked:true });
+  app.ready = true;
+  const providerId = 'acp-plugin:demo:engine', created = [];
+  app.readProviderCatalog = async () => ({ providers:[] });
+  app.openTask = async id => app.show({ task:id });
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-new-maker-defaults') return { selectedAgentKind:'acp', permissionMode:'bypassPermissions', model:'m', providerId };
+    if (channel === 'maker:list-plugin-engines') return [{ providerId, permissionModes:[{ id:'default' }, { id:'plan' }, { id:'bypassPermissions' }] }];
+    if (channel === 'local-db:sessions:get-many') return [];
+    if (channel === 'maker:create-session') {
+      created.push(args[0].permissionMode);
+      return { sessionId:args[0].id };
+    }
+    assert.fail(channel);
+  };
+  const start = async () => {
+    app.show({ task:'' });
+    app.beginNew();
+    await app.configureNew('acp');
+  };
+  for (const mode of ['plan', 'default']) {
+    await app.settings.rememberPermission('bypassPermissions');
+    await start();
+    assert.equal(app.state.permission, 'bypassPermissions');
+    await app.preferences('permission');
+    await app.applyPreference('permission', mode);
+    assert.equal(await app.settings.startingPermission('ask'), 'bypassPermissions');
+    await app.create('', '', '', 'acp', true);
+    assert.equal(created.at(-1), mode);
+    assert.equal(await app.settings.startingPermission('ask'), mode);
+    await start();
+    assert.equal(app.state.permission, mode);
+  }
+});
+
 test('only an explicit choice on the new task updates the last selected permission after creation', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

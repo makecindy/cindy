@@ -91,7 +91,7 @@ export class ComposerSync {
     }
     if (previous && previous.revision === reply.revision && previous.signature === signature(remote)) return this.send();
     const unchanged = previous ? previous.signature === signature(local) : !local.text && !local.attachments.length;
-    if (!this.serial && unchanged && !this.app.pending && !this.app.dirtyDraft && !this.app.transfer) return this.restore();
+    if (!this.serial && unchanged && !this.app.pending && !this.app.dirtyDraft && !this.app.transfer && !this.app.sending) return this.restore();
     if (!previous && !reply.draft && !reply.clearedAt && reply.revision === 0) return this.send();
     this.conflict();
   }

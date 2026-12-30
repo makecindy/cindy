@@ -13,6 +13,7 @@ import {
   projectGiftCardRedemption,
   formatShareExpiry,
   shareableProviders,
+  permissionModeOrAsk,
 } from './protocol.generated';
 
 const VOICE_DICT_MUTATE = 'device-link:voice:dictionary:mutate';
@@ -162,8 +163,8 @@ export class SettingsService {
     if (owner !== app.session) throw feedbackError('action_unavailable');
   }
   async rememberPermission(mode) {
-    if (!this.app.session || !['ask','auto','bypassPermissions','acceptEdits'].includes(mode)) return;
-    return this.app.cache.write(this.app.key('last-task-permission','',''),mode);
+    if (!this.app.session) return;
+    return this.app.cache.write(this.app.key('last-task-permission','',''),permissionModeOrAsk(mode));
   }
   async startingPermission(fallback) {
     const app = this.app, owner = app.session;
@@ -173,7 +174,7 @@ export class SettingsService {
       if (fixed || !owner || !app.cache?.read) return fixed;
       const last = await app.cache.read(app.key('last-task-permission','',''));
       if (owner !== app.session) throw feedbackError('action_unavailable');
-      return ['ask','auto','bypassPermissions','acceptEdits'].includes(last) ? last : '';
+      return last ? permissionModeOrAsk(last) : '';
     } catch { return fallback === 'bypassPermissions' ? 'auto' : 'ask'; }
   }
 
