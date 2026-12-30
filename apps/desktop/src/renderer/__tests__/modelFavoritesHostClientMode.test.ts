@@ -1020,4 +1020,132 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
     expect((syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>).effortByModel).toMatchObject({ 'gpt-5-4': 'max' });
   });
+
+  it('refetches the latest Host snapshot when an onChanged refresh arrives during an in-flight importFromWindow', async () => {
+    let resolveImport: ((snap: Record<string, unknown>) => void) | null = null;
+    const staleImportSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: { codex: { model: 'gpt-5-4', effort: 'low', permissionMode: 'auto', providerId: 'openai' } },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: {},
+      effortByModel: { 'gpt-5-4': 'low' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const newerHostSnapshot = {
+      ...staleImportSnapshot,
+      permissionMode: 'bypassPermissions',
+      lastByVendor: { codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'bypassPermissions', providerId: 'openai' } },
+      effortByModel: { 'gpt-5-4': 'high' },
+    };
+    const importFromWindow = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => {
+      resolveImport = resolve;
+    }));
+    const getSnapshot = vi.fn(async () => newerHostSnapshot);
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    setDataOwnerGeneration('owner-a', 1);
+
+    const importPromise = hydrateHostNewMakerDefaults(true);
+    expect(await hydrateHostNewMakerDefaults(false)).toBe(false);
+    draft.setWorktreePreference(false);
+    resolveImport!(staleImportSnapshot);
+
+    expect(await importPromise).toBe(true);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
+    expect(draft.getDraft().effortByModel['gpt-5-4']).toBe('high');
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+    expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+    const synced = syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(synced.permissionMode).toBe('bypassPermissions');
+    expect(synced.worktreeEnabled).toBe(false);
+  });
+
+  it('preserves explicit selectedOverlay.pluginModel alongside remote device or ACP routes in Host snapshots', () => {
+    draft.setNewMakerDraftOwner('owner-a');
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: null,
+      selectedAppDefaultRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5-4',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'peer-mac-1',
+      },
+      selectedOverlay: {
+        modelGroupId: null,
+        pluginModel: { pluginId: 'acme.router', modelId: 'auto-smart' },
+      },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: {},
+      modelChosenByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: false,
+      windowImported: true,
+    });
+    expect(draft.getDraft().pluginModel).toEqual({ pluginId: 'acme.router', modelId: 'auto-smart' });
+    expect(draft.getDraft().remoteModelChoice?.deviceId).toBe('peer-mac-1');
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: null,
+      selectedAppDefaultRoute: {
+        harness: 'acp',
+        providerId: 'acp-plugin:cindy-codex-acp:codex',
+        model: 'gpt-5-4',
+        effort: 'medium',
+        fastMode: false,
+      },
+      selectedOverlay: {
+        modelGroupId: null,
+        pluginModel: { pluginId: 'acme.router', modelId: 'auto-acp' },
+      },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:cindy-codex-acp:codex',
+        modelId: 'gpt-5-4',
+        effort: 'medium',
+      },
+      lastByVendor: {},
+      modelChosenByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: false,
+      windowImported: true,
+    });
+    expect(draft.getDraft().pluginModel).toEqual({ pluginId: 'acme.router', modelId: 'auto-acp' });
+    expect(draft.getDraft().pluginEngine?.providerId).toBe('acp-plugin:cindy-codex-acp:codex');
+  });
 });

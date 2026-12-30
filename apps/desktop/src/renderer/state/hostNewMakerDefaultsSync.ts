@@ -22,6 +22,7 @@ import { applyHostProviderModelMemory } from '@/state/providerModelMemory';
 
 let hostDefaultsHydratedKey: string | null = null;
 let inFlightDefaultsImportKey: string | null = null;
+let pendingRefreshAfterImportKey: string | null = null;
 let hostDefaultsHydrationSeq = 0;
 let hostDefaultsLocalDirtySeq = 0;
 let lastHostDefaultsPayloadSignature: string | null = null;
@@ -74,12 +75,14 @@ export function syncHostDefaultsRecordingForOwner(
   const key = hostDefaultsOwnerKey(owner);
   if (!key) {
     hostDefaultsHydratedKey = null;
+    pendingRefreshAfterImportKey = null;
     lastHostDefaultsPayloadSignature = null;
     cancelHostDefaultsImportRecording();
     return;
   }
   if (hostDefaultsHydratedKey !== key) {
     hostDefaultsHydratedKey = null;
+    if (pendingRefreshAfterImportKey !== key) pendingRefreshAfterImportKey = null;
     beginHostDefaultsImportRecording(key);
   }
 }
@@ -106,7 +109,10 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
   const wasHydrated = hostDefaultsHydratedKey === key;
   const needsImport = primary && (forceImport || !wasHydrated);
   const trackReplay = needsImport || !wasHydrated;
-  if (inFlightDefaultsImportKey === key) return false;
+  if (inFlightDefaultsImportKey === key) {
+    if (!forceImport) pendingRefreshAfterImportKey = key;
+    return false;
+  }
   const seq = ++hostDefaultsHydrationSeq;
   const dirtyAtStart = hostDefaultsLocalDirtySeq;
   if (needsImport) inFlightDefaultsImportKey = key;
@@ -120,6 +126,16 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
       const preImportPayload = built.payload as unknown as Record<string, unknown>;
       lastHostDefaultsPayloadSignature = serializeHostDefaultsPayload(preImportPayload);
       snapshot = await hostApi.importFromWindow(preImportPayload);
+      let refreshPasses = 0;
+      while (pendingRefreshAfterImportKey === key && refreshPasses < 4) {
+        pendingRefreshAfterImportKey = null;
+        if (!isDataOwnerPushStampCurrent(stamp)) {
+          if (trackReplay) cancelHostDefaultsImportRecording(key);
+          return false;
+        }
+        snapshot = await hostApi.getSnapshot();
+        refreshPasses += 1;
+      }
     } else {
       snapshot = await hostApi.getSnapshot();
     }
@@ -154,7 +170,16 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
     }
     return false;
   } finally {
-    if (needsImport && inFlightDefaultsImportKey === key) inFlightDefaultsImportKey = null;
+    if (needsImport && inFlightDefaultsImportKey === key) {
+      inFlightDefaultsImportKey = null;
+      const retryRefresh = pendingRefreshAfterImportKey === key;
+      if (retryRefresh) pendingRefreshAfterImportKey = null;
+      if (retryRefresh && isDataOwnerPushStampCurrent(stamp)) {
+        queueMicrotask(() => {
+          void hydrateHostNewMakerDefaults(false);
+        });
+      }
+    }
     if (!needsImport) inFlightHostDefaultsRefreshCount = Math.max(0, inFlightHostDefaultsRefreshCount - 1);
   }
 }
@@ -197,6 +222,7 @@ export function syncNewMakerPrefs(appDefaultModelRequestId?: string, fromLocalEd
 export function __resetHostNewMakerDefaultsSyncForTests(): void {
   hostDefaultsHydratedKey = null;
   inFlightDefaultsImportKey = null;
+  pendingRefreshAfterImportKey = null;
   hostDefaultsHydrationSeq = 0;
   hostDefaultsLocalDirtySeq = 0;
   lastHostDefaultsPayloadSignature = null;

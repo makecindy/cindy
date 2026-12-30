@@ -1228,7 +1228,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
         ...(effectiveRoute.fastMode === true || effectiveRoute.fastMode === 'ultrafast' ? { fastMode: effectiveRoute.fastMode } : {}),
       });
       if (fromRoute) pluginEngine = fromRoute;
-      pluginModel = null;
+      if (!hasField('selectedOverlay')) pluginModel = null;
     } else if (rawDeviceId) {
       const routeVendor: SelectableVendor | null =
         effectiveRoute.harness === 'claude' ? 'cc' : effectiveRoute.harness === 'codex' ? 'codex' : effectiveRoute.harness === 'pi' ? 'pi' : null;
@@ -1237,7 +1237,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
       if (routeVendor && model && providerId) {
         vendor = routeVendor;
         pluginEngine = null;
-        pluginModel = null;
+        if (!hasField('selectedOverlay')) pluginModel = null;
         const preservedName = base.remoteModelChoice?.deviceId === rawDeviceId
           ? base.remoteModelChoice.deviceName
           : (base.agentDeviceId === rawDeviceId ? base.agentDeviceName ?? undefined : undefined);
@@ -1265,7 +1265,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     }
   }
   if (pluginEngine) {
-    if (hasField('selectedPluginEngine')) pluginModel = null;
+    if (hasField('selectedPluginEngine') && !hasField('selectedOverlay')) pluginModel = null;
     pluginEngineSourcePinned = !modelGroup;
   } else {
     pluginEngineSourcePinned = false;
