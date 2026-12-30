@@ -30,7 +30,7 @@ import type {
   MobileOrcaEnableOptions,
 } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import { isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
+import { DeviceLinkError, isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
@@ -258,7 +258,13 @@ const UNCONFIRMED_DISPATCH_ERROR_MARKERS = [
   'Network request failed',
 ] as const;
 
+function isDefinitelyUnsentDeviceLinkError(error: unknown): boolean {
+  return error instanceof DeviceLinkError
+    && (error.inFlight === false || error.expiredBeforeDelivery === true);
+}
+
 export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
+  if (isDefinitelyUnsentDeviceLinkError(error)) return false;
   if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
   if (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)) return true;
   const text = formatRemoteError(error);

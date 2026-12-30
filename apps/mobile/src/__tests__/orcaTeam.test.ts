@@ -518,6 +518,38 @@ describe('mobile Orca collaboration mutations', () => {
     }
   });
 
+  it('skips reconciliation and fails directly for definitely unsent Worker create and team enable requests', async () => {
+    const unsentErrors = [
+      () => Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
+    ];
+
+    for (const makeError of unsentErrors) {
+      const expected = makeError();
+      const createList = vi.fn(async () => [{ id: 'w-desktop', sessionId: 'worker-unrelated', role: 'Reviewer', label: 'reviewer' }]);
+      const createMaker = fakeMaker({
+        orca: {
+          createWorker: vi.fn(async () => { throw expected; }),
+          listWorkers: createList,
+        },
+      });
+      await expect(createOrcaWorker(createMaker, 'lead-1', form, [])).rejects.toBe(expected);
+      expect(createList).not.toHaveBeenCalled();
+
+      const enableExpected = makeError();
+      const enableList = vi.fn(async () => [{ id: 'w-desktop', sessionId: 'worker-unrelated', role: 'Reviewer', label: 'reviewer' }]);
+      const enableMaker = fakeMaker({
+        orca: {
+          enable: vi.fn(async () => { throw enableExpected; }),
+          listWorkers: enableList,
+        },
+      });
+      await expect(enableOrcaTeam(enableMaker, 'lead-1', buildOrcaEnableOptions(form))).rejects.toBe(enableExpected);
+      expect(enableList).not.toHaveBeenCalled();
+    }
+  });
+
   it('describes known Orca errors in the interface language', () => {
     expect(describeOrcaError(new Error('[WORKER_LIMIT_HARD_EXCEEDED] full'), 'session.collab.errors.createFailed'))
       .toBe('已达 Worker 硬上限，请先归档现有 Worker。');
@@ -748,8 +780,16 @@ describe('mobile Orca collaboration mutations', () => {
       new DeviceLinkError('BACKPRESSURE', 'buffer full'),
       new DeviceLinkError('DEVICE_UNRESPONSIVE' as DeviceLinkErrorCode, 'device unresponsive'),
       Object.assign(new DeviceLinkError('INTERNAL', 'dropped while in-flight'), { inFlight: true }),
+      Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: true }),
     ]) {
       expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
+    }
+    for (const err of [
+      Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
+      Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
+      Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
+    ]) {
+      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(false);
     }
     for (const msg of [
       '[WORKER_NOT_FOUND] gone',
