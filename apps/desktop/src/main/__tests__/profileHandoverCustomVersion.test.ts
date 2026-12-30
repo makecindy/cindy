@@ -46,8 +46,27 @@ import {
 } from '../profileHandoverLauncher';
 import { recoveryStage } from '../profileHandoverRecovery';
 
+const fsHooks = vi.hoisted(() => ({
+  readdirSync: null as null | ((path: unknown) => string[] | undefined),
+  unlinkSync: null as null | ((path: unknown) => void),
+}));
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    readdirSync: ((...args: Parameters<typeof actual.readdirSync>) =>
+      fsHooks.readdirSync?.(args[0]) ?? actual.readdirSync(...args)) as typeof actual.readdirSync,
+    unlinkSync: ((path: Parameters<typeof actual.unlinkSync>[0]) => {
+      fsHooks.unlinkSync?.(path);
+      return actual.unlinkSync(path);
+    }) as typeof actual.unlinkSync,
+  };
+});
+
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
+  fsHooks.readdirSync = null;
+  fsHooks.unlinkSync = null;
   for (const close of dispose.splice(0).reverse()) await close();
 });
 
@@ -403,4 +422,49 @@ it('fails closed on Linux when target has imported data, sealed registry, or rea
       expect(await managedRoute(f.input)).toBe('retire');
     }
   }
+});
+
+it('treats a launches directory that vanishes mid-scan as absent instead of failing startup routing', async () => {
+  const withSelected = await makeProfile('darwin');
+  mkdirSync(join(withSelected.source, 'cindy-versions', 'launches'), { recursive: true });
+  writeFileSync(join(withSelected.source, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  const launchesOnly = await makeProfile('darwin');
+  mkdirSync(join(launchesOnly.source, 'cindy-versions', 'launches'), { recursive: true });
+
+  fsHooks.readdirSync = path => {
+    if (typeof path === 'string' && path.endsWith(join('cindy-versions', 'launches'))) {
+      throw Object.assign(new Error('ENOENT: no such file or directory, scandir'), { code: 'ENOENT' });
+    }
+    return undefined;
+  };
+  expect(hasCustomVersionHandoverBlocker(withSelected.source, 'darwin')).toBe(true);
+  expect(await managedRoute(withSelected.input)).toBe('legacy');
+  expect(hasCustomVersionHandoverBlocker(launchesOnly.source, 'darwin')).toBe(false);
+});
+
+it('removes the Linux service lock and journal only while the exclusive service lease is still held', async () => {
+  if (process.platform === 'win32') return;
+  const lin = await makeProfile('linux');
+  mkdirSync(join(lin.source, 'cindy-versions'), { recursive: true });
+  writeFileSync(join(lin.source, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  publishLinuxRetirement(lin.paths, lin.source, lin.boot, 'test-owner', 1);
+  const lockPath = writeServiceLock(lin.paths.target);
+
+  const leaseHeldDuringUnlink: boolean[] = [];
+  fsHooks.unlinkSync = path => {
+    if (path !== lockPath) return;
+    const probe = new DatabaseSync(lockPath);
+    try {
+      probe.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE');
+      probe.exec('ROLLBACK');
+      leaseHeldDuringUnlink.push(false);
+    } catch {
+      leaseHeldDuringUnlink.push(true);
+    } finally {
+      probe.close();
+    }
+  };
+  expect(await managedRoute(lin.input)).toBe('legacy');
+  expect(leaseHeldDuringUnlink).toEqual([true]);
+  expect(lstatSync(lockPath, { throwIfNoEntry: false })).toBeUndefined();
 });

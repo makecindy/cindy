@@ -75,11 +75,21 @@ export function hasCustomVersionHandoverBlocker(source: string, platform: NodeJS
     if (!launchesStat.isDirectory() || !verifyPhysicalEntry(launchesDir, 'directory', platform)) {
       return false;
     }
-    for (const name of readdirSync(launchesDir)) {
+    let launchNames: string[] = [];
+    try {
+      launchNames = readdirSync(launchesDir);
+    } catch (error) {
+      // A concurrent custom-version switch can remove the directory after the stat above;
+      // treat it as absent instead of failing the whole startup route.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+    for (const name of launchNames) {
       if (!LAUNCH_RECORD_FILE.test(name)) continue;
       const launchFile = join(launchesDir, name);
       const stat = presentStat(launchFile);
-      if (!stat || !stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(launchFile, 'file', platform)) {
+      if (!stat) continue;
+      if (!stat.isFile() || stat.nlink !== 1n || !verifyPhysicalEntry(launchFile, 'file', platform)) {
         return false;
       }
       detected = true;
@@ -207,9 +217,11 @@ export function rollbackUnadoptedCustomVersionHandover<
           if (readLinuxCutover(paths).id !== receipt.id) throw recoveryFailure('VERIFY');
           withdrawLinuxCutover(paths, receipt.id);
           removeRegularSingleLinkFileIfPresent(cpPath, 'linux');
+          // Unlink the service lock and its journal while the exclusive lease is still held,
+          // so a Host that acquires the lease right after release cannot lose its lock file.
+          removeRegularSingleLinkFileIfPresent(join(paths.target, HOST_SERVICE_LOCK_FILE), 'linux');
+          removeRegularSingleLinkFileIfPresent(join(paths.target, `${HOST_SERVICE_LOCK_FILE}-journal`), 'linux');
         });
-        removeRegularSingleLinkFileIfPresent(join(paths.target, HOST_SERVICE_LOCK_FILE), 'linux');
-        removeRegularSingleLinkFileIfPresent(join(paths.target, `${HOST_SERVICE_LOCK_FILE}-journal`), 'linux');
       });
       if (presentStat(paths.receipt)) throw recoveryFailure('VERIFY');
       lock.assertCurrent();
