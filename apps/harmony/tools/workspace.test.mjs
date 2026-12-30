@@ -11910,3 +11910,216 @@ test('settings task detail mute updates home and rejects saving after leaving th
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
 });
+
+test('new task refreshes displayed default permission on engine switches unless user picked permission', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#new-task-engine-permission',
+  );
+  const providers = [
+    {
+      id: 'src',
+      name: 'Source',
+      connected: true,
+      agents: ['claude-code', 'codex'],
+      access: { kind: 'api-key' },
+      routing: { 'claude-code': {}, codex: {} },
+      models: {
+        'claude-code': [
+          { id: 'claude-x', name: 'Claude X', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+        ],
+        codex: [
+          { id: 'gpt-x', name: 'GPT X', icon: 'openai', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+          { id: 'claude-x', name: 'Claude X', icon: 'anthropic', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+        ],
+      },
+    },
+  ];
+  async function createHarness(selectedAgentKind, tag, overrides = {}) {
+    const app = new Workspace(() => {});
+    const store = new Map();
+    const created = [];
+    const rows = new Map();
+    app.cache = {
+      read: async key => store.get(JSON.stringify(key)),
+      write: async (key, value) => {
+        if (value === null) store.delete(JSON.stringify(key));
+        else store.set(JSON.stringify(key), value);
+      },
+    };
+    app.session = { id: 'perm-user-' + tag };
+    app.show({ device: 'desk', linked: true });
+    app.invoke = async (channel, args, version) => {
+      if (version !== undefined) app.guard(version);
+      if (overrides[channel]) {
+        const custom = await overrides[channel](args, version);
+        if (custom !== undefined) return custom;
+      }
+      switch (channel) {
+        case 'maker:get-new-maker-defaults': {
+          const agent = args[0] === 'claude-code' ? 'claude-code' : 'codex';
+          return {
+            selectedAgentKind,
+            model: agent === 'claude-code' ? 'claude-x' : 'gpt-x',
+            providerId: 'src',
+            permissionMode: agent === 'claude-code' ? 'acceptEdits' : 'ask',
+          };
+        }
+        case 'maker:list-available-agents':
+          return ['codex', 'claude-code'];
+        case 'maker:provider:list':
+          return { providers, providerOrder: ['src'], modelVisibilityOverrides: {} };
+        case 'maker:get-capabilities':
+          return {
+            availableModels: [],
+            hasFastMode: false,
+            permissionModes: args[0] === 'claude-code'
+              ? [{ id: 'ask' }, { id: 'acceptEdits' }, { id: 'auto' }]
+              : [{ id: 'ask' }, { id: 'auto' }],
+          };
+        case 'model-groups:get':
+          return {
+            routes: [{
+              id: 'grp-auto',
+              name: 'Auto Route',
+              strategy: 'expiring',
+              candidates: [
+                { agentKind: 'cc', providerId: 'src', model: 'claude-x' },
+                { agentKind: 'codex', providerId: 'src', model: 'gpt-x' },
+              ],
+            }],
+          };
+        case 'model-groups:resolve':
+          return { outcome: 'routed', route: { agentKind: 'cc', providerId: 'src', model: 'claude-x' } };
+        case 'model-groups:bind-session':
+          return { ok: true };
+        case 'local-db:sessions:get-many':
+          return args[0].map(id => rows.get(id)).filter(Boolean);
+        case 'maker:create-session':
+          created.push(args[0]);
+          rows.set(args[0].id, { ...args[0] });
+          return { sessionId: args[0].id };
+        default:
+          return null;
+      }
+    };
+    app.openTask = async id => {
+      app.resetTask();
+      app.ready = true;
+      app.show({ task: id });
+    };
+    app.send = async () => {};
+    app.beginNew();
+    await app.configureNew();
+    const pick = async pred => {
+      const snap = await app.loadModelPicker();
+      const option = snap.options.find(pred);
+      assert.ok(option);
+      await app.applyPreference('model', option.id);
+      return option;
+    };
+    return { app, created, pick };
+  }
+
+  {
+    const { app, created, pick } = await createHarness('codex', 'codex-to-claude');
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'acceptEdits');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('claude-code', 'claude-to-codex');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'model' && o.model === 'gpt-x');
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'codex');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    const { app, created } = await createHarness('claude-code', 'param-and-restore');
+    const snap = await app.loadModelPicker();
+    const claudeOpt = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.ok(claudeOpt);
+    await app.setModelParameter(claudeOpt.id, { agent: 'codex' });
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+    const restored = await app.restoreModelRecommended(claudeOpt.id);
+    assert.equal(restored.settings.agent, 'claude-code');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'acceptEdits');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('claude-code', 'group-switch');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+    assert.equal(app.state.permission, 'ask');
+    await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('codex', 'manual-permission');
+    await app.preferences('permission');
+    await app.applyPreference('permission', 'ask');
+    const claudeOpt = await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    assert.equal(app.state.agent, 'claude-code');
+    assert.equal(app.state.permission, 'ask');
+    await app.setModelParameter(claudeOpt.id, { agent: 'codex' });
+    assert.equal(app.state.permission, 'ask');
+    await app.restoreModelRecommended(claudeOpt.id);
+    assert.equal(app.state.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].agentKind, 'claude-code');
+    assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    let holdClaude = false;
+    const claudeGate = Promise.withResolvers();
+    const claudeStarted = Promise.withResolvers();
+    const { app } = await createHarness('codex', 'stale-race', {
+      'maker:get-new-maker-defaults': async args => {
+        if (holdClaude && args[0] === 'claude-code') {
+          claudeStarted.resolve();
+          return claudeGate.promise;
+        }
+        return undefined;
+      },
+    });
+    const snap = await app.loadModelPicker();
+    const claudeOpt = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    const codexOpt = snap.options.find(o => o.kind === 'model' && o.model === 'gpt-x');
+    holdClaude = true;
+    const pendingClaude = app.applyPreference('model', claudeOpt.id);
+    await claudeStarted.promise;
+    await app.applyPreference('model', codexOpt.id);
+    claudeGate.resolve({
+      selectedAgentKind: 'codex',
+      model: 'claude-x',
+      providerId: 'src',
+      permissionMode: 'acceptEdits',
+    });
+    await pendingClaude;
+    assert.equal(app.state.agent, 'codex');
+    assert.equal(app.state.permission, 'ask');
+  }
+});
