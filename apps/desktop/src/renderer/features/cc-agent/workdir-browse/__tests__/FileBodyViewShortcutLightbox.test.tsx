@@ -463,6 +463,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
     { name: 'caret after a literal backslash before a pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
     { name: 'caret between a literal backslash and pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 2, to: 2, expectedFrom: 2, expectedTo: 2 },
+    { name: 'selection inside three literal backslashes', typed: 'a\\\\\\|b', escaped: 'a' + '\\'.repeat(7) + '|b', rebuilt: 'a\\\\\\|b', from: 2, to: 3, expectedFrom: 2, expectedTo: 3 },
     { name: 'caret immediately before a pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 1, to: 1, expectedFrom: 1, expectedTo: 1 },
   ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
     await i18n.changeLanguage('en');

@@ -1,5 +1,6 @@
 import { logicalPoolShare, receivedHostPeer } from './agentNetPoolTarget.js';
 import { observeSleepDecision } from '../sleepAware.js';
+import { trackedNotification } from './notificationDismissal.js';
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
 import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
@@ -4372,6 +4373,7 @@ export function sendMobileSessionNotify(payload: {
   detail?: string;
   fallbackBody?: string;
   eventId?: string;
+  requestId?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
   linkToTeammate?: boolean;
@@ -4395,8 +4397,7 @@ export function sendMobileSessionNotify(payload: {
   const selfDeviceId = getSelfDeviceId();
   if (!selfDeviceId) return false;
   const notificationId = mobileNotificationIdentity(payload.remoteDeviceId ?? selfDeviceId, payload.sessionId, payload.kind, payload.eventId);
-  if (!payload.remoteDeviceId) trackMobileNotification({ id: notificationId, sessionId: payload.sessionId, kind: payload.kind,
-    requestIds: payload.kind === 'needs-reply' ? notificationRequestIds?.(payload.sessionId) ?? [] : [] });
+  if (!payload.remoteDeviceId) trackMobileNotification(trackedNotification(notificationId, payload, notificationRequestIds));
   if (getControllersForTopic(`session:${payload.sessionId}`).length > 0) {
     log.debug(
       `mobile notify skipped: session ${payload.sessionId.slice(0, 8)} is being watched remotely`,
