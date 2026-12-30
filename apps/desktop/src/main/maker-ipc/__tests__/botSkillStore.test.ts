@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import fsSync, { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import {
   patchCustomBotSkillSource,
   readBotSkill,
   readBotSkillSource,
+  readCompatibleBotSkillSource,
   listBotSkillSources,
   renderBotSkillFile,
   saveBotSkill,
@@ -26,6 +27,9 @@ import {
   seedBotSkillIfMissing,
   setBotSkillEnabled,
 } from '../botSkillStore';
+import { cachedBotSkillRuntime } from '../botSkillRuntimeCache';
+
+const ORIGINAL_PLATFORM_DESCRIPTOR = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
 let userDataDir = '';
 
@@ -34,6 +38,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  Object.defineProperty(process, 'platform', ORIGINAL_PLATFORM_DESCRIPTOR);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   await fs.rm(userDataDir, { recursive: true, force: true });
 });
 
@@ -562,4 +569,1202 @@ describe('skill files for cloud companions', () => {
     await expect(fs.access(path.join(botSkillsDir(userDataDir, 'bot_a'), 'escape.md'))).rejects.toThrow();
     expect(await readBotSkillSource(userDataDir, 'bot_a', 'brew')).toContain('steps');
   });
+});
+
+describe('atomic SKILL.md writes and failure recovery', () => {
+  const LEGACY_SOURCE = [
+    '---',
+    'name: "Legacy Skill"',
+    'description: "Legacy description"',
+    'updatedAt: "2026-08-19T00:00:00.000Z"',
+    '---',
+    '',
+    'keep legacy body intact',
+    '',
+  ].join('\n');
+
+  const CURRENT_SOURCE = [
+    '---',
+    'name: "demo"',
+    'description: "Demo"',
+    '---',
+    '',
+    'initial body',
+    '',
+  ].join('\n');
+
+  const mockPlatform = (value: NodeJS.Platform) => {
+    Object.defineProperty(process, 'platform', {
+      value,
+      configurable: true,
+      enumerable: true,
+      writable: false,
+    });
+  };
+
+  const listTempFiles = async (dir: string) =>
+    (await fs.readdir(dir).catch(() => [])).filter(name => name.endsWith('.tmp'));
+
+  const isCaseInsensitiveFs = async (dir: string): Promise<boolean> => {
+    const upper = path.join(dir, 'CaseProbe.tmp');
+    const lower = path.join(dir, 'caseprobe.tmp');
+    await fs.writeFile(upper, 'ok', 'utf8');
+    try {
+      const a = await fs.lstat(upper, { bigint: true });
+      const b = await fs.lstat(lower, { bigint: true }).catch(() => null);
+      return b !== null && a.dev === b.dev && a.ino === b.ino;
+    } finally {
+      await fs.rm(upper, { force: true });
+    }
+  };
+
+  const injectPartialWriteEnospc = (alsoFailClose = false) => {
+    const realWriteFile = fs.writeFile.bind(fs);
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (target, data, options) => {
+      const targetPath = String(target);
+      if (targetPath.endsWith('SKILL.md') || targetPath.endsWith('.tmp')) {
+        await realWriteFile(target, '', options);
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }
+      return realWriteFile(target, data, options);
+    });
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        const realHandleWrite = handle.writeFile.bind(handle);
+        const realClose = handle.close.bind(handle);
+        vi.spyOn(handle, 'writeFile').mockImplementation(async () => {
+          await realHandleWrite('partial', 'utf8');
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        });
+        if (alsoFailClose) {
+          vi.spyOn(handle, 'close').mockImplementation(async () => {
+            await realClose();
+            throw Object.assign(new Error('close failed'), { code: 'EIO' });
+          });
+        }
+      }
+      return handle;
+    });
+  };
+
+  const injectRenameSyncFailure = (
+    code: 'EPERM' | 'EBUSY' | 'EACCES' | 'EXDEV',
+    match: (to: string) => boolean = to => to.endsWith('SKILL.md'),
+  ) => {
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    return vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (match(String(to))) {
+        throw Object.assign(new Error(`rename ${code} '${String(to)}'`), { code });
+      }
+      return realRenameSync(from, to);
+    });
+  };
+
+  it.each(['saveBotSkill', 'saveBotSkillSource', 'readCompatibleBotSkillSource'] as const)(
+    'preserves SKILL.md byte-for-byte and removes temp files on ENOSPC (%s)',
+    async entry => {
+      let filePath = '';
+      let before: Buffer;
+      if (entry === 'readCompatibleBotSkillSource') {
+        const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy');
+        await fs.mkdir(skillDir, { recursive: true });
+        filePath = path.join(skillDir, 'SKILL.md');
+        await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+        before = await fs.readFile(filePath);
+      } else if (entry === 'saveBotSkillSource') {
+        const initial = '---\nname: "brew"\ndescription: "Brew"\n---\n\noriginal steps\n';
+        await saveBotSkillSource(userDataDir, 'bot-1', 'brew', initial);
+        filePath = path.join(botSkillsDir(userDataDir, 'bot-1'), 'brew', 'SKILL.md');
+        before = await fs.readFile(filePath);
+      } else {
+        const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+        filePath = first.record.filePath;
+        before = await fs.readFile(filePath);
+      }
+      injectPartialWriteEnospc(entry === 'saveBotSkill');
+      if (entry === 'readCompatibleBotSkillSource') {
+        await expect(readCompatibleBotSkillSource(filePath, 'legacy')).rejects.toMatchObject({ code: 'ENOSPC' });
+      } else if (entry === 'saveBotSkillSource') {
+        await expect(saveBotSkillSource(userDataDir, 'bot-1', 'brew', '---\nname: "brew"\n---\n\nnew\n'))
+          .rejects.toMatchObject({ code: 'ENOSPC' });
+      } else {
+        await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'updated body', now: 1_800_000_000_000 }))
+          .rejects.toMatchObject({ code: 'ENOSPC' });
+      }
+      expect(await fs.readFile(filePath)).toEqual(before);
+      expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['saveBotSkill', 'EPERM'],
+    ['saveBotSkill', 'EBUSY'],
+    ['saveBotSkillSource', 'EPERM'],
+    ['saveBotSkillSource', 'EBUSY'],
+  ] as const)('preserves SKILL.md and cleans temp files when renameSync fails (%s, %s)', async (entry, code) => {
+    let filePath = '';
+    if (entry === 'saveBotSkillSource') {
+      await saveBotSkillSource(userDataDir, 'bot-1', 'brew', '---\nname: "brew"\ndescription: "Brew"\n---\n\norig\n');
+      filePath = path.join(botSkillsDir(userDataDir, 'bot-1'), 'brew', 'SKILL.md');
+    } else {
+      const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+      filePath = first.record.filePath;
+    }
+    const before = await fs.readFile(filePath);
+    mockPlatform('darwin');
+    const renameSpy = injectRenameSyncFailure(code);
+    if (entry === 'saveBotSkillSource') {
+      await expect(saveBotSkillSource(userDataDir, 'bot-1', 'brew', '---\nname: "brew"\n---\n\nnew\n'))
+        .rejects.toMatchObject({ code });
+    } else {
+      await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'updated body', now: 1_800_000_000_000 }))
+        .rejects.toMatchObject({ code });
+    }
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    expect(await fs.readFile(filePath)).toEqual(before);
+    expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+  });
+
+  it.each(['saveBotSkill', 'saveBotSkillSource', 'readCompatibleBotSkillSource'] as const)(
+    'preserves SKILL.md and cleans temp files on EXDEV (%s)',
+    async entry => {
+      let filePath = '';
+      if (entry === 'readCompatibleBotSkillSource') {
+        const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy');
+        await fs.mkdir(skillDir, { recursive: true });
+        filePath = path.join(skillDir, 'SKILL.md');
+        await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+      } else if (entry === 'saveBotSkillSource') {
+        await saveBotSkillSource(userDataDir, 'bot-1', 'brew', '---\nname: "brew"\ndescription: "Brew"\n---\n\norig\n');
+        filePath = path.join(botSkillsDir(userDataDir, 'bot-1'), 'brew', 'SKILL.md');
+      } else {
+        const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+        filePath = first.record.filePath;
+      }
+      const before = await fs.readFile(filePath);
+      const renameSpy = injectRenameSyncFailure('EXDEV');
+      if (entry === 'readCompatibleBotSkillSource') {
+        await expect(readCompatibleBotSkillSource(filePath, 'legacy')).rejects.toMatchObject({ code: 'EXDEV' });
+      } else if (entry === 'saveBotSkillSource') {
+        await expect(saveBotSkillSource(userDataDir, 'bot-1', 'brew', '---\nname: "brew"\n---\n\nnew\n'))
+          .rejects.toMatchObject({ code: 'EXDEV' });
+      } else {
+        await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'updated body', now: 1_800_000_000_000 }))
+          .rejects.toMatchObject({ code: 'EXDEV' });
+      }
+      expect(renameSpy).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(filePath)).toEqual(before);
+      expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+    },
+  );
+
+  it('keeps legacy skill readable and listed without retrying when migration rename fails with busy codes', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+
+    for (const code of ['EPERM', 'EBUSY', 'EACCES'] as const) {
+      mockPlatform('win32');
+      const renameSpy = injectRenameSyncFailure(code);
+      const migrated = await readCompatibleBotSkillSource(filePath, 'legacy');
+      expect(migrated).toContain('displayName: "Legacy Skill"');
+      expect(migrated).toContain('keep legacy body intact');
+      expect(renameSpy).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+      expect(await listTempFiles(skillDir)).toEqual([]);
+
+      const record = await readBotSkill(userDataDir, 'bot-1', 'legacy');
+      expect(record).toMatchObject({ slug: 'legacy', name: 'Legacy Skill', body: 'keep legacy body intact' });
+
+      const unreadable = new Set<string>();
+      const listed = await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadable);
+      expect(listed.map(item => item.slug)).toEqual(['legacy']);
+      expect([...unreadable]).toEqual([]);
+      expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+      expect(await listTempFiles(skillDir)).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('keeps legacy skill readable and listed when skill directory is not writable while SKILL.md is writable', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy-ro-dir');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return realOpen(target, flags, mode);
+    });
+    const migratedMock = await readCompatibleBotSkillSource(filePath, 'legacy-ro-dir');
+    expect(migratedMock).toContain('displayName: "Legacy Skill"');
+    const unreadableMock = new Set<string>();
+    const listedMock = await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadableMock);
+    expect(listedMock.map(item => item.slug)).toEqual(['legacy-ro-dir']);
+    expect([...unreadableMock]).toEqual([]);
+    expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+    expect(await listTempFiles(skillDir)).toEqual([]);
+    vi.restoreAllMocks();
+
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      await fs.chmod(skillDir, 0o555);
+      try {
+        const record = await readBotSkill(userDataDir, 'bot-1', 'legacy-ro-dir');
+        expect(record).toMatchObject({ slug: 'legacy-ro-dir', name: 'Legacy Skill', body: 'keep legacy body intact' });
+        const unreadable = new Set<string>();
+        const listed = await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadable);
+        expect(listed.map(item => item.slug)).toEqual(['legacy-ro-dir']);
+        expect([...unreadable]).toEqual([]);
+        expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+      } finally {
+        await fs.chmod(skillDir, 0o755);
+      }
+    }
+  });
+
+  it('keeps existing migration failure behavior for ENOSPC and separates migration from later save failure', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+    injectPartialWriteEnospc();
+    await expect(readBotSkill(userDataDir, 'bot-1', 'legacy')).rejects.toMatchObject({ code: 'ENOSPC' });
+    await expect(readBotSkillSource(userDataDir, 'bot-1', 'legacy')).rejects.toMatchObject({ code: 'ENOSPC' });
+    const unreadable = new Set<string>();
+    expect(await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadable)).toEqual([]);
+    expect([...unreadable]).toEqual(['legacy']);
+    expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+    expect(await listTempFiles(skillDir)).toEqual([]);
+
+    vi.restoreAllMocks();
+    mockPlatform('darwin');
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    let renameCalls = 0;
+    vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('SKILL.md') && ++renameCalls === 2) {
+        throw Object.assign(new Error('save rename failed'), { code: 'EBUSY' });
+      }
+      return realRenameSync(from, to);
+    });
+    await expect(saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'legacy', name: 'Legacy Skill', description: 'New', body: 'replacement',
+    })).rejects.toMatchObject({ code: 'EBUSY' });
+    const onDisk = await fs.readFile(filePath, 'utf8');
+    expect(onDisk).toContain('displayName: "Legacy Skill"');
+    expect(onDisk).toContain('keep legacy body intact');
+    expect(onDisk).not.toContain('replacement');
+    expect(await listTempFiles(skillDir)).toEqual([]);
+  });
+
+  it('retries transient busy rename on Windows and succeeds once released', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    mockPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    let attempts = 0;
+    let signalFirstBusy!: () => void;
+    const firstBusy = new Promise<void>(resolve => { signalFirstBusy = resolve; });
+    vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('SKILL.md')) {
+        attempts += 1;
+        if (attempts === 1) signalFirstBusy();
+        if (attempts <= 4) {
+          throw Object.assign(new Error(`EPERM: rename '${String(to)}'`), { code: 'EPERM' });
+        }
+      }
+      return realRenameSync(from, to);
+    });
+
+    const savePromise = saveBotSkill(userDataDir, 'bot-1', {
+      ...SAMPLE,
+      body: 'saved after transient lock',
+      now: 1_800_000_000_000,
+    });
+    await firstBusy;
+    await vi.advanceTimersByTimeAsync(250);
+    const saved = await savePromise;
+    expect(saved.record.body).toBe('saved after transient lock');
+    expect(attempts).toBe(5);
+    expect(await fs.readFile(filePath, 'utf8')).toContain('saved after transient lock');
+    expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+  });
+
+  it('aborts Windows retry with EEXIST without overwriting when target changes during wait', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    mockPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    let attempts = 0;
+    let signalFirstBusy!: () => void;
+    const firstBusy = new Promise<void>(resolve => { signalFirstBusy = resolve; });
+    vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('SKILL.md')) {
+        attempts += 1;
+        if (attempts === 1) {
+          signalFirstBusy();
+          fsSync.writeFileSync(filePath, 'external edit during retry wait', 'utf8');
+          throw Object.assign(new Error(`EPERM: rename '${String(to)}'`), { code: 'EPERM' });
+        }
+      }
+      return realRenameSync(from, to);
+    });
+
+    const resultPromise = saveBotSkill(userDataDir, 'bot-1', {
+      ...SAMPLE,
+      body: 'stale user save',
+      now: 1_800_000_000_000,
+    }).then(() => null, error => error);
+    await firstBusy;
+    await vi.advanceTimersByTimeAsync(100);
+    const error = await resultPromise;
+    expect(error).toMatchObject({ code: 'EEXIST' });
+    expect(attempts).toBe(1);
+    expect(await fs.readFile(filePath, 'utf8')).toBe('external edit during retry wait');
+    expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+  });
+
+  it('fails with FILE_BUSY without local path and preserves original file and cause after persistent busy on Windows', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    const before = await fs.readFile(filePath);
+    mockPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let signalFirstBusy!: () => void;
+    const firstBusy = new Promise<void>(resolve => { signalFirstBusy = resolve; });
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    let calls = 0;
+    const renameSpy = vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('SKILL.md')) {
+        calls += 1;
+        if (calls === 1) signalFirstBusy();
+        throw Object.assign(new Error(`rename EPERM '${String(to)}'`), { code: 'EPERM' });
+      }
+      return realRenameSync(from, to);
+    });
+
+    const resultPromise = saveBotSkill(userDataDir, 'bot-1', {
+      ...SAMPLE,
+      body: 'cannot save while locked',
+      now: 1_800_000_000_000,
+    }).then(() => null, error => error);
+    await firstBusy;
+    await vi.advanceTimersByTimeAsync(1100);
+    const error = await resultPromise;
+    expect(error).toBeInstanceOf(BotSkillStoreError);
+    expect((error as BotSkillStoreError).errorCode).toBe('FILE_BUSY');
+    expect((error as BotSkillStoreError).message).toBe(
+      'Skill file is in use by another program. Close it and try again; the previous version is unchanged.',
+    );
+    expect((error as BotSkillStoreError).message).not.toContain(userDataDir);
+    expect((error as BotSkillStoreError).message).not.toContain(filePath);
+    expect((error as BotSkillStoreError).message).not.toContain('SKILL.md');
+    expect(((error as BotSkillStoreError).cause as NodeJS.ErrnoException)?.code).toBe('EPERM');
+    expect(renameSpy).toHaveBeenCalledTimes(21);
+    expect(await fs.readFile(filePath)).toEqual(before);
+    expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+  });
+
+  it('skips legacy migration while a Windows user save is waiting on retry so the user save succeeds', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy-retry');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+
+    mockPlatform('win32');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const realRenameSync = fsSync.renameSync.bind(fsSync);
+    let busy = true;
+    let enteredSaveRetry!: () => void;
+    const saveRetryStarted = new Promise<void>(resolve => { enteredSaveRetry = resolve; });
+    let renameCalls = 0;
+    vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('SKILL.md') && busy) {
+        renameCalls += 1;
+        if (renameCalls === 2) enteredSaveRetry();
+        throw Object.assign(new Error(`EPERM: rename '${String(to)}'`), { code: 'EPERM' });
+      }
+      return realRenameSync(from, to);
+    });
+
+    const savePromise = saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'legacy-retry',
+      name: 'Legacy Retry',
+      description: 'Updated',
+      body: 'user save wins after wait',
+      now: 1_800_000_000_000,
+    });
+    await saveRetryStarted;
+
+    busy = false;
+    const listed = await listBotSkills(userDataDir, 'bot-1');
+    expect(listed.map(item => item.slug)).toEqual(['legacy-retry']);
+    const readDuringRetry = await readCompatibleBotSkillSource(filePath, 'legacy-retry', true);
+    expect(readDuringRetry).toContain('displayName: "Legacy Skill"');
+    expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+
+    await vi.advanceTimersByTimeAsync(100);
+    const saved = await savePromise;
+    expect(saved.record.body).toBe('user save wins after wait');
+    expect(await fs.readFile(filePath, 'utf8')).toContain('user save wins after wait');
+    expect(await listTempFiles(skillDir)).toEqual([]);
+  });
+
+  it('does not retry busy rename errors on non-Windows platforms', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    const before = await fs.readFile(filePath);
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      for (const code of ['EPERM', 'EBUSY', 'EACCES'] as const) {
+        mockPlatform(platform);
+        const renameSpy = injectRenameSyncFailure(code);
+        await expect(saveBotSkill(userDataDir, 'bot-1', {
+          ...SAMPLE,
+          body: 'no retry off windows',
+          now: 1_800_000_000_000,
+        })).rejects.toMatchObject({ code });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+        expect(await fs.readFile(filePath)).toEqual(before);
+        expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+        vi.restoreAllMocks();
+      }
+    }
+  });
+
+  it('does not overwrite a concurrent save when legacy migration races with saveBotSkill without deadlocking', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+    const realOpen = fs.open.bind(fs);
+    let triggeredConcurrentSave = false;
+    let concurrentSavePromise: Promise<unknown> | undefined;
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (!triggeredConcurrentSave && targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        triggeredConcurrentSave = true;
+        const realWrite = handle.writeFile.bind(handle);
+        vi.spyOn(handle, 'writeFile').mockImplementation(async (data, encoding) => {
+          await realWrite(data, encoding);
+          concurrentSavePromise = saveBotSkill(userDataDir, 'bot-1', {
+            slug: 'legacy',
+            name: 'Fresh Save',
+            description: 'Updated concurrently',
+            body: 'concurrently saved body',
+            now: 1_900_000_000_000,
+          });
+          await concurrentSavePromise;
+        });
+      }
+      return handle;
+    });
+    await readCompatibleBotSkillSource(filePath, 'legacy', true);
+    expect(concurrentSavePromise).toBeDefined();
+    const after = await fs.readFile(filePath, 'utf8');
+    expect(after).toContain('concurrently saved body');
+    expect(after).not.toContain('keep legacy body intact');
+    expect(await listTempFiles(skillDir)).toEqual([]);
+  });
+
+  it('does not let legacy migration overwrite a concurrent save completed right before synchronous publish', async () => {
+    const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'legacy-late');
+    await fs.mkdir(skillDir, { recursive: true });
+    const filePath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+    const asyncRenameSpy = vi.spyOn(fs, 'rename');
+    let raced = false;
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (!raced && targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        raced = true;
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await realClose();
+          await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, slug: 'legacy-late', body: 'FRESH' });
+          expect(await fs.readFile(filePath, 'utf8')).toContain('FRESH');
+        };
+      }
+      return handle;
+    });
+    await readCompatibleBotSkillSource(filePath, 'legacy-late');
+    expect(raced).toBe(true);
+    expect(asyncRenameSpy).not.toHaveBeenCalled();
+    expect(await fs.readFile(filePath, 'utf8')).toContain('FRESH');
+    expect(await listTempFiles(skillDir)).toEqual([]);
+  });
+
+  it('saves lowercase skill.md on first and second save via saveBotSkill and saveBotSkillSource', async ctx => {
+    if (!(await isCaseInsensitiveFs(userDataDir))) {
+      ctx.skip();
+      return;
+    }
+
+    const dirA = path.join(botSkillsDir(userDataDir, 'bot-1'), 'lower-a');
+    await fs.mkdir(dirA, { recursive: true });
+    const fileA = path.join(dirA, 'skill.md');
+    await fs.writeFile(fileA, CURRENT_SOURCE, 'utf8');
+
+    await saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'lower-a',
+      name: 'Lower A',
+      description: 'First',
+      body: 'first save body',
+      now: 1_700_000_000_000,
+    });
+    expect(await fs.readFile(fileA, 'utf8')).toContain('first save body');
+
+    await saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'lower-a',
+      name: 'Lower A',
+      description: 'Second',
+      body: 'second save body',
+      now: 1_700_000_001_000,
+    });
+    expect(await fs.readFile(fileA, 'utf8')).toContain('second save body');
+    expect(await listTempFiles(dirA)).toEqual([]);
+
+    const dirB = path.join(botSkillsDir(userDataDir, 'bot-1'), 'lower-b');
+    await fs.mkdir(dirB, { recursive: true });
+    const fileB = path.join(dirB, 'skill.md');
+    await fs.writeFile(fileB, CURRENT_SOURCE, 'utf8');
+
+    await saveBotSkillSource(
+      userDataDir,
+      'bot-1',
+      'lower-b',
+      CURRENT_SOURCE.replace('initial body', 'source first save'),
+    );
+    expect(await fs.readFile(fileB, 'utf8')).toContain('source first save');
+
+    await saveBotSkillSource(
+      userDataDir,
+      'bot-1',
+      'lower-b',
+      CURRENT_SOURCE.replace('initial body', 'source second save'),
+    );
+    expect(await fs.readFile(fileB, 'utf8')).toContain('source second save');
+    expect(await listTempFiles(dirB)).toEqual([]);
+  });
+
+  it('migrates legacy lowercase skill.md to disk on read', async ctx => {
+    if (!(await isCaseInsensitiveFs(userDataDir))) {
+      ctx.skip();
+      return;
+    }
+
+    const dir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'lower-legacy');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'skill.md');
+    await fs.writeFile(file, LEGACY_SOURCE, 'utf8');
+
+    await listBotSkills(userDataDir, 'bot-1');
+    const migrated = await fs.readFile(file, 'utf8');
+    expect(migrated).toContain('displayName: "Legacy Skill"');
+    expect(migrated).toContain('keep legacy body intact');
+    expect(await listTempFiles(dir)).toEqual([]);
+  });
+
+  it('saves when parent directory path differs in letter case from disk', async ctx => {
+    if (!(await isCaseInsensitiveFs(userDataDir))) {
+      ctx.skip();
+      return;
+    }
+
+    const altBase = path.basename(userDataDir).replace('cindy-bot', 'CINDY-BOT');
+    expect(altBase).not.toBe(path.basename(userDataDir));
+    const rawParent = path.dirname(userDataDir);
+    const altParent = process.platform === 'win32' && /^[A-Za-z]:/.test(rawParent)
+      ? (rawParent[0] === rawParent[0].toLowerCase() ? rawParent[0].toUpperCase() : rawParent[0].toLowerCase()) + rawParent.slice(1)
+      : rawParent;
+    const altUserDataDir = path.join(altParent, altBase);
+    const origStat = await fs.stat(userDataDir, { bigint: true });
+    const altStat = await fs.stat(altUserDataDir, { bigint: true });
+    expect(altStat.dev).toBe(origStat.dev);
+    expect(altStat.ino).toBe(origStat.ino);
+
+    await saveBotSkill(altUserDataDir, 'bot-1', {
+      slug: 'case-parent',
+      name: 'Case Parent',
+      description: 'New under alt case',
+      body: 'created with alt case',
+      now: 1_700_000_000_000,
+    });
+    const file = path.join(botSkillsDir(userDataDir, 'bot-1'), 'case-parent', 'SKILL.md');
+    expect(await fs.readFile(file, 'utf8')).toContain('created with alt case');
+
+    await saveBotSkill(altUserDataDir, 'bot-1', {
+      slug: 'case-parent',
+      name: 'Case Parent',
+      description: 'Updated under alt case',
+      body: 'updated with alt case',
+      now: 1_700_000_001_000,
+    });
+    expect(await fs.readFile(file, 'utf8')).toContain('updated with alt case');
+
+    await saveBotSkillSource(
+      altUserDataDir,
+      'bot-1',
+      'case-parent',
+      CURRENT_SOURCE.replace('initial body', 'source updated with alt case'),
+    );
+    expect(await fs.readFile(file, 'utf8')).toContain('source updated with alt case');
+    expect(await listTempFiles(path.dirname(file))).toEqual([]);
+  });
+
+  it('saves twice through a Windows 8.3 short path data directory when available', async ctx => {
+    if (process.platform !== 'win32') {
+      ctx.skip();
+      return;
+    }
+    const home = os.homedir();
+    const parent = path.dirname(home);
+    const stem = path.basename(home).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    let homeExpanded = '';
+    try {
+      homeExpanded = (await fs.realpath(home)).toLowerCase();
+    } catch {
+      ctx.skip();
+      return;
+    }
+    let shortTemp: string | null = null;
+    for (let index = 1; index <= 9; index += 1) {
+      const candidate = path.join(parent, `${stem}~${index}`);
+      try {
+        if (!(await fs.stat(candidate)).isDirectory()) continue;
+        if ((await fs.realpath(candidate)).toLowerCase() !== homeExpanded) continue;
+        const temp = path.join(candidate, 'AppData', 'Local', 'Temp');
+        if (!(await fs.stat(temp)).isDirectory()) continue;
+        if (path.resolve(temp).toLowerCase() !== (await fs.realpath(temp)).toLowerCase()) {
+          shortTemp = temp;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (!shortTemp) {
+      ctx.skip();
+      return;
+    }
+    const shortDataDir = await fs.mkdtemp(path.join(shortTemp, 'cindy-908-short-'));
+    try {
+      expect(shortDataDir).toContain('~');
+      const first = await saveBotSkill(shortDataDir, 'bot-1', { ...SAMPLE, slug: 'short-path', body: 'short first', now: 1_700_000_000_000 });
+      expect(first.record.body).toBe('short first');
+      const second = await saveBotSkill(shortDataDir, 'bot-1', { ...SAMPLE, slug: 'short-path', body: 'short second', now: 1_800_000_000_000 });
+      expect(second.record.body).toBe('short second');
+      expect((await readBotSkill(shortDataDir, 'bot-1', 'short-path'))?.body).toBe('short second');
+    } finally {
+      await fs.rm(shortDataDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('saves twice through a directory junction used as the data directory', async ctx => {
+    const realData = path.join(userDataDir, 'junction-real-data');
+    const junctionData = path.join(userDataDir, 'junction-link-data');
+    await fs.mkdir(realData, { recursive: true });
+    try {
+      await fs.symlink(realData, junctionData, 'junction');
+    } catch {
+      ctx.skip();
+      return;
+    }
+    try {
+      const first = await saveBotSkill(junctionData, 'bot-1', { ...SAMPLE, slug: 'junction-skill', body: 'junction first', now: 1_700_000_000_000 });
+      expect(first.record.body).toBe('junction first');
+      const second = await saveBotSkill(junctionData, 'bot-1', { ...SAMPLE, slug: 'junction-skill', body: 'junction second', now: 1_800_000_000_000 });
+      expect(second.record.body).toBe('junction second');
+      expect((await readBotSkill(junctionData, 'bot-1', 'junction-skill'))?.body).toBe('junction second');
+      expect(await fs.readFile(path.join(botSkillsDir(realData, 'bot-1'), 'junction-skill', 'SKILL.md'), 'utf8')).toContain('junction second');
+    } finally {
+      await fs.rm(junctionData, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('fails with FILE_BUSY and keeps SKILL.md intact when a real Windows handle blocks rename', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, slug: 'open-handle', body: 'original body', now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    const before = await fs.readFile(filePath);
+    const handle = await fs.open(filePath, 'r');
+    let caught: unknown;
+    try {
+      try {
+        await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, slug: 'open-handle', body: 'replacement body', now: 1_800_000_000_000 });
+      } catch (error) {
+        caught = error;
+      }
+    } finally {
+      await handle.close();
+    }
+    expect(caught).toBeInstanceOf(BotSkillStoreError);
+    expect((caught as BotSkillStoreError).errorCode).toBe('FILE_BUSY');
+    expect((caught as BotSkillStoreError).message).not.toContain(userDataDir);
+    expect(await fs.readFile(filePath)).toEqual(before);
+    expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+  });
+
+  it('preserves relative, multi-hop, directory, and dangling symlinks and rejects cyclic symlinks with ELOOP', async ctx => {
+    const probeTarget = path.join(userDataDir, 'probe-target');
+    const probeLink = path.join(userDataDir, 'probe-link');
+    await fs.writeFile(probeTarget, 'ok');
+    try { await fs.symlink(probeTarget, probeLink, 'file'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'EPERM') { ctx.skip(); return; } throw error; }
+    await fs.rm(probeLink, { force: true });
+    await fs.rm(probeTarget, { force: true });
+
+    const externalDir = path.join(userDataDir, 'external');
+    await fs.mkdir(externalDir, { recursive: true });
+    const realFile = path.join(externalDir, 'real-skill.md');
+    await fs.writeFile(realFile, LEGACY_SOURCE, 'utf8');
+    const hopLink = path.join(externalDir, 'hop.md');
+    await fs.symlink('./real-skill.md', hopLink, 'file');
+    const linkedSkillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'multi-link');
+    await fs.mkdir(linkedSkillDir, { recursive: true });
+    const skillLink = path.join(linkedSkillDir, 'SKILL.md');
+    await fs.symlink(path.relative(linkedSkillDir, hopLink), skillLink, 'file');
+
+    await readCompatibleBotSkillSource(skillLink, 'multi-link');
+    expect((await fs.lstat(skillLink)).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(hopLink)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(realFile, 'utf8')).toContain('displayName: "Legacy Skill"');
+
+    const beforeSave = await fs.readFile(realFile);
+    injectPartialWriteEnospc();
+    await expect(saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'multi-link', name: 'Updated', description: 'D', body: 'new body',
+    })).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect((await fs.lstat(skillLink)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(realFile)).toEqual(beforeSave);
+    expect(await listTempFiles(externalDir)).toEqual([]);
+    vi.restoreAllMocks();
+
+    await saveBotSkill(userDataDir, 'bot-1', {
+      slug: 'multi-link', name: 'Updated', description: 'D', body: 'saved through symlink',
+    });
+    expect((await fs.lstat(skillLink)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(realFile, 'utf8')).toContain('saved through symlink');
+
+    const realDirSkill = path.join(externalDir, 'dir-skill-real');
+    await fs.mkdir(realDirSkill, { recursive: true });
+    const dirLink = path.join(botSkillsDir(userDataDir, 'bot-1'), 'dir-linked');
+    await fs.symlink(realDirSkill, dirLink, 'dir');
+    await saveBotSkillSource(userDataDir, 'bot-1', 'dir-linked', '---\nname: "dir-linked"\ndescription: "d"\n---\n\nvia dir link\n');
+    expect((await fs.lstat(dirLink)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(realDirSkill, 'SKILL.md'), 'utf8')).toContain('via dir link');
+
+    const danglingDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'dangling');
+    await fs.mkdir(danglingDir, { recursive: true });
+    const danglingLink = path.join(danglingDir, 'SKILL.md');
+    await fs.symlink('./created-target.md', danglingLink, 'file');
+    await saveBotSkillSource(userDataDir, 'bot-1', 'dangling', '---\nname: "dangling"\ndescription: "d"\n---\n\ncreated via dangling\n');
+    expect((await fs.lstat(danglingLink)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(danglingDir, 'created-target.md'), 'utf8')).toContain('created via dangling');
+
+    const loopDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'looped');
+    await fs.mkdir(loopDir, { recursive: true });
+    const loopA = path.join(loopDir, 'SKILL.md');
+    const loopB = path.join(loopDir, 'loop-b.md');
+    await fs.symlink('./loop-b.md', loopA, 'file');
+    await fs.symlink('./SKILL.md', loopB, 'file');
+    await expect(saveBotSkillSource(userDataDir, 'bot-1', 'looped', '---\nname: "looped"\n---\n\nbody\n'))
+      .rejects.toMatchObject({ code: 'ELOOP' });
+    expect((await fs.lstat(loopA)).isSymbolicLink()).toBe(true);
+    expect(await listTempFiles(loopDir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses read-only SKILL.md, preserves modes and ownership, and fails closed if chown fails or does not take effect', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    const filePath = first.record.filePath;
+    await fs.chmod(filePath, 0o600);
+    await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'mode 600 preserved', now: 1_750_000_000_000 });
+    expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
+
+    await fs.chmod(filePath, 0o664);
+    await saveBotSkillSource(userDataDir, 'bot-1', 'weekly-report', '---\nname: "weekly-report"\ndescription: "d"\n---\n\nmode 664 preserved\n');
+    expect((await fs.stat(filePath)).mode & 0o777).toBe(0o664);
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      await fs.chmod(filePath, 0o444);
+      const readonlyBefore = await fs.readFile(filePath);
+      try {
+        await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'must fail readonly' }))
+          .rejects.toMatchObject({ code: 'EACCES' });
+        await expect(saveBotSkillSource(userDataDir, 'bot-1', 'weekly-report', '---\nname: "weekly-report"\n---\n\nmust fail\n'))
+          .rejects.toMatchObject({ code: 'EACCES' });
+        expect(await fs.readFile(filePath)).toEqual(readonlyBefore);
+        expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+      } finally {
+        await fs.chmod(filePath, 0o644);
+      }
+
+      const legacyDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'ro-legacy');
+      await fs.mkdir(legacyDir, { recursive: true });
+      const roLegacy = path.join(legacyDir, 'SKILL.md');
+      await fs.writeFile(roLegacy, LEGACY_SOURCE, 'utf8');
+      await fs.chmod(roLegacy, 0o444);
+      try {
+        await expect(readCompatibleBotSkillSource(roLegacy, 'ro-legacy')).rejects.toMatchObject({ code: 'EACCES' });
+        expect(await fs.readFile(roLegacy, 'utf8')).toBe(LEGACY_SOURCE);
+        expect(await listTempFiles(legacyDir)).toEqual([]);
+      } finally {
+        await fs.chmod(roLegacy, 0o644);
+      }
+    }
+
+    const primaryGid = typeof process.getgid === 'function' ? process.getgid() : -1;
+    const altGid = typeof process.getgroups === 'function'
+      ? process.getgroups().find(gid => gid !== primaryGid)
+      : undefined;
+    if (altGid !== undefined && typeof process.getuid === 'function') {
+      await fs.chown(filePath, process.getuid(), altGid);
+      await fs.chmod(filePath, 0o660);
+      await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'kept alt gid', now: 1_800_000_000_000 });
+      const afterGroup = await fs.stat(filePath);
+      expect(afterGroup.gid).toBe(altGid);
+      expect(afterGroup.mode & 0o777).toBe(0o660);
+    }
+
+    for (const chownMode of ['throw', 'noop'] as const) {
+      const before = await fs.readFile(filePath);
+      const realOpen = fs.open.bind(fs);
+      let wroteTemp = false;
+      let chmodTemp = false;
+      vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+        const handle = await realOpen(target, flags, mode);
+        const targetPath = String(target);
+        const numericFlags = typeof flags === 'number' ? flags : 0;
+        if (targetPath === filePath && (numericFlags & constants.O_EXCL) === 0 && (numericFlags & constants.O_WRONLY) !== 0) {
+          const realStat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementation((async (opts?: { bigint?: boolean }) => {
+            const stat = await realStat(opts as never) as unknown as Record<string, unknown>;
+            return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+              gid: typeof stat.gid === 'bigint' ? stat.gid + 1n : (stat.gid as number) + 1,
+            });
+          }) as typeof handle.stat);
+        }
+        if (targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+          vi.spyOn(handle, 'chown').mockImplementation(async () => {
+            if (chownMode === 'throw') throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+          });
+          vi.spyOn(handle, 'writeFile').mockImplementation(async () => { wroteTemp = true; });
+          vi.spyOn(handle, 'chmod').mockImplementation(async () => { chmodTemp = true; });
+        }
+        return handle;
+      });
+      await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'must not write', now: 1_850_000_000_000 }))
+        .rejects.toMatchObject({ code: 'EPERM' });
+      expect(wroteTemp).toBe(false);
+      expect(chmodTemp).toBe(false);
+      expect(await fs.readFile(filePath)).toEqual(before);
+      expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('cleans newly created empty skill dir on first creation failure, preserves pre-existing dir, and refuses same-name placeholder clobbering', async () => {
+    injectPartialWriteEnospc();
+    await expect(saveBotSkill(userDataDir, 'bot-1', { name: 'brand-new', description: 'd', body: 'b' }))
+      .rejects.toMatchObject({ code: 'ENOSPC' });
+    await expect(saveBotSkillSource(userDataDir, 'bot-1', 'brand-new-src', '---\nname: "brand-new-src"\n---\n\nb\n'))
+      .rejects.toMatchObject({ code: 'ENOSPC' });
+    vi.restoreAllMocks();
+    expect(await readBotSkill(userDataDir, 'bot-1', 'brand-new')).toBeNull();
+    expect(await readBotSkill(userDataDir, 'bot-1', 'brand-new-src')).toBeNull();
+    expect(await listBotSkills(userDataDir, 'bot-1')).toEqual([]);
+    await expect(fs.lstat(path.join(botSkillsDir(userDataDir, 'bot-1'), 'brand-new'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.lstat(path.join(botSkillsDir(userDataDir, 'bot-1'), 'brand-new-src'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const preExistingDir = path.join(botSkillsDir(userDataDir, 'bot-1'), 'preexisting');
+    await fs.mkdir(preExistingDir, { recursive: true });
+    await fs.writeFile(path.join(preExistingDir, 'notes.txt'), 'keep me', 'utf8');
+    injectPartialWriteEnospc();
+    await expect(saveBotSkill(userDataDir, 'bot-1', { name: 'preexisting', description: 'd', body: 'b' }))
+      .rejects.toMatchObject({ code: 'ENOSPC' });
+    vi.restoreAllMocks();
+    expect(await fs.readFile(path.join(preExistingDir, 'notes.txt'), 'utf8')).toBe('keep me');
+    expect(await listTempFiles(preExistingDir)).toEqual([]);
+
+    const realOpen = fs.open.bind(fs);
+    let planted = false;
+    const placeholderPath = path.join(botSkillsDir(userDataDir, 'bot-1'), 'raced-new', 'SKILL.md');
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (!planted && targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        planted = true;
+        await fs.writeFile(placeholderPath, 'placeholder content', 'utf8');
+      }
+      return handle;
+    });
+    await expect(saveBotSkill(userDataDir, 'bot-1', { name: 'raced-new', description: 'd', body: 'incoming' }))
+      .rejects.toMatchObject({ code: 'EEXIST' });
+    vi.restoreAllMocks();
+    expect(await fs.readFile(placeholderPath, 'utf8')).toBe('placeholder content');
+    expect(await listTempFiles(path.dirname(placeholderPath))).toEqual([]);
+  });
+
+  it('keeps consecutive saves and save/disable interleaving consistent and rolls back toggle failures safely', async () => {
+    const first = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, now: 1_700_000_000_000 });
+    await Promise.all([
+      saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'step A', now: 1_750_000_000_000 }),
+      setBotSkillEnabled(userDataDir, 'bot-1', 'weekly-report', false),
+      saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'step B', now: 1_800_000_000_000 }),
+    ]);
+    const finalRecord = await readBotSkill(userDataDir, 'bot-1', 'weekly-report');
+    expect(finalRecord).toMatchObject({ slug: first.record.slug, enabled: false, body: 'step B' });
+
+    const origSource = '---\nname: "toggle-roll"\ndescription: "d"\n---\n\noriginal enabled\n';
+    await saveBotSkillSource(userDataDir, 'bot-2', 'toggle-roll', origSource);
+    const enabledDir = path.join(botSkillsDir(userDataDir, 'bot-2'), 'toggle-roll');
+    const disabledDir = path.join(botSkillRootDir(userDataDir, 'bot-2'), 'disabled-skills', 'toggle-roll');
+    injectPartialWriteEnospc();
+    await expect(saveBotSkillSource(userDataDir, 'bot-2', 'toggle-roll', '---\nname: "toggle-roll"\n---\n\nfailed\n', { enabled: false }))
+      .rejects.toMatchObject({ code: 'ENOSPC' });
+    vi.restoreAllMocks();
+    expect(await fs.readFile(path.join(enabledDir, 'SKILL.md'), 'utf8')).toBe(origSource);
+    await expect(fs.lstat(disabledDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await listTempFiles(enabledDir)).toEqual([]);
+
+    const root = botSkillRootDir(userDataDir, 'bot-2');
+    let computeCount = 0;
+    await cachedBotSkillRuntime(root, async () => {
+      computeCount += 1;
+      return { pluginRoot: root, skills: [] };
+    });
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      const targetPath = String(target);
+      const numericFlags = typeof flags === 'number' ? flags : 0;
+      if (targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+        await fs.mkdir(enabledDir, { recursive: true });
+        await fs.writeFile(path.join(enabledDir, 'SKILL.md'), 'newcomer skill', 'utf8');
+        vi.spyOn(handle, 'writeFile').mockRejectedValue(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      }
+      return handle;
+    });
+    await expect(saveBotSkillSource(userDataDir, 'bot-2', 'toggle-roll', '---\nname: "toggle-roll"\n---\n\nfailed\n', { enabled: false }))
+      .rejects.toMatchObject({ code: 'ENOSPC' });
+    vi.restoreAllMocks();
+    expect(await fs.readFile(path.join(enabledDir, 'SKILL.md'), 'utf8')).toBe('newcomer skill');
+    expect(await fs.readFile(path.join(disabledDir, 'SKILL.md'), 'utf8')).toBe(origSource);
+    await cachedBotSkillRuntime(root, async () => {
+      computeCount += 1;
+      return { pluginRoot: root, skills: [] };
+    });
+    expect(computeCount).toBe(2);
+  });
+
+  it('refuses to publish when the temp file is swapped or its mode changes after handle close and preserves the newcomer', async () => {
+    const { record } = await saveBotSkill(userDataDir, 'bot-1', SAMPLE);
+    const filePath = record.filePath;
+    const oldContent = await fs.readFile(filePath, 'utf8');
+    let swappedTemp = '';
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      const targetPath = String(args[0]);
+      if (targetPath.endsWith('.tmp')) {
+        swappedTemp = targetPath;
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await realClose();
+          await fs.rename(targetPath, `${targetPath}.moved`);
+          await fs.writeFile(targetPath, 'OTHER', 'utf8');
+        };
+      }
+      return handle;
+    });
+    await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'FRESH' }))
+      .rejects.toMatchObject({ code: 'EEXIST' });
+    vi.restoreAllMocks();
+    expect(await fs.readFile(filePath, 'utf8')).toBe(oldContent);
+    expect(await fs.readFile(swappedTemp, 'utf8')).toBe('OTHER');
+    await fs.rm(swappedTemp, { force: true });
+    await fs.rm(`${swappedTemp}.moved`, { force: true });
+
+    if (process.platform !== 'win32') {
+      vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        const targetPath = String(args[0]);
+        if (targetPath.endsWith('.tmp')) {
+          const realClose = handle.close.bind(handle);
+          handle.close = async () => {
+            await realClose();
+            await fs.chmod(targetPath, 0o666);
+          };
+        }
+        return handle;
+      });
+      await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, body: 'WIDENED' }))
+        .rejects.toMatchObject({ code: 'EEXIST' });
+      vi.restoreAllMocks();
+      expect(await fs.readFile(filePath, 'utf8')).toBe(oldContent);
+      expect(await listTempFiles(path.dirname(filePath))).toEqual([]);
+    }
+  });
+
+  it.each(['saveBotSkill', 'saveBotSkillSource'] as const)(
+    'refuses to overwrite a placeholder created right after mkdir during new skill creation (%s)',
+    async entry => {
+      const slug = entry === 'saveBotSkill' ? 'weekly-report' : 'new-source-raced';
+      const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), slug);
+      const filePath = path.join(skillDir, 'SKILL.md');
+      const realMkdir = fs.mkdir.bind(fs);
+      let planted = false;
+      vi.spyOn(fs, 'mkdir').mockImplementation(async (...args) => {
+        const result = await realMkdir(...args);
+        if (String(args[0]) === skillDir && !planted) {
+          planted = true;
+          await fs.writeFile(filePath, 'OTHER', 'utf8');
+        }
+        return result;
+      });
+      if (entry === 'saveBotSkill') {
+        await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, expectedUpdatedAt: null }))
+          .rejects.toMatchObject({ code: 'EEXIST' });
+      } else {
+        await expect(saveBotSkillSource(userDataDir, 'bot-1', slug, '---\nname: "new-source-raced"\n---\n\nbody\n'))
+          .rejects.toMatchObject({ code: 'EEXIST' });
+      }
+      vi.restoreAllMocks();
+      expect(planted).toBe(true);
+      expect(await fs.readFile(filePath, 'utf8')).toBe('OTHER');
+      expect(await listTempFiles(skillDir)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'skips legacy migration without breaking reads when ownership or permissions cannot be preserved, then upgrades once conditions recover',
+    async () => {
+      for (const failureMode of ['chown-error', 'chown-noop', 'chmod-error', 'chmod-noop'] as const) {
+        const slug = `legacy-${failureMode}`;
+        const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), slug);
+        await fs.mkdir(skillDir, { recursive: true });
+        const filePath = path.join(skillDir, 'SKILL.md');
+        await fs.writeFile(filePath, LEGACY_SOURCE, 'utf8');
+        await fs.chmod(filePath, 0o644);
+        const realFilePath = fsSync.realpathSync.native(filePath);
+        const realOpen = fs.open.bind(fs);
+        vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+          const handle = await realOpen(target, flags, mode);
+          const targetPath = String(target);
+          const numericFlags = typeof flags === 'number' ? flags : 0;
+          if ((failureMode === 'chown-error' || failureMode === 'chown-noop')
+              && targetPath === realFilePath
+              && (numericFlags & constants.O_EXCL) === 0
+              && (numericFlags & constants.O_WRONLY) !== 0) {
+            const realStat = handle.stat.bind(handle);
+            vi.spyOn(handle, 'stat').mockImplementation((async (opts?: { bigint?: boolean }) => {
+              const stat = await realStat(opts as never) as unknown as Record<string, unknown>;
+              return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+                gid: typeof stat.gid === 'bigint' ? stat.gid + 1n : (stat.gid as number) + 1,
+              });
+            }) as typeof handle.stat);
+          }
+          if (targetPath.endsWith('.tmp') && (numericFlags & constants.O_EXCL) !== 0) {
+            if (failureMode === 'chown-error') {
+              vi.spyOn(handle, 'chown').mockRejectedValue(Object.assign(new Error('operation not permitted'), { code: 'EPERM' }));
+            } else if (failureMode === 'chown-noop') {
+              vi.spyOn(handle, 'chown').mockResolvedValue(undefined);
+            } else if (failureMode === 'chmod-error') {
+              vi.spyOn(handle, 'chmod').mockRejectedValue(Object.assign(new Error('operation not permitted'), { code: 'EPERM' }));
+            } else if (failureMode === 'chmod-noop') {
+              vi.spyOn(handle, 'chmod').mockResolvedValue(undefined);
+            }
+          }
+          return handle;
+        });
+
+        const unreadable = new Set<string>();
+        const record = await readBotSkill(userDataDir, 'bot-1', slug);
+        const source = await readBotSkillSource(userDataDir, 'bot-1', slug);
+        const listed = await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadable);
+        expect(record).toMatchObject({ slug, name: 'Legacy Skill', body: 'keep legacy body intact' });
+        expect(source).toContain('displayName: "Legacy Skill"');
+        expect(listed.some(item => item.slug === slug)).toBe(true);
+        expect(unreadable.has(slug)).toBe(false);
+        expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+        expect(await listTempFiles(skillDir)).toEqual([]);
+
+        vi.restoreAllMocks();
+        const recovered = await readBotSkill(userDataDir, 'bot-1', slug);
+        expect(recovered).toMatchObject({ slug, name: 'Legacy Skill', body: 'keep legacy body intact' });
+        expect(await fs.readFile(filePath, 'utf8')).toContain('displayName: "Legacy Skill"');
+        expect(await listTempFiles(skillDir)).toEqual([]);
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== 'darwin')(
+    'keeps a real foreign-group legacy skill readable on macOS without upgrading until group ownership can be preserved',
+    async ctx => {
+      if (typeof process.getuid !== 'function' || process.getuid() === 0
+          || typeof process.getgid !== 'function' || typeof process.getgroups !== 'function') {
+        ctx.skip();
+        return;
+      }
+      const foreignScratch = await fs.mkdtemp(path.join('/private/tmp', 'cindy-908-gid-'));
+      try {
+        const stagedPath = path.join(foreignScratch, 'SKILL.md');
+        await fs.writeFile(stagedPath, LEGACY_SOURCE, 'utf8');
+        await fs.chmod(stagedPath, 0o644);
+        const stagedStat = await fs.stat(stagedPath);
+        if (process.getgroups().includes(stagedStat.gid)) {
+          ctx.skip();
+          return;
+        }
+        const slug = 'real-foreign-gid-legacy';
+        const skillDir = path.join(botSkillsDir(userDataDir, 'bot-1'), slug);
+        await fs.mkdir(skillDir, { recursive: true });
+        const filePath = path.join(skillDir, 'SKILL.md');
+        await fs.rename(stagedPath, filePath);
+        const movedStat = await fs.stat(filePath);
+        expect(movedStat.gid).toBe(stagedStat.gid);
+
+        const unreadable = new Set<string>();
+        const record = await readBotSkill(userDataDir, 'bot-1', slug);
+        const source = await readBotSkillSource(userDataDir, 'bot-1', slug);
+        const listed = await listBotSkills(userDataDir, 'bot-1', true, true, undefined, unreadable);
+        expect(record).toMatchObject({ slug, name: 'Legacy Skill', body: 'keep legacy body intact' });
+        expect(source).toContain('displayName: "Legacy Skill"');
+        expect(listed.some(item => item.slug === slug)).toBe(true);
+        expect(unreadable.has(slug)).toBe(false);
+        expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+        expect((await fs.stat(filePath)).gid).toBe(stagedStat.gid);
+        expect(await listTempFiles(skillDir)).toEqual([]);
+
+        await expect(saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, slug, body: 'must reject foreign gid' }))
+          .rejects.toMatchObject({ code: 'EPERM' });
+        expect(await fs.readFile(filePath, 'utf8')).toBe(LEGACY_SOURCE);
+        expect(await listTempFiles(skillDir)).toEqual([]);
+
+        await fs.chown(filePath, process.getuid(), process.getgid());
+        const upgraded = await readBotSkill(userDataDir, 'bot-1', slug);
+        expect(upgraded).toMatchObject({ slug, name: 'Legacy Skill', body: 'keep legacy body intact' });
+        expect(await fs.readFile(filePath, 'utf8')).toContain('displayName: "Legacy Skill"');
+        expect(await listTempFiles(skillDir)).toEqual([]);
+      } finally {
+        await fs.rm(foreignScratch, { recursive: true, force: true });
+      }
+    },
+  );
 });

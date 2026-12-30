@@ -1,4 +1,4 @@
-import { promises as fs, lstatSync, mkdirSync, readFileSync, opendirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import fsSync, { constants, promises as fs, type BigIntStats, lstatSync, mkdirSync, readFileSync, opendirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
@@ -45,14 +45,16 @@ export type BotSkillErrorCode =
   | 'SKILL_LIMIT_REACHED'
   | 'READ_FAILED'
   | 'NOT_FOUND'
-  | 'OWNER_SCOPE_CHANGED';
+  | 'OWNER_SCOPE_CHANGED'
+  | 'FILE_BUSY';
 
 export class BotSkillStoreError extends Error {
   constructor(
     readonly errorCode: BotSkillErrorCode,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'BotSkillStoreError';
   }
 }
@@ -210,8 +212,336 @@ export function parseBotSkillFile(source: string): {
   };
 }
 
+const WINDOWS_RENAME_RETRY_INTERVAL_MS = 50;
+const WINDOWS_RENAME_RETRY_BUDGET_MS = 1000;
+const BUSY_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const activeSaveTargets = new Map<string, number>();
+
+function claimActiveSaveTarget(targetPath: string): () => void {
+  activeSaveTargets.set(targetPath, (activeSaveTargets.get(targetPath) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (activeSaveTargets.get(targetPath) ?? 1) - 1;
+    if (remaining > 0) activeSaveTargets.set(targetPath, remaining);
+    else activeSaveTargets.delete(targetPath);
+  };
+}
+
+function sameFileVersion(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+function resolveWriteTargetSync(filePath: string): string {
+  try {
+    return fsSync.realpathSync.native(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+  }
+  let current = filePath;
+  for (let hops = 0; hops < 40; hops += 1) {
+    const parent = path.dirname(current);
+    let resolvedParent: string | null = null;
+    try {
+      resolvedParent = fsSync.realpathSync.native(parent);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+    }
+    const candidate = resolvedParent ? path.join(resolvedParent, path.basename(current)) : current;
+    const stat = fsSync.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    if (!stat || !stat.isSymbolicLink()) return candidate;
+    current = path.resolve(path.dirname(candidate), fsSync.readlinkSync(candidate));
+  }
+  throw Object.assign(new Error('Too many symbolic links while resolving skill file'), { code: 'ELOOP' });
+}
+
+async function openWritableExisting(targetPath: string): Promise<BigIntStats | null> {
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(targetPath, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  let stat: BigIntStats | undefined;
+  let primaryError: unknown;
+  let hasError = false;
+  try {
+    stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) {
+      throw Object.assign(new Error('Skill target is not a regular file'), { code: 'EISDIR' });
+    }
+  } catch (error) {
+    primaryError = error;
+    hasError = true;
+  } finally {
+    try { await handle.close(); }
+    catch (closeError) {
+      if (!hasError) { primaryError = closeError; hasError = true; }
+    }
+  }
+  if (hasError) throw primaryError;
+  return stat!;
+}
+
+async function removeClaimedTemp(temporary: string, identity: BigIntStats): Promise<void> {
+  try {
+    const current = await fs.lstat(temporary, { bigint: true });
+    if (current.dev === identity.dev && current.ino === identity.ino) {
+      await fs.unlink(temporary);
+    }
+  } catch {
+    return;
+  }
+}
+
+async function createExclusiveSkillDir(skillDir: string): Promise<BigIntStats | null> {
+  await fs.mkdir(path.dirname(skillDir), { recursive: true });
+  try {
+    await fs.mkdir(skillDir);
+    return await fs.lstat(skillDir, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return null;
+    throw error;
+  }
+}
+
+async function removeClaimedEmptyDir(dir: string, identity: BigIntStats): Promise<void> {
+  try {
+    const current = await fs.lstat(dir, { bigint: true });
+    if (current.isDirectory() && current.dev === identity.dev && current.ino === identity.ino) {
+      await fs.rmdir(dir);
+    }
+  } catch {
+    return;
+  }
+}
+
+async function writeSkillFileAtomically(
+  filePath: string,
+  content: string,
+  options?: {
+    mustBeNew?: boolean;
+    expectedIdentity?: BigIntStats;
+    expectedContent?: string;
+    skipIfChanged?: true;
+  },
+): Promise<boolean> {
+  const targetPath = resolveWriteTargetSync(filePath);
+  if (options?.skipIfChanged && activeSaveTargets.has(targetPath)) return false;
+  const releaseSaveTarget = options?.skipIfChanged ? null : claimActiveSaveTarget(targetPath);
+  let tempIdentity: BigIntStats | null = null;
+  let finalTempIdentity: BigIntStats | null = null;
+  let temporary = '';
+  let renamed = false;
+  try {
+    if (options?.mustBeNew) {
+      const occupied = await fs.lstat(targetPath, { bigint: true }).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+      if (occupied) throw Object.assign(new Error('Skill file already exists'), { code: 'EEXIST' });
+    }
+    let existing: BigIntStats | null;
+    try {
+      existing = options?.mustBeNew ? null : await openWritableExisting(targetPath);
+    } catch (error) {
+      if (options?.skipIfChanged && (error as NodeJS.ErrnoException)?.code === 'EBUSY') return false;
+      throw error;
+    }
+    if (options?.skipIfChanged && options.expectedIdentity && (!existing || !sameFileVersion(existing, options.expectedIdentity))) {
+      return false;
+    }
+    temporary = path.join(path.dirname(targetPath), `.skill-${randomUUID()}.tmp`);
+    const createFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    const createMode = existing && process.platform !== 'win32' ? 0o600 : 0o666;
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(temporary, createFlags, createMode);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (options?.skipIfChanged && code && BUSY_FS_CODES.has(code)) return false;
+      throw error;
+    }
+    let primaryError: unknown;
+    let hasError = false;
+    let skipMigration = false;
+    const isMetadataPreservationError = (error: unknown): boolean => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      return code !== 'ENOSPC' && code !== 'EDQUOT' && code !== 'EIO';
+    };
+    try {
+      tempIdentity = await handle.stat({ bigint: true });
+      if (existing && process.platform !== 'win32') {
+        if (tempIdentity.uid !== existing.uid || tempIdentity.gid !== existing.gid) {
+          try {
+            await handle.chown(Number(existing.uid), Number(existing.gid));
+          } catch (error) {
+            if (options?.skipIfChanged && isMetadataPreservationError(error)) {
+              skipMigration = true;
+            } else {
+              throw error;
+            }
+          }
+          if (!skipMigration) {
+            const verified = await handle.stat({ bigint: true });
+            if (verified.uid !== existing.uid || verified.gid !== existing.gid) {
+              if (options?.skipIfChanged) {
+                skipMigration = true;
+              } else {
+                throw Object.assign(new Error('Could not preserve skill file ownership'), { code: 'EPERM' });
+              }
+            }
+          }
+        }
+      }
+      if (!skipMigration) {
+        await handle.writeFile(content, 'utf8');
+        if (existing && process.platform !== 'win32') {
+          try {
+            await handle.chmod(Number(existing.mode) & 0o777);
+          } catch (error) {
+            if (options?.skipIfChanged && isMetadataPreservationError(error)) {
+              skipMigration = true;
+            } else {
+              throw error;
+            }
+          }
+        }
+      }
+      if (!skipMigration) {
+        finalTempIdentity = await handle.stat({ bigint: true });
+        if (existing && process.platform !== 'win32' &&
+            (finalTempIdentity.mode & 0o777n) !== (existing.mode & 0o777n)) {
+          if (options?.skipIfChanged) {
+            skipMigration = true;
+          } else {
+            throw Object.assign(new Error('Could not preserve skill file permissions'), { code: 'EPERM' });
+          }
+        }
+      }
+    } catch (error) {
+      primaryError = error;
+      hasError = true;
+    } finally {
+      try { await handle.close(); }
+      catch (closeError) {
+        if (!hasError && !skipMigration) { primaryError = closeError; hasError = true; }
+      }
+    }
+    if (hasError) throw primaryError;
+    if (skipMigration) return false;
+
+    const verifyAndPublishSync = (): 'renamed' | 'skipped' | { error: NodeJS.ErrnoException } => {
+      const resolvedNow = resolveWriteTargetSync(filePath);
+      if (resolvedNow !== targetPath) {
+        if (options?.skipIfChanged) return 'skipped';
+        throw Object.assign(new Error('Skill target changed during save'), { code: 'EEXIST' });
+      }
+      if (options?.skipIfChanged && activeSaveTargets.has(targetPath)) return 'skipped';
+      const currentTarget = fsSync.lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+      if (options?.expectedIdentity) {
+        if (!currentTarget || currentTarget.isSymbolicLink() || !currentTarget.isFile() ||
+            !sameFileVersion(currentTarget, options.expectedIdentity)) {
+          return 'skipped';
+        }
+        if (options.expectedContent !== undefined) {
+          try {
+            if (fsSync.readFileSync(targetPath, 'utf8') !== options.expectedContent) {
+              return 'skipped';
+            }
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (code === 'ENOENT' || (code && BUSY_FS_CODES.has(code))) {
+              return 'skipped';
+            }
+            throw error;
+          }
+        }
+      } else if (existing) {
+        if (!currentTarget || currentTarget.isSymbolicLink() || !currentTarget.isFile() ||
+            !sameFileVersion(currentTarget, existing)) {
+          throw Object.assign(new Error('Skill target changed during save'), { code: 'EEXIST' });
+        }
+      } else if (currentTarget) {
+        throw Object.assign(new Error('Skill target appeared during save'), { code: 'EEXIST' });
+      }
+      const currentTemp = fsSync.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+      if (!currentTemp || currentTemp.isSymbolicLink() || !currentTemp.isFile() ||
+          !finalTempIdentity || !sameFileVersion(currentTemp, finalTempIdentity) ||
+          (process.platform !== 'win32' && (
+            currentTemp.uid !== finalTempIdentity.uid ||
+            currentTemp.gid !== finalTempIdentity.gid ||
+            (currentTemp.mode & 0o777n) !== (finalTempIdentity.mode & 0o777n)
+          ))) {
+        throw Object.assign(new Error('Temporary skill file changed before publish'), { code: 'EEXIST' });
+      }
+      try {
+        fsSync.renameSync(temporary, targetPath);
+        return 'renamed';
+      } catch (error) {
+        return { error: error as NodeJS.ErrnoException };
+      }
+    };
+
+    const retryEnabled = !options?.skipIfChanged && process.platform === 'win32';
+    const maxRetries = Math.ceil(WINDOWS_RENAME_RETRY_BUDGET_MS / WINDOWS_RENAME_RETRY_INTERVAL_MS);
+    const retryStartedAt = Date.now();
+    for (let retryCount = 0; ; retryCount += 1) {
+      const outcome = verifyAndPublishSync();
+      if (outcome === 'skipped') return false;
+      if (outcome === 'renamed') {
+        renamed = true;
+        return true;
+      }
+      const code = outcome.error.code;
+      if (options?.skipIfChanged && code && BUSY_FS_CODES.has(code)) {
+        return false;
+      }
+      if (!retryEnabled || !code || !BUSY_FS_CODES.has(code)) {
+        throw outcome.error;
+      }
+      const elapsed = Math.max(0, Date.now() - retryStartedAt);
+      if (retryCount >= maxRetries || elapsed >= WINDOWS_RENAME_RETRY_BUDGET_MS) {
+        throw new BotSkillStoreError(
+          'FILE_BUSY',
+          'Skill file is in use by another program. Close it and try again; the previous version is unchanged.',
+          { cause: outcome.error },
+        );
+      }
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(WINDOWS_RENAME_RETRY_INTERVAL_MS, Math.max(1, WINDOWS_RENAME_RETRY_BUDGET_MS - elapsed))),
+      );
+    }
+  } finally {
+    releaseSaveTarget?.();
+    if (!renamed && tempIdentity && temporary) {
+      await removeClaimedTemp(temporary, finalTempIdentity ?? tempIdentity);
+    }
+  }
+}
+
 export async function readCompatibleBotSkillSource(filePath: string, slug: string, persist = true): Promise<string> {
-  const source = await fs.readFile(filePath, 'utf8');
+  const handle = await fs.open(filePath, 'r');
+  let source = '';
+  let readIdentity: BigIntStats | undefined;
+  let primaryError: unknown;
+  let hasError = false;
+  try {
+    readIdentity = await handle.stat({ bigint: true });
+    source = await handle.readFile('utf8');
+  } catch (error) {
+    primaryError = error;
+    hasError = true;
+  } finally {
+    try { await handle.close(); }
+    catch (closeError) {
+      if (!hasError) { primaryError = closeError; hasError = true; }
+    }
+  }
+  if (hasError) throw primaryError;
   const normalized = source.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---\n?/.exec(normalized);
   if (!match) return source;
@@ -233,8 +563,12 @@ export async function readCompatibleBotSkillSource(filePath: string, slug: strin
     body: parsed.body,
   });
   if (persist) {
-    await fs.writeFile(filePath, migrated, 'utf8');
-    invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
+    const written = await writeSkillFileAtomically(filePath, migrated, {
+      expectedIdentity: readIdentity!,
+      expectedContent: source,
+      skipIfChanged: true,
+    });
+    if (written) invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
   }
   return migrated;
 }
@@ -289,7 +623,7 @@ export function assertBotSkillDirectory(anchor: string, directory: string): void
   for (const segment of relative.split(path.sep)) {
     current = path.join(current, segment);
     try {
-      if (!lstatSync(current).isDirectory()) throw new BotSkillStoreError('INVALID_ARGS', 'Skill location is not a directory');
+      if (!lstatSync(current, { bigint: true }).isDirectory()) throw new BotSkillStoreError('INVALID_ARGS', 'Skill location is not a directory');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
@@ -311,7 +645,7 @@ async function readSkillFilePath(skillDir: string, unlinked = false, strict = fa
   for (const candidate of ['SKILL.md', 'skill.md']) {
     const filePath = path.join(skillDir, candidate);
     try {
-      if ((await (unlinked ? fs.lstat(filePath) : fs.stat(filePath))).isFile()) return filePath;
+      if ((await (unlinked ? fs.lstat(filePath, { bigint: true }) : fs.stat(filePath, { bigint: true }))).isFile()) return filePath;
     } catch (error) {
       if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -561,7 +895,7 @@ async function strictSkillFilePath(skillDir: string): Promise<string | null> {
   for (const candidate of ['SKILL.md', 'skill.md']) {
     const filePath = path.join(skillDir, candidate);
     try {
-      if ((await fs.stat(filePath)).isFile()) return filePath;
+      if ((await fs.stat(filePath, { bigint: true })).isFile()) return filePath;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
@@ -604,12 +938,38 @@ export async function saveBotSkillSource(userDataDir: string, botId: string, slu
     await ensureLayout(userDataDir, botId);
     const enabled = options.enabled ?? previous?.enabled !== false;
     const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    if (previous && (previous.enabled !== false) !== enabled) {
+    const movedFrom = previous && (previous.enabled !== false) !== enabled
+      ? resolveSkillDir(userDataDir, botId, slug, !enabled) : null;
+    let movedIdentity: BigIntStats | null = null;
+    if (movedFrom) {
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
-      await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
+      movedIdentity = await fs.lstat(movedFrom, { bigint: true });
+      await fs.rename(movedFrom, skillDir);
     }
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
+    let createdDirIdentity: BigIntStats | null = null;
+    try {
+      if (!movedFrom) createdDirIdentity = await createExclusiveSkillDir(skillDir);
+      await writeSkillFileAtomically(path.join(skillDir, 'SKILL.md'), source, { mustBeNew: !previous });
+    } catch (error) {
+      if (movedFrom && movedIdentity) {
+        let rolledBack = false;
+        try {
+          const currentMoved = await fs.lstat(skillDir, { bigint: true });
+          const sourceOccupied = await fs.lstat(movedFrom, { bigint: true }).then(() => true, (statError: NodeJS.ErrnoException) => statError.code !== 'ENOENT');
+          if (currentMoved.dev === movedIdentity.dev &&
+              currentMoved.ino === movedIdentity.ino && !sourceOccupied) {
+            await fs.rename(skillDir, movedFrom);
+            rolledBack = true;
+          }
+        } catch {
+          rolledBack = false;
+        }
+        if (!rolledBack) invalidateBotSkillCaches(key);
+      } else if (createdDirIdentity) {
+        await removeClaimedEmptyDir(skillDir, createdDirIdentity);
+      }
+      throw error;
+    }
     invalidateBotSkillCaches(key);
   });
   skillWrites.set(key, pending);
@@ -676,13 +1036,18 @@ async function writeBotSkill(
   const created = !previous;
   await ensureLayout(userDataDir, botId);
   const skillDir = resolveSkillDir(userDataDir, botId, slug, previous?.enabled !== false);
-  await fs.mkdir(skillDir, { recursive: true });
+  const createdDirIdentity = await createExclusiveSkillDir(skillDir);
   const filePath = path.join(skillDir, 'SKILL.md');
-  await fs.writeFile(
-    filePath,
-    renderBotSkillFile({ slug, name, description, updatedAt, body }),
-    'utf8',
-  );
+  try {
+    await writeSkillFileAtomically(
+      filePath,
+      renderBotSkillFile({ slug, name, description, updatedAt, body }),
+      { mustBeNew: created },
+    );
+  } catch (error) {
+    if (createdDirIdentity) await removeClaimedEmptyDir(skillDir, createdDirIdentity);
+    throw error;
+  }
   invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
   return {
     record: { slug, name, description, updatedAt, body, dirPath: skillDir, filePath, ...(previous?.enabled === false ? { enabled: false } : {}) },
@@ -709,20 +1074,20 @@ type ImportStandard = { standard: string; layer(source: string): string };
 
 function publishOverStarter(home: string, initial: string, target: string, staged: string, standard: string): boolean {
   const pristine = (dir: string) => {
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+    if (!lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isDirectory()) return false;
     const folder = opendirSync(dir);
     try {
       const first = folder.readSync();
       if (first?.name !== 'SKILL.md' || !first.isFile() || folder.readSync()) return false;
     } finally { folder.closeSync(); }
     const file = path.join(dir, 'SKILL.md');
-    return lstatSync(file).size === Buffer.byteLength(standard) && readFileSync(file, 'utf8') === standard;
+    return lstatSync(file, { bigint: true }).size === BigInt(Buffer.byteLength(standard)) && readFileSync(file, 'utf8') === standard;
   };
   const root = realpathSync(home);
   for (const dir of new Set([path.dirname(initial), path.dirname(target), path.dirname(staged)])) {
     if (realpathSync(dir) !== path.join(root, path.relative(home, dir))) throw new Error('Invalid imported skill location');
   }
-  if (!pristine(initial) || (initial !== target && lstatSync(target, { throwIfNoEntry: false }))) return false;
+  if (!pristine(initial) || (initial !== target && lstatSync(target, { bigint: true, throwIfNoEntry: false }))) return false;
   const backup = `${staged}-starter`;
   renameSync(initial, backup);
   try {
@@ -758,7 +1123,7 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
   assertOwner();
   const projectStandard = projectSkillDirs.has(botSkillRootDir(userDataDir, botId)) ? standard : undefined;
   try {
-    await fs.lstat(resolveSkillDir(userDataDir, botId, slug, !enabled));
+    await fs.lstat(resolveSkillDir(userDataDir, botId, slug, !enabled), { bigint: true });
     if (!projectStandard || enabled) throw new BotSkillStoreError('INVALID_ARGS', 'Imported skill conflicts with an existing skill');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -769,10 +1134,10 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
   await fs.mkdir(temporary, { mode: 0o700 });
   try {
     await populate(temporary);
-    const manifest = await fs.lstat(path.join(temporary, 'SKILL.md'));
+    const manifest = await fs.lstat(path.join(temporary, 'SKILL.md'), { bigint: true });
     if (!manifest.isFile() || !manifest.size) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid imported skill entrypoint');
     if (projectStandard) {
-      if (manifest.size > 2 * BOT_SKILL_MAX_BODY_BYTES) throw new BotSkillStoreError('SKILL_BODY_TOO_LARGE', 'Skill body too large');
+      if (manifest.size > BigInt(2 * BOT_SKILL_MAX_BODY_BYTES)) throw new BotSkillStoreError('SKILL_BODY_TOO_LARGE', 'Skill body too large');
       const entry = path.join(temporary, 'SKILL.md');
       const source = await fs.readFile(entry, 'utf8');
       await fs.writeFile(entry, projectStandard.layer(source));
@@ -781,7 +1146,7 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
         invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
         return;
       }
-      if (!enabled && await fs.lstat(resolveSkillDir(userDataDir, botId, slug, true)).catch(e => {
+      if (!enabled && await fs.lstat(resolveSkillDir(userDataDir, botId, slug, true), { bigint: true }).catch(e => {
         if (e.code === 'ENOENT') return null;
         throw e;
       })) throw new BotSkillStoreError('INVALID_ARGS', 'Imported skill conflicts with an existing skill');
@@ -793,7 +1158,7 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
     }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      if (!(await fs.lstat(target)).isDirectory()) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid imported skill folder');
+      if (!(await fs.lstat(target, { bigint: true })).isDirectory()) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid imported skill folder');
       await compareImportedSkillDirectory(temporary, target, assertOwner);
     }
     assertOwner();
@@ -805,28 +1170,29 @@ async function compareImportedSkillDirectory(source: string, target: string, ass
   for await (const entry of await fs.opendir(source)) {
     assertOwner();
     const left = path.join(source, entry.name), right = path.join(target, entry.name);
-    const a = await fs.lstat(left), b = await fs.lstat(right);
+    const a = await fs.lstat(left, { bigint: true }), b = await fs.lstat(right, { bigint: true });
     if (a.isSymbolicLink()) {
       if (!b.isSymbolicLink() || await fs.readlink(left) !== await fs.readlink(right)) throw new BotSkillStoreError('INVALID_ARGS', 'Imported interpreter was edited');
     } else if (a.isDirectory()) {
       if (!b.isDirectory()) throw changed();
       await compareImportedSkillDirectory(left, right, assertOwner);
     } else {
-      if (!a.isFile() || !b.isFile() || a.size !== b.size || process.platform !== 'win32' && (a.mode & 0o111) !== (b.mode & 0o111)) throw changed();
+      if (!a.isFile() || !b.isFile() || a.size !== b.size || process.platform !== 'win32' && (a.mode & 0o111n) !== (b.mode & 0o111n)) throw changed();
       const x = await fs.open(left, 'r');
       try {
         const y = await fs.open(right, 'r');
         try {
           const bx = Buffer.alloc(64 * 1024), by = Buffer.alloc(bx.length);
-          for (let offset = 0; offset < a.size;) {
+          const totalSize = Number(a.size);
+          for (let offset = 0; offset < totalSize;) {
             assertOwner();
-            const count = Math.min(bx.length, a.size - offset);
+            const count = Math.min(bx.length, totalSize - offset);
             const rx = await x.read(bx, 0, count, offset), ry = await y.read(by, 0, count, offset);
             if (rx.bytesRead !== count || ry.bytesRead !== count || !bx.subarray(0, count).equals(by.subarray(0, count))) throw changed();
             offset += count;
           }
-          const after = await y.stat();
-          if (after.size !== b.size || after.mtimeMs !== b.mtimeMs || after.ctimeMs !== b.ctimeMs) throw changed();
+          const after = await y.stat({ bigint: true });
+          if (after.size !== b.size || after.mtimeNs !== b.mtimeNs || after.ctimeNs !== b.ctimeNs) throw changed();
         } finally { await y.close(); }
       } finally { await x.close(); }
     }
@@ -844,7 +1210,7 @@ export async function deleteBotSkill(
   return withBotSkillWrite(root, async () => {
     assertWritable();
     const slots = [true, false].map(enabled => settingsSkillDir(userDataDir, botId, slug, enabled, access));
-    const existing = slots.find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
+    const existing = slots.find(dir => lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isDirectory());
     if (!existing) {
       if (!access) return false;
       if (normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
