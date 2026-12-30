@@ -2004,16 +2004,15 @@ export class ClaudeCodeAgent extends BaseAgent {
       return next;
     };
     const buildMcpServers = (): Record<string, McpServerConfig> | undefined => {
+      closeAllAppliedHostMcpServers();
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client && (!hosted || client.hostToolsOnly)) {
-        appliedHostMcpServers = new Map();
         hostMcpServerNames = new Set([client.mcpName ?? 'client']);
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { [client.mcpName ?? 'client']: { type: 'http', url: client.url, headers: { Authorization: `Bearer ${client.token}` } } };
       }
       if (hosted) {
-        appliedHostMcpServers = new Map();
         const headers = { Authorization: `Bearer ${hosted.tunnelToken}` };
         const out: Record<string, McpServerConfig> = Object.create(null);
         for (const name of [DEVICE_HOSTED_EXEC_MCP_SERVER, ...hosted.mcpServers]) {
@@ -6383,6 +6382,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           try { q.close(); } catch (closeError) {
             log.warn('invalid resume recovery: closing replacement query after handle close failed', { error: String(closeError) });
           }
+          closeAllAppliedHostMcpServers();
           log.debug('invalid resume recovery aborted: handle closed during rebuild');
           return true;
         }
@@ -6638,6 +6638,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 error: String(e),
               });
             }
+            closeAllAppliedHostMcpServers();
             throw new Error('Claude send cancelled before acceptance');
           }
           startForwardLoop(q);
