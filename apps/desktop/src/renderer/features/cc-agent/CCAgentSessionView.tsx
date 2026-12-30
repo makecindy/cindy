@@ -6990,6 +6990,7 @@ function CCAgentSessionContent({
       questions: pendingAskUser.questions,
       isPending: true,
       hasUnloadedOlderHistory: hasMoreMessages,
+      allowPendingAnchorTarget: false,
     });
   }, [pendingAskUser, timelineMessages, hasMoreMessages]);
   const handleJumpToPendingAskSource = useCallback(

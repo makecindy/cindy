@@ -763,6 +763,21 @@ describe('AskUserQuestionPrompt action labels', () => {
         askUserRequestId: 'req-old',
         syntheticPendingSnapshot: true,
       },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] resume',
+        isSyntheticTrigger: true,
+        systemCardType: 'auto-resume',
+      },
     ]);
 
     expect(context).toEqual([
@@ -774,6 +789,17 @@ describe('AskUserQuestionPrompt action labels', () => {
         text: 'Here is the updated banner',
         hasImage: true,
         imageRefs: ['cindy-media://blobs/banner.png'],
+      },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
       },
     ]);
   });

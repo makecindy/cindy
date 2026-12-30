@@ -1477,7 +1477,7 @@ describe('interaction shared model', () => {
     })).toEqual(target);
   });
 
-  it('never targets an unrendered pending ask_user row and skips empty assistant messages', () => {
+  it('respects allowPendingAnchorTarget and excludes empty assistants and hidden synthetic users', () => {
     const timelineSameTurnAfter: AskQuestionContextMessage[] = [
       { clientId: 'u-1', role: 'user' },
       { clientId: 'asst-empty', role: 'assistant', text: '   ' },
@@ -1490,6 +1490,14 @@ describe('interaction shared model', () => {
         persistId: 'ask-pending',
         requestId: 'req-1',
         isPending: true,
+      }),
+    ).toEqual({ clientId: 'ask-pending', kind: 'context' });
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'asst-after', kind: 'context' });
 
@@ -1505,8 +1513,56 @@ describe('interaction shared model', () => {
         persistId: 'ask-pending',
         requestId: 'req-2',
         isPending: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'u-1', kind: 'context' });
+
+    const timelineSyntheticTriggerTurn: AskQuestionContextMessage[] = [
+      { clientId: 'u-prev', role: 'user' },
+      { clientId: 'asst-prev', role: 'assistant', text: 'Previous turn reply' },
+      { clientId: 'u-synth', role: 'user', isSyntheticTrigger: true },
+      { clientId: 'tu-1', role: 'tool_use', toolUseId: 'call-1' },
+      { clientId: 'ask-synth', role: 'ask_user', askUserRequestId: 'req-synth' },
+      { clientId: 'u-next', role: 'user' },
+      { clientId: 'asst-next', role: 'assistant', text: 'Later turn reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerTurn, {
+        persistId: 'ask-synth',
+        requestId: 'req-synth',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'tu-1', kind: 'context' });
+
+    const timelineSyntheticTriggerWithoutTool: AskQuestionContextMessage[] = [
+      { clientId: 'u-synth-text', role: 'user', text: '[UI_ACTION_TRIGGER] continue' },
+      { clientId: 'ask-synth-empty', role: 'ask_user', askUserRequestId: 'req-synth-empty' },
+      { clientId: 'u-next', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerWithoutTool, {
+        persistId: 'ask-synth-empty',
+        requestId: 'req-synth-empty',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+
+    const timelineOnlyHiddenSyntheticAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-1', role: 'assistant', text: 'Draft before question' },
+      { clientId: 'ask-quiet', role: 'ask_user', askUserRequestId: 'req-quiet' },
+      { clientId: 'u-synth-after', role: 'user', isSyntheticTrigger: true },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineOnlyHiddenSyntheticAfter, {
+        persistId: 'ask-quiet',
+        requestId: 'req-quiet',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
 
     const timelineImageOnlyAssistant: AskQuestionContextMessage[] = [
       { clientId: 'u-1', role: 'user' },
@@ -1519,6 +1575,7 @@ describe('interaction shared model', () => {
         persistId: 'ask-pending',
         requestId: 'req-3',
         isPending: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'asst-img', kind: 'image' });
   });
@@ -1534,6 +1591,7 @@ describe('interaction shared model', () => {
         requestId: 'req-old',
         isPending: true,
         hasUnloadedOlderHistory: false,
+        allowPendingAnchorTarget: false,
       }),
     ).toBeNull();
     expect(
@@ -1542,6 +1600,7 @@ describe('interaction shared model', () => {
         requestId: 'req-old',
         isPending: true,
         hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
 
@@ -1556,6 +1615,7 @@ describe('interaction shared model', () => {
         requestId: 'req-boundary',
         isPending: true,
         hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'ask-boundary', kind: 'context', resolveAroundAnchor: true });
 
@@ -1570,6 +1630,7 @@ describe('interaction shared model', () => {
         requestId: 'req-old',
         isPending: true,
         assumeNewerMessages: true,
+        allowPendingAnchorTarget: false,
       }),
     ).toEqual({ clientId: 'asst-old', kind: 'context' });
   });

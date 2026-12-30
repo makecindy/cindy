@@ -4,6 +4,7 @@ import { permissionPreviewText, type PermissionFileChange } from './permissionPr
 import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
+import { isSyntheticTriggerText } from './syntheticTrigger.js';
 export * from './permissionPreview.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -139,6 +140,7 @@ export interface AskQuestionContextMessage {
   askUserRequestId?: string;
   hasImage?: boolean;
   imageRefs?: readonly string[];
+  isSyntheticTrigger?: boolean;
 }
 
 export interface AskQuestionContextTarget {
@@ -2041,6 +2043,7 @@ export function findAskQuestionContextTarget(
     isPending?: boolean;
     hasUnloadedOlderHistory?: boolean;
     assumeNewerMessages?: boolean;
+    allowPendingAnchorTarget?: boolean;
   },
 ): AskQuestionContextTarget | null {
   if (!messages.length) return null;
@@ -2076,7 +2079,10 @@ export function findAskQuestionContextTarget(
     );
 
   const isConversationUser = (msg: AskQuestionContextMessage): boolean =>
-    msg.role === 'user' && !isAnsweredAsyncQuestionClientId(msg.clientId);
+    msg.role === 'user'
+    && msg.isSyntheticTrigger !== true
+    && !isAnsweredAsyncQuestionClientId(msg.clientId)
+    && (msg.text === undefined || !isSyntheticTriggerText(msg.text));
 
   let anchorIndex = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2177,16 +2183,20 @@ export function findAskQuestionContextTarget(
       }
     }
     if (hasNewerConversationMessage) {
-      const fallbackId =
-        nearestAssistantInTurn
-        || nearestAssistantAfterInTurn
-        || turnUserClientId
-        || nearestToolUseInTurn
-        || null;
+      const anchorClientId = messages[anchorIndex]!.clientId || anchor.persistId || null;
+      const allowPendingAnchor = anchor.allowPendingAnchorTarget !== false;
+      const fallbackId = allowPendingAnchor
+        ? (nearestAssistantInTurn || anchorClientId)
+        : (
+            nearestAssistantInTurn
+            || nearestAssistantAfterInTurn
+            || turnUserClientId
+            || nearestToolUseInTurn
+            || null
+          );
       if (fallbackId) {
         return { clientId: fallbackId, kind: 'context' };
       }
-      const anchorClientId = messages[anchorIndex]!.clientId || anchor.persistId || null;
       if (anchor.hasUnloadedOlderHistory && anchorClientId) {
         return { clientId: anchorClientId, kind: 'context', resolveAroundAnchor: true };
       }

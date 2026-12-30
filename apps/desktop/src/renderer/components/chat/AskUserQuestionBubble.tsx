@@ -16,6 +16,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
@@ -65,6 +66,10 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
             .map((image) => ('url' in image ? image.url || image.originalName : image.originalName || ''))
             .filter((ref) => ref.trim().length > 0)
         : [];
+    const isHiddenSyntheticTrigger =
+      msg.role === 'user'
+      && !msg.systemCardType
+      && (msg.isSyntheticTrigger === true || isSyntheticTriggerText(msg.content));
     result.push({
       clientId: msg.clientId,
       id: msg.id,
@@ -74,6 +79,7 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
       ...(imageRefs.length > 0 ? { imageRefs } : {}),
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.askUserRequestId ? { askUserRequestId: msg.askUserRequestId } : {}),
+      ...(isHiddenSyntheticTrigger ? { isSyntheticTrigger: true } : {}),
     });
   }
   return result;
