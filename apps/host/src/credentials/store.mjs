@@ -311,20 +311,24 @@ export async function createCredentialStore(options) {
       const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
       const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
       const temp = `${file}.tmp-${randomUUID()}`;
-      fs.writeFileSync(temp, encrypted, { mode: 0o600 });
       let replaced = false;
       try {
+        fs.writeFileSync(temp, encrypted, { mode: 0o600 });
         assertCommit?.();
         const hadPrimary = fs.existsSync(file);
         if (hadPrimary && fs.existsSync(backup)) {
           fs.rmSync(backup, { force: true });
         }
         try {
-          renameSyncWithRetry(temp, file, false);
+          let initialAttempt = 0;
+          renameSyncWithRetry(temp, file, false, () => {
+            if (initialAttempt > 0) assertCommit?.();
+            initialAttempt += 1;
+          });
           replaced = true;
         } catch (error) {
           const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-          if (code !== 'EPERM' && code !== 'EEXIST') throw error;
+          if ((code !== 'EPERM' && code !== 'EEXIST') || !fs.existsSync(file)) throw error;
           if (fs.existsSync(backup)) {
             assertCommit?.();
             fs.rmSync(backup, { force: true });

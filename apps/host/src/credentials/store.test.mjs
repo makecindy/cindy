@@ -378,3 +378,57 @@ test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes c
   assert.equal(await store.readSnapshot('cindy_auth_session_v1'), null);
   assert.equal(store.revision('cindy_auth_session_v1'), null);
 });
+
+test('write preserves sole .enc.bak on EPERM, rechecks assertCommit on rename retry, and cleans failed temp writes', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  store.write('cindy_auth_session_v1', 'sole-backup-secret');
+  fs.renameSync(primaryFile, backupFile);
+  const realRenameSync = fs.renameSync;
+  const epermMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (String(to) === primaryFile) {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }
+    return realRenameSync(from, to);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'replacement-secret'), { code: 'EPERM' });
+  epermMock.mock.restore();
+  assert.equal(fs.existsSync(backupFile), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'sole-backup-secret');
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+
+  store.write('cindy_auth_session_v1', 'before-retry-hold');
+  let retryFailedOnce = false;
+  let heldDuringRetry = false;
+  const ebusyMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!retryFailedOnce && String(to) === primaryFile) {
+      retryFailedOnce = true;
+      heldDuringRetry = true;
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    }
+    return realRenameSync(from, to);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'after-retry-hold', () => {
+    if (heldDuringRetry) throw new Error('held_before_retry');
+  }), /held_before_retry/);
+  ebusyMock.mock.restore();
+  assert.equal(store.read('cindy_auth_session_v1'), 'before-retry-hold');
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+
+  const realWriteFileSync = fs.writeFileSync;
+  const enospcMock = t.mock.method(fs, 'writeFileSync', (target, data, options) => {
+    if (String(target).includes('.tmp-')) {
+      realWriteFileSync(target, 'partial-ciphertext', options);
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    return realWriteFileSync(target, data, options);
+  });
+  assert.throws(() => store.write('cindy_auth_session_v1', 'never-written'), { code: 'ENOSPC' });
+  enospcMock.mock.restore();
+  assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
+  assert.equal(store.read('cindy_auth_session_v1'), 'before-retry-hold');
+});
