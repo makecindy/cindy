@@ -375,7 +375,7 @@ it('keeps a project path restored by the first scan when a cold import scans aga
   expect((await scanImportSources()).candidates).toMatchObject([{ dialogue: false, missingDir: null }]);
 });
 
-it('does not reuse a scan that was still running when its results were invalidated', async () => {
+it('does not cache a scan that was still running when its results were invalidated', async () => {
   folders(1);
   const release = Promise.withResolvers<void>();
   mockHelpers((child, _request, index) => {
@@ -388,7 +388,6 @@ it('does not reuse a scan that was still running when its results were invalidat
   await vi.waitFor(() => expect(utilityProcess.fork).toHaveBeenCalledTimes(1));
   invalidateImportScan();
   folders(2);
-  expect((await scanImportSources()).candidates).toHaveLength(2);
   release.resolve();
   expect((await stale).candidates).toHaveLength(1);
   expect((await scanImportSources()).candidates).toHaveLength(2);

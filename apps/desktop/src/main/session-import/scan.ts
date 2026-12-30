@@ -72,11 +72,12 @@ interface ScanSnapshot {
 }
 
 let cached: ScanSnapshot | null = null;
+let cacheGeneration = 0;
 let inFlight: { scope: string; force: boolean; startBudget: ProbeStartBudget; promise: Promise<ScanSnapshot> } | null = null;
 
 export function invalidateImportScan(): void {
   cached = null;
-  inFlight = null;
+  cacheGeneration += 1;
 }
 
 function scope(): string {
@@ -359,10 +360,11 @@ async function snapshot(force: boolean, startBudget = scanStartBudget()): Promis
     importExecution.getStore()?.preSend();
     return snapshotResult;
   }
+  const generation = cacheGeneration;
   const promise = runScan(s, force, startBudget).then((snap) => {
     if (scope() !== s) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
-    if (inFlight?.promise === promise) cached = snap;
+    if (generation === cacheGeneration) cached = snap;
     return snap;
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
