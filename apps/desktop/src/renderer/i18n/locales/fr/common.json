@@ -449,6 +449,9 @@
       "moved": "Déplacée de {{from}} vers {{to}}",
       "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
       "anotherComputer": "un autre ordinateur"
+    },
+    "headerChip": {
+      "waiting": "Vers {{name}}"
     }
   },
   "taskMigration": {
@@ -12479,6 +12482,9 @@
         "keepCurrent": "Conserver la visibilité actuelle",
         "requireOne": "Choisissez au moins un service ou un membre",
         "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+        "payloadTooLarge": "La liste de visibilité dépasse 512 Kio. Retirez des éléments et réessayez.",
+        "previousPage": "Page précédente",
+        "nextPage": "Page suivante",
         "notFound": "Introuvable",
         "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
         "unresolvedLabel": "Noms non reconnus",
@@ -12551,6 +12557,7 @@
         "server": "Erreur du serveur. Réessayez plus tard.",
         "network": "Échec de connexion. Vérifiez le réseau et l’URL."
       },
+      "headersUnreadable": "Les en-têtes enregistrés sont illisibles sur cet appareil. Modifiez le serveur pour les saisir à nouveau ou supprimez-le.",
       "editAria": "Modifier",
       "deleteAria": "Supprimer",
       "addCustom": {
@@ -12576,6 +12583,7 @@
         "tokenSaved": "Enregistré",
         "tokenHelp": "Utilisé pour l'authentification : Claude l'envoie dans un en-tête Authorization: Bearer ; Codex ne prend en charge que l'authentification Bearer.",
         "headers": "En-têtes (facultatif)",
+        "headersUnreadableHelp": "Les en-têtes enregistrés sont illisibles sur cet appareil. Saisissez de nouveaux en-têtes et enregistrez pour les remplacer, ou laissez vide pour conserver les données chiffrées existantes.",
         "headerNamePlaceholder": "Nom de l'en-tête",
         "headerValuePlaceholder": "Valeur",
         "addHeader": "Ajouter un en-tête",
@@ -13377,6 +13385,9 @@
           "line": "Coupures à répétition",
           "title": "La connexion ne cesse de se couper",
           "body": "Vérifiez d’abord votre réseau. Si cela persiste, redémarrez Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "L’inscription à Agent-Net n’a pas pu être vérifiée"
         },
         "relay-down": {
           "state": "Cet ordinateur, direct uniquement",
@@ -15553,6 +15564,51 @@
   "bots": {
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
+    "decisions": {
+      "waiting_one": "{{count}} décision vous attend",
+      "waiting_other": "{{count}} décisions vous attendent",
+      "waiting_many": "{{count}} décisions vous attendent",
+      "allDone": "Tout est décidé",
+      "mainChat": "Discussion principale",
+      "thisComputer": "cet ordinateur",
+      "runsOn": "S’exécute sur {{device}}",
+      "recommended": "Recommandé",
+      "condition": "Ajouter une condition (facultatif)",
+      "reply": "Écrivez votre réponse",
+      "send": "Envoyer",
+      "deny": "Ne pas autoriser",
+      "allowOnce": "Autoriser une fois",
+      "visual": "Il faut voir les images pour choisir.",
+      "failed_one": "{{count}} échec",
+      "failed_other": "{{count}} échecs",
+      "failed_many": "{{count}} échecs",
+      "openTask": "Ouvrir la tâche",
+      "openMain": "Ouvrir le chat principal",
+      "recovered": "Rétabli ou déjà traité",
+      "problem": {
+        "interrupted": "Interrompu en cours de route.",
+        "attention": "Votre attention est requise.",
+        "blocked": "Bloqué, votre intervention est requise.",
+        "config": "La configuration est incomplète.",
+        "signIn": "Le compte du modèle est déconnecté ou sans accès.",
+        "quota": "Le quota du modèle est épuisé."
+      },
+      "openTopic": "Ouvrir le sujet",
+      "openToChoose": "Voir les images pour choisir",
+      "offline": "Cet ordinateur est hors ligne. Réessayez une fois reconnecté.",
+      "elsewhere": "Traité ailleurs",
+      "ended": "Déjà terminé, votre réponse n’a pas été utilisée",
+      "allowed": "Autorisé une fois",
+      "denied": "Non autorisé",
+      "answered": "Réponse : {{answer}}",
+      "unconfirmed": "Envoi pas encore confirmé. Vérifiez le résultat dans le sujet.",
+      "retry": "Non envoyé. Vous pouvez réessayer.",
+      "open": {
+        "complex": "À traiter dans le sujet d’origine.",
+        "long": "Le contenu est long. Lisez-le en entier dans le sujet avant de décider.",
+        "unavailable": "Impossible de charger le contenu pour le moment. Consultez le sujet."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Attend votre confirmation",
       "error": "Requiert votre attention",
@@ -21516,6 +21572,7 @@
       "openModelFailed": "Impossible d'ouvrir le modèle",
       "modelLoading": "Chargement du modèle 3D…",
       "modelLoadFailed": "Échec du chargement du modèle 3D",
+      "modelRemoteOnly": "Pour l’instant, les modèles 3D ne peuvent être tournés que sur l’ordinateur de la tâche.",
       "videoCopied": "Vidéo copiée",
       "copyVideo": "Copier la vidéo",
       "revealVideo": "Afficher la vidéo dans le dossier",
@@ -21525,6 +21582,11 @@
       "audioDescriptionCopied": "Description copiée",
       "revealAudio": "Afficher l'audio dans le dossier",
       "audioUnavailable": "Audio indisponible",
+      "audioLoading": "Chargement de l’audio. Cliquez pour annuler",
+      "audioSlow": "Le réseau est lent. Chargement en cours…",
+      "audioUnreachable": "L’ordinateur de la tâche est injoignable. Réessayez une fois qu’il est en ligne.",
+      "audioMissing": "Ce fichier audio n’est plus sur l’ordinateur de la tâche.",
+      "audioLoadFailed": "Impossible de charger l’audio.",
       "audioUntitled": "Sans titre",
       "soundEffectUntitled": "Effet sonore sans titre",
       "revealSoundEffect": "Afficher l'effet sonore dans le dossier"
@@ -24466,6 +24528,17 @@
     "max": "Maximal",
     "ultra": "Ultra",
     "persistent": "Persistant"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Réponses rapides avec raisonnement léger",
+      "medium": "Équilibre entre vitesse et profondeur",
+      "high": "Raisonnement approfondi pour les tâches difficiles",
+      "xhigh": "Raisonnement étendu pour les problèmes complexes",
+      "max": "Raisonnement maximal sur un seul Agent ; ne lance pas de sous-Agents automatiquement",
+      "ultra": "Lance automatiquement des sous-Agents en parallèle pour les tâches complexes",
+      "persistent": "Travail autonome prolongé ; ne lance pas de sous-Agents automatiquement"
+    }
   },
   "scheduler": {
     "piModelSelection": {

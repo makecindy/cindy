@@ -449,6 +449,9 @@
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
       "anotherComputer": "otra computadora"
+    },
+    "headerChip": {
+      "waiting": "Se moverá a {{name}}"
     }
   },
   "taskMigration": {
@@ -12479,6 +12482,9 @@
         "keepCurrent": "Mantener la visibilidad actual",
         "requireOne": "Elige al menos un departamento o miembro",
         "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+        "payloadTooLarge": "La lista de visibilidad supera los 512 KiB. Elimina algunas entradas e inténtalo de nuevo.",
+        "previousPage": "Página anterior",
+        "nextPage": "Página siguiente",
         "notFound": "No encontrado",
         "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
         "unresolvedLabel": "Nombres sin coincidencia",
@@ -12551,6 +12557,7 @@
         "server": "Error del servidor. Inténtalo más tarde.",
         "network": "Error de conexión. Revisa la red y la URL."
       },
+      "headersUnreadable": "No se pueden leer los encabezados guardados en este dispositivo. Edita para volver a ingresar los encabezados o elimina este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12576,6 +12583,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Se usa para la autenticación: Claude lo envía como un encabezado Authorization: Bearer; Codex solo admite autenticación Bearer.",
         "headers": "Encabezados (opcional)",
+        "headersUnreadableHelp": "No se pueden leer los encabezados guardados en este dispositivo. Ingresa nuevos encabezados y guarda para reemplazarlos, o déjalo vacío para conservar los datos cifrados existentes.",
         "headerNamePlaceholder": "Nombre del encabezado",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Agregar encabezado",
@@ -13377,6 +13385,9 @@
           "line": "Se desconecta una y otra vez",
           "title": "La conexión se corta una y otra vez",
           "body": "Revisa primero la red. Si sigue igual, reinicia Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "No se pudo verificar el registro en Agent-Net"
         },
         "relay-down": {
           "state": "Este equipo, solo directa",
@@ -15553,6 +15564,51 @@
   "bots": {
     "rosterLoadFailed": "No se pudieron cargar los amigos",
     "rosterReload": "Volver a cargar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisión te espera",
+      "waiting_other": "{{count}} decisiones te esperan",
+      "waiting_many": "{{count}} decisiones te esperan",
+      "allDone": "Todo decidido",
+      "mainChat": "Chat principal",
+      "thisComputer": "este ordenador",
+      "runsOn": "Se ejecuta en {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Añadir una condición (opcional)",
+      "reply": "Escribe tu respuesta",
+      "send": "Enviar",
+      "deny": "No permitir",
+      "allowOnce": "Permitir una vez",
+      "visual": "Necesitas ver las imágenes para elegir.",
+      "failed_one": "{{count}} falló",
+      "failed_other": "{{count}} fallaron",
+      "failed_many": "{{count}} fallaron",
+      "openTask": "Abrir tarea",
+      "openMain": "Abrir chat principal",
+      "recovered": "Recuperado o ya resuelto",
+      "problem": {
+        "interrupted": "Se interrumpió a medias.",
+        "attention": "Algo requiere tu atención.",
+        "blocked": "Está bloqueado y te necesita.",
+        "config": "Falta configuración y aún no puede trabajar.",
+        "signIn": "La cuenta del modelo cerró sesión o no tiene acceso.",
+        "quota": "Se agotó la cuota del modelo."
+      },
+      "openTopic": "Abrir tema",
+      "openToChoose": "Ver imágenes y elegir",
+      "offline": "Ese ordenador está sin conexión. Resuélvelo cuando se reconecte.",
+      "elsewhere": "Resuelto en otro lugar",
+      "ended": "Ya había terminado y no se usó tu respuesta",
+      "allowed": "Permitido una vez",
+      "denied": "No permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Aún no se ha confirmado la entrega. Comprueba el resultado en el tema.",
+      "retry": "No se entregó. Puedes volver a intentarlo.",
+      "open": {
+        "complex": "Esto debe resolverse en el tema original.",
+        "long": "El contenido es largo. Léelo completo en el tema antes de decidir.",
+        "unavailable": "No se puede cargar el contenido ahora. Consulta el tema."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Necesita tu confirmación",
       "error": "Necesita atención",
@@ -21516,6 +21572,7 @@
       "openModelFailed": "No se pudo abrir el modelo",
       "modelLoading": "Cargando modelo 3D…",
       "modelLoadFailed": "No se pudo cargar el modelo 3D",
+      "modelRemoteOnly": "Por ahora, los modelos 3D solo se pueden girar en la computadora de la tarea.",
       "videoCopied": "Video copiado",
       "copyVideo": "Copiar video",
       "revealVideo": "Mostrar video en la carpeta",
@@ -21525,6 +21582,11 @@
       "audioDescriptionCopied": "Descripción copiada",
       "revealAudio": "Mostrar audio en la carpeta",
       "audioUnavailable": "Audio no disponible",
+      "audioLoading": "Cargando audio. Haz clic para cancelar",
+      "audioSlow": "La red va lenta. Sigue cargando…",
+      "audioUnreachable": "No se puede conectar con la computadora de la tarea. Inténtalo de nuevo cuando esté en línea.",
+      "audioMissing": "Este archivo de audio ya no está en la computadora de la tarea.",
+      "audioLoadFailed": "No se pudo cargar el audio.",
       "audioUntitled": "Sin título",
       "soundEffectUntitled": "Efecto de sonido sin título",
       "revealSoundEffect": "Mostrar efecto de sonido en la carpeta"
@@ -24466,6 +24528,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respuestas rápidas con razonamiento ligero",
+      "medium": "Equilibrio entre velocidad y profundidad",
+      "high": "Razonamiento más profundo para tareas difíciles",
+      "xhigh": "Razonamiento extendido para problemas complejos",
+      "max": "Máximo razonamiento en un solo Agent; no lanza Subagents automáticamente",
+      "ultra": "Lanza Subagents en paralelo automáticamente para tareas complejas",
+      "persistent": "Trabajo autónomo prolongado; no lanza Subagents automáticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

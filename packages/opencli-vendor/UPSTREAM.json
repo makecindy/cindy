@@ -336,6 +336,18 @@
     },
     "clis/gemini/utils.js": {
       "upstreamSha256": "619a5bda3a8260208a82b9a25cee4b158b3bb70e2c4ecf199020040ffbb6b608"
+    },
+    "clis/sinafinance/stock.js": {
+      "upstreamSha256": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408"
+    },
+    "clis/endoflife/product.js": {
+      "upstreamSha256": "d0f8134d52397db2d5ed6a4462f37947bc1f4910dac0beb0e40ffd12b0e055e2"
+    },
+    "clis/xianyu/im.js": {
+      "upstreamSha256": "a89bfef47855b65231aec3b71985e57fc91b240671a260d155b4bbac252a17c6"
+    },
+    "clis/xianyu/chat.js": {
+      "upstreamSha256": "8c3a80d9cf4d619d7f4722bb9a0a30b8cc4006f5f1282f8ef395481c79fbb4a2"
     }
   },
   "files": {
@@ -683,7 +695,7 @@
     "clis/eastmoney/quote.js": "cb741ce7ea7439852e1c44fccebc443699afd1f47abc32085c68c0baef7c3211",
     "clis/eastmoney/rank.js": "e5443e43b698176a7ef6e3eaec85f4af2966708a8ab8e47c8d7d24d1a73adce3",
     "clis/eastmoney/sectors.js": "7268a77cbcfaec1f29a453b6047ce4765de7623f68305abd1326c4412360868e",
-    "clis/endoflife/product.js": "d0f8134d52397db2d5ed6a4462f37947bc1f4910dac0beb0e40ffd12b0e055e2",
+    "clis/endoflife/product.js": "2135463ee71bb5424bfab081a9efd7d66b9315318f77ae5c4d9e30db2b92ecd8",
     "clis/endoflife/utils.js": "1c246357f4f957e75b20bb6855fd2f277199f63bde4833070fb5544c9a26b9f9",
     "clis/facebook/add-friend.js": "f2a09c98cb12541c212f5c433528ecd69ecdc2783586e83be35d58853e28c0cc",
     "clis/facebook/auth.js": "dbe13bf3da1982026ee00520f216ae4fa13ae4c0cf662ab8bb55e05fd786e758",
@@ -1239,7 +1251,7 @@
     "clis/sinafinance/news.js": "aebf9d98decd8425ae83bc66d39702d0ef3b925a793ec5cbb48d4c5a4c6d6ec0",
     "clis/sinafinance/rolling-news.js": "f8892e96feeb9fb2c0acc338cb4bf05e863c910d49bc52a2144f0ec1f3325294",
     "clis/sinafinance/stock-rank.js": "47e0046029346a72b5fb557978a1798992f9b6378514eb6ae4a56f534740fd9d",
-    "clis/sinafinance/stock.js": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408",
+    "clis/sinafinance/stock.js": "ffa9640888606608d426269a4a82d44aa217fe607227309041e8277d6a80569a",
     "clis/slock/attachment-download.js": "7563f45e77dc24481e6f6fbf546dddeda518ae38402983c3223e88333502eb11",
     "clis/slock/attachment-upload.js": "ea3c7aecb60d2b47d9349d3c7349ed301b97532a845d4f31053dbdf15a0e029c",
     "clis/slock/attachment-url.js": "7c4c0d3d63b9cd682c7f64f532b9f487db2af61793d7a476a43c0414272faeab",
@@ -1409,7 +1421,7 @@
     "clis/twitter/profile.js": "a92e986946b35c58c8b7bc0b43ab991709eaf668034abc7f98a040d4712f6f49",
     "clis/twitter/quote.js": "0d4a034d0a6413b9097df752ca1b4edee1cbc66f4030811ba4a72e5a1da2bdf7",
     "clis/twitter/reply-dm.js": "d158d22359492069b4d5300f886d36a1e87290a665d684aadf35f95e09f75997",
-    "clis/twitter/reply.js": "fde66524f411fe431cb0582cd7fdec7aa9b8bdd972393760017e5018c403bb3d",
+    "clis/twitter/reply.js": "3b805e0bd71bdf898c562cc4a0a08ad128cab5d7deebc73aad9f177c42a4f8fe",
     "clis/twitter/retweet.js": "ba2b5924d3a847e2865c1ba5b3ba1e90b7e30561e5b6d6531ad4bb1ce9f68042",
     "clis/twitter/search.js": "4934ccd483c965cb6849b2cf8f97785dc2d6a564beb231919ebc7973f4b78193",
     "clis/twitter/shared.js": "42b2b9300223584ec079a9fa4010b23c0d75b737de1803d084c8a3f716f6e2cc",
@@ -1499,8 +1511,8 @@
     "clis/wttr/forecast.js": "fec0bc45fb783458c04436c18e7633652a0455117f8e8e8b3d4732a6cef7cb5b",
     "clis/wttr/utils.js": "2c40e2e74c1513384483a024f0624c9eef7b3385ba1458eb11e106e9fd24089e",
     "clis/xianyu/auth.js": "2df5fac85218b4f5ce0b45d2519281f89993c0d48b3d6718041a6cc17400aca4",
-    "clis/xianyu/chat.js": "8c3a80d9cf4d619d7f4722bb9a0a30b8cc4006f5f1282f8ef395481c79fbb4a2",
-    "clis/xianyu/im.js": "a89bfef47855b65231aec3b71985e57fc91b240671a260d155b4bbac252a17c6",
+    "clis/xianyu/chat.js": "7ff984d78240842e69fc4fc3a29191eb7c4e92dddd93cacfaaed57b52eac083d",
+    "clis/xianyu/im.js": "d2e184e573d1e5f32f7608d945f5502f988b6fb9c11a510690df355c7f7b404b",
     "clis/xianyu/inbox.js": "43e5d6f9109898277333b3acd0fca5d2c9591ed0342f59784871adb7d68a8088",
     "clis/xianyu/item.js": "bff303f425ca3591133c46cc76086705dde675e0dbb6e41f50db13f04192bda8",
     "clis/xianyu/messages.js": "d1612d6099d388ce260e9f0920a970929511e54c31d0f707e10c674f48a57c27",

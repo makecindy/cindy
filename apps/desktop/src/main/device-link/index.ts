@@ -2125,17 +2125,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       }
       if (!client)
         throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
-      if (parseSharedTaskPeer(deviceId)) {
-        const probeClient = client;
-        const scope = activeOwnerScopeKey();
-        return probeSharedTaskHost(deviceId, {
-          isCurrent: () => client === probeClient && arbiter?.isOwner() === true &&
-            !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !revokedByRemote.has(deviceId),
-          get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
-          openLink: () => probeClient.isLinkReady(deviceId) ? Promise.resolve() : openRemoteLink(deviceId, { observed: false }),
-          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }),
-        });
-      }
       const probeClient = client;
       const scope = activeOwnerScopeKey();
       const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
@@ -2150,6 +2139,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         }
         assertRemoteControlTargetEnabled(deviceId);
       };
+      if (parseSharedTaskPeer(deviceId)) {
+        return probeSharedTaskHost(deviceId, {
+          isCurrent: () => { assertCurrent(); return true; },
+          get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
+          openLink: () => probeClient.isLinkReady(deviceId) ? Promise.resolve() : openRemoteLink(deviceId, { observed: false }),
+          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }),
+        });
+      }
       await ensureInvokeLinkReady(
         () => probeClient.needsLinkRecovery(deviceId)
           || (isProviderSharePeer(deviceId) && !probeClient.isLinkReady(deviceId)),

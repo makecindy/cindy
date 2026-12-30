@@ -43,7 +43,8 @@ export interface OwnedShareSnapshotState {
 }
 
 export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
-  prepareSnapshot?: PrepareOwnedShareSnapshot;
+  prepareSnapshot?(shares: readonly ProviderShareOwned[], evidence: Parameters<PrepareOwnedShareSnapshot>[1]
+    & { listing: ProviderShareListing<ProviderShareOwned> }): Promise<boolean>;
   current(rt: S): boolean;
   ownerScopeKey(): string;
   selfDeviceId(): string | null;
@@ -221,7 +222,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       observedBlockingRevision = preparedBlockingRevision;
       let prepared = !!rt.events.prepareSnapshot;
       if (ports.prepareSnapshot) prepared = await ports.prepareSnapshot(next, {
-        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size,
+        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size, listing: shares,
         current: () => ports.current(rt) && ports.ownerScopeKey() === requestedGeneration && rt.shares === before
           && rt.blockingRevision === preparedBlockingRevision && shares.authorityCurrent?.() !== false
           && !rt.continuity.unavailable().size,

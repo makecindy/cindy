@@ -51,6 +51,7 @@ import {
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
+import { providerShareSource, shareSourceConfirmed, type ProviderShareSourceList } from './providerShareSourceCore.js';
 
 const providerListLog = createLogger('provider-share:authority');
 const SHARING_4XX_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
@@ -2015,30 +2016,25 @@ function providerListOrigins(state: Session, received: boolean, selected: AgentN
   }
   return origins;
 }
-function providerShareSource(route: AgentNetSharingRoute | null): string {
-  if (!route) return JSON.stringify(['legacy', getActiveAuthRealm()]);
-  return JSON.stringify([route.v, route.networkId, route.rootPublicKey, ...(route.networkId.startsWith('private:') ? [] : [route.region])]);
-}
 export function ownedProviderShareSource(shareId: string): string {
-  return providerShareSource(agentNetSharingRoute('provider-share', shareId));
+  return providerShareSource(agentNetSharingRoute('provider-share', shareId), getActiveAuthRealm());
 }
 export function newProviderShareSource(): string {
-  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+  return providerShareSource(selectedAgentNetSharingRoute('provider-share'), getActiveAuthRealm());
 }
 export function legacyProviderShareSource(): string {
-  return providerShareSource(null);
+  return providerShareSource(null, getActiveAuthRealm());
 }
-function reachableProviderShareLists(): { source: string; key: string }[] {
+function reachableProviderShareLists(): ProviderShareSourceList[] {
   const selected = selectedAgentNetSharingRoute('provider-share');
   const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
-  return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
+  return routes.map(route => ({ source: providerShareSource(route, getActiveAuthRealm()), key: providerListKey(false, route) }));
 }
 export function reachableProviderShareSources(): string[] {
   return [...new Set(reachableProviderShareLists().map(list => list.source))];
 }
 export function providerShareSourceConfirmed(source: string, confirmed: (listKey: string) => boolean): boolean {
-  const lists = reachableProviderShareLists().filter(list => list.source === source);
-  return lists.length > 0 && lists.every(list => confirmed(list.key));
+  return shareSourceConfirmed(reachableProviderShareLists(), source, confirmed);
 }
 function poolPinPayload(shareId: string, memberId: string,
   source: Pick<PoolTarget, 'networkId' | 'rootPublicKey' | 'hostDeviceId'>, providerId: string) {

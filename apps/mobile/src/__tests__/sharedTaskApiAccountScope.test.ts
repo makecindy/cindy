@@ -4,7 +4,9 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetchRaw, registerAccountUnavailableHandler, type ApiFetchOptions } from '@/api/client';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { SharedTaskScopeChangedError } from '@cindy/device-link';
+import { DeviceLinkError, sharedTaskHostPeer, SharedTaskScopeChangedError } from '@cindy/device-link';
+import { withDeviceRequestFailure } from '@/device-link/remoteAccessTargets';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useSharedTaskApi } from '@/device-link/useSharedTaskApi';
 import {
   __testing as relayRoutingTesting,
@@ -63,6 +65,28 @@ beforeEach(() => {
     getMobileAuthOwner, isMobileAuthOwnerCurrent, () => 1, { current: null });
 });
 afterEach(() => { vi.unstubAllGlobals(); setMobileAuthOwner(null); relayRoutingTesting.reset(); });
+
+describe('leaving a shared task', () => {
+  beforeEach(() => { fetchMock.mockResolvedValue({ ...response(), json: async () => ({ memberId: 'member', status: 'left' }) } as Response); });
+  const retryAcross = async (sharedTaskId: string, during: () => Promise<unknown>) => {
+    const request = vi.fn(async () => { throw new DeviceLinkError('NOT_CONNECTED', 'refused'); });
+    await expect(withTransientRemoteRetry(
+      () => withDeviceRequestFailure(sharedTaskHostPeer(sharedTaskId, 'desktop'), request),
+      { maxAttempts: 3, sleep: async () => { await during(); } },
+    )).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    return request.mock.calls.length;
+  };
+  it('ends retries to that share without waiting for the page to react', async () => {
+    expect(await retryAcross('shared-a', () => useSharedTaskApi().leave('shared-a'))).toBe(1);
+  });
+  it('leaves retries to another share running', async () => {
+    expect(await retryAcross('shared-b', () => useSharedTaskApi().leave('shared-a'))).toBe(3);
+  });
+  it('keeps retrying when leaving failed', async () => {
+    fetchMock.mockResolvedValue(response(500, 'INTERNAL'));
+    expect(await retryAcross('shared-a', () => useSharedTaskApi().leave('shared-a').catch(() => undefined))).toBe(3);
+  });
+});
 
 describe('shared-task HTTP account fence', () => {
   it('sends and refreshes once while the originating account remains current', async () => {

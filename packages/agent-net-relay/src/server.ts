@@ -23,6 +23,7 @@ import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
 import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { GuestDatagrams } from './guestDatagrams.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -92,6 +93,7 @@ interface Session { principal: Principal; ws: WebSocket; lastPong: number; remot
   previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   datagrams: DatagramSendQueue;
+  guestDatagrams?: GuestDatagrams;
   hash: Buffer;
   udpBudget: { tokens: number; at: number };
   udp?: { session: Buffer; key: Buffer; counter: bigint; probeCounter: bigint; registeredAt: number; receiving: boolean; address?: { address: string; port: number };
@@ -447,10 +449,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: online ? session.capabilities : [] };
     });
   }
+  function sessionDirectory(session: Session) {
+    const devices = roster(session.principal), delegations = delegatedPeers(session.principal);
+    session.guestDatagrams?.update(delegations[0], devices, now());
+    return { devices, delegations };
+  }
   function announce(networkId: string): void {
     for (const session of sessions.values()) if (session.principal.networkId === networkId && active(session.principal) && session.ws.readyState === WebSocket.OPEN) {
       if (session.ws.bufferedAmount > 1024 * 1024) { session.ws.close(1013, 'slow peer'); continue; }
-      session.ws.send(JSON.stringify({ type: 'directory', devices: roster(session.principal), delegations: delegatedPeers(session.principal),
+      session.ws.send(JSON.stringify({ type: 'directory', ...sessionDirectory(session),
         delegationRequests: session.principal.delegation ? [] : sharing?.requestsFor(networkId, session.principal.deviceId) ?? [] }));
     }
   }
@@ -488,6 +495,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const grant = own(n.grants, targetId.slice(6));
     return !!grant && grant.revokedAt === null && usableDelegation(n, grant.delegation)
       && endpointUsable(n, grant.delegation, sender.deviceId);
+  }
+  function permitDatagrams(session: Session, targetId: string): boolean {
+    if (session.guestDatagrams?.recentlyExpired(targetId, now())) return false;
+    if (permitted(session.principal, targetId)) return true;
+    if (session.principal.delegation && !session.guestDatagrams?.removed(targetId, now())) {
+      session.ws.close(1008, 'scope violation');
+    }
+    return false;
   }
   function spendUdpBudget(session: Session, count: number): boolean {
     const budget = session.udpBudget, at = performance.now();
@@ -559,10 +574,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!up || !session.udp.uplinks.accept(up.counter)) return;
     const targetId = peerHashes.get(principal.networkId)?.get(up.dstHash.toString('hex'));
     if (!targetId || targetId === principal.deviceId) return;
-    if (!permitted(principal, targetId)) {
-      if (principal.delegation) session.ws.close(1008, 'scope violation');
-      return;
-    }
+    if (!permitDatagrams(session, targetId)) return;
     const target = sessions.get(key(principal.networkId, targetId));
     if (!target || !active(target.principal)) return;
     forwardDatagrams(session, target, [up.datagram], true);
@@ -1273,6 +1285,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
         const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
           presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
+          guestDatagrams: principal.delegation?.kind === 'provider-share' ? new GuestDatagrams() : undefined,
           datagrams: new DatagramSendQueue(ws, {
             stalled: (waitedMs, bufferedBytes) => logger.warn({ waitedMs: Math.round(waitedMs), bufferedBytes },
               'agent-net session send queue has not moved; dropping datagrams to it until it does'),
@@ -1290,7 +1303,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
-        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, devices: roster(principal), delegations: delegatedPeers(principal),
+        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, ...sessionDirectory(session),
           delegationRequests: principal.delegation ? [] : sharing?.requestsFor(principal.networkId, principal.deviceId) ?? [],
           ...(session.udp ? { udp: { session: session.udp.session.toString('base64url'), key: session.udp.key.toString('base64url'), probe: true } } : {}) }));
         ws.on('message', (raw: RawData, binary: boolean) => {
@@ -1343,10 +1356,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           const frame = decodeDatagrams(bytes);
           if (!frame) { ws.close(1008, 'invalid datagram frame'); return; }
           if (frame.deviceId === principal.deviceId) return;
-          if (!permitted(principal, frame.deviceId)) {
-            if (principal.delegation) ws.close(1008, 'scope violation');
-            return;
-          }
+          if (!permitDatagrams(session, frame.deviceId)) return;
           const target = sessions.get(key(principal.networkId, frame.deviceId));
           if (!target || !active(target.principal)) return;
           forwardDatagrams(session, target, frame.datagrams);
