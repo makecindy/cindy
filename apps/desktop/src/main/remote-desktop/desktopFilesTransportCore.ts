@@ -513,7 +513,6 @@ export async function transferViewerFiles(
       try {
         let offset = 0;
         if (resume || attempt) {
-          if (source) await source.verify(check);
           if (sink) await sink.verify(check);
           const reply = await send({ action: 'resume', id: key });
           if (reply.committed === true && source) {
@@ -522,6 +521,7 @@ export async function transferViewerFiles(
           }
           if (typeof reply.offset !== 'number' || !Number.isSafeInteger(reply.offset) ||
               reply.offset < 0 || reply.offset > total) throw new Error('INVALID_REQUEST');
+          if (source) await source.verify(check);
           offset = sink?.offset ?? reply.offset;
         }
         report(total ? offset / total : 0);

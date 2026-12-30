@@ -150,10 +150,14 @@ vi.mock('@/lib/makerChatStore', () => {
       ensureInitialMessages: vi.fn(),
       getRunningSnapshot: () => running,
       subscribeAll: () => () => {},
+      subscribePendingInteractions: () => () => {},
+      peekPendingInteractions: () => null,
     },
   };
 });
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKinds: () => new Map(),
+  subscribeSessionAttention: () => () => {},
   useSessionAttentionKinds: () => new Map(),
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({

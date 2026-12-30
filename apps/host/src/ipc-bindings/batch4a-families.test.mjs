@@ -93,6 +93,7 @@ async function createBatch4aHarness(t, overrides = {}) {
   let harnessRefreshCount = 0;
   let piInvalidatedCount = 0;
   let providerRefreshCount = 0;
+  let forgetOAuthHook;
 
   const assertWritable = () => {
     if (held) {
@@ -126,6 +127,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     deleteCustomMcpServer: id => customStore.deleteCustomMcpServer(id),
     refreshCustomMcpProviders: async () => { providerRefreshCount += 1; },
     readCustomMcpToken: () => null,
+    forgetMcpOAuth: (id, next) => forgetOAuthHook?.(id, next),
   };
 
   const mcpDuplicates = createHostMcpDuplicateChoices(customMcpPort, { assertWritable });
@@ -241,6 +243,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     events,
     mcpBroadcasts,
     setHeld: value => { held = value; },
+    setForgetOAuthHook: hook => { forgetOAuthHook = hook; },
     counts: () => ({ harnessRefreshCount, piInvalidatedCount, providerRefreshCount }),
     assertNoResultMismatch: () => {
       const mismatches = events.filter(e => e.outcome === 'result_mismatch');
@@ -1237,6 +1240,30 @@ test('P2-6b: Host MCP harness refresh triggers live session MCP hot-mount sync o
 
   await h.invoke('maker:mcp:custom:refresh');
   assert.deepEqual(syncedReasons, ['custom-mcp']);
+  h.assertNoResultMismatch();
+});
+
+test('custom MCP OAuth cleanup racing a profile hold maps to a stable error and still refreshes providers after an update', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch4aHarness(t);
+  const server = { id: 'srv1', name: 'Server 1', transport: 'http', url: 'https://example.com/mcp', headers: {} };
+  await h.invoke('maker:mcp:custom:create', server);
+  const refreshesBefore = h.counts().providerRefreshCount;
+  h.setForgetOAuthHook(() => { throw new Error('MCP_OAUTH_STOPPED'); });
+
+  await assert.rejects(
+    () => h.invoke('maker:mcp:custom:update', { ...server, name: 'Renamed', url: 'https://example.com/other' }),
+    err => err.code === 'PRECONDITION_FAILED',
+  );
+  assert.equal(h.counts().providerRefreshCount, refreshesBefore + 1);
+  const updated = (await h.invoke('maker:mcp:custom:list')).servers.find(entry => entry.id === 'srv1');
+  assert.equal(updated?.url, 'https://example.com/other');
+
+  await assert.rejects(() => h.invoke('desktop:mcp:disconnect', 'srv1'), err => err.code === 'PRECONDITION_FAILED');
+  await assert.rejects(() => h.invoke('maker:mcp:custom:delete', 'srv1'), err => err.code === 'PRECONDITION_FAILED');
+  assert.ok((await h.invoke('maker:mcp:custom:list')).servers.some(entry => entry.id === 'srv1'));
+
+  h.setForgetOAuthHook(() => { h.setHeld(true); throw new Error('MCP_OAUTH_STOPPED'); });
+  await assert.rejects(() => h.invoke('desktop:mcp:disconnect', 'srv1'), err => err.code === 'PRECONDITION_FAILED' && /HOST_PROFILE_IN_USE_BY_DESKTOP/.test(String(err.message)));
   h.assertNoResultMismatch();
 });
 

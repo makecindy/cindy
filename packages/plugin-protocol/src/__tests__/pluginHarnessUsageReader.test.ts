@@ -57,4 +57,17 @@ describe('plugin engine usage reads', () => {
     expect(await refreshed.result).toEqual(usage);
     expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
   });
+
+  it('keeps a snapshot that arrives with a failure marker on a cold read', async () => {
+    const reader = createPluginHarnessUsageReader();
+    const owner = {};
+    const failed = reader.read(owner, null, ENGINE, async () => ({ ...usage, readFailed: true }));
+    expect(await failed.result).toEqual(usage);
+    expect(failed.lastReadFailed).toBe(true);
+    expect(reader.peek(owner, null, ENGINE)).toEqual(usage);
+
+    const recovered = reader.read(owner, null, ENGINE, async () => usage, { force: true });
+    expect(await recovered.result).toEqual(usage);
+    expect(recovered.lastReadFailed).toBe(false);
+  });
 });

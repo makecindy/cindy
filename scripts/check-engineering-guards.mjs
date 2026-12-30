@@ -82,6 +82,7 @@ export const RATCHET_RULES = [
   'memoCustomComparatorPropCoverage',
   'mobileWholeDeviceLinkSubscription',
   'mobileInlineScreenOptions',
+  'mobileCallbackOnLiveTaskState',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -866,6 +867,19 @@ export function scanFileSource(relPath, code) {
         );
       }
 
+      if (rel.startsWith('apps/mobile/app/sessions/') && ts.isIdentifier(node.expression) && node.expression.text === 'useCallback'
+        && ts.isVariableDeclaration(node.parent)) {
+        const deps = node.arguments[1];
+        if (deps && ts.isArrayLiteralExpression(deps)
+          && deps.elements.some((dep) => ts.isIdentifier(dep) && LIVE_TASK_STATE_NAMES.has(dep.text))) {
+          add(
+            'mobileCallbackOnLiveTaskState',
+            lineOf(sf, node),
+            'useCallback rebuilt by live task state keeps earlier renders in memory; use a plain function or useStableCallback (docs/dev-rules/mobile-development.md)',
+          );
+        }
+      }
+
       if (
         inDesktopMain &&
         rel !== 'apps/desktop/src/main/security/csp.ts' &&
@@ -1205,8 +1219,17 @@ function walkSourceFiles(rootDir, gitFiles) {
   return files.sort();
 }
 
+const LIVE_TASK_STATE_NAMES = new Set([
+  'connectionEpoch',
+  'controlBusy',
+  'currentSession',
+  'outboxConnectionDispatchBlocked',
+  'remoteHistoryAvailable',
+  'remoteSessionRunning',
+]);
+
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b|['"`]gray-matter\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|\b(?:connectionEpoch|controlBusy|currentSession|outboxConnectionDispatchBlocked|remoteHistoryAvailable|remoteSessionRunning)\b|<Stack\.Screen\b|['"`]gray-matter\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

@@ -183,6 +183,7 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
+import { readAgentSparseProfiles } from '../../desktop/src/main/worktree/agentSparseProfiles.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
@@ -373,6 +374,7 @@ import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  unattended?: boolean;
   sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
     services: ProviderDirectoryServices;
@@ -548,6 +550,9 @@ const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUnt
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
+  const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
+  const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
+  const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
   const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings,
@@ -1109,7 +1114,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const body = requireObject(raw);
     const baseRepo = requireString(body.baseRepo, 'baseRepo');
-    const result = await worktrees.listSparseProfiles(baseRepo);
+    const result = body.includeDetails === true
+      ? await readAgentSparseProfiles(baseRepo)
+      : await worktrees.listSparseProfiles(baseRepo);
+    if ('ok' in result && !result.ok) throwIpcError('INVALID_PARAMS', result.message);
     assertCurrent();
     return result;
   });
@@ -2994,8 +3002,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     dispatch.setRemoteAgentHandler({
       handle: async (controller, raw) => {
         assertCurrent();
-        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
-        if (op !== 'close' && op !== 'reply') deps.maintenance?.assertAccepting();
+        const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
+        const op = request?.op;
+        const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
+        if (op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
         return host.handle(controller, raw);
       },
@@ -4507,7 +4517,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ? (deps.canRegister() ? (daemonEdgeStatus?.issue ?? null) : 'host-login-required')
         : (deps.canRegister() ? issue : 'host-login-required'),
       ...(deps.canRegister() && (delegatedToDaemon ? daemonEdgeStatus?.issue : issue) === 'device-removed' && deps.officialDeviceLinkFetch
-        ? { hint: 'This Host was removed from the account. Run cindy-host remote rejoin to bring it back.' } : {}),
+        ? { hint: `This Host was removed from the account. Run ${rejoinCommand} to bring it back.` } : {}),
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
@@ -4658,7 +4668,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       deps.maintenance?.assertAccepting();
       refuseHostSettingWrite();
       if (enabled) refuseControlWhileHeld();
-      if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
+      if (enabled && !deps.canRegister()) throw new Error(loginHint);
       const confirmation = await settlePublishedMemberPolicy(
         settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
           assertCurrent();
@@ -4691,7 +4701,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         assertCurrent();
         deps.maintenance?.assertAccepting();
         refuseControlWhileHeld();
-        if (!deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
+        if (!deps.canRegister()) throw new Error(loginHint);
         const officialFetch = deps.officialDeviceLinkFetch;
         if (!officialFetch) throw new Error('This Host has no official Device Link service to rejoin.');
         const { agentNet: agentNetOutcome } = await rejoinRemovedDevice({
@@ -4704,16 +4714,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           warn: (message, error) => log.warn(`${message}: ${error instanceof Error ? error.message : String(error)}`),
         });
         const hint = agentNetOutcome === 'requires-approval'
-          ? 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.'
+          ? `Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run ${rejoinCommand} again.`
           : agentNetOutcome === 'failed'
-            ? 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.'
+            ? `Rejoined on Device Link. Agent-Net could not be restored yet; run ${rejoinCommand} again later.`
             : undefined;
         return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome, ...(hint ? { hint } : {}) } };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message === 'DEVICE_REJOIN_UNSUPPORTED') {
           return { ...this.state(), rejoin: { result: 'unsupported' as const,
-            hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' } };
+            hint: 'The Cindy service does not support rejoining yet. ' +
+              (deps.unattended ? serviceLoginHint : 'Sign in again with cindy-host login.') } };
         }
         log.warn(`rejoin failed: ${message}`);
         return { ...this.state(), rejoin: { result: 'failed' as const, hint: `Could not rejoin: ${message}` } };
