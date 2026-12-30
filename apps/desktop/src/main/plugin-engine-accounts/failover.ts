@@ -1,6 +1,7 @@
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import type { RemoteSubscriptionInvoke } from '../subscription-accounts/runtime.js';
 import { parsePluginEngineProviderId, pluginEngineProviderId } from './ids.js';
 import {
@@ -162,6 +163,32 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
   return true;
 }
 
+const REMOTE_ACCOUNT_PROBE_BACKOFF_MS = [150, 400];
+const TRANSIENT_REMOTE_READ_CODES = new Set([
+  'DEVICE_OFFLINE', 'INVOKE_TIMEOUT', 'PEER_RESET', 'DEVICE_UNRESPONSIVE', 'NOT_CONNECTED', 'TIMEOUT', 'REQUEST_TIMEOUT', 'NETWORK_ERROR',
+]);
+
+function isTransientRemoteRead(error: unknown): boolean {
+  if (error instanceof RemoteAccountReadUnavailable) return true;
+  const code = error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  return TRANSIENT_REMOTE_READ_CODES.has(code);
+}
+
+async function readRemotePluginEngineAccountForSwitch(
+  row: Parameters<typeof readRemotePluginEngineAccount>[0],
+  invokeRemote: RemoteSubscriptionInvoke,
+): Promise<Awaited<ReturnType<typeof readRemotePluginEngineAccount>>> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readRemotePluginEngineAccount(row, invokeRemote);
+    } catch (error) {
+      const delay = REMOTE_ACCOUNT_PROBE_BACKOFF_MS[attempt];
+      if (delay === undefined || !isTransientRemoteRead(error)) throw error;
+      await new Promise<void>(resolve => { setTimeout(resolve, delay).unref?.(); });
+    }
+  }
+}
+
 export async function canSwitchPluginEngineTaskAccount(
   sessionId: string,
   readSession: PluginEngineFailoverDeps['readSession'],
@@ -174,7 +201,7 @@ export async function canSwitchPluginEngineTaskAccount(
     && !isProviderShareAgentDeviceId(row.agentDeviceId) && row.agentKind === 'acp') {
     if (!invokeRemote || !row.sdkSessionId) return false;
     try {
-      const remote = await readRemotePluginEngineAccount(row, invokeRemote);
+      const remote = await readRemotePluginEngineAccountForSwitch(row, invokeRemote);
       return !!remote && remote.available && (remote.blocked || remote.disabled);
     } catch {
       return false;
