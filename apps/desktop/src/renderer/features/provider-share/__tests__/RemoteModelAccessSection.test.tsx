@@ -172,6 +172,8 @@ describe('remote model settings', () => {
     render(<RemoteModelAccessSection providerId="anthropic" />);
     const row = await screen.findByTestId('remote-share-reserve-row');
     expect(row.textContent).toContain('providerShare.modelAccess.shareReserve.hintFollowActive 5');
+    expect(within(row).getByRole('button', { name: 'providerShare.modelAccess.shareReserve.followRoutingValue 5' })
+      .classList.contains('text-[var(--surface)]')).toBe(true);
 
     fireEvent.click(within(row).getByRole('button', { name: '20%' }));
     await waitFor(() => expect(local).toHaveBeenLastCalledWith({
@@ -180,6 +182,7 @@ describe('remote model settings', () => {
       models: ['small'],
       shareReservePercent: 20,
     }));
+    expect(within(row).getByRole('button', { name: '20%' }).classList.contains('text-[var(--surface)]')).toBe(true);
 
     fireEvent.click(within(row).getByRole('button', { name: 'modelGroups.settings.reservePercent.presetOff' }));
     await waitFor(() => expect(local).toHaveBeenLastCalledWith({
