@@ -459,12 +459,9 @@ export function MessageActionBar({
       displayedCostIsEstimate ? { ...displayedMoney, kind: 'value-estimate' } : displayedMoney,
       turnUsageDetails,
     ) : null;
-    const costLabel = parts ? [
-      ...parts.conversation.map(money => money.kind === 'value-estimate'
+    const costLabel = parts ? [...parts.conversation, ...parts.additional].map(money => money.kind === 'value-estimate'
         ? t('chat.messageActionBar.turnCostEstimatedValue', { cost: formatTurnCostMoney(money) })
-        : formatTurnCostMoney(money)),
-      ...parts.additional.map(formatTurnCostMoney),
-    ].join(' + ') : '';
+        : formatTurnCostMoney(money)).join(' + ') : '';
 
     const turnCostTooltipNode =
       displayedMoney && displayedMoney.amount > 0 && turnUsageDetails ? (

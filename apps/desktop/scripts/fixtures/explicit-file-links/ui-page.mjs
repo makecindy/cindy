@@ -13,10 +13,26 @@ export default {
   cases: {
     default: { about: 'Missing authored link remains clickable, explains failure, offers a copy menu and requests a fresh lookup after restoration' },
     'html-shortcut': { about: 'Cmd-click opens a restored relative HTML link in the system browser' },
+    markdown: { about: 'Directory-qualified heading links open the workspace document even with a same-name attachment' },
     remote: { about: 'Missing remote link remains clickable without local filesystem access' },
     untrusted: { about: 'Content without privileged file access stays inert' },
   },
   async check(page, ui) {
+    if (ui.case === 'markdown') {
+      const preview = page.getByText('Setup guide', { exact: true });
+      for (const name of ['查看安装说明', '查看英文标题']) {
+        await page.getByRole('link', { name, exact: true }).click();
+        await preview.waitFor();
+        await page.getByText('guide.md', { exact: true }).waitFor();
+        assert.equal(await page.getByText(await ui.t('chat.markdownRenderer.fileUnavailable')).count(), 0);
+        if (name === '查看安装说明') await ui.capture('document-preview');
+        await page.keyboard.press('Escape');
+        await preview.waitFor({ state: 'hidden' });
+      }
+      await page.getByRole('link', { name: '查看附件', exact: true }).click();
+      await page.getByText('Uploaded guide', { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'html-shortcut') {
       await page.evaluate(() => localStorage.setItem('chat.localLinkOpenPreference', 'sidebar'));
       await page.getByTestId('restore-file').click();

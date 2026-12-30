@@ -502,6 +502,7 @@ describe('plugin Host tool entry', () => {
     const noop = () => {};
     const retire = vi.fn(async () => {});
     const cancelMediaPreferences = vi.fn();
+    const cancelChangeChecks = vi.fn();
     const invocationState = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
@@ -527,6 +528,7 @@ describe('plugin Host tool entry', () => {
       dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      changeChecks: { cancelFor: cancelChangeChecks },
       routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
@@ -536,11 +538,13 @@ describe('plugin Host tool entry', () => {
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
       expect(cancelMediaPreferences).not.toHaveBeenCalled();
+      expect(cancelChangeChecks).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
       if (environment === 'host') {
         expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(cancelChangeChecks).toHaveBeenCalledWith('dashboard');
         expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
       }
       expect(retire).not.toHaveBeenCalled();
@@ -1660,6 +1664,37 @@ describe('provider-info host tool', () => {
   const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
     handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
       () => true, f.ports);
+
+  it.each([60_000, 0, -1])('keeps Qianfan expiry separate from resets with %i ms left', async remainingMs => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const f = fixture();
+      f.ghost.manifest.agent!.hostTools = ['usage'];
+      const now = Date.now();
+      const providerId = 'qianfan-personal';
+      f.ports.providerInfo = async () => ({
+        connected: true, topology: 'local', accessKind: 'subscription', billingMode: 'subscription',
+        source: {
+          kind: 'subscription', family: 'qianfan-personal', id: providerId, providerId,
+          logoSvg: '', brand: '', account: null, plan: null, credits: null, creditsUnlimited: false,
+          prepaidUsd: null, updatedAtMs: now - 1000,
+          windows: [{ kind: 'period', label: 'plan_cycle', windowMinutes: 0, usedPercent: 25,
+            resetsAtMs: null, expiresAtMs: now + remainingMs,
+            allowance: { unit: 'credits', remaining: 75, total: 100 } }],
+        },
+      });
+      const response = (await call(f, { providerId, agentKind: 'codex' })).content[0];
+      const { quota } = JSON.parse(response.type === 'text' ? response.text : '{}');
+      expect(quota).toEqual({
+        updatedAt: now - 1000, windows: [],
+        ...(remainingMs > 0 ? { status: 'available', balances: [
+          { currency: 'credits', remaining: 75, total: 100, resetsAt: null },
+        ] } : { status: 'unavailable' }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('requires approved usage before resolving any route', async () => {
     const f = fixture();
