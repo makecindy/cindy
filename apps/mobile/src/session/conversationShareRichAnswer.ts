@@ -199,6 +199,7 @@ export function shareRichDocument(
       for (const [name, value] of Object.entries(props)) {
         if (
           name === "style" ||
+          (node.kind === "chart" && name === "data") ||
           !value ||
           typeof value !== "object" ||
           Array.isArray(value)
@@ -208,17 +209,20 @@ export function shareRichDocument(
         const result = richEvaluate(value, scope);
         if (result !== undefined) props[name] = result;
       }
-      if (node.kind === "chart" && Array.isArray(props.data)) {
-        props.data = props.data.map((entry) => {
-          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-            return entry;
-          }
-          const recordEntry = entry as Record<string, unknown>;
-          const evaluated = richEvaluate(recordEntry.value, scope);
-          return evaluated === undefined
-            ? recordEntry
-            : { ...recordEntry, value: evaluated };
-        });
+      if (node.kind === "chart" && node.props.data !== undefined) {
+        if (Array.isArray(node.props.data)) {
+          props.data = node.props.data.map((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+              return entry;
+            }
+            const recordEntry = entry as Record<string, unknown>;
+            const evaluated = richEvaluate(recordEntry.value, scope);
+            return { ...recordEntry, value: evaluated };
+          });
+        } else {
+          const evaluated = richEvaluate(node.props.data, scope);
+          props.data = Array.isArray(evaluated) ? richChart(node, scope) : null;
+        }
       }
     }
     const current = scope[richString(node, "bind", id)];

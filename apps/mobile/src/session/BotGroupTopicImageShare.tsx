@@ -185,7 +185,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           }
         }
         return null;
-      }, { allShareableIds: allIds }, valid);
+      }, { allShareableIds: allIds, contentWidth: buildConversationShareContentWidth(dimensions) }, valid);
       if (valid()) setPrepared(result);
     } catch {
       if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }

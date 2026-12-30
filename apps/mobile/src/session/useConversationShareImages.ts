@@ -273,6 +273,7 @@ export function useConversationShareImages(
   messages: readonly ConversationShareMessage[],
   resolve: ResolveRemoteMediaFn,
   {
+    contentWidth,
     workdir,
     remoteHostId,
     sessionId,
@@ -289,11 +290,19 @@ export function useConversationShareImages(
             : message,
         ),
         resolve,
-        context: { workdir, remoteHostId, sessionId },
+        context: { contentWidth, workdir, remoteHostId, sessionId },
         finish,
       });
     });
-  }, [messages, resolve, workdir, remoteHostId, sessionId, snapshotRichValues]);
+  }, [
+    messages,
+    resolve,
+    contentWidth,
+    workdir,
+    remoteHostId,
+    sessionId,
+    snapshotRichValues,
+  ]);
   const cancel = useCallback(() => setJob(null), []);
   const selectionKey = JSON.stringify(
     messages.map((message) => message.clientId),

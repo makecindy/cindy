@@ -1006,3 +1006,144 @@ it("evaluates per-item hidden flags, charts inside repeats, and omits awaited pl
     expect(output).not.toContain("回执：");
   }
 });
+
+it("prepares images and video covers for the active narrow responsive branch at the share width", async () => {
+  const narrow = { op: "lt", args: [{ ref: "$width" }, 600] };
+  const wide = { op: "if", args: [narrow, false, true] };
+  const narrowImage = "cindy-media://blobs/narrow.png";
+  const narrowVideo = "cindy-media://blobs/narrow.mp4";
+  const wideImage = "cindy-media://blobs/wide.png";
+  const wideVideo = "cindy-media://blobs/wide.mp4";
+  const ops = [
+    { id: "narrowImg", kind: "image", props: { src: narrowImage, alt: "窄屏图", hidden: wide } },
+    { id: "narrowVid", kind: "video", props: { src: narrowVideo, alt: "窄屏视频", hidden: wide } },
+    { id: "wideImg", kind: "image", props: { src: wideImage, alt: "宽屏图", hidden: narrow } },
+    { id: "wideVid", kind: "video", props: { src: wideVideo, alt: "宽屏视频", hidden: narrow } },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const load = vi.fn(async () => image);
+  const messages = await prepareConversationShareImages(
+    [{ clientId: "responsive-media", kind: "assistant", body }],
+    load,
+    { contentWidth: 390 },
+  );
+  expect(load.mock.calls).toEqual([
+    [narrowVideo, "video"],
+    [narrowImage],
+  ]);
+  expect(messages[0]?.images?.has(narrowImage)).toBe(true);
+  expect(messages[0]?.images?.has(narrowVideo)).toBe(true);
+  expect(messages[0]?.images?.has(wideImage)).toBe(false);
+  expect(messages[0]?.images?.has(wideVideo)).toBe(false);
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const html = buildConversationShareHtml({
+    allShareableIds: ["responsive-media"],
+    colors,
+    contentWidth: 390,
+    selectedMessages: messages,
+  });
+  const layout = buildConversationShareSvgLayout({
+    allShareableIds: ["responsive-media"],
+    colors,
+    width: 390,
+    messages,
+  });
+  expect(html).toContain(image.uri);
+  expect(html).not.toContain("cindy-media://");
+  expect(layout.images).toHaveLength(2);
+});
+
+it("exports expression-backed charts with custom labelKey and valueKey inside repeats", () => {
+  const ops = [
+    {
+      id: "cards",
+      kind: "repeat",
+      props: {
+        as: "item",
+        items: [
+          {
+            title: "季度营收",
+            series: [
+              { category: "Revenue", amount: 17 },
+              { category: "Cost", amount: 9 },
+            ],
+          },
+        ],
+      },
+    },
+    { id: "cardTitle", kind: "text", parent: "cards", props: { text: { ref: "item.title" } } },
+    {
+      id: "seriesChart",
+      kind: "chart",
+      parent: "cards",
+      props: {
+        variant: "bar",
+        labelKey: "category",
+        valueKey: "amount",
+        data: { ref: "item.series" },
+      },
+    },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const messages = [{ clientId: "repeat-custom-chart", kind: "assistant" as const, body }];
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const unavailable = i18n.t("message.richAnswer.calculationUnavailable");
+  const html = buildConversationShareHtml({
+    allShareableIds: ["repeat-custom-chart"],
+    colors,
+    contentWidth: 390,
+    selectedMessages: messages,
+  });
+  const svg = buildConversationShareSvgLayout({
+    allShareableIds: ["repeat-custom-chart"],
+    colors,
+    width: 390,
+    messages,
+  })
+    .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+    .join("");
+  for (const output of [html, svg]) {
+    expect(output).toContain("季度营收");
+    expect(output).toContain("Revenue");
+    expect(output).toContain("17");
+    expect(output).toContain("Cost");
+    expect(output).toContain("9");
+    expect(output).not.toContain(unavailable);
+  }
+});
