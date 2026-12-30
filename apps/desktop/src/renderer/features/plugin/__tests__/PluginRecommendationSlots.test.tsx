@@ -467,6 +467,28 @@ describe('recommendation rotation', () => {
     expect(harness.current()).toEqual(['b', 'c', 'a']);
   });
 
+  it.each(['busy', 'downloading'])('shuffles once after re-entering the market while %s', reason => {
+    reduced = true;
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f');
+    const onChange = vi.fn<(ids: string[]) => void>();
+    const { current, order, rerender, view } = fixture(pool.slice(0, 3), {
+      title: 'Today', label: 'Shuffle', candidates: pool, onChange,
+    });
+    rerender(view(undefined, false, false));
+    order.shuffleOnEntry = true;
+    if (reason === 'downloading') progress.set('b', { download: { phase: 'downloading' } });
+    rerender(view(undefined, reason === 'busy'));
+    expect(current()).toEqual(['a', 'b', 'c']);
+    expect(onChange).not.toHaveBeenCalled();
+
+    progress.clear();
+    rerender(view());
+    expect(onChange).toHaveBeenCalledTimes(1);
+    rerender(view(selectPluginRecommendationBatch(pool, onChange.mock.lastCall![0])));
+    expect(new Set(current())).toEqual(new Set(['d', 'e', 'f']));
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it('stays still when reduced motion is preferred', async () => {
     reduced = true;
     const { current, show, grid } = fixture();

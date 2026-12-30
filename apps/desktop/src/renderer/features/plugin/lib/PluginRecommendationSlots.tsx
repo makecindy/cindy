@@ -117,12 +117,10 @@ export function PluginRecommendationSlots({ loading, items, order, active, busy,
   useLayoutEffect(() => {
     shuffleRef.current = shuffle;
     blockedRef.current = blocked || !ready;
-    if (ready && order.shuffleOnEntry) {
+    if (ready && order.shuffleOnEntry && shuffle && !blocked) {
       order.shuffleOnEntry = false;
-      if (shuffle && !blocked) {
-        changeBatch();
-        return;
-      }
+      changeBatch();
+      return;
     }
     if (ready) {
       const ids = slots.map(item => item.pluginId);
