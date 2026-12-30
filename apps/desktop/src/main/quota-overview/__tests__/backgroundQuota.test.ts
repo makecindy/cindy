@@ -45,7 +45,10 @@ vi.mock('../../maker-host/outbound-proxy-resolver.js', async importOriginal => (
   resolveDesktopOutboundProxy: async () => null,
 }));
 vi.mock('../../maker-host/cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: async () => null }));
-vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: async () => [] }));
+vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({
+  prepareCodexAccountReadCatalog: async () => [],
+  prepareCodexNativeIsolationCatalog: async () => ({ extraArgs: [], modelCatalog: { models: [] } }),
+}));
 vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: native.codexStart,
@@ -69,7 +72,8 @@ vi.mock('node:fs/promises', async importOriginal => {
     },
   };
 });
-vi.mock('../../subscription-accounts/codexModelSnapshot.js', () => ({
+vi.mock('../../subscription-accounts/codexModelSnapshot.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../subscription-accounts/codexModelSnapshot.js')>(),
   restoreCodexModelSnapshot: async () => undefined,
   readSavedCodexModelAccount: async () => undefined,
   saveCodexModelSnapshot: async () => true,
