@@ -15,7 +15,6 @@ export interface BotGroupDraftPlugin {
   pluginId: string;
   name: string;
   organization: boolean;
-  reference?: string;
 }
 
 export interface BotGroupDraft {
@@ -277,7 +276,6 @@ function clonePlugin(plugin: BotGroupDraftPlugin | undefined): BotGroupDraftPlug
     pluginId: plugin.pluginId,
     name: plugin.name,
     organization: plugin.organization,
-    ...(plugin.reference !== undefined ? { reference: plugin.reference } : {}),
   };
 }
 
@@ -290,6 +288,7 @@ function cloneSendAttempt(attempt: BotGroupSendAttempt | undefined): BotGroupSen
     clientId: attempt.clientId,
     ...(attempt.mentionSignature !== undefined ? { mentionSignature: attempt.mentionSignature } : {}),
     ...(attempt.quoteMessageId !== undefined ? { quoteMessageId: attempt.quoteMessageId } : {}),
+    ...(attempt.pluginSignature !== undefined ? { pluginSignature: attempt.pluginSignature } : {}),
     ...(attempt.topicTitle !== undefined ? { topicTitle: attempt.topicTitle } : {}),
   };
 }
@@ -469,7 +468,6 @@ function parsePlugin(value: unknown): BotGroupDraftPlugin | undefined {
     pluginId: record.pluginId,
     name: record.name,
     organization: record.organization,
-    ...(typeof record.reference === 'string' && record.reference ? { reference: record.reference } : {}),
   };
 }
 
@@ -494,6 +492,7 @@ function parseSendAttempt(value: unknown): BotGroupSendAttempt | undefined {
     clientId: record.clientId,
     ...(typeof record.mentionSignature === 'string' ? { mentionSignature: record.mentionSignature } : {}),
     ...(typeof record.quoteMessageId === 'string' && record.quoteMessageId ? { quoteMessageId: record.quoteMessageId } : {}),
+    ...(typeof record.pluginSignature === 'string' && record.pluginSignature ? { pluginSignature: record.pluginSignature } : {}),
     ...(typeof record.topicTitle === 'string' && record.topicTitle ? { topicTitle: record.topicTitle } : {}),
   };
 }

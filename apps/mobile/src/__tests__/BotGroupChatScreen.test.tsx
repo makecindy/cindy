@@ -2392,7 +2392,7 @@ describe('group composer', () => {
     await act(async () => root.render(el(BotGroupComposer, {
       members: group().members, identityFor: (botId, name) => ({ botId, name: name ?? botId }),
       deviceId: 'mac', online: true, running: true, canStop: false, planState: null,
-      attachmentsSupported: false, onSend: async () => {}, onStop: async () => {},
+      attachmentsSupported: false, pluginCardsSupported: false, onSend: async () => {}, onStop: async () => {},
     })));
     expect(byId('botGroup.composer.stop')).toBeNull();
     expect(byId('botGroup.composer.send')).not.toBeNull();
@@ -2403,7 +2403,7 @@ describe('group composer', () => {
       members: group().members,
       identityFor: (botId, name) => ({ botId, name: name ?? botId }),
       deviceId: 'mac', online: true, running: false, planState: null,
-      attachmentsSupported: false, onSend: async () => {}, onStop: async () => {},
+      attachmentsSupported: false, pluginCardsSupported: false, onSend: async () => {}, onStop: async () => {},
       topic: variant === 'topic',
       maskIndicator: variant === 'mask' ? el('span', null, 'Companion identity') : undefined,
     })));
@@ -3100,7 +3100,7 @@ describe('group composer', () => {
 
   it.each(['all', 'mentioned'] as const)('keeps the running work-plan gate and uses truthful %s copy', async replyMode => {
     const data = group({
-      serverBacked: true, replyMode,
+      serverBacked: true, supportsPluginCards: true, replyMode,
       openPlan: { id: 'p1', status: 'running', currentStep: 0, stepCount: 2, currentBotName: '咪咪', currentStepStatus: 'running' },
       round: { status: 'running', speakers: [{ botId: 'mimi', sessionId: 's1', activity: 'step' }], canContinue: false },
     });
@@ -3229,8 +3229,20 @@ describe('group attachments', () => {
     expect(byId('botGroup.contextSheetFileRow')).toBeNull();
   });
 
+  it('omits an empty menu when an older computer supports neither attachments nor native plugin cards', async () => {
+    await render(group({ openPlan: null, supportsAttachments: false, supportsPluginCards: undefined }));
+    expect(byId('botGroup.composer.more')).toBeNull();
+  });
+
+  it('keeps attachments but hides native plugin sending on older computers', async () => {
+    await render(group({ openPlan: null, supportsAttachments: true, supportsPluginCards: undefined }));
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheetPluginRow')).toBeNull();
+    expect(byId('botGroup.contextSheetFileRow')).not.toBeNull();
+  });
+
   it('offers no attachments when the computer does not support them, and ignores pasted images', async () => {
-    await render(group({ openPlan: null }));
+    await render(group({ openPlan: null, supportsPluginCards: true }));
     expect(byId('botGroup.composer.more')).not.toBeNull();
     expect(byId('botGroup.contextSheet')).toBeNull();
     await click('botGroup.composer.more');
@@ -3249,7 +3261,7 @@ describe('group attachments', () => {
   it.each([['bot', true], ['bot', false], ['user', true], ['user', false]] as const)('renders the original enterprise plugin after posting a %s reply to the group (authored=%s)', async (authorKind, sharedByAuthor) => {
     const api = await import('@/plugins/groupPluginShare');
     const pluginId = 'c' + '6'.repeat(24);
-    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{ pluginId, name: 'Meeting rooms', description: null, icon: undefined }]);
+    const read = vi.spyOn(api, 'readGroupMarketPreviews').mockResolvedValue([{ pluginId, name: 'Meeting rooms', description: null, icon: undefined }]);
     onTestFinished(() => read.mockRestore());
     const share = { messageId: 'source', threadRootId: 'root', status: 'available' as const, authorKind,
       authorBotId: null, authorName: 'Ann', sharedByAuthor, content: 'Check\n[[cindy:org-plugin:' + pluginId + ']]',
@@ -3275,10 +3287,158 @@ describe('group attachments', () => {
     expect(node.textContent).not.toContain(pluginId);
   });
 
+  it('keeps a warm public card visible when it expires while the group stays mounted', async () => {
+    const { publicMarketPreviewWriter } = await import('@/plugins/usePluginMarket');
+    const { GroupPluginCard } = await import('@/session/GroupPluginShare');
+    const api = await import('@/plugins/groupPluginShare');
+    setMobileAuthOwner('retained-native-card');
+    const plugin = { pluginId: 'c' + 'w'.repeat(24), name: 'Warm card', description: null, icon: undefined };
+    publicMarketPreviewWriter(h.accountGeneration, 'mac')?.(plugin);
+    let complete!: (items: typeof plugin[]) => void;
+    const read = vi.spyOn(api, 'readGroupMarketPreviews').mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    onTestFinished(() => { read.mockRestore(); setMobileAuthOwner(null); });
+    const card = () => el(GroupPluginCard, { market: { scope: 'public', pluginId: plugin.pluginId },
+      deviceId: 'mac', active: true, interactive: true, caption: '', links: [] });
+    await act(async () => root.render(card()));
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    onTestFinished(() => clock.mockRestore());
+    await act(async () => root.render(card()));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    await act(async () => complete([{ ...plugin, name: 'Refreshed card' }]));
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Refreshed card');
+  });
+
+  it('retries a retained offline plugin link when the group becomes visible again', async () => {
+    const env = await import('@/config/env');
+    const endpoint = vi.spyOn(env, 'getMobileEndpointForRealm').mockReturnValue('https://share.example');
+    const api = await import('@/plugins/groupPluginShare');
+    setMobileAuthOwner('retained-offline-share');
+    const url = 'https://share.example/s/' + 'w'.repeat(32);
+    const plugin = { pluginId: 'c' + 'v'.repeat(24), name: 'Online again', description: null };
+    const read = vi.spyOn(api, 'readGroupPluginPreview').mockRejectedValueOnce(Error('offline')).mockResolvedValue(plugin);
+    onTestFinished(() => { endpoint.mockRestore(); read.mockRestore(); setMobileAuthOwner(null); });
+    const data = group({ openPlan: null, messages: [message('offline', 1, { isSelf: false, authorKind: 'user', content: url })] });
+    await render(data);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.offline') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId('botGroup.original.offline') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.pluginCard')).toBeNull();
+    h.focused = false;
+    await render(data);
+    h.focused = true;
+    await render(data);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+  });
+
+  it('keeps a verified plugin on screen across visibility changes and reuses it on the next visit for the same account', async () => {
+    const env = await import('@/config/env');
+    const endpoint = vi.spyOn(env, 'getMobileEndpointForRealm').mockReturnValue('https://share.example');
+    setMobileAuthOwner('group-plugin-viewer');
+    onTestFinished(() => { endpoint.mockRestore(); setMobileAuthOwner(null); });
+    const api = await import('@/plugins/groupPluginShare');
+    const url = 'https://share.example/s/' + 'r'.repeat(32);
+    const plugin = { pluginId: 'c' + 'r'.repeat(24), name: 'Cached tools', description: null };
+    let complete!: (item: typeof plugin) => void;
+    const read = vi.spyOn(api, 'readGroupPluginPreview').mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    onTestFinished(() => read.mockRestore());
+    const data = group({ openPlan: null, messages: [message('link', 1, { isSelf: false, authorKind: 'user', content: 'Try it\n' + url })] });
+    await render(data);
+    expect(node.textContent).not.toContain(url);
+    expect(byId('botGroup.pluginPlaceholder')).not.toBeNull();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.link') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId('botGroup.original.link') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(read).toHaveBeenCalledExactlyOnceWith(url);
+    await act(async () => complete(plugin));
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    h.focused = false;
+    await render(data);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    h.focused = true;
+    await render(data);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    await act(async () => root.render(null));
+    await render(data);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain(plugin.name);
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(null));
+    setMobileAuthOwner('another-viewer');
+    await render(data);
+    expect(byId('botGroup.pluginPlaceholder')).not.toBeNull();
+    expect(byId('botGroup.pluginCard')).toBeNull();
+    expect(node.textContent).not.toContain(url);
+  });
+
+  it('opens a native public card in the recipient market and expands a manually pasted share', async () => {
+    const env = await import('@/config/env');
+    const endpoint = vi.spyOn(env, 'getMobileEndpointForRealm').mockReturnValue('https://share.example');
+    setMobileAuthOwner('group-plugin-recipient');
+    onTestFinished(() => { endpoint.mockRestore(); setMobileAuthOwner(null); });
+    const api = await import('@/plugins/groupPluginShare');
+    const pluginId = 'c' + 'n'.repeat(24);
+    const marketId = 'c' + 'm'.repeat(24);
+    const url = 'https://share.example/s/' + 'p'.repeat(32);
+    const read = vi.spyOn(api, 'readGroupMarketPreviews').mockResolvedValue([{ pluginId, marketId, name: 'Native GitHub', description: null, icon: undefined }]);
+    const link = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue({ pluginId: 'c' + 'p'.repeat(24), name: 'Shared tools', description: null });
+    onTestFinished(() => { read.mockRestore(); link.mockRestore(); });
+    await render(group({ openPlan: null, messages: [message('native', 1, { isSelf: false, authorKind: 'user',
+      content: '试试：' + url + '，也推荐这个\n[插件] GitHub',
+      pluginCard: { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, fallback: '[插件] GitHub', data: { scope: 'public', pluginId } } })] }));
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.native') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 220 } } });
+      (byId('botGroup.original.native') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 190 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(read).toHaveBeenCalledWith([pluginId], h.apiFetch, 'public');
+    expect(link).toHaveBeenCalledExactlyOnceWith(url);
+    expect(node.textContent).toContain('Shared tools');
+    expect(node.textContent).toContain('也推荐这个');
+    expect(node.textContent).not.toContain('[插件] GitHub');
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Native GitHub');
+    await click('botGroup.pluginCard');
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/plugins', params: { sharedPlugin: marketId } });
+    await act(async () => root.render(null));
+    await render(group({ openPlan: null, messages: [message('native', 1, { isSelf: false, authorKind: 'user',
+      content: '[插件] GitHub', pluginCard: { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        fallback: '[插件] GitHub', data: { scope: 'public', pluginId } } })] }));
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Native GitHub');
+    expect(read).toHaveBeenCalledTimes(1);
+    await click('botGroup.pluginCard');
+    expect(h.push).toHaveBeenLastCalledWith({ pathname: '/plugins', params: { sharedPlugin: marketId } });
+  });
+
+  it('leaves lookalike share paths in the message without previewing them', async () => {
+    const env = await import('@/config/env');
+    const endpoint = vi.spyOn(env, 'getMobileEndpointForRealm').mockReturnValue('https://share.example');
+    const api = await import('@/plugins/groupPluginShare');
+    const read = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue(null);
+    onTestFinished(() => { endpoint.mockRestore(); read.mockRestore(); });
+    const url = 'https://share.example.other/s/' + 'x'.repeat(32);
+    await render(group({ openPlan: null, messages: [message('link', 1, { isSelf: false, authorKind: 'user', content: url })] }));
+    const link = [...byId('botGroup.row.link')!.querySelectorAll('span')].findLast(span => span.textContent?.startsWith('share.example.other/'));
+    await act(async () => { link!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    expect(h.actionSheet).toHaveBeenCalledWith(expect.objectContaining({ title: url }), expect.any(Function));
+    await act(async () => h.actionSheet.mock.lastCall![1](2));
+    expect(byId('botGroup.pluginPlaceholder')).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it.each(['user', 'bot'] as const)('opens an authorized organization card from a %s and redacts the content on a later denied read', async authorKind => {
     const api = await import('@/plugins/groupPluginShare');
     const id = 'c' + '4'.repeat(24);
-    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{
+    const read = vi.spyOn(api, 'readGroupMarketPreviews').mockResolvedValue([{
       pluginId: id, name: 'Team calendar', description: 'Book a room', icon: undefined,
     }]);
     const publicRead = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue(null);
@@ -3291,7 +3451,7 @@ describe('group attachments', () => {
       (byId('botGroup.original.org') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
       h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
     });
-    expect(read).toHaveBeenCalledWith([id], h.apiFetch);
+    expect(read).toHaveBeenCalledWith([id], h.apiFetch, 'organization');
     expect(byId('botGroup.pluginCard')?.textContent).toContain('Team calendar');
     await click('botGroup.pluginCard');
     expect(h.push).toHaveBeenCalledWith({ pathname: '/plugins', params: { sharedOrganizationPlugin: id } });
@@ -3315,9 +3475,9 @@ describe('group attachments', () => {
     const plugin = { id, scope: 'organization', name: 'Team calendar', currentRelease: { icon: null } } as any;
     const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({ items: [plugin], nextCursor: null });
     const read = vi.spyOn(api, 'readOrganizationGroupPlugin').mockResolvedValue(plugin);
-    const prepare = vi.spyOn(api, 'prepareGroupPluginShare');
-    onTestFinished(() => { query.mockRestore(); read.mockRestore(); prepare.mockRestore(); });
-    await render(group({ openPlan: null }));
+    const readLink = vi.spyOn(api, 'readGroupPluginPreview');
+    onTestFinished(() => { query.mockRestore(); read.mockRestore(); readLink.mockRestore(); });
+    await render(group({ openPlan: null, supportsPluginCards: true }));
     await click('botGroup.composer.more');
     vi.useFakeTimers();
     try {
@@ -3330,20 +3490,51 @@ describe('group attachments', () => {
     await act(async () => item!.click());
     await click('botGroup.composer.send');
     expect(read).toHaveBeenCalledWith(id, expect.any(Function));
-    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '[[cindy:org-plugin:' + id + ']]' }));
-    expect(prepare).not.toHaveBeenCalled();
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '', pluginCard: expect.objectContaining({ data: { pluginId: id, scope: 'organization' } }) }));
+    expect(readLink).not.toHaveBeenCalled();
+  });
+
+  it('reuses a failed plugin send only while the selected card stays identical', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '1'.repeat(24);
+    const query = vi.spyOn(api, 'groupPluginPage');
+    onTestFinished(() => query.mockRestore());
+    await render(group({ openPlan: null }), 'ready', undefined, '');
+    const choose = async (name: string) => {
+      query.mockResolvedValue({ items: [{ id, name, currentRelease: { icon: null } } as any], nextCursor: null });
+      await click('botGroup.composer.more');
+      vi.useFakeTimers();
+      try {
+        await click('botGroup.contextSheetPluginRow');
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      } finally { vi.useRealTimers(); }
+      const item = [...node.querySelectorAll('button')].find(button => button.textContent === name);
+      await act(async () => item!.click());
+    };
+    await choose('Calendar');
+    h.chat.act.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1' }));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1' }));
+    await click('botGroup.pluginDraft');
+    await choose('Team calendar');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenCalledTimes(3);
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      clientId: 'uuid-2', pluginCard: expect.objectContaining({ fallback: expect.stringContaining('Team calendar') }),
+    }));
   });
 
   it('shares a public plugin without attachments and never opens the plugin picker in a direct chat', async () => {
     const api = await import('@/plugins/groupPluginShare');
-    const url = 'https://share.cindy.app/s/' + 'p'.repeat(32);
     const pluginId = 'c' + '1'.repeat(24);
     const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({
       items: [{ id: pluginId, name: 'GitHub', currentRelease: { icon: null } } as any], nextCursor: null,
     });
-    const prepare = vi.spyOn(api, 'prepareGroupPluginShare').mockResolvedValue(url);
-    onTestFinished(() => { query.mockRestore(); prepare.mockRestore(); });
-    await render(group({ openPlan: null }));
+    const readLink = vi.spyOn(api, 'readGroupPluginPreview');
+    onTestFinished(() => { query.mockRestore(); readLink.mockRestore(); });
+    await render(group({ openPlan: null }), 'ready', undefined, '');
     await click('botGroup.composer.more');
     vi.useFakeTimers();
     try {
@@ -3354,10 +3545,12 @@ describe('group attachments', () => {
     expect(item).toBeTruthy();
     await act(async () => item!.click());
     expect(byId('botGroup.pluginDraft')).not.toBeNull();
-    expect(prepare).not.toHaveBeenCalled();
+    expect(readLink).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
-    expect(prepare).toHaveBeenCalledWith(pluginId);
-    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: url }));
+    expect(readLink).not.toHaveBeenCalled();
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({
+      text: '', pluginCard: expect.objectContaining({ data: { pluginId, scope: 'public' }, namespace: 'cindy.plugin' }),
+    }));
     expect(byId('botGroup.pluginDraft')).toBeNull();
     await render(group({ openPlan: null, conversationKind: 'direct', supportsAttachments: true }));
     await click('botGroup.composer.more');
@@ -13284,6 +13477,93 @@ describe('group composer draft persistence', () => {
     });
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('待恢复失败提交 A');
+  });
+
+  it('restores a plugin card draft across unmount, preserves its clientId across failure recovery, and clears it after send succeeds', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const pluginId = 'c' + '9'.repeat(24);
+    const pluginItem = { id: pluginId, scope: 'public', name: 'Draft Plugin Card', currentRelease: { icon: null } } as any;
+    const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({ items: [pluginItem], nextCursor: null });
+    onTestFinished(() => { query.mockRestore(); });
+
+    const hosted = group({
+      id: 'g-plugin-card-draft-lifecycle',
+      serverBacked: true,
+      supportsPluginCards: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-plugin-card-draft-lifecycle', topicId: '' };
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-plugin-card-draft-lifecycle');
+    await click('botGroup.composer.more');
+    vi.useFakeTimers();
+    try {
+      await click('botGroup.contextSheetPluginRow');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } finally {
+      vi.useRealTimers();
+    }
+    const item = [...node.querySelectorAll('button')].find(button => button.textContent === pluginItem.name);
+    await act(async () => item!.click());
+    expect(byId('botGroup.pluginDraft')?.textContent).toContain('Draft Plugin Card');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let sendAttempt = 0;
+    h.chat.act = vi.fn(() => {
+      sendAttempt += 1;
+      if (sendAttempt === 1) return Promise.reject(new Error('network error'));
+      return Promise.resolve({ effects: [] });
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-plugin-card-draft-lifecycle');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(byId('botGroup.pluginDraft')?.textContent).toContain('Draft Plugin Card');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(byId('botGroup.pluginDraft')?.textContent).toContain('Draft Plugin Card');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-plugin-card-draft-lifecycle');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(byId('botGroup.pluginDraft')?.textContent).toContain('Draft Plugin Card');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    const firstPayload = h.chat.act.mock.calls[0]?.[1] as { clientId?: string; pluginCard?: { data?: { pluginId?: string } } } | undefined;
+    const secondPayload = h.chat.act.mock.calls[1]?.[1] as { clientId?: string; pluginCard?: { data?: { pluginId?: string } } } | undefined;
+    expect(firstPayload?.pluginCard?.data?.pluginId).toBe(pluginId);
+    expect(secondPayload?.pluginCard?.data?.pluginId).toBe(pluginId);
+    expect(firstPayload?.clientId).toBeTruthy();
+    expect(secondPayload?.clientId).toBe(firstPayload?.clientId);
+    expect(byId('botGroup.pluginDraft')).toBeNull();
+    await flushBotGroupDraftWrites();
+    expect(readBotGroupDraftSync(scope)).toBeUndefined();
+    resetBotGroupDraftStoreForTest();
+    expect(await readBotGroupDraft(scope)).toBeUndefined();
   });
 });
 

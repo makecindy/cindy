@@ -1699,7 +1699,7 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
   'maker:bot-group:plan-retry', 'maker:bot-group:plan-start', 'maker:bot-group:set-members',
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
-  'maker:chat-server:reply', 'maker:chat-server:shareToMain',
+  'maker:chat-server:reply', 'maker:chat-server:reply:v2', 'maker:chat-server:shareToMain',
 ];
 const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
   reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;

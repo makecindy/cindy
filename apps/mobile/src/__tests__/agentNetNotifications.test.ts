@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { certificatePayload, notificationKeyPayload, type DeviceView } from '@cindy/agent-net-protocol';
 import { toBase64Url, utf8 } from '@cindy/agent-net/portable';
 import { mobileRelayAuthCrypto as crypto } from '@/device-link/relayAuthCrypto';
+import { installMobileAgentNetPush } from '@/device-link/agentNetPushRegistry';
 import type { PreparedMobileAgentNetIdentity } from '@/device-link/agentNetIdentity';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery,
   sendMobileAgentNetNotification,
@@ -13,7 +14,7 @@ const native = vi.hoisted(() => ({ ticket: 0, config: null as any,
     if (ticket !== String(native.ticket)) throw new Error('OLD_TICKET');
     native.config = JSON.parse(raw);
   }) }));
-const automaticPush = vi.hoisted(() => ({ enabled: false, permission: 'denied' }));
+const automaticPush = vi.hoisted(() => ({ enabled: false, permission: 'denied', token: 'a'.repeat(64) }));
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: {
   beginNotificationScope() { native.config = null; return String(++native.ticket); },
   configureNotifications: native.configure,
@@ -22,7 +23,7 @@ vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('expo-notifications', () => ({
   getPermissionsAsync: vi.fn(async () => ({ status: automaticPush.permission })),
-  getDevicePushTokenAsync: vi.fn(async () => ({ data: 'a'.repeat(64) })),
+  getDevicePushTokenAsync: vi.fn(async () => ({ data: automaticPush.token })),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => key === 'cindy.push.preview' ? '0' : key === 'cindy.push.enabled' && automaticPush.enabled ? '1' : null,
@@ -57,7 +58,7 @@ function start() {
   updateMobileAgentNetNotificationTrust(identity, [self, remote], guard);
   return { identity, self, remote, sign, command, request, guard };
 }
-beforeEach(() => { clearMobileAgentNetNotifications(); automaticPush.enabled = false; automaticPush.permission = 'denied'; vi.clearAllMocks(); });
+beforeEach(() => { clearMobileAgentNetNotifications(); automaticPush.enabled = false; automaticPush.permission = 'denied'; automaticPush.token = 'a'.repeat(64); vi.clearAllMocks(); });
 
 it('shares persistent server rejection cooldown with automatic directory registration', async () => {
   automaticPush.enabled = true;
@@ -68,11 +69,40 @@ it('shares persistent server rejection cooldown with automatic directory registr
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   await vi.waitFor(async () => {
     const { shouldDeferAutomaticPushRegistration } = await import('@/notifications/pushNotifications');
-    expect(shouldDeferAutomaticPushRegistration()).toBe(true);
+    await expect(shouldDeferAutomaticPushRegistration()).resolves.toBe(true);
   });
   updateMobileAgentNetNotificationTrust(identity, [remote, self], guard);
   await vi.waitFor(() => expect(native.config).not.toBeNull());
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the automatic registration cooldown to the refused token and relay', async () => {
+  automaticPush.enabled = true;
+  automaticPush.permission = 'granted';
+  let scope = 'relay-a';
+  installMobileAgentNetPush({ selected: () => true, scope: () => scope, clear() {}, mutate: async () => {}, refreshPreferences: async () => {} });
+  try {
+    const { isPushTokenRefused } = await import('@/notifications/pushNotifications');
+    const { identity, self, remote, guard, request } = start();
+    request.mockResolvedValue({ deliveryConfigured: false, notificationKeys: true });
+    const refused = async (token: string, calls: number) => {
+      await vi.waitFor(() => { expect(request).toHaveBeenCalledTimes(calls); expect(isPushTokenRefused(token)).toBe(true); });
+      await vi.waitFor(() => expect(request).toHaveBeenLastCalledWith('PUT', '/push-token', expect.objectContaining({ token }), expect.anything()));
+    };
+    await refused('a'.repeat(64), 1);
+    automaticPush.token = 'b'.repeat(64);
+    updateMobileAgentNetNotificationTrust(identity, [self, remote], guard);
+    await refused('b'.repeat(64), 2);
+    expect(isPushTokenRefused('a'.repeat(64))).toBe(true);
+    scope = 'relay-b';
+    expect(isPushTokenRefused('b'.repeat(64))).toBe(false);
+    updateMobileAgentNetNotificationTrust(identity, [self, remote], guard);
+    await refused('b'.repeat(64), 3);
+    scope = 'relay-a';
+    expect(isPushTokenRefused('b'.repeat(64))).toBe(true);
+  } finally {
+    installMobileAgentNetPush({ selected: () => false, scope: () => null, clear() {}, mutate: async () => {}, refreshPreferences: async () => {} });
+  }
 });
 
 it('registers only a signed independent public key and keeps notification-only background trust', async () => {
