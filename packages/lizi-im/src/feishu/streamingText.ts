@@ -377,7 +377,9 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       this.flushedPlanKey = planKey;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!isPatchRejected(err)) this.displayedReply = 'unknown';
+      const failure = patchFailure(err);
+      if (failure === 'removed') this.displayedReply = undefined;
+      else if (failure === 'unknown') this.displayedReply = 'unknown';
       this.deps.log.warn(
         `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
       );
@@ -579,8 +581,12 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 }
 
-function isPatchRejected(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'FEISHU_PATCH_REJECTED';
+function patchFailure(error: unknown): 'removed' | 'rejected' | 'unknown' {
+  if (error instanceof Error && 'code' in error) {
+    if (error.code === 'FEISHU_PATCH_TARGET_REMOVED') return 'removed';
+    if (error.code === 'FEISHU_PATCH_REJECTED') return 'rejected';
+  }
+  return 'unknown';
 }
 
 function personalDeps(
@@ -645,13 +651,16 @@ function personalDeps(
           return messageId;
         } catch (err) {
           if (!isCurrent()) throw err;
-          if (!roundPin && !isPatchRejected(err)) {
+          const failure = patchFailure(err);
+          if (!roundPin && failure === 'unknown') {
             if (check) await check();
             await patchCardRaw(messageId, card);
             return messageId;
           }
-          if (displayed === 'unknown') throw err;
-          if (displayed === 'confirmed') return messageId;
+          if (failure !== 'removed') {
+            if (displayed === 'unknown') throw err;
+            if (displayed === 'confirmed') return messageId;
+          }
         }
       }
       try {

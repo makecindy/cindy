@@ -953,12 +953,16 @@ export async function sendNotification(userId: string, markdown: string): Promis
 const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
 
+function isRemovedMessageCode(code: number | undefined): boolean {
+  return code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE;
+}
+
 export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
   if (!('messageId' in pin) || pin.replyInThread) return;
   const status = (error as { response?: { status?: number } } | null)?.response?.status;
   if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(error)) return;
   const code = rejectedMessagePost(error)?.code;
-  if (code !== FEISHU_MESSAGE_RECALLED_CODE && code !== FEISHU_MESSAGE_DELETED_CODE) return;
+  if (!isRemovedMessageCode(code)) return;
   const lane = decodeLaneUserId(userId);
   if (lane && !lane.threadId) return { chatId: lane.chatId };
 }
@@ -1535,7 +1539,9 @@ export async function updateInteractive(
 }
 
 export async function patchCardRaw(messageId: string, cardJson: unknown): Promise<void> {
-  const rejected = (code: number) => Object.assign(new Error('patchCardRaw rejected: ' + code), { code: 'FEISHU_PATCH_REJECTED' });
+  const rejected = (code: number) => Object.assign(new Error('patchCardRaw rejected: ' + code), {
+    code: isRemovedMessageCode(code) ? 'FEISHU_PATCH_TARGET_REMOVED' : 'FEISHU_PATCH_REJECTED',
+  });
   const definitive = (code: unknown): code is number => typeof code === 'number' && Number.isSafeInteger(code) && code > 0;
   const res = await ensureClient().im.v1.message.patch({
     path: { message_id: messageId },

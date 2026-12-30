@@ -248,6 +248,61 @@ describe('feishu outbound lane routing', () => {
     next.close();
   });
 
+  it.each([
+    { code: 230011, intermediate: false, thrown: false },
+    { code: 230110, intermediate: false, thrown: true },
+    { code: 230011, intermediate: true, thrown: true },
+    { code: 230110, intermediate: true, thrown: false },
+  ])('rebuilds a removed stream card before confirming the same answer: %j', async ({ code, intermediate, thrown }) => {
+    vi.useFakeTimers();
+    const handle = await start('ou_owner');
+    handle.replace('answer');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(larkMocks.patch).toHaveBeenCalledOnce();
+    if (thrown) larkMocks.patch.mockRejectedValueOnce({ response: { status: 400, data: { code } } });
+    else larkMocks.patch.mockResolvedValueOnce({ code });
+    if (intermediate) {
+      handle.replace('other draft');
+      await vi.advanceTimersByTimeAsync(1500);
+      larkMocks.patch.mockResolvedValueOnce({ code: 230002 });
+    }
+    expect(await handle.finalizeDelivered!('answer')).toBe(true);
+    expect(larkMocks.create).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create.mock.calls[1][0].data.content).toContain('answer');
+  });
+
+  it('replaces a removed stream card in the original topic without consuming the next turn', async () => {
+    vi.useFakeTimers();
+    const lane = 'g/oc_chat/omt_topic';
+    outbound.pushReplyAnchor(lane, 'om_first');
+    outbound.pushReplyAnchor(lane, 'om_second');
+    const handle = await start(lane);
+    handle.replace('answer');
+    await vi.advanceTimersByTimeAsync(1500);
+    larkMocks.patch.mockResolvedValueOnce({ code: 230011 });
+    expect(await handle.finalizeDelivered!('answer')).toBe(true);
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.reply.mock.calls[1][0]).toMatchObject({
+      path: { message_id: 'om_first' },
+      data: { content: expect.stringContaining('answer') },
+    });
+    const next = await start(lane);
+    expect(larkMocks.reply.mock.calls.at(-1)?.[0].path).toEqual({ message_id: 'om_second' });
+    next.close();
+  });
+
+  it('does not confirm a removed stream card if replacing it fails', async () => {
+    vi.useFakeTimers();
+    const handle = await start('ou_owner');
+    handle.replace('answer');
+    await vi.advanceTimersByTimeAsync(1500);
+    larkMocks.patch.mockResolvedValueOnce({ code: 230011 });
+    larkMocks.create.mockRejectedValueOnce(new Error('replacement failed'));
+    expect(await handle.finalizeDelivered!('answer')).toBe(false);
+    expect(larkMocks.create).toHaveBeenCalledTimes(3);
+    expect(larkMocks.create.mock.calls[2][0].data.content).not.toContain('answer');
+  });
+
   it.each([{ status: 503, code: 230002 }, { status: 400, code: '230002' }, { status: 400, code: 0 }])(
     'treats ambiguous errors as unknown ($status, $code)', async ({ status, code }) => {
       const handle = await start('ou_owner');
