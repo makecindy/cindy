@@ -481,7 +481,6 @@ export function createMessageHandler(
     }
     const channelNoteSource = await channelNoteSourcePromise;
     if (pending?.controller.signal.aborted) return;
-    if (pending) pendingInputs.delete(pending);
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
@@ -523,10 +522,11 @@ export function createMessageHandler(
           : requesterIsOwner;
       const turnArgs: ImRunAgentTurnArgs = {
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
+        ...(pending ? { onInputRegistered: () => pendingInputs.delete(pending) } : {}),
         isInputCurrent: () => {
           try {
             event.assertCurrent?.();
-            return event.delivery?.isCancelled?.() !== true;
+            return !pending?.controller.signal.aborted && event.delivery?.isCancelled?.() !== true;
           } catch {
             return false;
           }
@@ -688,20 +688,22 @@ export function createMessageHandler(
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));
       }
-      const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
+      const direct = channel === 'feishu' && !event.speaker && !event.delivery;
+      const key = direct
+        ? JSON.stringify([accountGeneration, event.contextId, event.senderId, event.chatId,
+            event.scopeKey ?? event.replyThread?.rootMessageId])
+        : `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
       let pending: PendingFeishuInput | undefined;
       let stopTargets: PendingFeishuInput[] = [];
-      if (channel === 'feishu' && !event.speaker && !event.delivery) {
-        const scope = JSON.stringify([accountGeneration, event.contextId, event.senderId, event.chatId,
-          event.scopeKey ?? event.replyThread?.rootMessageId]);
+      if (direct) {
         if (isCommandInput(event)) {
           if (isStopCommand(event.text) || tokenizeBotCommand(event.text).definition?.command === 'stop') {
-            const earlier = [...pendingInputs].filter(input => input.scope === scope);
+            const earlier = [...pendingInputs].filter(input => input.scope === key);
             if (earlier.some(input => input.voice)) stopTargets = earlier;
           }
         } else if (event.feishuVoice || hasContent(event) || event.replyContext || event.invoked) {
-          pending = { scope, voice: !!event.feishuVoice, controller: new AbortController() };
+          pending = { scope: key, voice: !!event.feishuVoice, controller: new AbortController() };
           pendingInputs.add(pending);
         }
       }

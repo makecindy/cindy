@@ -494,6 +494,7 @@ type DefaultRouteTargetResolution =
 export interface ImRunAgentTurnArgs {
   beforeProviderStart?: () => Promise<void>;
   isInputCurrent?: () => boolean;
+  onInputRegistered?: () => void;
   sourceDescription?: string;
   channelNoteSource?: ImChannelNoteSource;
   contextSnapshot?: ImContextSnapshot;
@@ -1315,6 +1316,10 @@ export function createTurnRunner(
       releaseOnce();
     };
     try {
+      if (args.onInputRegistered) {
+        if (!isCurrent()) return rejectCancelled();
+        args.onInputRegistered();
+      }
       let refreshed: ImSessionRow | undefined;
       if (cold) {
         try {

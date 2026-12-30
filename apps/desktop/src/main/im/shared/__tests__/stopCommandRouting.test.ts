@@ -264,8 +264,12 @@ describe('messageHandler !stop routing', () => {
     expect(mocks.logger.warn).not.toHaveBeenCalled();
   });
 
-  it('does not let other topics, non-owners or mixed messages interrupt voice', async () => {
+  it.each(['feishu-root', 'feishu-topic'])('stops another %s without waiting for or cancelling voice', async prefix => {
     const voice = voiceEvent();
+    const topic = (id: string) => ({
+      scopeKey: prefix === 'feishu-root' ? `feishu-root:om_${id}:oc_chat` : `feishu-topic:om_${id}:omt_${id}:oc_chat`,
+      replyThread: { rootMessageId: `om_${id}`, threadId: `omt_${id}` },
+    });
     const started = deferred();
     const release = deferred();
     voice.feishuVoice!.transcribe = async (_, signal) => {
@@ -274,15 +278,20 @@ describe('messageHandler !stop routing', () => {
       signal!.throwIfAborted();
       return '会议记录';
     };
-    const work = deliver(voice);
+    const source = prefix === 'feishu-root' ? voice : { ...voice, ...topic('a') };
+    const work = deliver(source);
     await started.promise;
-    const stop = { ...voice, feishuVoice: undefined, text: '!stop' };
-    const other = deliver({ ...stop, scopeKey: 'feishu-root:other', messageId: 'other' });
+    const stop = { ...source, feishuVoice: undefined, text: '!stop' };
+    const other = deliver({ ...stop, ...topic('b'), messageId: 'other' });
     const guest = deliver({ ...stop, speaker: { id: 'guest', name: '', isOwner: false }, messageId: 'guest' });
     const mixed = deliver({ ...stop, unsupported: [{ type: 'audio', label: 'audio' }], messageId: 'mixed' });
-    await other;
-    release.resolve();
-    await Promise.all([work, guest, mixed]);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(stopActiveTurn).toHaveBeenCalledWith(expect.objectContaining({ scopeKey: topic('b').scopeKey }));
+    } finally {
+      release.resolve();
+      await Promise.all([work, guest, mixed, other]);
+    }
     expect(runAgentTurn.mock.calls[0][0].text).toBe('会议记录');
     expect(stopActiveTurn).toHaveBeenCalledTimes(1);
   });

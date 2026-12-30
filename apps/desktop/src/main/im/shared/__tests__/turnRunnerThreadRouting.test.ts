@@ -7,7 +7,9 @@ import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../ac
 import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletionPolicy } from '../../../maker-ipc/turnNotificationState';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
-import { BlueBubblesIM, type ChannelIM } from '@cindy/im';
+import { BlueBubblesIM, type ChannelIM, type IMMessageEvent } from '@cindy/im';
+import { createMessageHandler } from '../messageHandler';
+import type { ImSlashHandlers } from '../slashCommands';
 import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
@@ -345,6 +347,39 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+it.each(['session creation', 'queue notice'])('stops each Feishu input once during %s with voice queued', async phase => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const pause = () => { entered.resolve(); return resume.promise; };
+  const repo: ImSessionRepo = { ...fakeRepo, async createSession(...args) {
+    if (phase === 'session creation') await pause();
+    return fakeRepo.createSession(...args);
+  } };
+  const adapter = { ...fakeAdapter, channel: 'feishu' as const, threadScoped: false };
+  runner = createTurnRunner(adapter, repo, fakeCards);
+  let deliver!: (event: IMMessageEvent) => Promise<void>;
+  const onMessage = (handler: typeof deliver) => { deliver = handler; return vi.fn(); };
+  createMessageHandler(adapter, {} as ImSlashHandlers, runner)({ ...mocks.slackIm, onMessage } as unknown as ChannelIM);
+  const input: IMMessageEvent = { channelName: 'feishu', senderId: 'ou_owner', contextId: 'T1',
+    chatId: 'oc_chat', messageId: 'om_first', text: 'hello', attachments: [], unsupported: [] };
+  if (phase === 'queue notice') {
+    await deliver({ ...input, messageId: 'om_active' });
+    mocks.slackIm.sendMarkdownText.mockImplementationOnce(pause);
+  }
+  const first = deliver(input);
+  await entered.promise;
+  const read = vi.fn(async () => Buffer.from('voice'));
+  const voice = deliver({ ...input, messageId: 'om_voice', text: '',
+    feishuVoice: { current: () => true, read, transcribe: async () => 'ignored' } });
+  await deliver({ ...input, text: '!stop', messageId: 'om_stop' });
+  resume.resolve();
+  await Promise.all([first, voice]);
+  expect(read).not.toHaveBeenCalled();
+  if (phase === 'session creation') expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
+  else expect(mocks.stopSessionTurnExplicitly).toHaveBeenCalledTimes(1);
+  expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith('ou_owner', slackUi.agent.stopDone(2), expect.anything());
+});
 
 it('reports pending inbound input only for the target session while a turn is in flight', async () => {
   const maker = getMaker() as unknown as { createSession: ReturnType<typeof vi.fn> };
