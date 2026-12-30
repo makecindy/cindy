@@ -1,7 +1,14 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
 import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata, stripLegacyMiniMaxPlanMetadata } from './miniMaxPlanModelMetadata.js';
-import { compareModelVersions, generationCapabilities, parseModelGeneration, previousModelGenerations } from './modelGeneration.js';
+import {
+  compareModelGenerations,
+  generationCapabilities,
+  isPrecedingModelGeneration,
+  parseModelGeneration,
+  previousModelGenerations,
+  type ModelSnapshotDate,
+} from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
@@ -391,7 +398,7 @@ function bareModelLimits(registry: ModelRegistry | undefined, model: ProviderRun
   return { contextWindow, maxOutputTokens, efforts, defaultEffort };
 }
 
-type PublicGenerationLayer = { version: number[]; metadata: ModelMetadata };
+type PublicGenerationLayer = { version: number[]; snapshot?: ModelSnapshotDate; metadata: ModelMetadata };
 
 const publicGenerationLayerCache = new WeakMap<
   ModelRegistry,
@@ -428,7 +435,11 @@ function publicGenerationLayersFor(source: ModelRegistry): Map<string, PublicGen
       if (!generation) continue;
       const key = JSON.stringify([protocol, generation.family]);
       const bucket = layers.get(key) ?? [];
-      bucket.push({ version: generation.version, metadata });
+      bucket.push({
+        version: generation.version,
+        ...(generation.snapshot ? { snapshot: generation.snapshot } : {}),
+        metadata,
+      });
       layers.set(key, bucket);
     }
   }
@@ -655,7 +666,7 @@ export function buildUserProvider(
       return { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile };
     });
     type ResolvedModel = typeof resolvedModels[number];
-    type GenerationLayer = { version: number[]; model?: ResolvedModel; metadata?: ModelMetadata };
+    type GenerationLayer = { version: number[]; snapshot?: ModelSnapshotDate; model?: ResolvedModel; metadata?: ModelMetadata };
     const groups = new Map<string, { family: string; shared: GenerationLayer[]; local: GenerationLayer[] }>();
     for (const model of resolvedModels) {
       const generation = parseModelGeneration(model.m.id);
@@ -674,7 +685,11 @@ export function buildUserProvider(
         group = { family: generation.family, shared, local: [] };
         groups.set(key, group);
       }
-      group.local.push({ version: generation.version, model });
+      group.local.push({
+        version: generation.version,
+        ...(generation.snapshot ? { snapshot: generation.snapshot } : {}),
+        model,
+      });
     }
     const readGenerationLayer = ({ m: model, protocol }: ResolvedModel) => {
       const row = providerModelRecord(model.id, model.route?.baseUrl ?? resolvedBaseUrl, protocol);
@@ -688,21 +703,30 @@ export function buildUserProvider(
       ));
     };
     const priorGenerations = new Map<ResolvedModel, {
-      family: string; version: number[]; layers: GenerationLayer[]; end: number; defaults: ModelMetadata;
+      family: string; version: number[]; snapshot?: ModelSnapshotDate; layers: GenerationLayer[]; end: number; defaults: ModelMetadata;
     }>();
     for (const { family, shared, local } of groups.values()) {
-      const layers = [...shared, ...local].sort((a, b) => compareModelVersions(a.version, b.version));
-      const lastModelVersion = layers.findLast(layer => layer.model)!.version;
+      const layers = [...shared, ...local].sort((a, b) => compareModelGenerations(a, b));
+      const lastModelLayer = layers.findLast(layer => layer.model)!;
       const cumulative: ModelMetadata = {};
       let end = 0;
       let defaults: ModelMetadata = {};
       layers.forEach((layer, index) => {
-        if (index === 0 || compareModelVersions(layers[index - 1].version, layer.version) !== 0) {
+        if (index === 0 || compareModelGenerations(layers[index - 1], layer) !== 0) {
           end = index;
           defaults = { ...cumulative };
         }
-        if (layer.model) priorGenerations.set(layer.model, { family, version: layer.version, layers, end, defaults });
-        if (compareModelVersions(layer.version, lastModelVersion) < 0) {
+        if (layer.model) {
+          priorGenerations.set(layer.model, {
+            family,
+            version: layer.version,
+            ...(layer.snapshot ? { snapshot: layer.snapshot } : {}),
+            layers,
+            end,
+            defaults,
+          });
+        }
+        if (compareModelGenerations(layer, lastModelLayer) < 0) {
           if (layer.model) layer.metadata = readGenerationLayer(layer.model);
           mergeModelMetadataLayer(cumulative, layer.metadata);
         }
@@ -737,16 +761,18 @@ export function buildUserProvider(
         ? parseModelGeneration(imported.inheritedFrom) : undefined;
       if (prior) {
         const includeImport = importedGeneration?.family === prior.family &&
-          compareModelVersions(importedGeneration.version, prior.version) < 0;
+          isPrecedingModelGeneration(importedGeneration, prior);
         if (includeImport || codingPlanDefaults.length) {
           const layers = prior.layers.slice(0, prior.end);
           if (includeImport && imported) {
             const at = layers.findIndex(layer => {
-              const order = compareModelVersions(layer.version, importedGeneration.version);
+              const order = compareModelGenerations(layer, importedGeneration);
               return order > 0 || (order === 0 && layer.model !== undefined);
             });
             layers.splice(at < 0 ? layers.length : at, 0, {
-              version: importedGeneration.version, metadata: generationCapabilities(providerModelMetadata(imported)),
+              version: importedGeneration.version,
+              ...(importedGeneration.snapshot ? { snapshot: importedGeneration.snapshot } : {}),
+              metadata: generationCapabilities(providerModelMetadata(imported)),
             });
           }
           for (const layer of layers) mergeModelMetadataLayer(generationDefaults, layer.metadata);

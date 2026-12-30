@@ -33,6 +33,17 @@ function policySignature(profile: ProviderCompatibilityProfile): string {
   return JSON.stringify(canonical(policy));
 }
 
+const BAILIAN_DEEPSEEK_V41_FLASH =
+  /^deepseek-v4\.1-flash(?:-(?:(?:20\d{2})-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:20\d{2}|2[4-9])?(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))?$/i;
+
+const BAILIAN_DEEPSEEK_V41_EFFORT_MAP = {
+  low: 'low',
+  medium: 'high',
+  high: 'high',
+  xhigh: 'high',
+  max: 'max',
+};
+
 export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): ProviderCompatibilityProfile | null {
   const mimoModels = ['mimo-v2.6-pro', 'mimo-v2.6-flash', 'mimo-v2.6-pro-ultraspeed'];
   const mimoBase = route.protocol === 'openai-chat' && mimoModels.includes(route.model)
@@ -46,6 +57,19 @@ export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): 
       none: 'disabled', off: 'disabled', minimal: 'enabled', low: 'enabled',
       medium: 'enabled', high: 'enabled', xhigh: 'enabled', max: 'enabled',
     }])),
+  };
+  const bailianBase = route.protocol === 'openai-chat' && BAILIAN_DEEPSEEK_V41_FLASH.test(route.model)
+    ? ['cn-beijing', 'ap-southeast-1']
+      .map(region => `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`)
+      .find(base => servesEndpoint(base, route.upstreamBase)) : undefined;
+  if (bailianBase) return {
+    id: bailianBase.includes('ap-southeast-1')
+      ? 'cindy-alibaba-token-plan-intl-deepseek-v4.1-flash'
+      : 'cindy-alibaba-token-plan-deepseek-v4.1-flash',
+    baseUrl: bailianBase,
+    adapter: 'openai-chat',
+    modelReasoningEffortMap: { [route.model]: BAILIAN_DEEPSEEK_V41_EFFORT_MAP },
+    preserveReasoningContentModels: [route.model],
   };
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     return (profiles as ProviderCompatibilityProfile[]).find(profile => profile.id === 'xai') ?? null;
@@ -63,7 +87,8 @@ export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): 
     if (authenticated.length) candidates = authenticated;
   }
   const first = candidates[0]!;
-  return candidates.every(profile => policySignature(profile) === policySignature(first)) ? first : null;
+  if (!candidates.every(profile => policySignature(profile) === policySignature(first))) return null;
+  return first;
 }
 
 export function profileModelValue(value: unknown, model: string): unknown {

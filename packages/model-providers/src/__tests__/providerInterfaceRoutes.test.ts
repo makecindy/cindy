@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, modelWithInterface, providerBaseUrlForApi, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, availableModelInterfaces, modelWithInterface, providerBaseUrlForApi, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
-import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
+import type { CatalogModel, ModelInterfaceSnapshot, ProviderRuntimeModelConfig } from '../types.js';
+import type { ModelRegistry } from '../modelAccessBean.js';
 
 describe('documented supplier interfaces', () => {
   it('keeps local reasoning settings separate from pinned defaults and interface restrictions', () => {
@@ -434,4 +435,166 @@ it('normalizes Google origins with case, whitespace and percent escapes only aft
   for (const input of ['invalid', 'https://example.org/v1/', 'https://generativelanguage.googleapis.com.invalid/v1']) {
     expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(input);
   }
+});
+
+describe('dated snapshot interface inheritance', () => {
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'] as const)(
+    'routes %s deepseek-v4.1-flash-1214 to OpenAI Chat on Claude Code while keeping pinned choices',
+    presetId => {
+      const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
+      const autoProvider = buildUserProvider({
+        id: presetId,
+        name: preset.name,
+        runtimes: {
+          'claude-code': {
+            ...preset.runtimes['claude-code']!,
+            catalogPresetId: presetId,
+            models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' }],
+          },
+        },
+      }, { presets: BUNDLED_CATALOG.presets });
+      expect(autoProvider.models['claude-code']?.[0]).toMatchObject({
+        id: 'deepseek-v4.1-flash-1214',
+        api: 'openai-completions',
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+        route: {
+          baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          wireProtocol: 'openai-chat',
+        },
+        selectedInterface: {
+          profileId: `${presetId}-openai-completions`,
+          wireModelId: 'deepseek-v4.1-flash-1214',
+          preferred: true,
+        },
+      });
+
+      const pinnedProvider = buildUserProvider({
+        id: `${presetId}-pinned`,
+        name: preset.name,
+        runtimes: {
+          'claude-code': {
+            ...preset.runtimes['claude-code']!,
+            catalogPresetId: presetId,
+            models: [{
+              id: 'deepseek-v4.1-flash-1214',
+              name: 'DeepSeek V4.1 Flash 1214',
+              interfaceId: `${presetId}-anthropic-messages`,
+            }],
+          },
+        },
+      }, { presets: BUNDLED_CATALOG.presets });
+      expect(pinnedProvider.models['claude-code']?.[0]).toMatchObject({
+        id: 'deepseek-v4.1-flash-1214',
+        api: 'anthropic-messages',
+        route: {
+          baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+          wireProtocol: 'anthropic-messages',
+        },
+        selectedInterface: {
+          profileId: `${presetId}-anthropic-messages`,
+          wireModelId: 'deepseek-v4.1-flash-1214',
+        },
+      });
+    },
+  );
+
+  it('does not inherit retired routes, wireModelId rewrites, or modelIds-restricted profiles for dated snapshots', () => {
+    const baseRegistry: ModelRegistry = {
+      schemaVersion: 6,
+      updatedAt: '2026-12-22T00:00:00Z',
+      interfaceProfiles: [
+        {
+          id: 'demo-chat',
+          providerId: 'demo',
+          api: 'openai-completions',
+          baseUrl: 'https://demo.example/v1',
+          inputBaseUrls: ['https://demo.example/v1'],
+          defaultFor: ['claude-code'],
+        },
+        {
+          id: 'demo-responses',
+          providerId: 'demo',
+          api: 'openai-responses',
+          baseUrl: 'https://demo.example/responses',
+          inputBaseUrls: ['https://demo.example/v1'],
+        },
+        {
+          id: 'demo-restricted',
+          providerId: 'demo',
+          api: 'openai-responses',
+          baseUrl: 'https://demo.example/restricted',
+          inputBaseUrls: ['https://demo.example/v1'],
+          modelIds: ['alpha-1'],
+        },
+      ],
+      models: [
+        {
+          id: 'retired-alpha',
+          name: 'Retired Alpha',
+          status: 'retired',
+          routes: [{
+            providerId: 'demo',
+            modelId: 'retired-1',
+            agents: ['claude-code'],
+            interfaces: [{ profileId: 'demo-responses' }],
+            preferredInterfaces: { 'claude-code': ['demo-responses'] },
+          }],
+        },
+        {
+          id: 'aliased-alpha',
+          name: 'Aliased Alpha',
+          routes: [{
+            providerId: 'demo',
+            modelId: 'aliased-1',
+            agents: ['claude-code'],
+            interfaces: [{ profileId: 'demo-responses', wireModelId: 'aliased-upstream' }],
+            preferredInterfaces: { 'claude-code': ['demo-responses'] },
+          }],
+        },
+        {
+          id: 'restricted-alpha',
+          name: 'Restricted Alpha',
+          routes: [{
+            providerId: 'demo',
+            modelId: 'alpha-1',
+            agents: ['claude-code'],
+            interfaces: [{ profileId: 'demo-restricted' }],
+            preferredInterfaces: { 'claude-code': ['demo-restricted'] },
+          }],
+        },
+      ],
+    };
+    const retired = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'retired-1-1214', name: 'Retired Snapshot' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      baseRegistry,
+    );
+    expect(retired.selectedInterface?.profileId).toBe('demo-chat');
+
+    const aliased = providerInterfaceModelRoute<ProviderRuntimeModelConfig>(
+      { id: 'aliased-1-1214', name: 'Aliased Snapshot' },
+      'claude-code',
+      'demo',
+      'https://demo.example/v1',
+      false,
+      baseRegistry,
+    );
+    expect(aliased.selectedInterface).toMatchObject({
+      profileId: 'demo-chat',
+      wireModelId: 'aliased-1-1214',
+    });
+
+    const restricted = availableModelInterfaces(
+      baseRegistry,
+      'demo',
+      'alpha-1-1214',
+      'https://demo.example/v1',
+      'claude-code',
+    );
+    expect(restricted.map(choice => choice.profileId)).not.toContain('demo-restricted');
+  });
 });

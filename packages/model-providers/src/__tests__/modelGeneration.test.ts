@@ -424,3 +424,95 @@ it('compares normalized families while preserving stable version ties and suffix
   ]);
   expect(previousModelGenerations('qwen/model-8b', ['model-7b', 'model-1.5x2b'], id => id)).toEqual([]);
 });
+
+describe('dated model snapshot inheritance', () => {
+  it('orders undated base and earlier dated snapshots ahead of newer snapshots without reversing undated models', () => {
+    const candidates = [
+      'deepseek-v4-flash',
+      'deepseek-v4.1-flash',
+      'deepseek-v4.1-flash-1017',
+      'deepseek-v4.1-flash-1214',
+      'deepseek-v4.1-flash-1214-fast',
+    ];
+    expect(previousModelGenerations('deepseek-v4.1-flash-1214', candidates, id => id)).toEqual([
+      'deepseek-v4-flash',
+      'deepseek-v4.1-flash',
+      'deepseek-v4.1-flash-1017',
+    ]);
+    expect(previousModelGenerations('deepseek-v4.1-flash-0115', candidates, id => id)).toEqual([
+      'deepseek-v4-flash',
+      'deepseek-v4.1-flash',
+    ]);
+    expect(previousModelGenerations('deepseek-v4.1-flash', candidates, id => id)).toEqual([
+      'deepseek-v4-flash',
+    ]);
+    expect(previousModelGenerations('deepseek-v4-1-flash-261214', candidates, id => id)).toEqual([
+      'deepseek-v4-flash',
+      'deepseek-v4.1-flash',
+    ]);
+    expect(previousModelGenerations('private-1214', ['private-1017'], id => id)).toEqual([]);
+  });
+
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
+    'resolves %s DeepSeek V4.1 Flash 1214 efforts, Claude Chat interface, and Pi thinking compat across all harnesses',
+    presetId => {
+      const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === presetId)!;
+      const modelId = 'deepseek-v4.1-flash-1214';
+      const provider = buildUserProvider({
+        id: `fixture-${presetId}`,
+        name: 'Bailian Token Plan',
+        runtimes: Object.fromEntries(
+          (['claude-code', 'codex', 'pi'] as const).map(agent => [agent, {
+            ...preset.runtimes[agent]!,
+            catalogPresetId: presetId,
+            models: [{ id: modelId, name: modelId }],
+          }]),
+        ),
+      }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+
+      const base = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
+      expect(provider.models['claude-code']![0]).toMatchObject({
+        id: modelId,
+        api: 'openai-completions',
+        route: { baseUrl: base, wireProtocol: 'openai-chat' },
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+        selectedInterface: { profileId: `${presetId}-openai-completions`, wireModelId: modelId },
+      });
+      expect(provider.models['claude-code']![0]!.effortsUnknown).toBeUndefined();
+
+      expect(provider.models.codex![0]).toMatchObject({
+        id: modelId,
+        api: 'openai-responses',
+        route: { baseUrl: base, wireProtocol: 'openai-responses' },
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+        selectedInterface: { profileId: `${presetId}-openai-responses`, wireModelId: modelId },
+      });
+      expect(provider.models.codex![0]!.effortsUnknown).toBeUndefined();
+
+      expect(provider.models.pi![0]).toMatchObject({
+        id: modelId,
+        api: 'openai-completions',
+        piApi: 'openai-completions',
+        route: { baseUrl: base, wireProtocol: 'openai-chat' },
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+        reasoningRequired: true,
+        selectedInterface: { profileId: `${presetId}-openai-completions`, wireModelId: modelId },
+      });
+      expect(provider.models.pi![0]!.effortsUnknown).toBeUndefined();
+
+      const piRecord = providerModelGenerationRecord(modelId, base, 'openai-completions', presetId)!;
+      expect(piRecord).toBeDefined();
+      expect(piRecord.efforts).toEqual(['low', 'high', 'max']);
+      expect(piRecord.defaultEffort).toBe('high');
+      expect(piRecord.execution.pi.thinkingLevelMap).toMatchObject({
+        off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max',
+      });
+      expect(piRecord.execution.pi.compat).toMatchObject({
+        thinkingFormat: 'qwen', supportsReasoningEffort: true, supportsDeveloperRole: false, supportsStore: false,
+      });
+    },
+  );
+});

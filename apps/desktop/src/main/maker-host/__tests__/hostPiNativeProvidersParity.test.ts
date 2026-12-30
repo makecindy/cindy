@@ -437,7 +437,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'bailian-unlisted-model-1214';
     const initialCfg = {
       id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -547,7 +547,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'bailian-unlisted-model-1214';
     const baseCfg = {
       id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -681,6 +681,81 @@ describe('Host and desktop Pi native providers', () => {
       );
       expect(pinnedWithExplicitEfforts?.defaults.efforts).toEqual([]);
       expect(pinnedWithExplicitEfforts?.defaults.defaultEffort).toBeNull();
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
+  it('resolves Bailian Token Plan deepseek-v4.1-flash-1214 native thinking efforts on Pi and ignores stale low-medium-high override', async () => {
+    const model = 'deepseek-v4.1-flash-1214';
+    const cfg = {
+      id: 'token-plan-deepseek-1214', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: model, discoveredMetadata: {} }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (sessionId: string) => {
+      const ctx = { workingDir: workingDir(), sessionId, providerId: cfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === cfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === cfg.id)?.models[0]).toEqual(native);
+      return native;
+    };
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+
+      const autoCatalog = getActiveCatalog().providers.find(p => p.id === cfg.id)!.models.pi![0];
+      expect(autoCatalog).toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'high' });
+      expect(canSetReasoning(autoCatalog, 'low-medium-high')).toBe(false);
+      expect(canSetReasoning(autoCatalog, 'omit')).toBe(true);
+
+      const autoNative = await resolve('bailian-1214-auto');
+      expect(autoNative).toMatchObject({
+        reasoning: true,
+        compat: { thinkingFormat: 'qwen', supportsReasoningEffort: true },
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+      });
+      expect(piSupportedEfforts(autoNative)).toEqual(['low', 'high', 'max']);
+
+      setLocalCatalogOverrides({
+        ...EMPTY_MODEL_CATALOG_OVERRIDES,
+        patches: { [`${cfg.id}:${model}`]: { perAgent: { pi: { reasoningOverride: 'low-medium-high' } } } },
+      });
+      expect(getActiveCatalog().providers.find(p => p.id === cfg.id)!.models.pi![0]).toMatchObject({
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+      });
+      expect(piSupportedEfforts(await resolve('bailian-1214-stale-manual'))).toEqual(['low', 'high', 'max']);
+
+      setLocalCatalogOverrides({
+        ...EMPTY_MODEL_CATALOG_OVERRIDES,
+        patches: { [`${cfg.id}:${model}`]: { perAgent: { pi: { reasoningOverride: 'omit' } } } },
+      });
+      const omitted = await resolve('bailian-1214-omit');
+      expect(omitted.reasoning).toBe(false);
+      expect(piSupportedEfforts(omitted)).toEqual([]);
+
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      const disabledCfg = {
+        ...cfg,
+        runtimes: { pi: { ...cfg.runtimes.pi, models: [{ id: model, name: model, discoveredMetadata: { supportsReasoning: false, efforts: [] } }] } },
+      };
+      h.customs = [disabledCfg];
+      setCustomProviderConfigs([disabledCfg]);
+      const disabled = await resolve('bailian-1214-disabled');
+      expect(disabled.reasoning).toBe(false);
+      expect(piSupportedEfforts(disabled)).toEqual([]);
     } finally {
       h.customs = previous;
       setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);

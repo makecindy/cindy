@@ -145,6 +145,37 @@ describe('createResponsesChatHandler', () => {
   });
 
   it.each([
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'low', 'low'],
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'medium', 'high'],
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'high', 'high'],
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'max', 'max'],
+    ['https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'max', 'max'],
+  ] as const)(
+    'normalizes Bailian Token Plan deepseek-v4.1-flash-1214 effort %s -> %s on %s',
+    async (upstreamBase, requestedEffort, expectedEffort) => {
+      const bodies: ChatCompletionsRequest[] = [];
+      const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return streamResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }]);
+      });
+      const handler = createResponsesChatHandler({
+        upstreamBase,
+        buildHeaders: async () => ({}),
+        capabilities: { developerRole: 'system' },
+      }, { fetchImpl });
+      const res = new FakeResponse();
+      await handler.handle({
+        parsedBody: { model: 'deepseek-v4.1-flash-1214', input: 'hello', reasoning: { effort: requestedEffort } },
+        res: res as never,
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(bodies[0]).toMatchObject({ model: 'deepseek-v4.1-flash-1214', reasoning_effort: expectedEffort });
+      expect(bodies[0]).not.toHaveProperty('thinking_budget');
+      expect(res.status).toBe(200);
+    },
+  );
+
+  it.each([
     { upstreamBase: 'https://api.minimax.io/v1', model: 'MiniMax-M3', capabilities: { reasoningField: 'none' } as ChatBridgeCapabilities },
     { upstreamBase: 'https://unrelated.example/v1', model: 'MiniMax-M3', capabilities: {} },
     { upstreamBase: 'https://api.kimi.com/coding/v1', model: 'k3', capabilities: {} },

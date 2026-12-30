@@ -1,6 +1,7 @@
 import bundled from '../catalog/model-registry.json';
 import { PI_MODEL_APIS } from './types.js';
 import { applyModelMetadata, mergeModelMetadata } from './modelMetadataLayers.js';
+import { stripSnapshotDateSuffix } from './modelGeneration.js';
 import { providerWireProtocolForApi } from './wireProtocol.js';
 import type { ModelRegistry, ModelRegistryEntry, ModelRegistryRoute, ModelInterfaceProfile, ModelInterfaceBinding } from './modelAccessBean.js';
 import type { AgentKind, ProviderRuntimeModelConfig, ModelInterfaceSnapshot, CatalogModel } from './types.js';
@@ -85,27 +86,57 @@ function resolveModelInterfaces(
     }
   }
   if (unavailable) return { choices: [], declared };
+  let fallbackMatch: { entry: ModelRegistryEntry; route: ModelRegistryRoute } | undefined;
+  if (!match) {
+    const undatedModelId = stripSnapshotDateSuffix(modelId);
+    if (undatedModelId !== modelId) {
+      let fallbackInvalid = false;
+      for (let index = 0; index < models.length; index += 1) {
+        if (!(index in models)) continue;
+        const entry = models[index];
+        const routes = entry.routes;
+        for (let position = 0; position < routes.length; position += 1) {
+          if (!(position in routes)) continue;
+          const route = routes[position];
+          if (route.providerId !== presetId || route.modelId !== undatedModelId) continue;
+          if (fallbackMatch || entry.status === 'retired') {
+            fallbackInvalid = true;
+            break;
+          }
+          fallbackMatch = { entry, route };
+        }
+        if (fallbackInvalid) break;
+      }
+      if (fallbackInvalid) fallbackMatch = undefined;
+    }
+  }
+  const inheritedBindings = fallbackMatch?.route.interfaces?.filter(binding => binding.wireModelId === undefined);
+  const useInheritedRoute = !match && !!fallbackMatch && (
+    fallbackMatch.route.interfaces === undefined || (inheritedBindings?.length ?? 0) > 0
+  );
+  const inheritedSnapshotRoute = !match && useInheritedRoute;
+  const effectiveMatch = match ?? (useInheritedRoute ? fallbackMatch : undefined);
   const profiles = registry.interfaceProfiles ?? [];
-  const bindings: ModelInterfaceBinding[] = match?.route.interfaces ?? profiles
+  const bindings: ModelInterfaceBinding[] = (inheritedSnapshotRoute ? inheritedBindings : effectiveMatch?.route.interfaces) ?? profiles
     .filter(profile => profileMatches(profile, presetId, modelId, baseUrl))
     .map(profile => ({ profileId: profile.id }));
-  const order = match?.route.preferredInterfaces?.[agent];
+  const order = effectiveMatch?.route.preferredInterfaces?.[agent];
   const candidates = bindings.flatMap(binding => {
     const profile = profiles.find(p => p.id === binding.profileId);
-    if (!profile || binding.retired || !profileMatches(profile, presetId, modelId, baseUrl, !!match?.route.interfaces) ||
+    if (!profile || binding.retired || !profileMatches(profile, presetId, modelId, baseUrl, !inheritedSnapshotRoute && !!effectiveMatch?.route.interfaces) ||
         !PI_MODEL_APIS.some(api => api === profile.api)) return [];
     const required = [`api:${profile.api}`, ...(profile.requires ?? []), ...(binding.requires ?? []),
       ...(binding.compatibility ?? profile.compatibility ?? [])];
     if (required.some(capability => !capabilities.includes(capability))) return [];
     return [{ profileId: profile.id, providerId: presetId, revision: registry.updatedAt,
       api: profile.api as NonNullable<ProviderRuntimeModelConfig['api']>,
-      wireModelId: binding.wireModelId ?? modelId,
+      wireModelId: inheritedSnapshotRoute ? modelId : (binding.wireModelId ?? modelId),
       route: { baseUrl: profile.baseUrl, wireProtocol: providerWireProtocolForApi(profile.api)!,
         ...(profile.requestPath ? { requestPath: profile.requestPath } : {}) },
-      defaults: mergeModelMetadata(match?.route.defaults, profile.defaults, binding.defaults),
+      defaults: mergeModelMetadata(effectiveMatch?.route.defaults, profile.defaults, binding.defaults),
       compatibility: binding.compatibility ?? profile.compatibility ?? [],
       preferred: order ? order.includes(profile.id) : !!profile.defaultFor?.includes(agent),
-      ...(match?.entry.nativeApis !== undefined ? { nativeApis: match.entry.nativeApis } : {}),
+      ...(effectiveMatch?.entry.nativeApis !== undefined ? { nativeApis: effectiveMatch.entry.nativeApis } : {}),
     }];
   });
   candidates.sort((a,b) => {

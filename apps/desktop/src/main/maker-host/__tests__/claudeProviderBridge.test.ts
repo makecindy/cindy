@@ -166,6 +166,67 @@ describe('Claude Code custom provider translation', () => {
     ]));
   });
 
+  it.each([
+    ['aliyun-bailian-token-plan-cn', 'low'],
+    ['aliyun-bailian-token-plan-cn', 'high'],
+    ['aliyun-bailian-token-plan-cn', 'max'],
+    ['aliyun-bailian-token-plan-team-cn', 'low'],
+    ['aliyun-bailian-token-plan-team-cn', 'high'],
+    ['aliyun-bailian-token-plan-team-cn', 'max'],
+  ] as const)('resolves %s deepseek-v4.1-flash-1214 through the native Chat bridge at %s', async (presetId, effort) => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
+    const provider = buildUserProvider({
+      id: presetId,
+      name: preset.name,
+      runtimes: {
+        'claude-code': {
+          ...preset.runtimes['claude-code']!,
+          catalogPresetId: presetId,
+          models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' }],
+        },
+      },
+    }, { presets: BUNDLED_CATALOG.presets });
+    const catalogModel = provider.models['claude-code']![0];
+    const base = catalogModel.route!.baseUrl!;
+    const model = invocationModelRecord(catalogModel, base)!;
+    expect(catalogModel).toMatchObject({
+      api: 'openai-completions',
+      efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+    });
+    expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
+    const frames = [
+      { id: 'bailian-1214', model: model.id, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'snapshot thought' } }] },
+      { id: 'bailian-1214', model: model.id, choices: [{ index: 0, delta: { content: 'ok' } }] },
+      { id: 'bailian-1214', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 6 } },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
+    const sent: Record<string, unknown>[] = [];
+    const response = await runBridge('openai-chat', false, frames, (url, init) => {
+      expect(url).toBe(base + '/chat/completions');
+      sent.push(JSON.parse(String(init?.body)));
+    }, {
+      url: base + '/chat/completions',
+      model,
+      providerId: presetId,
+      catalogPresetId: presetId,
+      nativeUpstream: base,
+      efforts: catalogModel.efforts,
+      capabilities: { reasoningField: 'enable_thinking' },
+    }, effort, false, {}, {
+      model: model.id,
+      messages: [{ role: 'user', content: 'Check snapshot thinking' }],
+      thinking: { type: 'adaptive', display: 'summarized' },
+    });
+    expect(response.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      model: 'deepseek-v4.1-flash-1214',
+      stream: true,
+      enable_thinking: true,
+      reasoning_effort: effort,
+    });
+  });
+
   it('distinguishes local image rejection from a failed gateway connection', async () => {
     let requests = 0;
     const disconnected = () => { requests++; throw new TypeError('fetch failed'); };

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
-import { createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
+import { chatCompatibilityCapabilities, createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
 import { createResponsesCustomToolFunctionAdapter } from '../cindy/custom-tool-function-adapter';
 import { mapReasoningEffort } from '../upstream/reasoning-effort';
 
@@ -828,5 +828,31 @@ describe('persistent reasoning effort compatibility', () => {
       baseUrl: 'https://custom.example/v1',
       reasoningEffortMap: { max: 'high', persistent: 'xhigh' },
     }, 'model-a', 'persistent')).toBe('xhigh');
+  });
+
+  it.each([
+    'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+  ])('normalizes Bailian Token Plan DeepSeek V4.1 Flash efforts and reasoning history on %s', upstreamBase => {
+    for (const model of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214']) {
+      const route = { harness: 'codex' as const, protocol: 'openai-chat' as const, upstreamBase, model };
+      expect(chatCompatibilityCapabilities(route)).toMatchObject({
+        reasoningField: 'reasoning_effort',
+        reasoningHistoryField: 'reasoning_content',
+        toolCallReasoningPlaceholder: true,
+      });
+      for (const [requested, expected] of [
+        ['low', 'low'],
+        ['medium', 'high'],
+        ['high', 'high'],
+        ['xhigh', 'high'],
+        ['max', 'max'],
+      ] as const) {
+        expect(normalizeProviderRequest({ model, reasoning_effort: requested }, route)).toEqual({
+          model,
+          reasoning_effort: expected,
+        });
+      }
+    }
   });
 });
