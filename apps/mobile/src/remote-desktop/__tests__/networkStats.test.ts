@@ -99,6 +99,43 @@ describe("remote desktop receive statistics", () => {
     noPath.delete("transport");
     expect(measure(noPath, previous)).toMatchObject({ decodedFps: null, packetLossPercent: null });
   });
+  it("accumulates small low-traffic loss intervals to suppress single-packet spikes without hiding sustained loss", () => {
+    const video = (time: number, packetsReceived: number, packetsLost: number) => {
+      const stats = report(1000, time, "host", "pair");
+      Object.assign(stats.get("video")!, { framesDecoded: 10, packetsReceived, packetsLost });
+      return stats;
+    };
+    const base = measure(video(1000, 3000, 0)).sample;
+    const reordered = measure(video(2000, 3009, 1), base);
+    expect(reordered).toMatchObject({ packetLossPercent: null, lossPending: true });
+    const resolved = measure(video(3000, 3020, 0), reordered.sample);
+    expect(resolved).toMatchObject({ packetLossPercent: 0, lossPending: false });
+
+    const firstLoss = measure(video(4000, 3028, 2), resolved.sample);
+    expect(firstLoss).toMatchObject({ packetLossPercent: null, lossPending: true });
+    const sustained = measure(video(5000, 3036, 4), firstLoss.sample);
+    expect(sustained).toMatchObject({ packetLossPercent: 20, lossPending: false });
+  });
+  it("falls back to the latest interval when a carried loss baseline expires", () => {
+    const video = (time: number, packetsReceived: number, packetsLost: number) => {
+      const stats = report(1000, time, "host", "pair");
+      Object.assign(stats.get("video")!, { framesDecoded: 10, packetsReceived, packetsLost });
+      return stats;
+    };
+    const base = measure(video(1000, 3000, 0)).sample;
+    const first = measure(video(2000, 3005, 1), base);
+    expect(first.packetLossPercent).toBeNull();
+    const carried = measure(video(6000, 3008, 1), first.sample);
+    expect(carried.packetLossPercent).toBeNull();
+
+    const heavyLatest = measure(video(7000, 3108, 101), carried.sample);
+    expect(heavyLatest.packetLossPercent).toBe(50);
+
+    const lightLatest = measure(video(7000, 3012, 2), carried.sample);
+    expect(lightLatest.packetLossPercent).toBeNull();
+    const accumulated = measure(video(8000, 3027, 2), lightLatest.sample);
+    expect(accumulated.packetLossPercent).toBe(5);
+  });
   it("rejects unavailable statistics and formats compact byte units", () => {
     const invalid = report(NaN);
     invalid.get("pair")!.currentRoundTripTime = -1;

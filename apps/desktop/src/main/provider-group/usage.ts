@@ -16,7 +16,6 @@ import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../sha
 import type { ProviderGroupMember, ProviderGroupMemberQuota } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseProviderShareInsights } from '../../shared/providerShareInsights.js';
-import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './cooling.js';
 
 export const PROVIDER_GROUP_USAGE_MAX_AGE_MS = 10 * 60_000;
 export const PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS = 1_500;
@@ -341,7 +340,11 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -382,35 +385,25 @@ function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model
   const state = quotaWindowsScheduleState(account.windows, now);
   const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
   const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
-  return { state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit }, scopedLeft };
+  return {
+    state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit },
+    scopedAvailable: !scoped || (scopedLeft ?? 0) > 0,
+  };
 }
 
-export function sharedClaudeQuotaConfirmsReplacement(
-  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
+export function sharedClaudeQuotaAvailableSince(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, reportedAt: number,
 ): boolean {
   const snapshot = providerGroupShareQuotaSnapshot(raw, now);
-  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
-  let matched = false;
-  let replacement = false;
-  const longCooldown = resetAtMs - reportedAt > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
-  let healthyAccounts = 0;
-  for (const account of [snapshot, ...snapshot.otherAccounts]) {
-    if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
-    const { state, scopedLeft } = sharedClaudeAccountState(account, model, now);
-    if (state.limited) {
-      if (state.resetAtMs === resetAtMs) matched = true;
-    } else if ((state.minWindowLeft ?? 0) > 0) {
-      const live = account.windows.filter(w => w.resetAtMs === null || w.resetAtMs > now);
-      if (!live.some(w => !isShortWindowMs(w.windowMs))) continue;
-      replacement = true;
-      if (longCooldown && live.some(w => isShortWindowMs(w.windowMs))) {
-        healthyAccounts++;
-        if ((scopedLeft ?? 0) > 0 || healthyAccounts >= 2) return true;
-      }
-    }
-    if (matched && replacement) return true;
-  }
-  return false;
+  if (snapshot?.providerKind !== 'claude' || !claudeModelFamily(model)) return false;
+  return [snapshot, ...(snapshot.otherAccounts ?? [])].some(account => {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) return false;
+    const hasWindow = (duration: number) => account.windows.some(w => w.windowMs === duration
+      && (w.resetAtMs === null || w.resetAtMs > now));
+    if (!hasWindow(FIVE_HOURS_MS) || !hasWindow(WEEK_MS)) return false;
+    const { state, scopedAvailable } = sharedClaudeAccountState(account, model, now);
+    return !state.limited && (state.minWindowLeft ?? 0) > 0 && scopedAvailable;
+  });
 }
 
 export function providerGroupMemberUsageState(
@@ -554,7 +547,7 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       return previous?.current() && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS
         ? deps.parseSnapshot(previous.snapshot, deps.now()) : null;
     },
-    async read(member: ProviderGroupMember): Promise<T | null> {
+    async read(member: ProviderGroupMember, accept?: (member: ProviderGroupMember, snapshot: T | null) => boolean): Promise<T | null> {
       if (!deps.isCurrent() || !readable(member)) return null;
       const key = JSON.stringify([member.agentDeviceId, member.providerId]);
       const previous = cached.get(key);
@@ -579,6 +572,11 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
           if (pending.get(key) !== request) return null;
           pending.delete(key);
           if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+            if (accept && previous?.current() && cached.get(key) === previous
+              && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS && !accept(member, snapshot)) {
+              previous.refresh = entry.refresh;
+              return previous.snapshot;
+            }
             if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
             cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
           }

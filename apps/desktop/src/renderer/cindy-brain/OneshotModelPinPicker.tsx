@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { PROVIDER_TITLE_KEY, providerDisplayName } from '@/lib/providerDisplayName';
 import { decodeCatalogModelPin } from '../../shared/catalogModelPin';
@@ -29,19 +30,25 @@ function knownAgent(value: string): value is AgentKind {
   return value === 'claude-code' || value === 'codex' || value === 'pi';
 }
 
+function sourceKey(pin: string, providerId: string): string {
+  const agentDeviceId = decodeCatalogModelPin(pin)?.agentDeviceId;
+  return agentDeviceId ? `remote:${JSON.stringify([agentDeviceId, providerId])}` : providerId;
+}
+
 export function oneshotPickerProviders(options: readonly OneshotPinOption[]): ProviderView[] {
   const providers = new Map<string, ProviderView>();
   for (const option of options) {
     if (option.available === false || !knownAgent(option.agentKind)) continue;
-    let provider = providers.get(option.providerId);
+    const key = sourceKey(option.id, option.providerId);
+    let provider = providers.get(key);
     if (!provider) {
       provider = {
-        id: option.providerId, name: option.group, source: 'builtin',
-        logoKind: option.logoKind,
+        id: key, name: option.group, source: 'builtin',
+        logoKind: option.logoKind ?? (key === option.providerId ? undefined : resolveProviderLogoKind(option.providerId) ?? undefined),
         ...(option.customIcon ? { customIcon: option.customIcon } : {}),
         auth: { method: 'none' }, connected: true, agents: [], routing: {}, models: {},
       };
-      providers.set(option.providerId, provider);
+      providers.set(key, provider);
     }
     const agent = option.agentKind;
     if (!provider.agents.includes(agent)) provider.agents.push(agent);
@@ -56,7 +63,7 @@ export function oneshotPickerProviders(options: readonly OneshotPinOption[]): Pr
   }
   return [...providers.values()].map((provider) => ({
     ...provider,
-    ...(options.filter((option) => option.providerId === provider.id && option.available !== false)
+    ...(options.filter((option) => sourceKey(option.id, option.providerId) === provider.id && option.available !== false)
       .every((option) => option.subscription) ? { access: { kind: 'subscription' as const, product: provider.name } } : {}),
   }));
 }
@@ -99,14 +106,14 @@ export function OneshotModelPinPicker({
     localOnlyReason="one-shot-local-request"
     providersOverride={providers}
     modelId={route?.modelId ?? value ?? ''}
-    currentProviderId={route?.providerId ?? null}
+    currentProviderId={route && value ? sourceKey(value, route.providerId) : null}
     vendorKey={vendor}
     effort=""
     onEffortChange={() => undefined}
     onModelChange={() => false}
     onUnifiedSelect={async ({ providerId, modelId, engine }) => {
       const agent = engine === 'cc' ? 'claude-code' : engine;
-      const option = options.find((item) => item.providerId === providerId &&
+      const option = options.find((item) => sourceKey(item.id, item.providerId) === providerId &&
         item.agentKind === agent && item.modelId === modelId && item.available !== false);
       if (!option) return false;
       if (option.id !== value) return (await onChange(option.id)) !== false;

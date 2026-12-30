@@ -9,6 +9,7 @@ import { FileLightbox } from '@/components/chat/FileLightbox';
 import { i18n } from '@/i18n';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
+import { toast } from '@/lib/toast';
 import { FileBodyView, type FileBodyHandle } from '../FileBodyView';
 import { getActiveFileBodyHandle } from '../lib/activeFileBodyHandle';
 
@@ -303,57 +304,126 @@ describe('markdown table pending edits in FileBodyView', () => {
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
   });
 
-  it('keeps isDirty true when editing continues while writeFile is in flight and saves the newer edit next', async () => {
+  async function startTableSave() {
     await i18n.changeLanguage('en');
+    makeCellsFocusable();
     const initial = '# Doc\n\n| A | B |\n| --- | --- |\n| alpha | ready |\n';
-    const { view, handleRef, writeFile, triggerSave } = setupMarkdownFileBody(initial);
-    let resolveFirstSave!: (res: { ok: true; size: number; mtimeMs: number; resolvedPath: string }) => void;
-    writeFile.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveFirstSave = resolve;
-        }),
-    );
-
-    const firstCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
-    act(() => {
-      firstCell.tabIndex = -1;
-      firstCell.focus();
-      firstCell.textContent = 'first';
-      firstCell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const body = setupMarkdownFileBody(initial);
+    const first = Promise.withResolvers<void>();
+    body.writeFile.mockImplementationOnce(async ({ content }: { content: string }) => {
+      await first.promise;
+      return { ok: true, size: content.length, mtimeMs: 2 };
     });
-
-    act(() => {
-      triggerSave(firstCell);
+    const cell = () => body.view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    const type = (text: string) => act(() => {
+      const target = cell();
+      target.textContent = text;
+      window.getSelection()!.collapse(target.firstChild, text.length);
+      target.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
-    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    act(() => cell().focus());
+    type('first');
+    await act(async () => body.triggerSave(cell()));
+    expect(body.writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      content: initial.replace('alpha', 'first'),
+    }));
+    await waitFor(() => expect(document.activeElement).toBe(cell()));
+    const finishFirst = () => act(async () => first.resolve());
+    return { ...body, initial, cell, type, finishFirst };
+  }
 
-    const rebuiltCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
-    act(() => {
-      rebuiltCell.tabIndex = -1;
-      rebuiltCell.focus();
-      rebuiltCell.textContent = 'second';
-      rebuiltCell.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    });
-
-    await act(async () => {
-      resolveFirstSave({ ok: true, size: 64, mtimeMs: 1001, resolvedPath: '/repo/notes.md' });
-      await Promise.resolve();
-    });
-
+  it('keeps an unsaved edit dirty after the first write returns', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
     expect(handleRef.current?.isDirty()).toBe(true);
+    await act(async () => triggerSave(cell()));
+    expect(writeFile.mock.calls[1][0].content).toBe(initial.replace('alpha', 'second'));
+    expect(handleRef.current?.isDirty()).toBe(false);
+  });
 
-    await act(async () => {
-      triggerSave(rebuiltCell);
+  it.each(['keyboard', 'forwarded'])('queues a %s save of the focused draft until the previous write returns', async (source) => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    const success = vi.spyOn(toast, 'success');
+    const second = Promise.withResolvers<void>();
+    writeFile.mockImplementationOnce(async ({ content }: { content: string }) => {
+      await second.promise;
+      return { ok: true, size: content.length, mtimeMs: 3 };
     });
-    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
-    expect(writeFile.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({
-        relPath: 'notes.md',
-        content: initial.replace('alpha', 'second'),
-      }),
-    );
-    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
+    type('second');
+    act(() => {
+      if (source === 'keyboard') expect(triggerSave(cell())).toBe(false);
+      else dispatchForwardedAppShortcut('save-file');
+    });
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(cell());
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile.mock.calls[1][0]).toMatchObject({ relPath: 'notes.md', content: initial.replace('alpha', 'second') });
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(success).not.toHaveBeenCalled();
+    await act(async () => second.resolve());
+    expect(handleRef.current?.isDirty()).toBe(false);
+    expect(success).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(document.activeElement).toBe(cell()));
+    expect(window.getSelection()!.focusOffset).toBe('second'.length);
+  });
+
+  it('skips a redundant queued write and leaves an ongoing composition alone', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell } = await startTableSave();
+    triggerSave(cell());
+    fireEvent.compositionStart(cell());
+    type('nihao');
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(cell());
+    expect(cell().dataset.composing).toBe('true');
+    expect(cell().textContent).toBe('nihao');
+    expect(handleRef.current?.isDirty()).toBe(true);
+  });
+
+  it('keeps the draft dirty after a queued write fails until a fresh save succeeds', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    writeFile.mockResolvedValueOnce({ ok: false, message: 'EACCES' });
+    type('second');
+    triggerSave(cell());
+    triggerSave(cell());
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('EACCES');
+    await act(async () => triggerSave(cell()));
+    expect(writeFile.mock.calls[2][0].content).toBe(initial.replace('alpha', 'second'));
+    expect(handleRef.current?.isDirty()).toBe(false);
+  });
+
+  it('cancels the queued save when the file changes', async () => {
+    const { type, finishFirst, view, makeProps, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    triggerSave(cell());
+    const savingOnClose = handleRef.current!.save();
+    const other = makeProps(initial, 1);
+    other.relPath = other.content.relPath = 'other.md';
+    view.rerender(<FileBodyView ref={handleRef} {...other} />);
+    await finishFirst();
+    expect(await savingOnClose).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let queued saves confirm an external overwrite before the warning appears', async () => {
+    const { type, finishFirst, view, makeProps, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    triggerSave(cell());
+    triggerSave(cell());
+    view.rerender(<FileBodyView ref={handleRef} {...makeProps(initial.replace('ready', 'external'), 3)} />);
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain(i18n.t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked'));
+    await act(async () => triggerSave(cell()));
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile.mock.calls[1][0].content).toBe(initial.replace('alpha', 'second'));
   });
 
   function makeCellsFocusable() {
@@ -390,8 +460,10 @@ describe('markdown table pending edits in FileBodyView', () => {
     { name: 'caret after a newly escaped pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
     { name: 'selection endpoints across two escaped pipes', typed: 'a|b|c', escaped: 'a\\|b\\|c', rebuilt: 'a|b|c', from: 2, to: 5, expectedFrom: 2, expectedTo: 5 },
     { name: 'selection after trimmed leading whitespace', typed: ' a|b', escaped: ' a\\|b', rebuilt: 'a|b', from: 1, to: 4, expectedFrom: 0, expectedTo: 3 },
-    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
-    { name: 'caret after an already escaped pipe', typed: 'a\\|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 2, expectedTo: 2 },
+    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
+    { name: 'caret after a literal backslash before a pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
+    { name: 'caret between a literal backslash and pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 2, to: 2, expectedFrom: 2, expectedTo: 2 },
+    { name: 'selection inside three literal backslashes', typed: 'a\\\\\\|b', escaped: 'a' + '\\'.repeat(7) + '|b', rebuilt: 'a\\\\\\|b', from: 2, to: 3, expectedFrom: 2, expectedTo: 3 },
     { name: 'caret immediately before a pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 1, to: 1, expectedFrom: 1, expectedTo: 1 },
   ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
     await i18n.changeLanguage('en');
@@ -464,6 +536,60 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(reopened.handleRef.current?.isDirty()).toBe(false);
   });
 
+  it('round-trips literal backslashes before pipes through save, reopen and follow-up edits without changing neighbours', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const header = '| Label | Result |\n| --- | --- |\n';
+    const first = setupMarkdownFileBody(header + '| green | next\\|cell |\n');
+    const edit = (cell: HTMLTableCellElement, value: string, caret: number) => {
+      act(() => {
+        cell.focus();
+        cell.textContent = value;
+        window.getSelection()!.collapse(cell.firstChild, caret);
+        cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      });
+    };
+    const cell = first.view.container.querySelector<HTMLTableCellElement>('td')!;
+    edit(cell, 'a\\|b', 4);
+    await act(async () => first.triggerSave(cell));
+    await waitFor(() => expect(first.writeFile).toHaveBeenCalledTimes(1));
+    const saved = first.writeFile.mock.calls[0][0].content;
+    expect(saved).toBe(header + '| a\\\\\\|b | next\\|cell |\n');
+    await waitFor(() => expect(document.activeElement).toBe(first.view.container.querySelector<HTMLTableCellElement>('td')));
+    expect(first.view.container.querySelector<HTMLTableCellElement>('td')!.textContent).toBe('a\\|b');
+    expect(window.getSelection()!.focusOffset).toBe(4);
+    first.view.unmount();
+
+    const reopened = setupMarkdownFileBody(saved);
+    const cells = () => reopened.view.container.querySelectorAll<HTMLTableCellElement>('td');
+    expect(Array.from(cells(), entry => entry.textContent)).toEqual(['a\\|b', 'next|cell']);
+    expect(reopened.handleRef.current?.isDirty()).toBe(false);
+
+    edit(cells()[0], 'a\\\\|b|c\\|d', 10);
+    await act(async () => reopened.triggerSave(cells()[0]));
+    await waitFor(() => expect(reopened.writeFile).toHaveBeenCalledTimes(1));
+    const savedMulti = reopened.writeFile.mock.calls[0][0].content;
+    expect(savedMulti).toBe(header + '| a\\\\\\\\\\|b\\|c\\\\\\|d | next\\|cell |\n');
+    await waitFor(() => expect(document.activeElement).toBe(cells()[0]));
+    expect(Array.from(cells(), entry => entry.textContent)).toEqual(['a\\\\|b|c\\|d', 'next|cell']);
+    expect(window.getSelection()!.focusOffset).toBe(10);
+    reopened.view.unmount();
+
+    const inlineDoc = setupMarkdownFileBody(header + '| plain | `code` |\n');
+    const inlineCells = () => inlineDoc.view.container.querySelectorAll<HTMLTableCellElement>('td');
+    edit(inlineCells()[0], '**x\\|y** and `m\\|n`', 19);
+    await act(async () => inlineDoc.triggerSave(inlineCells()[0]));
+    await waitFor(() => expect(inlineDoc.writeFile).toHaveBeenCalledTimes(1));
+    const savedInline = inlineDoc.writeFile.mock.calls[0][0].content;
+    expect(savedInline).toBe(header + '| **x\\\\\\|y** and `m\\\\\\|n` | `code` |\n');
+    inlineDoc.view.unmount();
+
+    const reopenedInline = setupMarkdownFileBody(savedInline);
+    const reopenedCell = reopenedInline.view.container.querySelector<HTMLTableCellElement>('td')!;
+    expect(reopenedCell.querySelector('strong')?.textContent).toBe('x\\|y');
+    expect(reopenedCell.querySelector('code')?.textContent).toBe('m\\|n');
+  });
+
   it('maps the saved caret after a typed pipe in a cell with a line break', async () => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
@@ -498,7 +624,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     });
   });
 
-  it('clears the dirty marker when a committed cell edit normalizes back to the saved text', async () => {
+  it('saves a literal backslash added before a pipe instead of collapsing it back to the saved pipe', async () => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
     const { view, handleRef, writeFile } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
@@ -515,10 +641,12 @@ describe('markdown table pending edits in FileBodyView', () => {
     await act(async () => { saved = await handleRef.current!.save(); });
     expect(saved).toBe(true);
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
-    expect(writeFile).not.toHaveBeenCalled();
+    expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({
+      content: '| A | B |\n| --- | --- |\n| a\\\\\\|b | ready |\n',
+    }));
     expect(view.container.querySelector('[data-draft]')).toBeNull();
-    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|b');
-    await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(3));
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
+    await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(4));
   });
 
   it('keeps the dirty marker when a committed cell edit really changes the saved text', async () => {
@@ -544,10 +672,11 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|bc');
   });
 
-  it('clears the dirty marker when leaving a cell that normalizes back to the saved text', async () => {
+  it('commits a literal backslash added before a pipe when leaving the cell', async () => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
     const { view, handleRef, writeFile } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
+    const editor = EditorView.findFromDOM(view.container.querySelector<HTMLElement>('.cm-editor')!)!;
     const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
     act(() => {
       cell.focus();
@@ -558,13 +687,14 @@ describe('markdown table pending edits in FileBodyView', () => {
 
     act(() => cell.blur());
 
-    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
-    expect(view.container.querySelector('[data-draft]')).toBeNull();
-    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|b');
+    await waitFor(() => expect(view.container.querySelector('[data-draft]')).toBeNull());
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(editor.state.doc.toString()).toBe('| A | B |\n| --- | --- |\n| a\\\\\\|b | ready |\n');
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
     expect(writeFile).not.toHaveBeenCalled();
   });
 
-  it('keeps earlier edits when undo only takes back a draft that normalizes to the saved text', async () => {
+  it('keeps earlier edits when undo reverts an uncommitted literal backslash before a pipe', async () => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
     const { view } = setupMarkdownFileBody('| A | B |\n| --- | --- |\n| a\\|b | ready |\n');
@@ -588,9 +718,8 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(cell.hasAttribute('data-draft')).toBe(true);
     act(() => { fireEvent.keyDown(cell, { key: 'z', ctrlKey: true }); });
 
-    expect(editor.state.doc.toString()).toContain('done');
-    expect(cell.textContent).toBe('a|b');
-    expect(window.getSelection()!.focusOffset).toBe(3);
+    expect(editor.state.doc.toString()).toBe('| A | B |\n| --- | --- |\n| a\\|b | done |\n');
+    expect(cells()[0].textContent).toBe('a|b');
     expect(view.container.querySelector('[data-draft]')).toBeNull();
   });
 
