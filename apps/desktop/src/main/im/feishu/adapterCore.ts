@@ -27,6 +27,11 @@ import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
 import type { ImUiTextPack } from '../shared/types';
 
+export function feishuToolsHint(service: 'feishu' | 'lark'): string {
+  const platform = service === 'lark' ? 'Lark' : '飞书';
+  return `本轮可直接用 cindy_feishu_bot 工具操作${platform} Open API(send_text / send_markdown / send_file 发到本对话或回复某条消息, set_reaction 表情, get_chat 群信息与成员, get_message 读消息, pin_message 置顶, call_api 任意接口), 默认目标就是本条所在对话。`;
+}
+
 export interface FeishuAdapterPorts {
   ensureWorkingDir(botAppId: string): string;
   text: FeishuText;
