@@ -253,6 +253,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
   const dismissY = useSharedValue(0);
   const dismissing = useSharedValue(0);
+  const [leaving, setLeaving] = useState(false);
   const chromeHidden = useSharedValue(0);
   const handleChromeBusy = useCallback((busy: boolean) => {
     setChromeInteractive(!busy);
@@ -889,6 +890,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     <PreviewNavigationContext.Provider value={pageNavigation}>
       <GestureHandlerRootView
         onAccessibilityEscape={handleRequestClose}
+        pointerEvents={leaving ? 'none' : 'auto'}
         style={styles.root}
         testID="message.imageLightbox"
       >
@@ -969,6 +971,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               onImageError={handleImageLoadError}
               onImageLoaded={handleImageLoaded}
               onNaturalSize={handleNaturalSize}
+              onLeave={setLeaving}
               onRequestClose={handleRequestClose}
               onRetry={handleRetryPage}
               onToggleChrome={toggleChrome}
@@ -1235,6 +1238,7 @@ const LightboxPage = memo(function LightboxPage({
   onImageError,
   onImageLoaded,
   onNaturalSize,
+  onLeave,
   onRequestClose,
   onRetry,
   onToggleChrome,
@@ -1272,6 +1276,7 @@ const LightboxPage = memo(function LightboxPage({
   onImageError?: (image: MobileMessageGalleryImage) => void;
   onImageLoaded(image: MobileMessageGalleryImage, media?: MobileResolvedRemoteMedia): void;
   onNaturalSize(imageKey: string, size: { width: number; height: number }): void;
+  onLeave(leaving: boolean): void;
   onRequestClose(): void;
   onRetry(image: MobileMessageGalleryImage): void;
   onToggleChrome(): void;
@@ -1750,6 +1755,7 @@ const LightboxPage = memo(function LightboxPage({
           runOnJS(onRequestClose)();
           return;
         }
+        runOnJS(onLeave)(true);
         dismissing.value = withTiming(1, { duration: motionDuration.enter }, (finished) => {
           'worklet';
           if (finished) runOnJS(onRequestClose)();
@@ -1842,6 +1848,7 @@ const LightboxPage = memo(function LightboxPage({
     interactionDisabled,
     width,
     height,
+    onLeave,
     onRequestClose,
     reportZoomed,
     onDrawPoint,

@@ -1657,7 +1657,10 @@ describe("dragging the image away", () => {
     ["up when flicked back past the start", 150, -1200, -1000],
   ])("keeps going %s at the speed of the hand and closes once it is gone", (_name, y, velocity, target) => {
     const { props } = mount();
+    const touchable = () => runtime.nodes.get("message.imageLightbox").pointerEvents;
+    expect(touchable()).toBe("auto");
     pull(y, velocity);
+    expect(touchable()).toBe("none");
     expect(transform().y).toBe(y);
     expect(flight()).toMatchObject({ velocity, target });
     expect(props.onClose).not.toHaveBeenCalled();
