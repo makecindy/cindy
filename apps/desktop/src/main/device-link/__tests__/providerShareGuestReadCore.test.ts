@@ -53,6 +53,19 @@ function harness(overrides: Partial<ProviderShareGuestReadSources> = {}) {
 }
 
 describe('provider share guest read commands', () => {
+  it('sends a quota-only reshare request and never retries legacy hosts as direct guests', async () => {
+    const h = harness();
+    const key = 'a'.repeat(32);
+    await h.reads.reshareQuota('share-1', key, () => {});
+    expect(h.log).toEqual([`invoke:share:share-1:${PROVIDER_SHARE_INSIGHTS_CHANNEL}:[{"version":1,"includeUsage":false,"reshareKey":"${key}"}]`]);
+    let calls = 0;
+    const legacy = harness({ invoke: () => async () => {
+      calls++;
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Not supported' } } as never;
+    } });
+    await expect(legacy.reads.reshareQuota('share-1', key, () => {})).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    expect(calls).toBe(1);
+  });
   it('recognises exactly the four guest read actions', () => {
     expect(['insights', 'retry-model-catalog', 'received', 'received-snapshot'].every(isProviderShareGuestReadAction)).toBe(true);
     expect(['leave', 'send-request', 'list', undefined].some(isProviderShareGuestReadAction)).toBe(false);
