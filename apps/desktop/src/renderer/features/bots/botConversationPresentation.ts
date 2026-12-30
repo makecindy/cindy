@@ -227,17 +227,21 @@ function isSavedMessage({ id, clientId }: ChatMessage): boolean {
   return !!id && id !== clientId && !id.startsWith('history-live:');
 }
 
-export function latestSettledAssistantMs(items: readonly RenderItem[], only?: 'saved' | 'finished'): number {
-  let latest = 0;
+export function latestSettledAssistant(items: readonly RenderItem[], only?: 'saved' | 'finished'): { at: number; message?: ChatMessage } {
+  let latest: { at: number; message?: ChatMessage } = { at: 0 };
   for (const item of items) {
     if (item.type !== 'message') continue;
     const { message } = item;
     if (message.role !== 'assistant' || message.isStreaming || (only && !isSavedMessage(message))
       || (only === 'finished' && message.turnCompleted !== true)) continue;
     const stamp = Date.parse(message.createdAt ?? '');
-    if (Number.isFinite(stamp) && stamp > latest) latest = stamp;
+    if (Number.isFinite(stamp) && stamp > latest.at) latest = { at: stamp, message };
   }
   return latest;
+}
+
+export function latestSettledAssistantMs(items: readonly RenderItem[], only?: 'saved' | 'finished'): number {
+  return latestSettledAssistant(items, only).at;
 }
 
 function hasWorkContent(item: RenderItem): boolean {

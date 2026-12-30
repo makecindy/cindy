@@ -14,7 +14,7 @@ import { historyAfter } from './historyAfter';
 import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistant, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
@@ -490,7 +490,7 @@ type MessageStreamProps = {
   liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => void;
   messages: ChatMessage[];
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
@@ -5317,7 +5317,8 @@ export function MessageStream({
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
       const at = latestSettledAssistantMs(allRenderItems);
-      if (at > 0) onBotReadThrough(at, latestSettledAssistantMs(allRenderItems, 'saved'), latestSettledAssistantMs(allRenderItems, 'finished'));
+      const saved = latestSettledAssistant(allRenderItems, 'saved');
+      if (at > 0) onBotReadThrough(at, saved.at, latestSettledAssistantMs(allRenderItems, 'finished'), saved.message);
     };
     const frame = requestAnimationFrame(acknowledge);
     window.addEventListener('focus', acknowledge);

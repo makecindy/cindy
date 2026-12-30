@@ -843,6 +843,7 @@ describe('a companion topic of another computer that loses the connection', () =
   const listeners = new Set<(state: { status: string; dataPathChangedDeviceId?: string }) => void>();
   const pushes = new Set<Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]>();
   const reopened = new Set<(peer: { deviceId: string }) => void>();
+  const responsive = new Set<(peer: { deviceId: string; unresponsive: boolean }) => void>();
   let messages: Array<ReturnType<typeof row>>;
   let unread: number;
   let linked: boolean;
@@ -884,6 +885,7 @@ describe('a companion topic of another computer that loses the connection', () =
     vi.useFakeTimers({ shouldAdvanceTime: true });
     listeners.clear();
     reopened.clear();
+    responsive.clear();
     messages = [question];
     unread = 1;
     linked = true;
@@ -935,6 +937,10 @@ describe('a companion topic of another computer that loses the connection', () =
       onRemotePush: (listener: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]) => {
         pushes.add(listener);
         return () => pushes.delete(listener);
+      },
+      onResponsivenessChanged: (listener: (peer: { deviceId: string; unresponsive: boolean }) => void) => {
+        responsive.add(listener);
+        return () => responsive.delete(listener);
       },
       onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: (listener: (peer: { deviceId: string }) => void) => {
         reopened.add(listener);
@@ -1034,8 +1040,9 @@ describe('a companion topic of another computer that loses the connection', () =
     await settle();
     await settle();
   };
-  const contentReads = () => invoke.mock.calls.filter(([, channel, args]) =>
-    channel === (historyPages ? 'local-db:messages:view' : 'local-db:messages:list') && (args as unknown[])[0] === topicId).length;
+  const readsContent = (channel: string, args: unknown) =>
+    channel === (historyPages ? 'local-db:messages:view' : 'local-db:messages:list') && (args as unknown[])[0] === topicId;
+  const contentReads = () => invoke.mock.calls.filter(([, channel, args]) => readsContent(channel, args)).length;
   const hold = () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -1051,6 +1058,42 @@ describe('a companion topic of another computer that loses the connection', () =
     return { ...topic, sent: reports().length };
   };
   const whole = () => { messages = [question, reply('Half of the whole reply', false)]; };
+  const push = (channel: string, payload: unknown) => {
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    const stamp = { dataOwnerId: dataOwnerId!, ownerGeneration: generation };
+    act(() => { for (const notify of [...pushes]) notify({ deviceId: 'new-home', channel, payload, ownerStamp: stamp }, stamp); });
+  };
+  const pushReply = () => push('local-db:messages:created', { sessionId: topicId, message: messages[1] });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const reportsOnceWhole = async (sent: number, page: ReturnType<typeof hold>) => {
+    await pass(1_000);
+    expect(reports()).toHaveLength(sent);
+    expect(screen.queryByText('Half of the whole reply')).toBeNull();
+    await page.release();
+    await screen.findByText('Half of the whole reply');
+    await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    await pass(3_000);
+    expect(reports()).toHaveLength(sent + 1);
+    expect(unread).toBe(0);
+  };
+
+  it('waits for the page when the ending is pushed while the other computer is being read again on the same line', async () => {
+    historyPages = true;
+    makerChatStore.initGlobalListeners();
+    const { sent } = await openHalfReply();
+    const early = hold();
+    holdHistory = early.held;
+    for (const unresponsive of [true, false]) {
+      act(() => { for (const notify of [...responsive]) notify({ deviceId: 'new-home', unresponsive }); });
+      await settle();
+    }
+    whole();
+    pushReply();
+    const page = hold();
+    holdHistory = page.held;
+    await early.release();
+    await reportsOnceWhole(sent, page);
+  });
 
   describe.each(lines)('whose line %s without going offline', (how) => {
     it.each(['roster', 'content'])('reports an unfinished reply only after its ending is on screen when the %s comes back first', async (first) => {
@@ -1151,6 +1194,22 @@ describe('a companion topic of another computer that loses the connection', () =
       expect(reports()).toHaveLength(sent);
     });
 
+    it('checks once more when the ending is pushed after a failed check', async () => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      historyFails = true;
+      await switchLine(how);
+      await pass(60_000);
+      historyFails = false;
+      whole();
+      pushReply();
+      await pass(5_000);
+      expect(screen.queryByText('Half of the whole reply')).not.toBeNull();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
     it('stops reading when the check says this computer has no access any more', async () => {
       const { sent } = await openHalfReply();
       historyFails = new Error('[PERMISSION_DENIED] revoked');
@@ -1175,10 +1234,7 @@ describe('a companion topic of another computer that loses the connection', () =
       await switchLine(how);
       expect(contentReads()).toBe(reads + 1);
       whole();
-      const { dataOwnerId, generation } = getDataOwnerGeneration();
-      const stamp = { dataOwnerId: dataOwnerId!, ownerGeneration: generation };
-      act(() => { for (const notify of [...pushes]) notify({ deviceId: 'new-home', channel: 'local-db:messages:created',
-        payload: { sessionId: topicId, message: messages[1] }, ownerStamp: stamp }, stamp); });
+      pushReply();
       await settle();
       expect(reports()).toHaveLength(sent);
       await late.release();
@@ -1187,6 +1243,87 @@ describe('a companion topic of another computer that loses the connection', () =
       expect(screen.queryByText('Half of the whole reply')).not.toBeNull();
       expect(shown[0]).toBe(true);
       expect(unread).toBe(0);
+    });
+
+    it('waits for the page when the ending is pushed after the check has ended', async () => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      const roster = hold();
+      holdRoster = roster.held;
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads + 1);
+      const page = hold();
+      holdHistory = page.held;
+      whole();
+      pushReply();
+      await pass(1_000);
+      await roster.release();
+      await reportsOnceWhole(sent, page);
+    });
+
+    it.each([
+      ['shorter', 'Half'],
+      ['longer', 'Half of the reply'],
+    ])('still clears a stopped reply when this computer keeps an older and %s copy of it', async (_label, kept) => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      await openHalfReply(kept);
+      readFails = true;
+      pushReply();
+      await pass(1_000);
+      readFails = false;
+      const sent = reports().length;
+      messages = [question, reply('Half of the', false)];
+      const page = hold();
+      holdHistory = page.held;
+      await switchLine(how);
+      if (kept === 'Half') push('maker:interaction-dismissed', { sessionId: topicId, requestId: 'other' });
+      await page.release();
+      await screen.findByText('Half of the');
+      expect(makerChatStore.getSnapshot(topicId).messages.at(-1)?.content).toBe(kept);
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
+    const failNextRead = (error: string) => {
+      const failure = hold();
+      const answer = invoke.getMockImplementation()!;
+      let next = true;
+      invoke.mockImplementation(async (device, channel, ...rest) => {
+        if (!next || !readsContent(channel, rest[0])) return answer(device, channel, ...rest);
+        next = false;
+        await failure.held;
+        throw new Error(error);
+      });
+      return failure;
+    };
+
+    it('keeps reading on the new line when a check of the earlier line ends without access', async () => {
+      historyPages = true;
+      const { sent } = await openHalfReply();
+      const early = failNextRead('[PERMISSION_DENIED] revoked');
+      await switchLine(how);
+      await switchLine(how);
+      whole();
+      await early.release();
+      await pass(1_000);
+      expect(screen.queryByText(i18n.t('ccAgent.remoteSession.syncHalted'))).toBeNull();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it('does not take a failed check for a good one while the next read is on its way', async () => {
+      historyPages = true;
+      const { sent } = await openHalfReply();
+      const early = failNextRead('timeout');
+      await switchLine(how);
+      const page = hold();
+      holdHistory = page.held;
+      whole();
+      await lookBack();
+      await early.release();
+      await reportsOnceWhole(sent, page);
     });
 
     it('still clears a normally stopped reply, reading it once and without a syncing notice', async () => {

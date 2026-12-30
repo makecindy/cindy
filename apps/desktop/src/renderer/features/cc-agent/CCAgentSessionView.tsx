@@ -411,6 +411,7 @@ import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
   createRecoveredRemoteOptimisticFailureHandler,
+  getRemoteHistoryView,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -736,7 +737,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, recheckContent?: () => void) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, confirmShown?: () => boolean) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -3590,11 +3591,20 @@ function CCAgentSessionContent({
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
   const { contentState, contentConnection, recheckContent } = remoteSync;
-  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number) => {
-    const outdated = !!remoteDeviceId
-      && (contentState === 'syncing' || contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId));
-    onBotReadThrough?.(at, outdated ? finishedAt : savedAt, finishedAt, outdated && savedAt > finishedAt ? recheckContent : undefined);
-  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId]);
+  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => {
+    const confirmShown = () => {
+      if (!sessionId || !remoteDeviceId || !shown || contentState === 'syncing') return false;
+      if (contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId)) {
+        recheckContent();
+        return false;
+      }
+      const received = makerChatStore.getSnapshot(sessionId).messages.findLast((row) => row.clientId === shown.clientId);
+      const pageReadAt = getRemoteHistoryView(sessionId)?.latestReadOkStartedAt() ?? 0;
+      return !received || received.content.length <= shown.content.length
+        || pageReadAt > (makerChatStore.getLastInboundEventAt(sessionId) ?? 0);
+    };
+    onBotReadThrough?.(at, savedAt, finishedAt, remoteDeviceId && savedAt > finishedAt ? confirmShown : undefined);
+  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId, sessionId]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);
