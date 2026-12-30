@@ -1306,6 +1306,9 @@ describe('orcaTeamStore', () => {
         status TEXT NOT NULL DEFAULT 'active',
         worker_permission_mode TEXT,
         completed_at INTEGER,
+        board_change_seq INTEGER NOT NULL DEFAULT 0,
+        board_epoch INTEGER NOT NULL DEFAULT 1,
+        peer_collab_disable_epoch INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );

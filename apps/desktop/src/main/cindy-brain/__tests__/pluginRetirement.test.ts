@@ -301,18 +301,20 @@ describe('instance retirement', () => {
     const persist = vi.fn(async () => ({}));
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
+      activeControlChecks: Set<{ key: string }>;
       stopInstallation(id: string, reason?: 'plugin-update'): Promise<void>;
       setEnabled(id: string, enabled: boolean): Promise<unknown>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange'],
+      variables: ['retirement', 'activeControlChecks'],
+      functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange', 'restoreAfterRejectedChange'],
       initialize: 'let installationStops = 0, installationChangesInFlight = 0, installationChanges = Promise.resolve(); const delivery = new AbortController();',
     })({
       PluginRetirement, setPluginEnabled, suspended: new Set(), owner: 'owner', current: () => true, getGhost: () => ghost, findGhost: () => ghost,
       pausedReason: () => undefined, assertPluginAvailable() {}, pauseForHeldLease() {}, canWritePluginProjection: () => false,
       reconcile: async () => {}, mutation: { acquire: () => () => {} },
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost], setEnabled: persist } },
-      runtime: { stop() {} }, node: { stopAndWait },
+      runtime: { stop() {}, resetFuse() {} }, node: { stopAndWait },
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} }, pluginPipe: { drain: async () => true },
@@ -322,8 +324,11 @@ describe('instance retirement', () => {
       log: { warn() {} },
     });
     fixture.retirement.begin('anonymous').release();
+    const unrelatedControlCheck = { key: 'other' };
+    fixture.activeControlChecks.add({ key: 'anonymous' }).add(unrelatedControlCheck).add({ key: 'anonymous' });
     if (scenario === 'disabled') await fixture.setEnabled('anonymous', false);
     else await fixture.stopInstallation('anonymous', scenario === 'updated' ? 'plugin-update' : undefined);
+    expect([...fixture.activeControlChecks]).toEqual([unrelatedControlCheck]);
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(invalidatePlugin).toHaveBeenCalledBefore(stopAndWait);
     expect(persist).toHaveBeenCalledTimes(scenario === 'disabled' ? 1 : 0);

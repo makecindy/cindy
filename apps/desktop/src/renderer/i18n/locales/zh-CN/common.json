@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
     "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
     "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。",
-    "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。"
+    "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。",
+    "WINDOW_DATA_COPY_FAILED": "未能带入原来的窗口资料（内嵌浏览器登录、界面设置、草稿和窗口位置等）。原目录里的资料完好无损。可以重试，或先不带过去直接打开 Cindy。",
+    "WINDOW_DATA_COPY_RETRY": "重试",
+    "WINDOW_DATA_COPY_SKIP": "先不带过去",
+    "WINDOW_DATA_COPY_CANCEL": "退出"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -407,6 +411,9 @@
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
       "anotherComputer": "另一台电脑"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -12269,6 +12276,9 @@
         "keepCurrent": "沿用当前范围",
         "requireOne": "请至少选择一个部门或成员",
         "tooMany": "{{kind}}最多 {{max}} 项，当前 {{count}} 项，请先删减。",
+        "payloadTooLarge": "可见范围超过 512 KiB，请减少选择后重试。",
+        "previousPage": "上一页",
+        "nextPage": "下一页",
         "notFound": "没找到",
         "ambiguous": "有多个同名，请在选择器里选",
         "unresolvedLabel": "没对上的名字",
@@ -12341,6 +12351,7 @@
         "server": "服务器出错，请稍后重试。",
         "network": "连接失败，请检查网络和地址。"
       },
+      "headersUnreadable": "已保存的请求头无法在此设备上读取。请编辑并重新填写请求头，或删除该服务器。",
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {
@@ -12366,6 +12377,7 @@
         "tokenSaved": "已保存",
         "tokenHelp": "用于鉴权：Claude 会作为 Authorization: Bearer 头发送；Codex 仅支持 Bearer 型鉴权。",
         "headers": "请求头（可选）",
+        "headersUnreadableHelp": "已保存的请求头无法在此设备上读取。填写新请求头并保存可覆盖恢复；留空保存将保留原加密数据。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "添加请求头",
@@ -13151,6 +13163,9 @@
           "line": "连接反复断开",
           "title": "连接反复断开又重连",
           "body": "先检查网络。一直这样的话，重启 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未通过验证"
         },
         "relay-down": {
           "state": "这台电脑，只剩直连",
@@ -15257,6 +15272,47 @@
   "bots": {
     "rosterLoadFailed": "未能读取伙伴列表",
     "rosterReload": "重新读取伙伴",
+    "decisions": {
+      "waiting_other": "{{count}} 件等你定",
+      "allDone": "都定好了",
+      "mainChat": "主对话",
+      "thisComputer": "这台电脑",
+      "runsOn": "在{{device}}上执行",
+      "recommended": "推荐",
+      "condition": "可以补一个条件",
+      "reply": "写下你的回答",
+      "send": "发送",
+      "deny": "不允许",
+      "allowOnce": "允许这一次",
+      "visual": "需要看图才能选。",
+      "failed_other": "{{count}} 件出错了",
+      "openTask": "打开任务",
+      "openMain": "打开主对话",
+      "recovered": "已经恢复或处理过了",
+      "problem": {
+        "interrupted": "中途断了。",
+        "attention": "有事需要你处理。",
+        "blocked": "卡住了，需要你处理。",
+        "config": "还缺配置，暂时没法工作。",
+        "signIn": "模型账号登录失效，或没有使用权限。",
+        "quota": "模型配额用完了。"
+      },
+      "openTopic": "看原话题",
+      "openToChoose": "看图再选",
+      "offline": "那台电脑离线了，连上后再处理。",
+      "elsewhere": "已在别处处理",
+      "ended": "这件已经结束，没有用上这次回答",
+      "allowed": "已允许这一次",
+      "denied": "已拒绝",
+      "answered": "已回答：{{answer}}",
+      "unconfirmed": "还没确认是否送到，到原话题里看结果。",
+      "retry": "没有送到，可以再点一次。",
+      "open": {
+        "complex": "这件要到原话题里处理。",
+        "long": "内容较长，到原话题看完整再定。",
+        "unavailable": "暂时读不到内容，到原话题里看。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待你确认",
       "error": "需要关注",
@@ -19503,6 +19559,15 @@
       "progressCheckout": "正在检出文件",
       "progressRefreshingIndex": "正在刷新索引"
     },
+    "repositoryTrust": {
+      "title": "信任这个 git 仓库？",
+      "description": "这个文件夹所在的 git 仓库属于其他系统账号。由管理员创建的文件夹、移动硬盘或网络盘上的文件夹常会这样。",
+      "effect": "信任后，仓库里的配置可以在这台电脑上运行程序。这个选择会写进 git 全局设置，终端和其他工具也会信任这个仓库。请只信任来源清楚的仓库。",
+      "declineHint": "不信任也能把它当普通文件夹使用，只是没有 git 功能。",
+      "confirm": "信任仓库",
+      "decline": "不信任",
+      "failed": "没能保存你的选择，将按普通文件夹打开。"
+    },
     "worktree": {
       "detecting": "检测环境中…",
       "detectFailed": "环境检测失败，worktree 暂不可用",
@@ -19738,6 +19803,7 @@
       "credentialSwitchDeferred": "模型来源已切换，将在当前任务结束后生效。",
       "effortRuntimeDirty": "推理强度还在更新，稍等一下再发送",
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
+      "clearNotDelivered": "没有清空，请重新执行。",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",
@@ -21139,6 +21205,7 @@
       "openModelFailed": "打开模型失败",
       "modelLoading": "正在加载 3D 模型…",
       "modelLoadFailed": "加载 3D 模型失败",
+      "modelRemoteOnly": "3D 模型目前只能在任务所在的电脑上旋转查看。",
       "videoCopied": "视频已复制",
       "copyVideo": "复制视频",
       "revealVideo": "打开视频所在目录",
@@ -21148,6 +21215,11 @@
       "audioDescriptionCopied": "描述已复制",
       "revealAudio": "打开音频所在目录",
       "audioUnavailable": "音频不可用",
+      "audioLoading": "正在加载音频，点击可取消",
+      "audioSlow": "网络较慢，仍在加载…",
+      "audioUnreachable": "连不上任务所在的电脑，等它上线后再重试。",
+      "audioMissing": "任务所在的电脑上已经没有这个音频文件了。",
+      "audioLoadFailed": "音频没能加载出来。",
       "audioUntitled": "未命名",
       "soundEffectUntitled": "未命名音效",
       "revealSoundEffect": "打开音效所在目录"
@@ -23947,6 +24019,17 @@
     "ultra": "极致",
     "persistent": "持久"
   },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "快速响应，轻度推理",
+      "medium": "速度与思考质量均衡",
+      "high": "更深推理，适合较复杂任务",
+      "xhigh": "大幅加深推理，适合高难度问题",
+      "max": "单 Agent 最深思考，不主动拆分 Subagent",
+      "ultra": "自动拆分 Subagent 并行分工，适合复杂多步任务",
+      "persistent": "超长自主推进复杂任务，不主动拆分 Subagent"
+    }
+  },
   "scheduler": {
     "piModelSelection": {
       "smallerContextWindow": "Pi 模型选择需要确认，因为目标上下文窗口更小",
@@ -26470,7 +26553,7 @@
       "title": {
         "permissionDenied": "无权访问 worktree 目录",
         "gitCryptLocked": "git-crypt 仓库尚未解锁",
-        "dubiousOwnership": "git 仓库归属可疑",
+        "dubiousOwnership": "这个 git 仓库属于其他系统账号",
         "lfsError": "git-lfs 同步失败",
         "notAGitRepo": "当前目录不是 git 仓库",
         "gitNotInstalled": "未检测到 git",
@@ -26479,7 +26562,7 @@
       "hint": {
         "permissionDenied": "请检查目录权限或更换工作目录后重试。",
         "gitCryptLocked": "在终端运行 `git-crypt unlock` 后再试。",
-        "dubiousOwnership": "已尝试自动添加 safe.directory 仍失败，请手动检查 git 全局配置。",
+        "dubiousOwnership": "请在仓库所在的电脑上打开 Cindy，重新选择这个文件夹并确认信任。",
         "lfsError": "请确认 git-lfs 已安装并能访问远端，或运行 `git lfs pull`。",
         "notAGitRepo": "请将工作目录切换到一个 git 仓库根目录。",
         "gitNotInstalled": "请安装 git 并确保它在系统 PATH 中。",

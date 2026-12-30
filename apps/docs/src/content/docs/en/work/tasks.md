@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -88,6 +90,7 @@ sources:
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/PendingTaskMoveChip.tsx"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
@@ -313,7 +316,7 @@ In the task menu (right-click the task in the sidebar, or **···** at the top 
 
 If a local folder appears in the desktop sidebar but is missing from the move list, open the folder group’s menu and choose **Add folder as project**. Select the folder and create the project to make it available in the move list. This works even when all the tasks in the group are individually pinned.
 
-If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
+If the task is running, Cindy asks how to move it first. **Move when this turn ends** shows a pending-move chip in that conversation’s header where **Cancel move** (**×**) takes the request back, and moves the task automatically once the current turn is over. **Stop now and move it** stops the turn, then moves the task.
 
 ## Continue a task on another computer
 
@@ -353,6 +356,12 @@ To give a thread a clearer name, right-click it in the thread list and choose **
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
 If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
+
+## Handle decisions from the main chat
+
+In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
+
+If it says your choice isn’t confirmed as delivered yet, Cindy can’t tell whether it arrived. Let Cindy check again, or look at the result in the topic, before you submit it a second time.
 
 ## Change a buddy’s main computer
 

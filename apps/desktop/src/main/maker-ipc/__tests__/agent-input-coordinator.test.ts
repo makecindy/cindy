@@ -3,6 +3,7 @@ import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRe
 import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { buildUserReplayHandoff } from '../agentHandoff.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
@@ -16193,6 +16194,7 @@ describe('AgentInputCoordinator steer transaction', () => {
         });
         const { sessionContextWindowBudgetApplier } = createSessionContextWindowBudgetReconcile({
           getMakerIfReady: () => ({ getSession: vi.fn().mockReturnValue(live) }),
+          getCatalog: () => ({ providers: [] }),
           readStoredSessionContextWindowBudget: () => budget.promise,
           contextWindowBudgetChangesEffectiveWindow: vi.fn(),
           getPendingCredentialSwitchTarget: vi.fn(), registerPendingCredentialSwitchForSession: vi.fn(),
@@ -24930,6 +24932,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
           kind: 'session', senderSessionId: 'parent', senderBotId: 'fixture', displayText: item.text,
         }),
         extractPlainText: (value: string) => value, canRecoverDirectSessionOrigin: () => false,
+        checkWorktreeSparseProfileArg,
         checkWorktreeBaseRefArg: () => ({ ok: true }), getCurrentDbClientSnapshot: () => db,
         getDbClient: () => ({ drizzle: db }), sessions: { id: 'id' }, eq: (_field: unknown, value: string) => value,
         maker: { getSession: () => undefined, getSessionMeta: async (id: string) => id === sid ? childRow : parent },
@@ -33137,5 +33140,24 @@ describe('session-running retry ownership', () => {
     t.h.setObservedCurrentTurnTerminal({ kind: 'done', generation: outcome === 'refused' ? 3 : 2 });
     await t.wait(10_000);
     expect(t.sent()).toEqual(outcome === 'refused' ? ['a', 'b', 'b', 'c'] : ['a', 'b', 'c']);
+  });
+
+  it('reports dispatchDelivery steer for accepted same-turn steers and turn for fallback turns in queueSnapshot', async () => {
+    const sid = 'dispatch-delivery-projection';
+    const t = track(sid);
+    await t.h.coordinator.ensureQueueRestored(sid);
+    await t.enqueue('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
+
+    expect(await t.h.coordinator.steer(sid, makeItem('s1', 's1'))).toBe(true);
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('s1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('steer');
+
+    await t.finish();
+    expect(await t.h.coordinator.steer(sid, makeItem('fb1', 'fb1'))).toBe(true);
+    await flush();
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('fb1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
   });
 });

@@ -319,6 +319,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
+- 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端识别后按 peer 代次缓存不支持结论并保留本地内存标注、不再重复发送，旧控制端读取含新字段的草稿时同样忽略未知字段。
 - Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
 ## 同账号 Harness 只读状态
@@ -420,6 +421,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
+- Agent 查询沿用同账号 Device Link 的 `worktree:list-sparse-profiles`。仅传 `includeDetails: true` 时，Desktop 和 Node Host 按创建规则定位基础仓库，返回的档位追加规范化目录 `sparsePaths` 和跳过 LFS smudge 的标志 `skipLfsSmudge`。旧端可只回摘要，缺少详情代表未知。原 UI 请求及本机 Host IPC 合同不变。工具 `list_worktree_sparse_profiles` 将详情映射为 `sparse_paths` 和 `skip_lfs_smudge`，跨电脑必须传目标仓库的 `repo_dir`。
+- `send_to_session` 仅在新建且 `use_worktree=true` 时接受 `sparse_profile`。远程创建先探测 `task-action-capability`，只有 `ordinaryCreateSparseProfile: 1` 才发送 `create.sparseProfile` 并将其纳入创建授权回执，否则在写入前返回 `REMOTE_UNSUPPORTED`。目标端校验 ID 和仓库配置，找不到档位返回 `WORKTREE_UNAVAILABLE`。回包 `worktreeSparseProfile` 对应工具的 `worktree_sparse_profile`，准备中表示已选定，完成时来自工作树元数据。创建后回执不匹配时按结果未知处理，禁止自动重发。
+- `create_task_worktree` 与 `send_to_session` 省略档位时，新建工作树仍完整检出。仓库的 `default_profile` 仅作推荐，不保留特殊 ID。前者已绑定工作树时返回实际 `sparse_profile`，显式选择与已有工作树不符则拒绝复用。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 超大群消息已读名单（关键相关人）

@@ -1277,9 +1277,9 @@ const CODEX_EFFORTS: EffortDescriptor[] = [
   { id: 'medium', displayName: 'Medium', description: 'Balanced reasoning depth' },
   { id: 'high', displayName: 'High', description: 'Deeper reasoning for harder tasks' },
   { id: 'xhigh', displayName: 'Extra High', description: 'Extended reasoning budget' },
-  { id: 'max', displayName: 'Maximum', description: 'Very high reasoning budget (model-dependent)' },
-  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning budget (model-dependent)' },
-  { id: 'persistent', displayName: 'Persistent', description: 'Up to 24h persistent autonomous reasoning (model-dependent)' },
+  { id: 'max', displayName: 'Maximum', description: 'Deepest single-agent reasoning without proactive subagent delegation (model-dependent)' },
+  { id: 'ultra', displayName: 'Ultra', description: 'Maximum reasoning with automatic parallel subagent delegation (model-dependent)' },
+  { id: 'persistent', displayName: 'Persistent', description: 'Long-running autonomous single-agent work without proactive subagent delegation (model-dependent)' },
 ];
 
 const CODEX_PERMISSION_MODES: PermissionModeDescriptor[] = [
@@ -4688,6 +4688,7 @@ assertRouteCurrent();
       releaseSettledYieldContinuationClaim(claim);
       flushYieldContinuationIdleWaiters(true);
       planCycleActive = false;
+      planCyclePreserveArmed = false;
       proposedPlanText = null;
       return claim;
     };
@@ -4756,6 +4757,7 @@ assertRouteCurrent();
       yieldContinuationProductFailed = true;
       flushYieldContinuationIdleWaiters(true);
       planCycleActive = false;
+      planCyclePreserveArmed = false;
       proposedPlanText = null;
       dismissAllPending(opts.reason, 'deny');
       dismissAllPendingUserInput(opts.reason);
@@ -5420,6 +5422,7 @@ assertRouteCurrent();
     let threadMayHaveRollout = false;
     let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planCycleActive = false;
+    let planCyclePreserveArmed = false;
     let currentTurnPlanModeActive = false;
     let pendingTurnStartPlanMode: boolean | null = null;
     let threadTouchedPlanMode = false;
@@ -5428,6 +5431,7 @@ assertRouteCurrent();
     const endPlanCycleAfterPreStartFailure = (reason: string): void => {
       if (!planCycleActive) return;
       planCycleActive = false;
+      planCyclePreserveArmed = false;
       proposedPlanText = null;
       currentTurnPlanModeActive = false;
       pendingTurnStartPlanMode = null;
@@ -8749,10 +8753,13 @@ assertRouteCurrent();
       const planFollowUpSendOptions = (
         additionalSelectionText = '',
         autoReviewIntent?: AutoReviewUserIntent,
+        planMode?: boolean,
       ): CodexInternalSendOptions => ({
         ...(activeTurnPermissionPolicy
           ? { turnPermissionPolicy: activeTurnPermissionPolicy }
           : {}),
+        ...(typeof planMode === 'boolean' ? { planMode } : {}),
+        preservePlanMode: true,
         [CODEX_INHERITED_CAPABILITY_SELECTION]: [
           inheritedCapabilitySelectionText,
           additionalSelectionText,
@@ -8784,8 +8791,10 @@ assertRouteCurrent();
         return;
       }
       if (decision.behavior === 'allow') {
+        const preserveArmed = planCyclePreserveArmed;
         planCycleActive = false;
-        if (mutablePlanMode) {
+        planCyclePreserveArmed = false;
+        if (mutablePlanMode && !preserveArmed) {
           mutablePlanMode = false;
           eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'codex' });
         }
@@ -8813,6 +8822,7 @@ assertRouteCurrent();
             planFollowUpSendOptions(
               addedCapabilitySelection,
               implementationAutoReviewIntent,
+              false,
             ),
             'plan implementation turn failed to start',
           );
@@ -8824,6 +8834,7 @@ assertRouteCurrent();
       const feedback = decision.reason?.trim();
       if (decision.dismissed || !feedback || SYSTEM_PLAN_REVIEW_DISMISSAL_REASONS.has(feedback)) {
         planCycleActive = false;
+        planCyclePreserveArmed = false;
         log.debug('plan review ◀ dismissed — plan cycle ends', {
           turnId,
           dismissed: decision.dismissed === true,
@@ -8838,11 +8849,16 @@ assertRouteCurrent();
         if (closed) return;
         await sendInteractionContinuation(requestId,
           { type: 'user', content: feedback },
-          planFollowUpSendOptions(feedback, appendAutoReviewUserIntent(planRequestAutoReviewIntent, feedback)),
+          planFollowUpSendOptions(
+            feedback,
+            appendAutoReviewUserIntent(planRequestAutoReviewIntent, feedback),
+            true,
+          ),
           'plan revision turn failed to start',
         );
       } catch (e) {
         planCycleActive = false;
+        planCyclePreserveArmed = false;
         proposedPlanText = null;
         emitPlanFollowUpStartFailure('revision', e);
       }
@@ -12092,6 +12108,7 @@ assertRouteCurrent();
       if (turn.status === 'failed' || turn.status === 'interrupted') {
         proposedPlanText = null;
         planCycleActive = false;
+        planCyclePreserveArmed = false;
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
@@ -12201,6 +12218,7 @@ assertRouteCurrent();
             void runPlanReviewFlow(planForReview, planReviewTurnId, planCapabilitySelection);
           } else {
             planCycleActive = false;
+            planCyclePreserveArmed = false;
           }
         }
       }
@@ -14116,12 +14134,24 @@ assertRouteCurrent();
           setAutoReviewIntent(autoReviewIntent ?? appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), { authority: autoReviewContext() }, isAutoReviewNewUserInput(sendOpts));
         }
         assertCurrentHost('turn/start');
+        const isInternalContinuation =
+          (sendOpts as CodexInternalSendOptions | undefined)?.[CODEX_INTERNAL_CONTINUATION] === true ||
+          (sendOpts as CodexInternalSendOptions | undefined)?.[CODEX_INTERACTION_CONTINUATION] === true;
         const explicitNormalTurn = sendOpts?.planMode === false;
-        const requestedPlanTurn = sendOpts?.planMode ?? mutablePlanMode;
+        const requestedPlanTurn =
+          sendOpts?.planMode ?? (isInternalContinuation ? false : mutablePlanMode);
         const continuePlanCycleThisTurn = planCycleActive && !explicitNormalTurn;
         if (requestedPlanTurn) {
           planCycleActive = true;
-          if (mutablePlanMode && sendOpts?.planMode !== false) {
+          if (!isInternalContinuation) {
+            planCyclePreserveArmed = sendOpts?.preservePlanMode === true;
+          }
+          if (
+            !sendOpts?.preservePlanMode &&
+            !isInternalContinuation &&
+            mutablePlanMode &&
+            sendOpts?.planMode !== false
+          ) {
             mutablePlanMode = false;
             eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'codex' });
           }
@@ -15222,7 +15252,7 @@ assertRouteCurrent();
       },
 
       getExecutionPlanMode() {
-        return mutablePlanMode || planCycleActive || currentTurnPlanModeActive;
+        return planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
       },
 
       async setFastMode(enabled: boolean | 'ultrafast') {

@@ -515,7 +515,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     worktreeCreates.push({ request, options });
     afterWorktreeCommit?.();
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
-      sourceBranch: request.sourceBranch } };
+      sourceBranch: request.sourceBranch, sparseProfile: request.sparseProfile } };
   }, discardPrecreatedWorktreeByRecoveryKey: async (...args) => {
     if (!afterWorktreeCommit) return realWorktreeLifecycle.discardPrecreatedWorktreeByRecoveryKey(...args);
     if (afterWorktreeCommit() === 'mismatch') return { status: 'path-mismatch' };
@@ -1977,7 +1977,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
   });
   assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
-  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: { remoteTitle: { repeatsInput: true } } });
+  const rename = (client, ...options) => client.invoke('host', {
+    channel: 'local-db:sessions:patch-meta', args: ['task', { title: 'Renamed' }, ...options],
+  });
+  const [phone, , computer] = clients;
+  for (const [client, options, expected] of [
+    [computer, [{ titleRepeatsInput: false }], { remoteTitle: { repeatsInput: false } }],
+    [computer, [], { remoteTitle: { repeatsInput: undefined } }],
+    [phone, [], undefined],
+  ]) {
+    assert.equal((await rename(client, ...options)).ok, true);
+    assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Renamed' }, options: expected });
+  }
+  const writesBeforeBadFlag = metaPatches.length;
+  for (const options of [{ titleRepeatsInput: 'yes' }, 'yes']) {
+    const refused = await rename(computer, options);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /INVALID_PARAMS/);
+  }
+  assert.equal(metaPatches.length, writesBeforeBadFlag);
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
@@ -3061,6 +3080,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
 
       await t.test('creates the task worktree from the requested base and reports what took effect', async () => {
         assert.equal(support.result.ordinaryCreateBaseRef, 1);
+        assert.equal(support.result.ordinaryCreateSparseProfile, 1);
         const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-base-')));
         const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], {
           cwd: repo, stdio: 'ignore', env: { ...process.env,
@@ -3087,8 +3107,43 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           const [stored] = await db.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
           assert.equal(stored.worktreePath, path.join(profile, 'created-worktree'));
 
+          fs.mkdirSync(path.join(repo, '.cindy'));
+          fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+            default_profile: 'docs', profiles: { docs: { sparse_paths: ['docs/'], lfs_exclude: ['*'] } },
+          }));
+          const list = (includeDetails, baseRepo = repo) => desktop.invoke('host', {
+            channel: 'worktree:list-sparse-profiles', args: [{ baseRepo, ...(includeDetails ? { includeDetails } : {}) }],
+          });
+          assert.deepEqual((await list(false)).result, { defaultProfile: 'docs', profiles: [{ id: 'docs', pathCount: 1 }] });
+          const details = await list(true);
+          assert.deepEqual(details.result?.profiles, [{ id: 'docs', pathCount: 1, sparsePaths: ['docs'], skipLfsSmudge: true }]);
+          const linked = path.join(repo, '.cindy-worktrees', 'linked');
+          git('worktree', 'add', '--detach', linked, 'main');
+          const subdir = path.join(linked, 'docs');
+          fs.mkdirSync(subdir);
+          const registry = path.join(profile, 'worktrees.json');
+          const backup = JSON.stringify({ worktrees: { [sessionId]: { sessionId, baseRepo: repo, path: linked } } });
+          assert.equal(fs.existsSync(registry), false);
+          fs.writeFileSync(registry + '.bak', backup, { flag: 'wx' });
+          try {
+            assert.deepEqual((await list(true, subdir)).result, details.result);
+            assert.equal(fs.existsSync(registry), false);
+            assert.equal(fs.readFileSync(registry + '.bak', 'utf8'), backup);
+          } finally {
+            fs.rmSync(registry + '.bak', { force: true });
+          }
+          const sparse = await send({ deviceId: 'host', sessionId: randomUUID() }, {
+            sender, message: 'Work on documentation',
+            create: async () => ({ permissionMode: 'ask', projectDir: null, workingDir: repo, useWorktree: true,
+              baseRef: 'release/2.x', sparseProfile: details.result.defaultProfile }),
+          });
+          assert.equal(sparse.worktreeSparseProfile, 'docs', JSON.stringify(sparse));
+          assert.equal(worktreeCreates.at(-1).request.sparseProfile, 'docs');
+          assert.equal(worktreeCreates.at(-1).request.sourceBranch, 'release/2.x');
+
           const attempts = worktreeCreates.length;
           for (const create of [
+            { sparseProfile: 'docs' },
             { useWorktree: true, baseRef: '--upload-pack=evil' },
             { baseRef: 'release/2.x' },
           ]) {
@@ -6196,6 +6251,14 @@ test('standalone Host forwards goal status and credential switch pushes only to 
   held = null;
   await f.settle();
   assert.deepEqual(f.frames(from, 'push'), []);
+
+  const reviewChannel = 'git-context:pr-refs-changed';
+  const reviewFrom = f.wire().sent.length;
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1', pluginTaskPrOnly: true }, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1' }, ownerStamp });
+  await waitFor(() => f.frames(reviewFrom, 'push', 'tablet').some(frame => frame.payload.channel === reviewChannel));
+  await f.settle();
+  assert.deepEqual(f.frames(reviewFrom, 'push', 'tablet').map(frame => frame.payload.payload), [{ sessionId: 's1' }]);
 
   const validFrom = f.wire().sent.length;
   let streamOwner = ownerStamp;
