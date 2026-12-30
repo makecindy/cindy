@@ -165,6 +165,59 @@ export function hostSharedModules(source) {
 
 export const isDesktopOnly = (rel, shared) => isMainSource(rel) && !shared.has(rel) && !/Core\.tsx?$/.test(rel);
 
+const ENTRY_SITE = /^apps\/desktop\/src\/main\/(bootstrap-electron|host-ipc-proxy)\.ts:/;
+
+export function hostServedRows(coverage) {
+  return coverage.rows
+    .filter((row) => row.category === 'contract')
+    .map((row) => ({ ...row, sites: (row.sites ?? [`${row.file}:${row.line}`]).filter((site) => !ENTRY_SITE.test(site)) }))
+    .filter((row) => row.sites.length);
+}
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const HOST_SRC = 'apps/host/src/';
+
+function grepFiles(repo, ref, args, paths) {
+  try {
+    const out = execFileSync('git', ['-C', repo, 'grep', '-l', ...args, ...(ref ? [ref] : []), '--', ...paths], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.split('\n').filter(Boolean).map((line) => (ref && line.startsWith(`${ref}:`) ? line.slice(ref.length + 1) : line));
+  } catch { return []; }
+}
+
+export function hostImplementationFiles(repo, ref, source, channels) {
+  if (!channels.length) return new Set();
+  const literal = `['"\`](${channels.map(escapeRegExp).join('|')})['"\`]`;
+  const seeds = new Set();
+  const constants = new Set();
+  for (const rel of grepFiles(repo, ref, ['-E', '-e', literal], [HOST_SRC, 'packages'])) {
+    if (isTestPath(rel)) continue;
+    if (rel.startsWith(HOST_SRC)) seeds.add(rel);
+    const text = source.read(rel) ?? '';
+    for (const match of text.matchAll(new RegExp(`export\\s+const\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${literal}`, 'g'))) constants.add(match[1]);
+  }
+  if (constants.size) {
+    for (const rel of grepFiles(repo, ref, ['-w', ...[...constants].flatMap((name) => ['-e', name])], [HOST_SRC])) if (!isTestPath(rel)) seeds.add(rel);
+  }
+  const all = new Set(source.list());
+  const scope = new Set(seeds);
+  let frontier = [...seeds];
+  for (let depth = 0; depth < 2 && frontier.length; depth += 1) {
+    const next = [];
+    for (const rel of frontier) {
+      const text = source.read(rel);
+      if (text == null) continue;
+      for (const spec of runtimeImports(parse(rel, text))) {
+        const target = resolveRelative(rel, spec, (candidate) => all.has(candidate));
+        if (!target || scope.has(target) || isTestPath(target)) continue;
+        scope.add(target);
+        next.push(target);
+      }
+    }
+    frontier = next;
+  }
+  return scope;
+}
+
 export function hostWorkRows(coverage) {
   return coverage.rows.filter((row) => row.category === 'A'
     || (row.category === 'C' && (row.sub === 'backend' || (row.sub === 'two-phase' && !row.windowHalf))));
@@ -626,8 +679,22 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
   const baseDesktopOnly = (rel) => (deletedSet.has(rel) ? isDesktopOnly(rel, (baseReachable ??= hostSharedModules(baseSource))) : desktopOnly(rel));
   const headCtx = { read: (rel) => headSource.read(rel), desktopOnly };
   const baseCtx = { read: readBase, desktopOnly: baseDesktopOnly };
+  const merge = (target, lines, allowed) => {
+    for (const [file, set] of lines) {
+      if (!allowed.has(file)) continue;
+      const into = target.get(file) ?? new Set();
+      for (const line of set) into.add(line);
+      target.set(file, into);
+    }
+  };
+  const toBasePath = (rel) => (baseOf.has(rel) ? baseOf.get(rel) : rel);
+  const headPathOf = new Map(touched.filter((change) => change.from).map((change) => [change.from, change.to]));
+  const renamed = (scope) => new Map([...scope].map(([rel, set]) => [headPathOf.get(rel) ?? rel, set]));
+  const measureChannels = (rows, historical) => {
+  const unresolved = [];
+  const files = [];
   const sites = new Map();
-  for (const row of hostWorkRows(coverage)) {
+  for (const row of rows) {
     for (const site of row.sites ?? [`${row.file}:${row.line}`]) {
       const at = site.lastIndexOf(':');
       const file = site.slice(0, at);
@@ -640,24 +707,13 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
   }
   const headLines = new Map();
   const baseLines = new Map();
-  const merge = (target, lines, allowed) => {
-    for (const [file, set] of lines) {
-      if (!allowed.has(file)) continue;
-      const into = target.get(file) ?? new Set();
-      for (const line of set) into.add(line);
-      target.set(file, into);
-    }
-  };
-  const toBasePath = (rel) => (baseOf.has(rel) ? baseOf.get(rel) : rel);
-  const headPathOf = new Map(touched.filter((change) => change.from).map((change) => [change.from, change.to]));
-  const renamed = (scope) => new Map([...scope].map(([rel, set]) => [headPathOf.get(rel) ?? rel, set]));
   const perChannel = [];
   for (const { file, line, channels } of sites.values()) {
     const headText = headSource.read(file);
     if (headText == null) continue;
     const headSf = parse(file, headText);
     const call = registrationCallAtLine(headSf, line);
-    if (!call) { result.aImpl.unresolved.push(`${file}:${line}`); continue; }
+    if (!call) { unresolved.push(`${file}:${line}`); continue; }
     const headScope = scopeOfCall(headCtx, file, headSf, call);
     const reachesTouched = [...headScope.keys()].some((rel) => touchedSet.has(rel)) || touchedSet.has(file);
     if (!reachesTouched) continue;
@@ -689,9 +745,8 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
     }
     if (headCount !== baseCount) perChannel.push({ site: `${file}:${line}`, channels, before: baseCount, after: headCount, delta: headCount - baseCount });
   }
-  const headChannels = new Set(hostWorkRows(coverage).map((row) => row.channel));
-  const baseChannels = new Set(headChannels);
-  for (const key of historicalDebt(readInventoryAt(repo, base))) baseChannels.add(key.slice(key.indexOf(':') + 1));
+  const headChannels = new Set(rows.map((row) => row.channel));
+  const baseChannels = new Set([...headChannels, ...historical]);
   const registrations = (sf, names) => {
     const out = [];
     const visit = (node) => {
@@ -721,20 +776,35 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
     const from = toBasePath(rel);
     const after = headLines.has(rel) ? codeLineCount(headSource.read(rel) ?? '', headLines.get(rel)) : 0;
     const before = baseLines.has(rel) && from ? codeLineCount(readBase(from) ?? '', baseLines.get(rel)) : 0;
-    if (after || before) result.aImpl.files.push({ file: rel, before, after, delta: after - before });
+    if (after || before) files.push({ file: rel, before, after, delta: after - before });
   }
-  result.aImpl.net = result.aImpl.files.reduce((sum, file) => sum + file.delta, 0);
-  result.aImpl.channels = perChannel.sort((a, b) => b.delta - a.delta);
+  return { net: files.reduce((sum, file) => sum + file.delta, 0), files, channels: perChannel.sort((a, b) => b.delta - a.delta), unresolved };
+  };
+  const debt = historicalDebt(readInventoryAt(repo, base)).map((key) => key.slice(key.indexOf(':') + 1));
+  result.aImpl = measureChannels(hostWorkRows(coverage), debt);
+  result.served = { ...measureChannels(hostServedRows(coverage), []), hostChanges: [] };
+  const perChannel = result.aImpl.channels;
   const adoptable = new Map(config.adoptable.map((entry) => [entry.channel, entry]));
   const touchedChannels = new Set(perChannel.flatMap((entry) => entry.channels.map((channel) => channel.slice(channel.indexOf(':') + 1))));
   result.adoptable = [...touchedChannels].filter((channel) => adoptable.has(channel)).map((channel) => adoptable.get(channel));
   result.pending = config.pending.filter((entry) => touchedChannels.has(entry.channel));
-  for (const site of result.aImpl.unresolved) result.incomplete.push(`覆盖表的注册点找不到注册调用：${site}`);
+  for (const site of [...result.aImpl.unresolved, ...result.served.unresolved]) result.incomplete.push(`覆盖表的注册点找不到注册调用：${site}`);
   const growth = result.aImpl.files.filter((file) => file.delta > 0 && !exempt(config, file.file, 'a-impl'));
   const exemptGrowth = result.aImpl.files.filter((file) => file.delta > 0 && exempt(config, file.file, 'a-impl'));
   const netCounted = result.aImpl.net - exemptGrowth.reduce((sum, file) => sum + file.delta, 0);
   if (netCounted > config.allowanceLines && growth.length) {
     result.violations.push({ check: 'a-impl', net: netCounted, files: growth, channels: result.aImpl.channels.filter((entry) => entry.delta > 0).slice(0, 6) });
+  }
+  const servedGrowth = result.served.files.filter((file) => file.delta > 0 && !exempt(config, file.file, 'host-served'));
+  const servedNet = result.served.net - result.served.files.filter((file) => file.delta > 0 && exempt(config, file.file, 'host-served')).reduce((sum, file) => sum + file.delta, 0);
+  if (servedNet > config.allowanceLines && servedGrowth.length) {
+    const grown = result.served.channels.filter((entry) => entry.delta > 0);
+    const names = [...new Set(grown.flatMap((entry) => entry.channels.map((channel) => channel.slice(channel.indexOf(':') + 1))))];
+    const scope = hostImplementationFiles(repo, head, headSource, names);
+    result.served.hostChanges = changes.map((change) => change.to).filter((rel) => rel && scope.has(rel) && !isTestPath(rel));
+    const entry = { check: 'host-served', net: servedNet, files: servedGrowth, channels: grown.slice(0, 6), hostFiles: [...scope].filter((rel) => rel.startsWith('apps/host/')).slice(0, 4), hostChanges: result.served.hostChanges };
+    if (result.served.hostChanges.length) result.notices.push(entry);
+    else result.violations.push(entry);
   }
   for (const rel of touchedSet) {
     if (!desktopOnly(rel)) continue;
@@ -778,7 +848,8 @@ export function renderReport(result) {
     lines.push('');
   }
   const net = result.aImpl.net;
-  lines.push(`[host-migration-direction] 桌面专属文件中 Host 待迁通道实现净变化 ${net >= 0 ? '+' : ''}${net} 行（容差 ${result.allowanceLines}）；新增持久化写入点 ${result.writes.reduce((sum, entry) => sum + entry.delta, 0)} 处。`);
+  const served = result.served?.net ?? 0;
+  lines.push(`[host-migration-direction] 桌面专属文件中 Host 待迁通道实现净变化 ${net >= 0 ? '+' : ''}${net} 行，Host 已接管通道的桌面实现净变化 ${served >= 0 ? '+' : ''}${served} 行（容差各 ${result.allowanceLines}）；新增持久化写入点 ${result.writes.reduce((sum, entry) => sum + entry.delta, 0)} 处。`);
   for (const violation of result.violations) {
     if (violation.check === 'a-impl') {
       lines.push('', `✗ Host 待迁通道的实现在桌面专属文件里净增 ${violation.net} 行。`);
@@ -788,6 +859,14 @@ export function renderReport(result) {
         '  桌面处理函数只留「校验发送方 → 调共享函数 → 返回结果」的转接；共享模块不得 import electron 或 *.desktop。',
         '  这一步只抽共享模块，不要顺手改 Host 路由或 manifest（黄灯通道还卡在旧桌面独占、多进程双写或外部资源交接上）。',
         '  只修几行的 bug 不会触发；确有必要留在桌面时，在 docs/host/migration-direction-baseline.json 的 exemptions 写明文件、check: "a-impl" 和原因。');
+    } else if (violation.check === 'host-served') {
+      lines.push('', `✗ Host 已经接管的通道，本 PR 只在桌面那份实现里净增 ${violation.net} 行，Host 那份没有跟着改。`);
+      for (const file of violation.files) lines.push(`  - ${file.file}：${file.before} → ${file.after} 行`);
+      for (const channel of violation.channels) lines.push(`    · ${channel.channels.slice(0, 3).join('、')}（${channel.site}）+${channel.delta}`);
+      lines.push('  这些通道在 Host 模式下由 Host 处理，只写在桌面这份里的新逻辑，Host 用户用不到。',
+        '  怎么改：把新增逻辑写进 Host 也在用的共享模块（同目录新建或复用 `*Core.ts`，或 `packages/*`），桌面和 Host 的处理函数都调用它；',
+        `  或者在同一张单里把 Host 那份一起补上${violation.hostFiles?.length ? `（Host 处理这些通道的代码在 ${violation.hostFiles.join('、')}）` : ''}。`,
+        '  只修几行的 bug 不会触发；只属于窗口的部分（窗口、对话框、托盘等）不计入；确属桌面独有的，在 docs/host/migration-direction-baseline.json 的 exemptions 写明文件、check: "host-served" 和原因。');
     } else {
       const label = violation.check === 'sqlite' ? 'SQLite 写入' : 'profile 目录文件写入';
       lines.push('', `✗ ${violation.file} 新增 ${violation.delta} 处${label}，该文件不在 Host 的 import 图里。`);
@@ -801,7 +880,10 @@ export function renderReport(result) {
       }
     }
   }
-  for (const notice of result.notices) lines.push('', `· 已豁免：${notice.file} 的 ${notice.check} 新增 ${notice.delta} 处。`);
+  for (const notice of result.notices) {
+    if (notice.check === 'host-served') lines.push('', `· Host 已接管的通道，桌面那份净增 ${notice.net} 行；本 PR 同时改了 Host 那份（${notice.hostChanges.slice(0, 3).join('、')}），请评审确认两边行为一致。`);
+    else lines.push('', `· 已豁免：${notice.file} 的 ${notice.check} 新增 ${notice.delta} 处。`);
+  }
   for (const entry of result.proposedExemptions ?? []) {
     lines.push('', `· 本 PR 在 ${CONFIG_REL_PATH} 新增了 ${entry.file} 的 ${entry.check} 豁免。豁免只按合入前的主干生效，`,
       '  这次需要 MagicLizi 或 zqchris（不能是作者本人）按下方「急修放行」确认一次；合入后，之后的 PR 自动适用这条豁免。');
@@ -810,7 +892,7 @@ export function renderReport(result) {
     lines.push('', `· 绿灯：${entry.channel} 可以整条迁到 Host（${entry.access === 'read' ? '只读' : '有写入，先过设计评审'}）。${entry.conditions ? `准入：${entry.conditions}` : ''}做法见 docs/dev-rules/architecture-invariants.md「改到旧路径时往共用核心挪」。`);
   }
   for (const entry of result.pending) lines.push('', `· 黄灯：${entry.channel} 只抽核心，暂不整条迁到 Host。解封前提：${entry.conditions}`);
-  if (!result.violations.length && !result.incomplete.length) lines.push('✓ 方向正确：没有在桌面专属文件里加 Host 待迁实现或新写入方。');
+  if (!result.violations.length && !result.incomplete.length) lines.push('✓ 方向正确：没有在桌面专属文件里加 Host 该有的实现或新写入方。');
   return lines.join('\n');
 }
 

@@ -85,10 +85,11 @@ test('a sweep between two commits lists the PRs the gate would block and the Hos
   created.push(out);
   assert.deepEqual(firstParentCommits(r.dir, r.base, head).map((commit) => commit.pr), [101, 102, 103]);
   const first = await sweep({ repo: r.dir, from: r.base, to: head, jobs: 2, out, log: () => {} });
-  assert.deepEqual(first.records.map((record) => [record.pr, record.status]), [[101, 'skip'], [102, 'blocked'], [103, 'ok']]);
+  assert.deepEqual(first.records.map((record) => [record.pr, record.status]), [[101, 'skip'], [102, 'blocked'], [103, 'blocked']]);
   assert.match(first.records[1].violations[0].text, /新增profile 目录写入 1 处：apps\/desktop\/src\/main\/demo\/store\.ts 第 5 行/);
   assert.deepEqual(first.records[2].gaps.map((gap) => [gap.channels, gap.delta]), [[['invoke:demo:save'], 6]]);
-  assert.match(first.report, /方向检查会拦：1 个/);
+  assert.match(first.report, /方向检查会拦：2 个/);
+  assert.match(first.records[2].violations[0].text, /Host 已接管的通道只改了桌面那份 \+6 行：apps\/desktop\/src\/main\/demo\/ipc\.ts（3→9）/);
   assert.match(first.report, /\| #102 \| fix: keep demo draft \(#102\) \| test \| 新增profile 目录写入/);
   assert.match(first.report, /\| #103 \| feat: dedupe demo names \(#103\) \| invoke:demo:save \+6（apps\/desktop\/src\/main\/demo\/ipc\.ts:6） \| 没有 \|/);
   assert.equal(fs.readFileSync(path.join(out, 'report.md'), 'utf8'), first.report);

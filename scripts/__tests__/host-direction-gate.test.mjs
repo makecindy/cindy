@@ -74,9 +74,18 @@ test('a blocked PR is told how to fix it and who may bypass; a valid bypass pass
   assert.equal(bypassed.pass, true);
   assert.match(bypassed.lines.join('\n'), /急修放行：zqchris 于 2027-01-05T01:00:00Z 放行提交 a1b2c3d4e5f6。理由：线上登录崩溃急修。Host 补齐：#30001。记录：https:\/\/github\.com/);
   assert.equal((await verdict(0, [])).pass, true);
-  const incomplete = await verdict(2, [[comment('zqchris', valid)]]);
+  const incomplete = await verdict(2, [[comment('alice', valid)]]);
   assert.equal(incomplete.pass, false);
-  assert.match(incomplete.lines.join('\n'), /方向分析没有跑完/);
+  assert.match(incomplete.lines.join('\n'), /方向分析没有跑完，按规则算不通过[\s\S]*\/host-direction-bypass/);
+  const crashed = await verdict(null, []);
+  assert.equal(crashed.pass, false);
+  const incompleteBypassed = await verdict(2, [[comment('zqchris', valid)]]);
+  assert.equal(incompleteBypassed.pass, true);
+  assert.match(incompleteBypassed.lines.join('\n'), /急修放行：zqchris/);
+  const incompleteDuringGrace = await verdict(2, [], { context: { ...context, createdAt: '2026-12-20T00:00:00Z' } });
+  assert.equal(incompleteDuringGrace.pass, true);
+  assert.equal(incompleteDuringGrace.warning, '方向分析没跑完，结论不能算数');
+  assert.match(incompleteDuringGrace.lines.join('\n'), /⚠ 方向分析没跑完，结论不能算数。本 PR 创建于/);
   const apiDown = await verdict(1, 'down');
   assert.equal(apiDown.pass, false);
   assert.match(apiDown.lines.join('\n'), /读不到 PR 评论[\s\S]*稍后重跑/);
@@ -190,4 +199,19 @@ test('the CLI reads the gate from the base commit, so a PR cannot switch it off,
   const bypassed = await runGate(r.dir, env);
   assert.equal(bypassed.status, 0, bypassed.stdout);
   assert.match(bypassed.stdout, /急修放行：MagicLizi/);
+});
+
+test('a coverage run that dies of memory, or an analyzer killed outright, turns the enforced gate red', async () => {
+  for (const analyzer of [
+    "console.log('[host-migration-direction] ⚠ 分析未完成：覆盖清单脚本被信号 SIGABRT 终止，先修 pnpm check:host-channels 报出的问题。'); process.exit(2);\n",
+    "process.kill(process.pid, 'SIGABRT');\n",
+  ]) {
+    const r = repo();
+    const base = r.change({ [CONFIG_REL_PATH]: JSON.stringify({ gate: { approvers: POLICY.approvers, newPullRequestsFrom: '2020-01-01T00:00:00Z' } }), 'scripts/check-host-migration-direction.mjs': analyzer });
+    const head = r.change({ 'apps/desktop/src/main/demo/ipc.ts': 'export const demo = 1;\n' });
+    const result = await runGate(r.dir, { BASE: base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', PR_AUTHOR: 'alice', PR_CREATED_AT: '2021-01-01T00:00:00Z', PR_HEAD_SHA: head, GITHUB_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: 'http://127.0.0.1:9', GITHUB_STEP_SUMMARY: path.join(r.dir, 'summary.md') });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /方向分析没有跑完，按规则算不通过/);
+    assert.doesNotMatch(result.stdout, /检查通过/);
+  }
 });

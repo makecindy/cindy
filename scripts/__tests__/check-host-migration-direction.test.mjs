@@ -352,6 +352,65 @@ test('SQL is split on semicolons outside quotes and comments, so quoted text is 
   assert.deepEqual(chained.violations.map((v) => [v.check, v.delta, v.sites[0].verb, v.sites[0].table]), [['sqlite', 1, 'delete', 'demo_rows']]);
 });
 
+const servedCoverage = (lines, saveLine = 6) => ({
+  rows: [
+    { channel: 'demo:save', kind: 'invoke', category: 'contract', file: IPC, line: saveLine, sites: [`${IPC}:${saveLine}`, 'apps/desktop/src/main/bootstrap-electron.ts:10'] },
+    { channel: 'demo:window', kind: 'invoke', category: 'B', file: IPC, line: lines, sites: [`${IPC}:${lines}`] },
+  ],
+});
+const HOST_ROUTES = 'apps/host/src/demo-routes.ts';
+const HOST_BIND = 'apps/host/src/demo-bind.ts';
+const ENTRIES = 'packages/maker-shared/src/demoEntries.ts';
+const grownBody = ['if (!raw.name.trim()) throw new Error("empty");', 'const name = raw.name.trim().slice(0, 64);', 'const existing = await db.select().from({}).limit(1);', 'if (existing.length) return existing[0];', 'return saveDemo(db, name);'];
+
+function servedRepo(config) {
+  const r = repo(config);
+  r.change({
+    [HOST_ROUTES]: "import { saveDemo } from '../../desktop/src/main/demo/demoCore.js';\nexport const routes = { 'demo:save': (db: any, name: string) => saveDemo(db, name) };\n",
+    [ENTRIES]: "export const DEMO_SAVE = 'demo:save';\n",
+    [HOST_BIND]: "import { DEMO_SAVE } from '../../../packages/maker-shared/src/demoEntries.js';\nexport const bound = [DEMO_SAVE];\n",
+  });
+  r.base = r.git('rev-parse', 'HEAD');
+  return r;
+}
+
+test('logic added only to the desktop copy of a channel Host already serves is stopped and points at the Host handler', () => {
+  const r = servedRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler(grownBody) }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations.map((v) => v.check), ['host-served']);
+  assert.equal(result.violations[0].net, 4);
+  assert.deepEqual(result.aImpl.files, []);
+  const report = renderReport(result);
+  assert.match(report, /✗ Host 已经接管的通道，本 PR 只在桌面那份实现里净增 4 行，Host 那份没有跟着改。/);
+  assert.match(report, /demo\/ipc\.ts：3 → 7 行[\s\S]*invoke:demo:save/);
+  assert.match(report, /Host 处理这些通道的代码在 apps\/host\/src\/demo-(routes|bind)\.ts/);
+  assert.match(report, /check: "host-served"/);
+});
+
+test('the same desktop growth passes with a reviewer note when the PR also changes the Host handler, found by string or by exported constant', () => {
+  for (const hostFile of [HOST_ROUTES, HOST_BIND]) {
+    const r = servedRepo();
+    const extra = hostFile === HOST_ROUTES
+      ? "import { saveDemo } from '../../desktop/src/main/demo/demoCore.js';\nexport const routes = { 'demo:save': (db: any, name: string) => saveDemo(db, name.trim().slice(0, 64)) };\n"
+      : "import { DEMO_SAVE } from '../../../packages/maker-shared/src/demoEntries.js';\nexport const bound = [DEMO_SAVE, 'trimmed'];\n";
+    const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler(grownBody), [hostFile]: extra }), coverage: servedCoverage(13) });
+    assert.deepEqual(result.violations, [], hostFile);
+    assert.deepEqual(result.served.hostChanges, [hostFile]);
+    assert.match(renderReport(result), new RegExp(`本 PR 同时改了 Host 那份（${hostFile.replace(/[./]/g, '\\$&')}）`));
+  }
+});
+
+test('writing the new logic into the shared core, or registering a window-only exemption, passes the Host-served check', () => {
+  const r = servedRepo();
+  const shared = analyze({ repo: r.dir, base: r.base, head: r.change({
+    [CORE]: 'export async function saveDemo(db: any, raw: string) {\n  const name = raw.trim().slice(0, 64);\n  if (!name) throw new Error("empty");\n  const existing = await db.select().from({}).limit(1);\n  if (existing.length) return existing[0];\n  return db.insert(demoRows).values({ name });\n}\nconst demoRows = {};\n',
+  }), coverage: servedCoverage(9) });
+  assert.deepEqual(shared.violations, []);
+  const exempted = servedRepo({ allowanceLines: 0, exemptions: [{ file: IPC, check: 'host-served', reason: 'window-only preview' }] });
+  const result = analyze({ repo: exempted.dir, base: exempted.base, head: exempted.change({ [IPC]: handler(grownBody) }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations, []);
+});
+
 test('an exemption added by the PR itself is not honoured, and the report asks an approver to confirm it once', () => {
   const store = "import { app } from 'electron';\nimport fs from 'node:fs';\nimport path from 'node:path';\nexport function save(value: string) {\n  fs.writeFileSync(path.join(app.getPath('userData'), 'demo.json'), value);\n}\n";
   const r = repo();

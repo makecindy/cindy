@@ -1,5 +1,5 @@
 {
-  "_说明": "CI 的 Host migration direction（verify 必需）与 pnpm check:host-migration-direction 的配置，只看 PR 相对比较基点新增的部分。allowanceLines：每个 PR 允许 Host 待迁通道实现在桌面专属文件里净增的行数。exemptions：确需留在桌面的文件（只属于本窗口的数据），写明 file、check（a-impl / sqlite / profile / *）和 reason；门禁按合入前主干上的这份文件判定，PR 自己新加的豁免要放行人确认一次，合入后对之后的 PR 生效。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。gate：approvers 是急修放行人（不能放行自己的 PR，放行写法见 docs/dev-rules/architecture-invariants.md）；newPullRequestsFrom 起新建的 PR 按门禁拦，之前建的 PR 过渡期只报告；allPullRequestsFrom 起所有 PR 都拦。",
+  "_说明": "CI 的 Host migration direction（verify 必需）与 pnpm check:host-migration-direction 的配置，只看 PR 相对比较基点新增的部分。allowanceLines：每个 PR 允许 Host 待迁通道、以及 Host 已接管通道在桌面那份实现里各自净增的行数。exemptions：确需留在桌面的文件（只属于本窗口的数据），写明 file、check（a-impl / host-served / sqlite / profile / *）和 reason；门禁按合入前主干上的这份文件判定，PR 自己新加的豁免要放行人确认一次，合入后对之后的 PR 生效。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。gate：approvers 是急修放行人（不能放行自己的 PR，放行写法见 docs/dev-rules/architecture-invariants.md）；newPullRequestsFrom 起新建的 PR 按门禁拦，之前建的 PR 过渡期只报告；allPullRequestsFrom 起所有 PR 都拦。",
   "allowanceLines": 20,
   "gate": {
     "approvers": [

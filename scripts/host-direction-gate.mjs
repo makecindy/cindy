@@ -37,9 +37,10 @@ export function enforcementFor({ policy, event, createdAt, now = new Date().toIS
   if (event === 'push') return { enforce: false, reason: '主干推送只报告，不拦。' };
   if (event !== 'pull_request' && event !== 'merge_group') return { enforce: false, reason: `事件 ${event} 只报告，不拦。` };
   if (!policy || !policy.newPullRequestsFrom) return { enforce: false, reason: `主干的 ${CONFIG_REL_PATH} 还没有启用门禁（gate），本次只报告。` };
-  if (now < policy.newPullRequestsFrom) return { enforce: false, reason: `门禁 ${policy.newPullRequestsFrom} 起生效，本次只报告。` };
-  if (policy.allPullRequestsFrom && now >= policy.allPullRequestsFrom) return { enforce: true, reason: `${policy.allPullRequestsFrom} 起所有 PR 都按门禁执行。` };
-  if (createdAt && createdAt < policy.newPullRequestsFrom) {
+  const at = (value) => Date.parse(value);
+  if (at(now) < at(policy.newPullRequestsFrom)) return { enforce: false, reason: `门禁 ${policy.newPullRequestsFrom} 起生效，本次只报告。` };
+  if (policy.allPullRequestsFrom && at(now) >= at(policy.allPullRequestsFrom)) return { enforce: true, reason: `${policy.allPullRequestsFrom} 起所有 PR 都按门禁执行。` };
+  if (createdAt && at(createdAt) < at(policy.newPullRequestsFrom)) {
     return { enforce: false, reason: `本 PR 创建于 ${createdAt}，早于门禁生效时间 ${policy.newPullRequestsFrom}，过渡期内只报告${policy.allPullRequestsFrom ? `；${policy.allPullRequestsFrom} 起同样会拦` : ''}。` };
   }
   return { enforce: true, reason: `${policy.newPullRequestsFrom} 之后创建的 PR 按门禁执行。` };
@@ -141,16 +142,19 @@ export async function decide({ analysisExit, report, event, policy, context, req
   const lines = [report.trimEnd()];
   if (analysisExit === 0) return { pass: true, lines: [...lines, '', '✓ Host 迁移方向检查通过。'] };
   const mode = enforcementFor({ policy, event, createdAt: context?.createdAt, now });
-  if (!mode.enforce) return { pass: true, lines: [...lines, '', `· ${mode.reason}`] };
-  if (analysisExit !== 1) {
-    return { pass: false, lines: [...lines, '', '✗ 方向分析没有跑完，不能据此放行。按上面的提示修好（多半是 pnpm check:host-channels 报的问题）后重新推送或重跑。'] };
+  const unfinished = analysisExit !== 1;
+  if (!mode.enforce) {
+    return { pass: true, warning: unfinished ? '方向分析没跑完，结论不能算数' : undefined, lines: [...lines, '', unfinished ? `⚠ 方向分析没跑完，结论不能算数。${mode.reason}` : `· ${mode.reason}`] };
   }
+  const headline = unfinished
+    ? '✗ 方向分析没有跑完，按规则算不通过。按上面的提示修好（多半是 pnpm check:host-channels 报的问题）后重新推送或重跑；线上急修可按下面的方式放行。'
+    : '✗ 本 PR 往旧桌面路径里加了新内容，按「新内容写成新旧后台共用的一份」被拦下。照上面每条「怎么改」调整后重新推送即可，不需要顺手迁旧代码。';
   const instructions = bypassInstructions({ approvers: policy.approvers, author: context.author, headSha: context.headSha });
   let found;
   try {
     found = findBypass({ comments: await listComments(context.number, request), author: context.author, approvers: policy.approvers, headSha: context.headSha });
   } catch (error) {
-    return { pass: false, lines: [...lines, '', `✗ 读不到 PR 评论，没法确认有没有急修放行：${error.message}。稍后重跑这个检查。`, ...instructions] };
+    return { pass: false, lines: [...lines, '', headline, `✗ 读不到 PR 评论，没法确认有没有急修放行：${error.message}。稍后重跑这个检查。`, ...instructions] };
   }
   if (found.accepted) {
     const a = found.accepted;
@@ -158,7 +162,7 @@ export async function decide({ analysisExit, report, event, policy, context, req
   }
   return {
     pass: false,
-    lines: [...lines, '', '✗ 本 PR 往旧桌面路径里加了新内容，按「新内容写成新旧后台共用的一份」被拦下。照上面每条「怎么改」调整后重新推送即可，不需要顺手迁旧代码。',
+    lines: [...lines, '', headline,
       ...found.rejected.map((item) => `  · 没有采用的放行评论（${item.url}）：${item.problem}`), '', ...instructions],
   };
 }
@@ -212,6 +216,7 @@ async function main(args) {
     verdict = await decide({ analysisExit: exit, report: analysis.stdout ?? '', event, policy, context, request });
   }
   console.log(verdict.lines.join('\n'));
+  if (verdict.warning) console.log(`::warning title=Host 迁移方向::${verdict.warning}`);
   summary(verdict.lines);
   if (!verdict.pass) process.exitCode = 1;
 }

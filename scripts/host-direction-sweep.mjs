@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { analyze, isTestPath, MAIN_PREFIX, prepare, touchedMainSources } from './check-host-migration-direction.mjs';
 
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENTRY_SITE = /apps\/desktop\/src\/main\/(bootstrap-electron|host-ipc-proxy)\.ts:/;
 const HOST_SIDE = /^(apps\/host\/src\/|packages\/[^/]+\/src\/)|^apps\/desktop\/src\/main\/.*Core\.tsx?$/;
 const COVERAGE_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -24,21 +23,14 @@ export function firstParentCommits(repo, from, to) {
   });
 }
 
-export function contractCoverage(coverage) {
-  return {
-    rows: coverage.rows
-      .filter((row) => row.category === 'contract')
-      .map((row) => ({ ...row, category: 'A', sites: (row.sites ?? [`${row.file}:${row.line}`]).filter((site) => !ENTRY_SITE.test(site)) }))
-      .filter((row) => row.sites.length),
-  };
-}
-
 export function hostSideChanges(changes) {
   return [...new Set(changes.map((change) => change.to ?? change.from).filter((rel) => rel && HOST_SIDE.test(rel) && !isTestPath(rel)))];
 }
 
 const brief = (violation) => {
-  if (violation.check === 'a-impl') return `旧通道加逻辑 +${violation.net} 行：${violation.files.map((file) => `${file.file}（${file.before}→${file.after}）`).join('、')}`;
+  const files = () => violation.files.map((file) => `${file.file}（${file.before}→${file.after}）`).join('、');
+  if (violation.check === 'a-impl') return `Host 待迁通道在桌面加逻辑 +${violation.net} 行：${files()}`;
+  if (violation.check === 'host-served') return `Host 已接管的通道只改了桌面那份 +${violation.net} 行：${files()}`;
   const label = violation.check === 'sqlite' ? 'SQLite 写入' : 'profile 目录写入';
   return `新增${label} ${violation.delta} 处：${violation.file}${violation.sites?.[0] ? ` 第 ${violation.sites[0].line} 行` : ''}`;
 };
@@ -51,12 +43,9 @@ export function classifyCommit({ repo, commit, coverage, coverageError, gapMinLi
   const gate = analyze({ repo, base, head: commit.sha, coverage: coverage ?? { rows: [] }, coverageError: coverage ? coverageError : coverageError ?? '没有覆盖清单', prepared });
   record.incomplete = gate.incomplete;
   record.violations = gate.violations.map((violation) => ({ check: violation.check, text: brief(violation) }));
-  if (coverage?.rows.length) {
-    const served = analyze({ repo, base, head: commit.sha, coverage: contractCoverage(coverage), prepared });
-    record.gaps = served.aImpl.channels.filter((entry) => entry.delta >= gapMinLines)
-      .map((entry) => ({ site: entry.site, channels: entry.channels, before: entry.before, after: entry.after, delta: entry.delta }));
-    if (served.aImpl.unresolved.length) record.incomplete.push(...served.aImpl.unresolved.map((site) => `Host 已接管通道的注册点找不到注册调用：${site}`));
-  }
+  record.gaps = (gate.served?.channels ?? []).filter((entry) => entry.delta >= gapMinLines)
+    .map((entry) => ({ site: entry.site, channels: entry.channels, before: entry.before, after: entry.after, delta: entry.delta }));
+  record.hostChanges = gate.served?.hostChanges ?? [];
   record.status = record.incomplete.length ? 'incomplete' : record.violations.length ? 'blocked' : 'ok';
   return record;
 }
