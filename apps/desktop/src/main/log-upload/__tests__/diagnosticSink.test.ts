@@ -214,7 +214,8 @@ describe('diagnosticSink', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
     const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 37, relay: 'udp', otherPeerLinked: true } as const;
-    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
+    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`,
+      `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE} (request not sent)`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
       recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'NOT_CONNECTED', rawError, dial });
     }
     const metas = recorder.mock.calls.map(([event]) => event.meta);
@@ -223,7 +224,7 @@ describe('diagnosticSink', () => {
       ...base, code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp',
       connection: 'other-peer-linked', attempt: 20,
     };
-    expect(metas).toEqual([unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
+    expect(metas).toEqual([unreachable, unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
   });
 
   it.each([

@@ -1756,10 +1756,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('ghosts:card:get', callId),
     taskArchiveStatus: (id: string) => ipcRenderer.invoke('ghosts:task-archive-status', id),
     listCardsBySession: (
-      sessionId: string,
-    ): Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
-    }> => ipcRenderer.invoke('ghosts:card:list-by-session', sessionId),
+      sessionId: string | import('../shared/ghostCardTaskPr').TaskPrQuery,
+    ) => ipcRenderer.invoke('ghosts:card:list-by-session', sessionId),
     getRemoteCard: (
       deviceId: string,
       sessionId: string,
