@@ -11,6 +11,7 @@ export type AgentIslandInteractionKind =
   | 'ask_user_question'
   | 'plan_review'
   | 'plugin_setup'
+  | 'issue_confirm'
   | 'input_handoff';
 export type AgentIslandActivityLineKind = 'user' | 'assistant' | 'status' | 'tool';
 
@@ -973,6 +974,7 @@ const AGENT_ISLAND_INTERACTION_KINDS: readonly AgentIslandInteractionKind[] = [
   'ask_user_question',
   'plan_review',
   'plugin_setup',
+  'issue_confirm',
   'input_handoff',
 ];
 

@@ -104,7 +104,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
-import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -162,6 +162,17 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+
+function noteModelEffortSnapshot(
+  incoming: RemoteSession,
+  local: RemoteSession,
+  pendingFields: readonly string[],
+): void {
+  if (!pendingFields.includes('model') || pendingFields.includes('effort')) return;
+  if (incoming.effort !== local.effort || (incoming.model === local.model && typeof incoming.effort === 'string')) {
+    sessionMetaWriteGuard.advanceSnapshotFences(incoming.id, ['modelEffortSnapshot']);
+  }
+}
 
 export function resolveSessionWriteDevices(
   sessionId: string,
@@ -4678,6 +4689,7 @@ export const remoteSessionStore = {
       if (pendingFields.length === 0) return [s];
       const local = existing?.sessions.find((row) => row.id === s.id);
       if (!local) return [];
+      noteModelEffortSnapshot(s, local, pendingFields);
       const overlay: Record<string, unknown> = {};
       for (const field of pendingFields) {
         const localValue = (local as unknown as Record<string, unknown>)[field];
@@ -4838,6 +4850,7 @@ export const remoteSessionStore = {
       if (!existing) {
         if (pendingFields.includes('status')) return;
       } else {
+        if (!preserveFields.includes('effort')) noteModelEffortSnapshot(stamped, existing, pendingFields);
         const overlay: Record<string, unknown> = {};
         for (const field of preserveFields) {
           overlay[field] = (existing as unknown as Record<string, unknown>)[field];
@@ -5284,6 +5297,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if ('effort' in patch) {
+        noteModelEffortSnapshot(patched, shard.sessions[idx], sessionPendingWrites.pendingFields(sessionId));
+      }
       if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
         && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
         && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
@@ -5358,6 +5374,7 @@ export const remoteSessionStore = {
     options: SessionMessageWriteOptions = {},
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
+    releaseRetainedHistory(sessionId);
     const textFlushed = flushPendingTextDelta(sessionId);
     const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
       .map(message => overlayLivePlanSnapshot(sessionId, message));
@@ -5437,6 +5454,7 @@ export const remoteSessionStore = {
         if (textFlushed || projectionSettled) emit();
         return false;
       }
+      releaseRetainedHistory(sessionId);
       const preserved = existing.filter((item) => messageKey(item).startsWith('mobile-system-'));
       const next = preserved.length > 0 ? preserved : [];
       if (!remoteMessageListsEqual(existing, next)) {
@@ -5459,6 +5477,7 @@ export const remoteSessionStore = {
       if (textFlushed || projectionSettled) emit();
       return false;
     }
+    releaseRetainedHistory(sessionId);
     const latestTailMessage = latestWindow[latestWindow.length - 1];
     const latestTailIsUser = latestTailMessage.role === 'user';
     const latestSendAt = latestUserSendAt(sessionId);
@@ -8523,17 +8542,36 @@ function linkedTaskStatus(sessionId: string, deviceId: string | undefined, sessi
   return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
 }
 
+function linkedSessionRow(sessionId: string, deviceId: string | undefined): RemoteSession | undefined {
+  const row = sessionById(sessionId);
+  return !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+}
+
 export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
   const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
   const read = useCallback(() => {
-    const row = sessionId ? sessionById(sessionId) : undefined;
-    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+    const session = sessionId ? linkedSessionRow(sessionId, deviceId) : undefined;
     const title = session?.title?.trim() || null;
     const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
     if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
     return snapshot.current;
   }, [deviceId, sessionId, showStatus]);
   return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
+}
+
+export function useLinkedTasksAttention(
+  targets: readonly { sessionId: string; deviceId: string | undefined }[],
+): 'needs-action' | 'error' | null {
+  const read = useCallback(() => {
+    let attention: 'error' | null = null;
+    for (const { sessionId, deviceId } of targets) {
+      const status = linkedTaskStatus(sessionId, deviceId, linkedSessionRow(sessionId, deviceId));
+      if (status === 'needs-action') return status;
+      if (status === 'error') attention = status;
+    }
+    return attention;
+  }, [targets]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, targets.length ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 const readPublishedHomeSessions = () => publishedHomeSessions;

@@ -9,6 +9,7 @@ import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending 
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
+import { agentNetPoolGuest, isAgentNetPoolGuest } from './agentNetPoolGuest.js';
 import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -598,6 +599,7 @@ function readGuestAccess(controller: string): OwnedShareGuestAccessCheck {
 }
 
 export function providerShareGuestAccess(controller: string): ProviderShareGuestAccess | null {
+  if (isAgentNetPoolGuest(controller)) return agentNetPoolGuest(controller)?.access ?? null;
   const result = checkGuestAccess(controller);
   return 'access' in result ? result.access : delegatedProviderShareGuestAccess(controller);
 }
@@ -629,7 +631,7 @@ export function providerShareGuestDenial(controller: string): ProviderShareGuest
 
 export async function ensureProviderSharePeerKnown(controller: string, prepare: typeof prepareShareAvailability): Promise<void> {
   const rt = runtime;
-  if (!rt || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+  if (!rt || isAgentNetPoolGuest(controller) || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
   if (!readDeviceLinkSettings().remoteControlEnabled) return;
   const peer = parseProviderSharePeer(controller);
   const selfDeviceId = getDeviceId();
