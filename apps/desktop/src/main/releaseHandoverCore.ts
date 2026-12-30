@@ -9,7 +9,7 @@ import {
 } from './windowsPhysicalPathCore.js';
 
 type Files = typeof fs;
-export type ReleaseTarget = { platform: string; arch: string; version: string; region: string };
+export type ReleaseTarget = { platform: string; arch: string; version: string; region: string; embedded?: boolean };
 export type ReleasePin = { sha256: string; commit: string; modules: string };
 
 function pathModuleFor(platform: string, sample: string) {
@@ -24,6 +24,9 @@ function asNodePlatform(platform: string): NodeJS.Platform {
 function requireRelease(ok: unknown): asserts ok {
   if (!ok) throw new Error('Invalid managed Host release');
 }
+
+const DESKTOP_OWNED_FILES = ['bin/electron-codec.cjs'];
+export const embeddedHostExclusions = (platform: string) => platform === 'darwin' ? DESKTOP_OWNED_FILES : [];
 
 const TREE_OBSERVER = 'resources/native/cindy-tree-observer';
 const TREE_OBSERVER_CPU: Record<string, { macho: number; elf: number }> = {
@@ -107,6 +110,7 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
   const entries = JSON.parse(bytes.toString('utf8'));
   requireRelease(entries && typeof entries === 'object' && !Array.isArray(entries));
   const remaining = new Map(Object.entries(entries));
+  if (target.embedded) for (const name of embeddedHostExclusions(platform)) remaining.delete(name);
   const node = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
   for (const name of [node, 'bin/host.mjs', 'release.json']) requireRelease(remaining.has(name));
   const observes = platform === 'darwin' || platform === 'linux';
@@ -217,7 +221,7 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
       const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
       requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
       check = 'managed-host-package';
-      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), launch, pin,
+      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), { ...launch, embedded: true }, pin,
         current => { check = current; }, diagnostic);
       const release = Object.freeze({
         version: launch.version,
