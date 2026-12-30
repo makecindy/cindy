@@ -87,6 +87,8 @@ function assertDocsOutputGrantCurrent(input: { isCurrent?: () => boolean; signal
   }
 }
 
+const CHILD_EXIT_WAIT_MS = 2_000;
+
 export function createDocsOutputWriter(
   forkWriter: (rootDir: string) => DocsOutputWriterChildLike,
 ): WriteDocsOutputFn {
@@ -171,40 +173,65 @@ export function createDocsOutputWriter(
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let completed = false;
+      let exited = false;
       let ready = false;
       let stderr = '';
+      let exitTimer: ReturnType<typeof setTimeout> | undefined;
+      let onExit: (() => void) | undefined;
       child.stderr?.on('data', (chunk: Buffer | string) => {
         if (stderr.length < 8_000) stderr += String(chunk).slice(0, 8_000 - stderr.length);
       });
       const onAbort = () => {
         const reason = input.signal?.reason;
-        finish(
-          reason instanceof Error
-            ? reason
-            : new DocsPathError('PATH_NOT_ALLOWED', '文档落盘已中止。', '请稍后重试。'),
-        );
+        finish({
+          ok: false,
+          error:
+            reason instanceof Error
+              ? reason
+              : new DocsPathError('PATH_NOT_ALLOWED', '文档落盘已中止。', '请稍后重试。'),
+        });
       };
-      const finish = (error?: unknown): void => {
+      const finish = (
+        outcome: { ok: true } | { ok: false; error: unknown },
+        waitForExit = true,
+      ): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         input.signal?.removeEventListener('abort', onAbort);
-        try {
-          child.kill();
-        } catch {
+        const complete = (): void => {
+          if (completed) return;
+          completed = true;
+          if (exitTimer !== undefined) {
+            clearTimeout(exitTimer);
+            exitTimer = undefined;
+          }
+          onExit = undefined;
+          if (outcome.ok) resolve();
+          else reject(outcome.error);
+        };
+        let killOk = false;
+        if (!exited) {
+          try {
+            killOk = child.kill() !== false;
+          } catch {
+            killOk = false;
+          }
         }
-        if (error) reject(error);
-        else resolve();
-      };
-      const timer = setTimeout(() => finish(new Error('文档落盘隔离进程超时')), 60_000);
-      timer.unref?.();
-      if (input.signal) {
-        if (input.signal.aborted) {
-          onAbort();
+        if (!waitForExit || exited || !killOk) {
+          complete();
           return;
         }
-        input.signal.addEventListener('abort', onAbort, { once: true });
-      }
+        onExit = complete;
+        exitTimer = setTimeout(complete, CHILD_EXIT_WAIT_MS);
+        exitTimer.unref?.();
+      };
+      const timer = setTimeout(
+        () => finish({ ok: false, error: new Error('文档落盘隔离进程超时') }),
+        60_000,
+      );
+      timer.unref?.();
 
       child.on('message', (message) => {
         if (
@@ -219,28 +246,47 @@ export function createDocsOutputWriter(
               assertDocsOutputGrantCurrent(input);
               child.postMessage({ type: 'write', request });
             } catch (error) {
-              finish(error);
+              finish({ ok: false, error });
             }
           })();
           return;
         }
         const result = parseResult(message);
         if (!result) return;
-        if (result.ok) finish();
+        if (result.ok) finish({ ok: true });
         else {
           try {
             throwResultError(result, input.path);
           } catch (error) {
-            finish(error);
+            finish({ ok: false, error });
           }
         }
       });
-      child.on('error', (error) => finish(error));
+      child.on('error', (error) => finish({ ok: false, error }, false));
       child.on('exit', (code) => {
+        exited = true;
+        if (onExit) {
+          onExit();
+          return;
+        }
         if (!settled) {
-          finish(new Error(stderr.trim() || `文档落盘隔离进程异常退出(${String(code)})`));
+          finish(
+            {
+              ok: false,
+              error: new Error(stderr.trim() || `文档落盘隔离进程异常退出(${String(code)})`),
+            },
+            false,
+          );
         }
       });
+
+      if (input.signal) {
+        if (input.signal.aborted) {
+          onAbort();
+          return;
+        }
+        input.signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
   };
   return writeDocsOutput;

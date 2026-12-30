@@ -252,7 +252,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       const includeSourceRoutes = opts?.includeSourceRoutes === true;
       const getOptions: ModelGroupGetOptions = includeSourceRoutes ? { includeSourceRoutes: true } : {};
       const runtime = ports.runtime();
-      await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
+      const waitRemote = !remoteCaller || includeSourceRoutes;
+      await runtime.refreshAutoModelGroupRoutes({
+        waitRemote,
+        ...(waitRemote ? { preferCachedRemote: true } : {}),
+      });
       if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
       const autoModelPriorities = await runtime.autoModelPriorities();
       const localConfig = readLocalModelGroupsSnapshot();

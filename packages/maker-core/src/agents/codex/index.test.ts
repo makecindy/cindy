@@ -30510,6 +30510,84 @@ describe('CodexAgent rewind', () => {
     await handle.close();
   });
 
+  it('probes thread/turns/list on unversioned codex-remote servers and rejects known-old versions before probing', async () => {
+    const remoteAgent = new CodexAgent(createDeps());
+    const remoteHost = installFakeHost(remoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        return {
+          data: [
+            { id: 'target-retry', status: 'completed', startedAt: 200 },
+            { id: 'source-failed', status: 'failed', startedAt: 100 },
+          ],
+          nextCursor: null,
+        };
+      }
+    }, { userAgent: 'codex-remote' });
+    const remoteHandle = await remoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-remote',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(remoteHandle.getActiveNativeTurns?.()).resolves.toEqual([
+        { id: 'source-failed', startedAt: 100 },
+        { id: 'target-retry', startedAt: 200 },
+      ]);
+      await expect(remoteHandle.getActiveBranchUserEntryIds?.()).resolves.toEqual([
+        'source-failed',
+        'target-retry',
+      ]);
+      expect(remoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await remoteHandle.close();
+    }
+
+    const unsupportedRemoteAgent = new CodexAgent(createDeps());
+    const unsupportedRemoteHost = installFakeHost(unsupportedRemoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        throw Object.assign(new Error('unknown variant `thread/turns/list`'), { code: -32600 });
+      }
+    }, { userAgent: 'codex-remote' });
+    const unsupportedRemoteHandle = await unsupportedRemoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-unsupported',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(unsupportedRemoteHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(unsupportedRemoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await unsupportedRemoteHandle.close();
+    }
+
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, undefined, { userAgent: 'mock-codex/0.153.3' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'session-active-turns-known-old',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(oldHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      await expect(oldHandle.getActiveBranchUserEntryIds?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(oldHost.request).not.toHaveBeenCalledWith(Method.ThreadTurnsList, expect.anything());
+    } finally {
+      await oldHandle.close();
+    }
+  });
+
   it('classifies the 0.156 unknown-variant rejection as rollback unavailable (#4994)', () => {
     expect(isCodexRollbackMethodRemovedError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
     expect(isCodexRollbackUnavailableError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
@@ -35988,6 +36066,182 @@ describe('CodexAgent plan mode', () => {
     }
     expect(sawPlanModeChanged).toBe(true);
     await handle.close();
+  });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-retry');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    const firstTurnParams = turnStartCalls(host)[0]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(firstTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const secondTurnParams = turnStartCalls(host)[1]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(secondTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('preserves armed plan mode across plan review revisions and approval when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-revision');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, reviseParams] = turnStartCalls(host)[1] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(reviseParams.input).toEqual([{ type: 'text', text: 'Add rollback steps' }]);
+    expect(reviseParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(implParams.input).toEqual([{ type: 'text', text: 'Implement the plan.' }]);
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-3', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const [, nextTurnParams] = turnStartCalls(host)[3] as [string, {
+      collaborationMode?: { mode: string };
+    }];
+    expect(nextTurnParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode during approved implementation and normal retries', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-exec-snapshot');
+    const session = new Session({
+      id: 'session-plan-exec-snapshot',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    runPlanTurn(host, 'turn-1', '1. apply fix');
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed', items: [] },
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried normal message' },
+      { planMode: false, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.close();
   });
 });
 

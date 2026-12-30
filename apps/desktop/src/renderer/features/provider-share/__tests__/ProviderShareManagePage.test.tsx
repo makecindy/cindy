@@ -547,12 +547,17 @@ describe('ProviderShareManagePage', () => {
     expect(getProviderSharePendingRequests().map((item) => [item.request.requestId, item.hostDeviceId])).toEqual([['req-1', 'studio']]);
   });
 
-  it('puts link creation in the title row and pending requests above the usage list', async () => {
+  it('keeps back, title and link creation outside the scroll area, with pending requests above the usage list', async () => {
     renderPage();
     const usageRow = (await screen.findAllByTestId('provider-usage-row'))[0]!;
-    const heading = screen.getByRole('heading', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
-    const create = screen.getByRole('button', { name: 'providerShare.manage.createLink' });
-    expect(create.parentElement).toBe(heading.parentElement);
+    const page = screen.getByRole('region', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
+    const scroll = within(page).getByTestId('provider-share-scroll');
+    for (const fixed of [
+      within(page).getByRole('heading', { level: 2, name: 'Cindy AI' }),
+      within(page).getByRole('button', { name: 'settings.imBot.nav.backTo:{"page":"Cindy AI"}' }),
+      within(page).getByRole('button', { name: 'providerShare.manage.createLink' }),
+    ]) expect(scroll.contains(fixed)).toBe(false);
+    expect(scroll.contains(usageRow)).toBe(true);
     const pending = screen.getAllByTestId('provider-share-pending-row')[0]!;
     expect(pending.compareDocumentPosition(usageRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText(/providerShare\.manage\.description/)).toBeNull();
