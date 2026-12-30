@@ -1955,7 +1955,7 @@ export function createTurnRunner(
     makerSession: MakerSession,
     item: QueuedSend,
     readHistory: ((sessionId: string) => Promise<AutoReviewHistory>) | undefined,
-    options?: { hadOutput?: boolean; typingTurn?: TurnState },
+    options?: { hadOutput?: boolean },
   ): {
     sendOptions: {
       readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -2029,8 +2029,7 @@ export function createTurnRunner(
 
   function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
     const result = buildImAutoReviewSendOptionsImpl(...args);
-    const turn = args[4]?.typingTurn;
-    if (turn) startTypingFor(turn);
+    if (args[4]) startTypingFor(args[2].turn);
     return result;
   }
 
@@ -5594,7 +5593,7 @@ export function createTurnRunner(
         state.makerSession,
         item,
         runtime.readAutoReviewHistory,
-        { hadOutput: useContinuationPrompt, typingTurn: turn },
+        { hadOutput: useContinuationPrompt },
       );
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
