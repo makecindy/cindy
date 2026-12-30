@@ -34,6 +34,7 @@ import {
   BOT_GROUP_CLIENT_ID,
   BOT_GROUP_MESSAGE_MAX_CHARS,
   BOT_GROUP_PAGE_SIZE,
+  botGroupOwnWords,
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
@@ -90,14 +91,19 @@ interface TurnExecution {
 export interface BotGroupLaneTerminal {
   sessionId: string;
   activeInputClientId: string | null;
+  activeInputClientIds?: readonly string[];
+  pendingSteerAcceptance?: Promise<boolean>;
   outcome: 'done' | 'error';
   resultText: string;
   resultMessageClientId?: string | null;
+  interrupted?: boolean;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
+  readOnlyEngineUnsupported?: boolean;
 }
 
 export async function settleBotGroupLaneTerminal(
@@ -137,6 +143,7 @@ export interface BotGroupChatServiceDeps {
     message: string;
     persistedContent: string;
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
+    channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
     origin?: AgentInputQueuedMessage['origin'];
     clientId: string;
     attachments?: BotGroupAttachment[];
@@ -148,6 +155,7 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<DispatchResult>;
   ensureGroupAssistantSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created: boolean; modelFallback?: { name?: string } } | { ok: false; errorCode: string; message: string }>;
+  onGroupAssistantReplyDelivered?: (sessionId: string) => void | Promise<void>;
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];
@@ -183,6 +191,12 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -242,6 +256,7 @@ type TurnOutcome =
   | { kind: 'reply'; text: string }
   | { kind: 'silent' }
   | { kind: 'failed'; notice: BotGroupNoticeCode; failureCode?: BotGroupRuntimeFailureCode }
+  | { kind: 'interrupted' }
   | { kind: 'cancelled' };
 
 function unavailableLaneOutcome(errorCode: string, message: string): Extract<TurnOutcome, { kind: 'failed' }> {
@@ -1200,7 +1215,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       const member = members.find((row) => row.botId === botId);
       if (!member || member.status !== 'active') return false;
       const mentioned = input.mentions.all ? 'everyone' : input.mentions.botIds.includes(botId) ? 'you' : null;
-      const outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      let outcome: TurnOutcome;
+      try {
+        outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      } catch (error) {
+        if (round.speakers.delete(botId) && live()) emit(input.groupId, 'round', input.scope);
+        throw error;
+      }
       round.speakers.delete(botId);
       if (!live()) return false;
       let spoke = false;
@@ -1219,6 +1240,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       } else if (outcome.kind === 'failed') {
         round.dropped.add(botId);
         await postNotice(input.groupId, member, outcome.notice, input.scope, outcome.failureCode);
+      } else if (outcome.kind === 'interrupted') {
+        round.dropped.add(botId);
       }
       emit(input.groupId, 'round', input.scope);
       return spoke;
@@ -1230,7 +1253,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         const order = rotateResponders(input.responders, circle);
         let spokeThisCircle = false;
         if (circle === 0 && input.parallelFirstCircle) {
-          spokeThisCircle = (await Promise.all(order.map(takeTurn))).some(Boolean);
+          let failure: { error: unknown } | undefined;
+          const spoke = await Promise.all(order.map((botId) => takeTurn(botId).catch((error: unknown) => {
+            failure ??= { error };
+            return false;
+          })));
+          if (failure) throw failure.error;
+          spokeThisCircle = spoke.some(Boolean);
         } else {
           for (const botId of order) {
             if (!live() || posted >= MAX_BOT_MESSAGES_PER_ROUND) break;
@@ -1632,6 +1661,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         });
         if (!live() || outcome.kind === 'cancelled') return;
         if (outcome.kind === 'failed') return await settle({ kind: 'failed', notice: outcome.notice, failureCode: outcome.failureCode });
+        if (outcome.kind === 'interrupted') return await settle({ kind: 'failed', notice: 'member-failed' });
         text = outcome.kind === 'reply' ? outcome.text : '';
         if (active.notes.length === 0) {
           files = deps.workDir ? await deps.workDir.changedFiles(workDir, before).catch(() => []) : [];
@@ -1802,7 +1832,17 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const settleLaneTurn = async (terminal: BotGroupLaneTerminal): Promise<boolean> => {
     const waiter = waiters.get(terminal.sessionId);
     if (!waiter || waiter.state !== 'active') return false;
-    if (terminal.activeInputClientId !== null) {
+    if (terminal.activeInputClientIds) {
+      if (!terminal.activeInputClientIds.includes(waiter.clientId)) {
+        if (terminal.activeInputClientId === waiter.clientId && terminal.pendingSteerAcceptance) {
+          void terminal.pendingSteerAcceptance.then(accepted => {
+            if (!accepted || waiters.get(terminal.sessionId) !== waiter) return;
+            return settleLaneTurn({ ...terminal, activeInputClientIds: [waiter.clientId], pendingSteerAcceptance: undefined });
+          }).catch(() => deps.log?.warn('Deferred group lane settlement failed'));
+        }
+        return false;
+      }
+    } else if (terminal.activeInputClientId !== null) {
       if (terminal.activeInputClientId !== waiter.clientId) return false;
     } else if (!waiter.accepted) {
       return false;
@@ -1825,6 +1865,10 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       if (terminal.undispatched) await deps.abortLane(terminal.sessionId).catch(() => undefined);
       if (terminal.workdirUnavailable) return deliver({ kind: 'failed', notice: 'workdir-unavailable' });
       return deliver({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
+    }
+    if (terminal.interrupted) {
+      interruptedLanes.add(terminal.sessionId);
+      return deliver({ kind: 'interrupted' });
     }
     let text = terminal.resultText;
     if (!text.trim() && terminal.resultMessageClientId) {
@@ -1999,7 +2043,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
-          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
+          subject: stripLeadingBotGroupMentions(botGroupOwnWords(text), { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         if (!division && ((mentions.all && !mentions.botIds.length) || (group.replyMode === 'mentioned' && !mentions.botIds.length))) {
           return { ok: true, messageId: appended.id } as const;
@@ -2117,6 +2161,8 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  hasTaskReturnAuthorization?(taskId: string): boolean;
+  taskReturnTarget?(taskId: string, openerTaskId: string): import('./groupTaskReturn.js').GroupTaskReturnTarget | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

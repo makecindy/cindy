@@ -198,6 +198,7 @@ export async function fetchOllamaShow(
     throw new OllamaHttpError('http', `ollama /api/show failed (${response.status})`);
   }
   const body = (await response.json()) as {
+    serving_context_length?: unknown;
     model_info?: Record<string, unknown>;
     details?: { context_length?: number };
     thinking?: unknown;
@@ -209,9 +210,12 @@ export async function fetchOllamaShow(
     ? body.capabilities.filter((value): value is string => typeof value === 'string')
     : undefined;
   const requires = typeof body.requires === 'string' ? body.requires : undefined;
+  const serving = body.serving_context_length;
   const fromDetails = body.details?.context_length;
   let contextLength: number | undefined;
-  if (typeof fromDetails === 'number' && fromDetails > 0) {
+  if (typeof serving === 'number' && Number.isSafeInteger(serving) && serving > 0) {
+    contextLength = serving;
+  } else if (typeof fromDetails === 'number' && fromDetails > 0) {
     contextLength = fromDetails;
   } else {
     for (const [key, value] of Object.entries(body.model_info ?? {})) {
@@ -239,6 +243,10 @@ export function parseOllamaPullLine(line: string): OllamaPullEvent | null {
   }
 }
 
+function remotePullFailureDetail(detail: string): string {
+  return classifyOllamaPullError(detail) === 'refused' ? 'ollama /api/pull failed' : detail;
+}
+
 function readPullFailure(response: http.IncomingMessage, finish: (error: Error) => void) {
   const fallback = `ollama /api/pull failed (${response.statusCode ?? 0})`;
   let body = '';
@@ -259,7 +267,8 @@ function readPullFailure(response: http.IncomingMessage, finish: (error: Error) 
   response.on('end', () => {
     clearTimeout(deadline);
     const detail = parseOllamaPullLine(body)?.error;
-    const kind = typeof detail === 'string' ? classifyOllamaPullError(detail) : 'generic';
+    const classified = typeof detail === 'string' ? classifyOllamaPullError(detail) : 'generic';
+    const kind = classified === 'refused' ? 'generic' : classified;
     const message = kind === 'generic' ? fallback : `${fallback}: ${kind}`;
     finish(new OllamaHttpError('http', message));
   });
@@ -321,14 +330,17 @@ export function streamOllamaPull(
         let bytes = 0;
         let sawSuccess = false;
         const consume = (parsed: OllamaPullEvent) => {
-          onEvent(parsed);
+          const event = parsed.error
+            ? { ...parsed, error: remotePullFailureDetail(parsed.error) }
+            : parsed;
+          onEvent(event);
           if (settled) return false;
-          if (parsed.error) {
+          if (event.error) {
             req.destroy();
-            finish(new OllamaHttpError('invalid', parsed.error));
+            finish(new OllamaHttpError('invalid', event.error));
             return false;
           }
-          if ((parsed.status ?? '').toLowerCase() === 'success') sawSuccess = true;
+          if ((event.status ?? '').toLowerCase() === 'success') sawSuccess = true;
           return true;
         };
         response.on('data', (chunk: string) => {

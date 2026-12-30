@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DIRECT_ACCELERATE_PREFERENCE_TTL_MS,
@@ -11,12 +12,33 @@ import {
   MEDIA_TRANSFER_HEADER,
 } from '@cindy/agent-net-protocol';
 import { createPrivateNetwork, generateIdentity, signature, verifyCertificate } from '@cindy/agent-net-relay';
-import { uploadNativeMedia, type NativeMediaApi } from '../nativeMedia.js';
+import { openNativeMediaReader, uploadNativeMedia, type NativeMediaApi } from '../nativeMedia.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
 import { PortableAgentNetClient } from '../portableClient.js';
 
+const StreamingResponse = globalThis.Response;
+class ReactNativeFileReader {
+  result: ArrayBuffer | null = null;
+  error: unknown = null;
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readAsArrayBuffer(blob: Blob): void {
+    void blob.arrayBuffer().then(
+      result => { this.result = result; this.onload?.(); },
+      error => { this.error = error; this.onerror?.(); },
+    );
+  }
+}
+vi.stubGlobal('FileReader', ReactNativeFileReader);
+const { Response: ReactNativeResponse, Headers: ReactNativeHeaders } = createRequire(import.meta.url)('whatwg-fetch') as {
+  Response: typeof Response;
+  Headers: typeof Headers;
+};
+vi.unstubAllGlobals();
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function jsonResponse(body: unknown, headers: Record<string, string> = {}, status = 200): Response {
@@ -634,5 +656,167 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
       'https://storage-acc.example.test/obj-1?position=0',
     ]);
     expect(f.stored.get('obj-1')?.toString('utf8')).toBe('hello');
+  });
+
+  describe('with the React Native Response polyfill', () => {
+    const size = 1_318_319;
+    const plain = Buffer.alloc(size, 'synthetic-audio');
+    const encryptedSize = MEDIA_ENCRYPTED_HEADER_BYTES + size + 2 * 16;
+    const object = Buffer.concat([
+      Buffer.alloc(MEDIA_ENCRYPTED_HEADER_BYTES, 1),
+      plain.subarray(0, MEDIA_PLAINTEXT_CHUNK_BYTES), Buffer.alloc(16, 2),
+      plain.subarray(MEDIA_PLAINTEXT_CHUNK_BYTES), Buffer.alloc(16, 2),
+    ]);
+    const engine: NativeEnginePort = {
+      async command<T>(input: Record<string, unknown>): Promise<T> {
+        if (input.op === 'mediaOpen') return { id: 1, header: '', size, encryptedSize, headerSha256: 'a'.repeat(64) } as T;
+        if (input.op === 'mediaDecrypt') return Buffer.from(String(input.data), 'base64url').subarray(0, -16).toString('base64url') as T;
+        return undefined as T;
+      },
+      async destroy() {},
+    };
+    function stubReactNativeResponse(): void {
+      vi.stubGlobal('Response', ReactNativeResponse);
+      vi.stubGlobal('FileReader', ReactNativeFileReader);
+    }
+    function streamed(init: RequestInit, dropBytes = 0): Response {
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec((init.headers as Record<string, string>).range)!.map(Number);
+      const bytes = object.subarray(start, end + 1 - dropBytes);
+      const middle = Math.floor(bytes.length / 2);
+      const response = new StreamingResponse(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(bytes.subarray(0, middle)));
+          controller.enqueue(new Uint8Array(bytes.subarray(middle)));
+          controller.close();
+        },
+      }), { status: 206 });
+      return Object.defineProperty(response, 'headers', {
+        value: new ReactNativeHeaders({ 'content-range': `bytes ${start}-${end}/${object.length}` }),
+      });
+    }
+
+    it.each([
+      { route: 'primary', preferAccelerate: false },
+      { route: 'accelerate', preferAccelerate: true },
+    ] as const)('reads a two-block file through the $route route', async ({ route, preferAccelerate }) => {
+      stubReactNativeResponse();
+      const routes: string[] = [];
+      const f = createPortableAccelerateFixture({
+        preferAccelerate: () => preferAccelerate,
+        onStorage: (kind, _url, init) => { routes.push(kind); return streamed(init); },
+      });
+      f.stored.set('obj-1', object);
+      const reader = await openNativeMediaReader(f.api, engine, 'obj-1', 'a'.repeat(64));
+      const output = Buffer.alloc(size);
+      await reader.read(0, size - 1, async (bytes, offset) => { output.set(bytes, offset); });
+      await reader.close();
+      expect(output.equals(plain)).toBe(true);
+      expect(routes).toEqual([route, route, route]);
+    });
+
+    it('still rejects a truncated body on every route', async () => {
+      stubReactNativeResponse();
+      const routes: string[] = [];
+      const f = createPortableAccelerateFixture({
+        onStorage: (kind, _url, init) => { routes.push(kind); return streamed(init, 1); },
+      });
+      f.stored.set('obj-1', object);
+      await expect(openNativeMediaReader(f.api, engine, 'obj-1', 'a'.repeat(64))).rejects.toThrow('MEDIA_INCOMPLETE');
+      expect(routes).toEqual(['primary', 'accelerate']);
+    });
+
+    it('exposes the streamed bytes to whole-body consumers', async () => {
+      stubReactNativeResponse();
+      const f = createPortableAccelerateFixture({ onStorage: (_kind, _url, init) => streamed(init) });
+      f.stored.set('obj-1', object);
+      const range = `bytes=${MEDIA_ENCRYPTED_HEADER_BYTES}-${MEDIA_ENCRYPTED_HEADER_BYTES + 14}`;
+      await expect(f.api.withMediaResponse('obj-1', range, r => r.text())).resolves.toBe('synthetic-audio');
+      await expect(f.api.withMediaResponse('obj-1', range, async r => Buffer.from(await r.arrayBuffer()).toString())).resolves.toBe('synthetic-audio');
+    });
+  });
+
+  describe.each([
+    { platform: 'native', polyfilled: false },
+    { platform: 'React Native', polyfilled: true },
+  ] as const)('response contract with the $platform Response', ({ polyfilled }) => {
+    const payload = '{"kind":"synthetic"}';
+    function readPayload<T>(consume: (response: Response) => Promise<T>): Promise<T> {
+      if (polyfilled) {
+        vi.stubGlobal('Response', ReactNativeResponse);
+        vi.stubGlobal('FileReader', ReactNativeFileReader);
+      }
+      const f = createPortableAccelerateFixture({
+        onStorage: () => {
+          const response = new StreamingResponse(new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(payload.slice(0, 7)));
+              controller.enqueue(new TextEncoder().encode(payload.slice(7)));
+              controller.close();
+            },
+          }), { status: 206, headers: { 'content-type': 'application/json' } });
+          return polyfilled
+            ? Object.defineProperty(response, 'headers', { value: new ReactNativeHeaders({ 'content-type': 'application/json' }) })
+            : response;
+        },
+      });
+      return f.api.withMediaResponse('obj-1', `bytes=0-${payload.length - 1}`, consume);
+    }
+
+    it.each([
+      ['arrayBuffer', async (r: Response) => Buffer.from(await r.arrayBuffer()).toString()],
+      ['text', (r: Response) => r.text()],
+      ['json', async (r: Response) => JSON.stringify(await r.json())],
+      ['blob', async (r: Response) => (await r.blob()).text()],
+    ] as const)('reads the whole body once with %s', async (_method, read) => {
+      await readPayload(async response => {
+        expect(response.status).toBe(206);
+        expect(response.bodyUsed).toBe(false);
+        const pending = read(response);
+        expect(response.bodyUsed).toBe(true);
+        await expect(pending).resolves.toBe(payload);
+        await expect(read(response)).rejects.toBeInstanceOf(TypeError);
+        expect(() => response.clone()).toThrow(TypeError);
+      });
+    });
+
+    it('marks the body used after a partial stream read', async () => {
+      await readPayload(async response => {
+        const reader = response.body!.getReader();
+        await expect(response.text()).rejects.toBeInstanceOf(TypeError);
+        expect(response.bodyUsed).toBe(false);
+        await reader.read();
+        reader.releaseLock();
+        expect(response.bodyUsed).toBe(true);
+        await expect(response.text()).rejects.toBeInstanceOf(TypeError);
+      });
+    });
+
+    it('marks the body used after cancellation', async () => {
+      await readPayload(async response => {
+        await response.body!.cancel();
+        expect(response.bodyUsed).toBe(true);
+        await expect(response.arrayBuffer()).rejects.toBeInstanceOf(TypeError);
+      });
+    });
+
+    it('clones independently readable responses', async () => {
+      await readPayload(async response => {
+        const copy = response.clone();
+        expect([copy.status, copy.headers.get('content-type')]).toEqual([206, 'application/json']);
+        await expect(copy.text()).resolves.toBe(payload);
+        expect([copy.bodyUsed, response.bodyUsed]).toEqual([true, false]);
+        await expect(response.clone().json()).resolves.toEqual({ kind: 'synthetic' });
+        await expect(response.text()).resolves.toBe(payload);
+      });
+    });
+
+    if (!polyfilled) {
+      it('keeps the platform methods untouched', async () => {
+        await readPayload(async response => {
+          expect(response).toBeInstanceOf(StreamingResponse);
+          expect(Object.getOwnPropertyNames(response)).toEqual([]);
+        });
+      });
+    }
   });
 });

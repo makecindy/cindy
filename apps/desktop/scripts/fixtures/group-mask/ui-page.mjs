@@ -41,7 +41,6 @@ export default {
       return;
     }
     if (ui.case === 'header-icons') {
-      await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
       const topics = page.getByTestId('bot-group-threads-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
@@ -68,7 +67,7 @@ export default {
       await page.getByRole('dialog').waitFor();
       await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
       await history.click();
-      await page.locator('[role=dialog] [data-mention-message=question]').waitFor();
+      await page.locator('[role=dialog] [data-mention-message=reply-2]').waitFor();
       await page.keyboard.press('Escape');
       assert.equal(await history.count(), 1, '@ history remains present after closing');
       return;
@@ -86,10 +85,9 @@ export default {
     const inbox = page.getByTestId('group-mention-hint');
     const mentionButton = page.getByTestId('bot-group-mentions-button');
     const topDot = page.getByTestId('bot-group-mentions-unread-dot');
-    const intentionallyRead = async messageId => {
+    const revealOriginal = async messageId => {
       const original = page.locator(`[data-bot-group-message-id="${messageId}"]`);
       await original.scrollIntoViewIfNeeded();
-      await original.locator('[data-group-locate-part]').last().click();
     };
     if (ui.case === 'mention-visibility') {
       const unread = page.getByTestId('mention-unread-ids');
@@ -123,7 +121,7 @@ export default {
       await expectUnread('question,reply-2,new-reply');
       await ui.capture('new-mention');
       await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', true));
-      await intentionallyRead('question');
+      await revealOriginal('question');
       await ui.capture('background-original-visible');
       assert.equal(await unread.innerText(), 'question,reply-2,new-reply', 'hidden window does not acknowledge the visible original');
       await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', false));
@@ -132,7 +130,7 @@ export default {
       await page.locator('[data-thread-preview=question]').click();
       await page.locator('[data-bot-group-message-id=reply-2]').waitFor();
       assert.equal(await unread.innerText(), 'reply-2,new-reply', 'offscreen reply and other topic are unchanged');
-      await intentionallyRead('reply-2');
+      await revealOriginal('reply-2');
       await expectUnread('new-reply');
       await ui.capture('thread-original-visible');
       await page.getByTestId('bot-group-timeline').evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -192,7 +190,7 @@ export default {
       assert.equal(await page.locator('[data-mention-message]').count(), 0);
       return;
     }
-    await intentionallyRead('question');
+    await revealOriginal('question');
     await page.waitForFunction(() => document.querySelector('[data-testid=group-mention-hint]')?.getAttribute('data-count') === '1');
     await mentionButton.click();
     assert.equal(await page.locator('[data-mention-message]').count(), 1, 'the initially visible main original is already read');

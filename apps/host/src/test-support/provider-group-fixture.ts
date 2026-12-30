@@ -251,13 +251,13 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     getRemoteLinkCloseEpoch: closeEpoch,
     readSubscriptionPoolUsage: async () => undefined,
     readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
-    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0,
+    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
     captureCatalogAccess: null,
     listLocalProviders: async () => views, localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     listDevices: async () => devices, deviceLinkEndpoint: () => 'https://device-link.invalid',
     prepareGroup: async () => {},
     readGroup: providerId => desktopGroupView.readProviderGroup(providerId), listBindings: bindings.listProviderGroupBindings,
-    readCooling: readProviderGroupCooling, writeCooling: value => { void writeProviderGroupCooling(value); },
+    readCooling: readProviderGroupCooling, writeCooling: (value, recovered) => { void writeProviderGroupCooling(value, undefined, recovered); },
   }));
   function withDesktopReaders(desktop: ReturnType<typeof createProviderGroupRuntime>) {
     desktop.setClaudeUsageReader(usage.claude);

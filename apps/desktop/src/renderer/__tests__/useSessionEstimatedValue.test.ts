@@ -8,7 +8,8 @@ import {
 import { combineSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails';
-import { asValueEstimateMoney, type RegionalMoney } from '../../shared/regionalMoney';
+import type { RegionalMoney } from '../../shared/regionalMoney';
+import { hasSubscriptionEstimateSource, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
 
 function usdEstimate(amount: number): RegionalMoney {
   return {
@@ -119,7 +120,71 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
   });
 });
 
+describe('enterprise BYOK media in the task value', () => {
+  const media = (amount: number): RegionalMoney =>
+    ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate', estimateReasons: ['reference-price'] });
+  const cnyTurn = (clientId: string, amount: number): ChatMessage => ({
+    clientId, role: 'assistant', content: 'ok', createdAt: new Date(0).toISOString(), turnMoney: media(amount), turnCostIsEstimate: true,
+  } as ChatMessage);
+
+  it('counts a user message\'s media estimates next to the agent turns', () => {
+    const user = { clientId: 'user-1', role: 'user', content: '画一只猫', createdAt: new Date(0).toISOString(),
+      mediaValueEstimates: [media(0.45)] } as ChatMessage;
+    const result = syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], {
+      messages: [user, cnyTurn('assistant-1', 1.52), { ...user, clientId: 'user-2', mediaValueEstimates: undefined }],
+      historyLoaded: true,
+      hasMoreMessages: false,
+    });
+    expect(result?.costs.get('user-1')).toEqual([media(0.45)]);
+    expect(result?.costs.get('assistant-1')).toEqual([expect.objectContaining({ amount: 1.52, currency: 'CNY', kind: 'value-estimate' })]);
+    expect(result?.costs.has('user-2')).toBe(false);
+    const total = [...result!.costs.values()].flat().reduce((sum, money) => sum + money.amount, 0);
+    expect(total).toBeCloseTo(1.97, 9);
+  });
+
+  it('takes live media pushes for the user message and ignores invalid amounts', () => {
+    expect(resolveEstimatedValueTurnCostEntry({ clientId: 'user-1', mediaValueEstimates: [media(3.18), { amount: -1 }] }))
+      .toEqual({ clientId: 'user-1', money: media(3.18) });
+    expect(resolveEstimatedValueTurnCostEntry({ clientId: 'user-1', mediaValueEstimates: [] })).toBeNull();
+  });
+});
+
 describe('resolveEstimatedValueTurnCostEntry', () => {
+  it.each(['subscription', 'provider', 'unknown', undefined] as const)(
+    'preserves the recorded legacy %s classification on history replay',
+    (billingSource) => {
+      const [money] = turnEstimateAmounts({
+        turnCostUsd: 0.53,
+        turnCostIsEstimate: true,
+        turnUsageDetails: buildTurnUsageDetails({ inputTokens: 200, billingSource }),
+      });
+      const replay = resolveEstimatedValueTurnCostEntry({
+        clientId: 'historical-estimate',
+        turnMoney: money,
+        turnCostIsEstimate: true,
+      })?.money;
+      expect(replay).toMatchObject({ amount: 0.53, currency: 'USD', approximate: true, kind: 'value-estimate' });
+      expect(replay?.estimateReasons).toContain('legacy-usd');
+      expect(hasSubscriptionEstimateSource(replay)).toBe(billingSource === 'subscription');
+    },
+  );
+
+  it('retains subscription value alongside a separate media charge', () => {
+    const subscription = usdEstimate(0.53);
+    const image: RegionalMoney = { amount: 0.22, currency: 'USD', approximate: false, kind: 'actual-cost' };
+    expect(resolveEstimatedValueTurnCostEntry({
+      clientId: 'image-in-subscription-turn',
+      turnMoney: subscription,
+      turnCostIsEstimate: true,
+      turnUsageDetails: buildTurnUsageDetails({
+        inputTokens: 200,
+        billingSource: 'subscription',
+        perModelCost: [{ model: 'model-a', money: subscription, billingSource: 'subscription' }],
+        additionalCosts: [image],
+      }),
+    })).toEqual({ clientId: 'image-in-subscription-turn', money: subscription });
+  });
+
   it('preserves the other native estimate without counting the primary model twice', () => {
     const dollars = usdEstimate(2);
     const yuan = { ...usdEstimate(7), currency: 'CNY' as const };
@@ -150,14 +215,13 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
   it('preserves an explicit ACP reference estimate that matches the stale Codex formula', () => {
     const money: RegionalMoney = { ...usdEstimate(8.76), estimateReasons: ['reference-price'] };
     const payload = { clientId: 'acp', turnMoney: money, turnCostIsEstimate: true, turnUsageDetails: GPT_DETAILS };
-    const expected = asValueEstimateMoney(money);
-    expect(resolveEstimatedValueTurnCostEntry(payload)?.money).toEqual(expected);
+    expect(resolveEstimatedValueTurnCostEntry(payload)?.money).toEqual(money);
     const snapshot = {
       messages: [{ ...assistantMessage('acp'), ...payload }],
       historyLoaded: true,
       hasMoreMessages: false,
     };
-    expect(syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)?.costs.get('acp')).toEqual([expected]);
+    expect(syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)?.costs.get('acp')).toEqual([money]);
   });
 
   it('corrects stale legacy estimates after their CN fixed-FX projection', () => {

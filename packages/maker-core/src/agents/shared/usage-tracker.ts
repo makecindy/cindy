@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { UsageSnapshot } from '../../types/events.js';
+import type { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, ClaudeSubagentPromptEstimate } from './tool-lifecycle.js';
 
 export interface UsageSegment {
+  [CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?: ClaudeSubagentPromptEstimate;
   id?: string;
   model?: string;
   requestModel?: string;
@@ -15,6 +17,7 @@ export interface UsageSegment {
   cacheCreate1hTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
+  requestedAt?: number;
   requestBoundaryUnknown?: true;
   complete?: boolean;
 }
@@ -135,6 +138,9 @@ export class UsageTracker {
       id: segmentId,
       model: existing.model ?? usage.model,
       priceVariant: existing.priceVariant ?? usage.priceVariant,
+      ...(existing.requestedAt !== undefined || usage.requestedAt !== undefined
+        ? { requestedAt: existing.requestedAt ?? usage.requestedAt }
+        : {}),
       inputTokens: Math.max(existing.inputTokens, usage.inputTokens),
       outputTokens: Math.max(existing.outputTokens, usage.outputTokens),
       cacheReadTokens: Math.max(existing.cacheReadTokens ?? 0, usage.cacheReadTokens ?? 0),
@@ -170,10 +176,16 @@ export class UsageTracker {
     const input = usage.inputTokens;
     const cacheRead = usage.cacheReadTokens ?? 0;
     const cacheCreate = usage.cacheCreateTokens ?? 0;
-    if (input + cacheRead + cacheCreate === 0 && confirmed?.inputTokens === undefined) return;
+    const promptTokens = input + cacheRead + cacheCreate;
+    if (promptTokens === 0) {
+      if (confirmed?.inputTokens === undefined) return;
+      if (this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0) return;
+    }
     this.lastContextSegmentIndex = index;
     this.lastApi = { input, cacheRead, cacheCreate };
-    this.contextMeasured = true;
+    if (promptTokens > 0) {
+      this.contextMeasured = true;
+    }
   }
 
   private appendUsageSegment(usage: UsageSegment, updateContext = true, confirmed?: ConfirmedPrompt): void {
@@ -315,9 +327,9 @@ export class UsageTracker {
       if (typeof turnUsage.costUsd === 'number') {
         this.cumulativeCostUsd = turnUsage.costUsd;
       }
-      const emptyUsage = turnUsage.inputTokens === 0 && turnUsage.outputTokens === 0 &&
-        (turnUsage.cacheReadTokens ?? 0) === 0 && (turnUsage.cacheCreateTokens ?? 0) === 0;
-      const preserveMeasuredContext = emptyUsage && this.contextMeasured &&
+      const resultPromptTokens =
+        turnUsage.inputTokens + (turnUsage.cacheReadTokens ?? 0) + (turnUsage.cacheCreateTokens ?? 0);
+      const preserveMeasuredContext = resultPromptTokens === 0 &&
         this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0;
       if (
         (turnUsage.replaceLastApi ??
@@ -327,17 +339,27 @@ export class UsageTracker {
         !preserveMeasuredContext
       ) {
         this.lastApi = { input: turnUsage.inputTokens, cacheRead, cacheCreate };
-        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0 || turnUsage.outputTokens > 0) {
+        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0) {
           this.contextMeasured = true;
         }
       }
       if (turnUsage.lastApiCacheCompletion) {
-        this.lastApi = {
-          input: turnUsage.lastApiCacheCompletion.inputTokens,
-          cacheRead: turnUsage.lastApiCacheCompletion.cacheReadTokens,
-          cacheCreate: turnUsage.lastApiCacheCompletion.cacheCreateTokens,
-        };
-        this.contextMeasured = true;
+        const completion = turnUsage.lastApiCacheCompletion;
+        const completionTokens =
+          completion.inputTokens + completion.cacheReadTokens + completion.cacheCreateTokens;
+        if (
+          completionTokens > 0 ||
+          this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate === 0
+        ) {
+          this.lastApi = {
+            input: completion.inputTokens,
+            cacheRead: completion.cacheReadTokens,
+            cacheCreate: completion.cacheCreateTokens,
+          };
+          if (completionTokens > 0) {
+            this.contextMeasured = true;
+          }
+        }
       }
     }
     const snap = this.snapshot();

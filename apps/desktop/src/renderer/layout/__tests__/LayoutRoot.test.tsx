@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
-import { act } from 'react';
+import { act, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
+import { useBrowserWebviewSlotSync } from '../../features/right-sidebar/hooks/useBrowserWebviewSlotSync';
+import { browserWebviewPool } from '../../features/right-sidebar/lib/browserWebviewPool';
+import { createDefaultLayout, swapRootSplitChildrenByKind, type Layout } from '../../../shared/layoutTree';
 import {
   BuiltinPanelBridgeProvider,
   type BuiltinPanelBridge,
@@ -68,7 +70,7 @@ function renderLayoutRoot() {
 
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
-    (el) => el.getAttribute('data-testid') ?? '?',
+    (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
   );
 }
 
@@ -120,6 +122,42 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(rowChildTestIds()).toEqual(['p-right', 'layout-divider', 'p-chat']);
   });
 
+  it('交换聊天和侧栏时，尺寸不变的浏览器跟随槽位换边', async () => {
+    const entry = browserWebviewPool.acquire('swap');
+    function BrowserSlot() {
+      const slot = useRef<HTMLDivElement>(null);
+      useBrowserWebviewSlotSync('swap', entry.wrapper, slot, true);
+      return <div data-testid="p-right" ref={(node) => {
+        slot.current = node;
+        if (node) node.getBoundingClientRect = () =>
+          new DOMRect(
+            (node.closest('[data-layout-root-child-id]') ?? node).previousElementSibling ? 500 : 0,
+            50,
+            480,
+            600,
+          );
+      }} />;
+    }
+
+    try {
+      render(
+        <BuiltinPanelBridgeProvider value={{ ...bridge, rightTabs: <BrowserSlot /> }}>
+          <LayoutRoot />
+        </BuiltinPanelBridgeProvider>,
+      );
+      const slot = screen.getByTestId('p-right');
+      expect(entry.wrapper.style.left).toBe('500px');
+      const swapped = swapRootSplitChildrenByKind(currentLayout, 'chat-main', 'right-tabs');
+      emitLayoutChanged(swapped.layout);
+      await Promise.resolve();
+      expect(screen.getByTestId('p-right')).toBe(slot);
+      expect(slot.getBoundingClientRect().left).toBe(0);
+      expect(entry.wrapper.style.left).toBe('0px');
+    } finally {
+      browserWebviewPool.release('swap');
+    }
+  });
+
   it('未注册 panelKind(未安装意识残留)整个 pane 隐藏,不留孤儿分割线', () => {
     const withGhost = createDefaultLayout();
     (
@@ -139,7 +177,7 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
       </BuiltinPanelBridgeProvider>,
     );
     const ids = [...screen.getByTestId('layout-root-content').children].map(
-      (el) => el.getAttribute('data-testid') ?? '?',
+      (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
     );
     expect(ids).toEqual(['p-chat']);
   });
@@ -573,13 +611,13 @@ describe('normalizeSubMinFractions', () => {
 });
 
 
-describe('LayoutRoot sidebar window growth', () => {
-  it('expands once on open, restores on close, and leaves startup alone', async () => {
+describe('LayoutRoot in-window sidebar', () => {
+  it.each(['default', 'partner', 'group'] as const)('keeps %s sidebar toggles inside the current window', (scope) => {
     const expand = vi.fn(async () => undefined);
     window.electronAPI.windowSidebarExpansion = expand;
     const view = (collapsed: boolean) => (
       <BuiltinPanelBridgeProvider value={bridge}>
-        <LayoutRoot rightTabsCollapsed={collapsed} />
+        <LayoutRoot rightTabsCollapsed={collapsed} rightTabsWidthScope={scope} />
       </BuiltinPanelBridgeProvider>
     );
     const rendered = render(view(true));
@@ -587,11 +625,14 @@ describe('LayoutRoot sidebar window growth', () => {
       .mockReturnValue({ width: 800 } as DOMRect);
     expect(expand).not.toHaveBeenCalled();
     rendered.rerender(view(false));
-    expect(expand).toHaveBeenLastCalledWith(802);
+    const root = screen.getByTestId('layout-root-content');
+    expect(expand).not.toHaveBeenCalled();
+    expect(root.style.width).toBe('');
+    expect(root.style.getPropertyValue('--layout-chat-min')).toContain('121px');
     rendered.rerender(view(false));
-    expect(expand).toHaveBeenCalledTimes(1);
-    await act(async () => { rendered.rerender(view(true)); });
-    expect(expand).toHaveBeenLastCalledWith(0);
+    rendered.rerender(view(true));
+    expect(root.style.getPropertyValue('--layout-chat-min')).toBe('min(400px, 100cqw)');
+    expect(expand).not.toHaveBeenCalled();
   });
   it('does not grow rightwards for a panel docked on the left', () => {
     if (currentLayout.content.type === 'split') currentLayout.content.children.reverse();
@@ -609,7 +650,7 @@ describe('LayoutRoot sidebar window growth', () => {
 });
 
 
-it('expands the saved standalone window when the initial session restores an open sidebar', async () => {
+it('keeps the saved window size when the initial session restores an open sidebar', async () => {
   const expand = vi.fn(async () => undefined);
   window.electronAPI.windowSidebarExpansion = expand;
   const view = (ready: boolean) => (
@@ -621,7 +662,7 @@ it('expands the saved standalone window when the initial session restores an ope
   vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
     .mockReturnValue({ width: 800 } as DOMRect);
   await act(async () => { rendered.rerender(view(true)); });
-  expect(expand).toHaveBeenCalledExactlyOnceWith(802);
+  expect(expand).not.toHaveBeenCalled();
 });
 
 describe('LayoutRoot · 窄副窗多面板下限让步', () => {

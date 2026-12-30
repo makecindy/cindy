@@ -15,6 +15,7 @@ import {
   applyPastedTextChipEdit,
   replacePastedTextChipWithPlainText,
 } from '@/components/new-chat/PastedTextChipNode';
+import { ComposerClipboardOrigin } from '@/components/new-chat/ComposerClipboardOrigin';
 import { composerDocIsMultiline } from '@/components/new-chat/composerDocState';
 import {
   ComposerBulletList,
@@ -72,7 +73,10 @@ function listPasteTransaction(state: EditorState, text: string) {
     const list = $from.node(-2);
     if (list.type === incoming.type && list.attrs.marker === incoming.attrs.marker && list.attrs.separator === incoming.attrs.separator) {
       const start = $from.before(-1);
-      const tr = state.tr.replaceWith(start, $to.after(-1), incoming.content);
+      const wholeList = $from.index(-2) === 0 && $to.index(-2) === list.childCount - 1;
+      const tr = wholeList
+        ? state.tr.replaceWith($from.before(-2), $to.after(-2), incoming)
+        : state.tr.replaceWith(start, $to.after(-1), incoming.content);
       return tr.setSelection(Selection.near(tr.doc.resolve(start + incoming.content.size), -1));
     }
   }
@@ -171,6 +175,7 @@ export function BotGroupTextEditor({
       HardBreak,
       History,
       PastedTextChipNode,
+      ComposerClipboardOrigin,
       Placeholder.configure({ placeholder: () => latest.current.placeholder }),
     ],
     content,

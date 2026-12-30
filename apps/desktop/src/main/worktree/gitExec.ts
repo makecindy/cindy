@@ -9,9 +9,10 @@ import { ensureGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
-import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
+import { resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
+import { decodeStrictUtf8 } from './gitPathOutput.js';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -29,8 +30,6 @@ import {
 import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
-
-const log = createLogger('gitExec');
 
 type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
 type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
@@ -81,6 +80,8 @@ export class GitExecError extends Error {
   readonly aborted: boolean;
   cleanupProbe?: () => boolean | Promise<boolean>;
   readonly cleanupUnconfirmed: boolean;
+  readonly developerToolsUnavailable: boolean;
+  readonly stderrLossyUtf8: boolean;
 
   constructor(opts: {
     args: readonly string[];
@@ -92,6 +93,8 @@ export class GitExecError extends Error {
     aborted?: boolean;
     cleanupProbe?: () => boolean | Promise<boolean>;
     cleanupUnconfirmed?: boolean;
+    developerToolsUnavailable?: boolean;
+    stderrLossyUtf8?: boolean;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -108,6 +111,8 @@ export class GitExecError extends Error {
     this.aborted = opts.aborted ?? false;
     this.cleanupProbe = opts.cleanupProbe;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
+    this.developerToolsUnavailable = opts.developerToolsUnavailable ?? false;
+    this.stderrLossyUtf8 = opts.stderrLossyUtf8 ?? false;
   }
 }
 
@@ -117,6 +122,7 @@ export interface GitExecOpts {
   disableFsMonitor?: boolean;
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
+  avoidMacGitInstallPrompt?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
   idleTimeoutMs?: number;
@@ -143,6 +149,37 @@ function remainingDeadlineMs(deadlineAtMs: number | undefined, args: readonly st
   return remaining;
 }
 
+async function discoverMacGit(
+  args: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv,
+  opts: GitExecOpts,
+  offset: number,
+): ReturnType<typeof resolveMacGitProbe> {
+  const remaining = remainingDeadlineMs(opts.deadlineAtMs, args) ?? opts.timeoutMs;
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  const timer = remaining && remaining > 0 ? setTimeout(() => {
+    controller.abort(new GitExecError({
+      args, exitCode: null, stdout: '', stderr: 'Git discovery deadline exceeded', timedOut: true,
+    }));
+  }, remaining) : undefined;
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    const selected = await Promise.race([cancelled, resolveMacGitProbe(cwd, env, signal, offset)]);
+    signal.throwIfAborted();
+    remainingDeadlineMs(opts.deadlineAtMs, args);
+    return selected;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
 const POSIX_KILL_GRACE_MS = 1_500;
 const POSIX_GROUP_POLL_INTERVAL_MS = 100;
 export const KILL_CLEANUP_BUDGET_MS = 3_000;
@@ -246,7 +283,7 @@ function execDetachedGit(
   file: string,
   args: string[],
   options: ExecFileOptions,
-  callback: (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void,
+  callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
 ): ChildProcess {
   const child = spawn(file, args, { cwd: options.cwd, env: options.env, detached: true });
   const stdout: Buffer[] = [];
@@ -255,18 +292,19 @@ function execDetachedGit(
   const finish = (error: NodeJS.ErrnoException | null) => {
     if (done) return;
     done = true;
-    callback(error, Buffer.concat(stdout).toString('utf8'), Buffer.concat(stderr).toString('utf8'));
+    callback(error, Buffer.concat(stdout), Buffer.concat(stderr));
   };
   for (const [stream, chunks] of [[child.stdout, stdout], [child.stderr, stderr]] as const) {
     let size = 0;
-    stream?.on('data', (chunk: Buffer) => {
+    stream?.on('data', (chunk: Buffer | string) => {
       if (done) return;
-      size += chunk.length;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
       if (size > (options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
         finish(Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
         return;
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     });
   }
   child.once('error', finish);
@@ -279,10 +317,62 @@ function execDetachedGit(
   return child;
 }
 
-function execFileOnce(
+async function execFileOnce(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
+  isVersionProbe = false,
+): Promise<GitExecResult> {
+  const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
+  if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
+    return execSelectedGit('git', args, cwd, env, opts, isVersionProbe);
+  }
+  let offset = 0;
+  let developerToolsUnavailable = false;
+  let attempted = false;
+  const probeEnv = env ?? { ...process.env };
+  const budget = opts.deadlineAtMs === undefined && opts.timeoutMs && opts.timeoutMs > 0
+    ? { ...opts, deadlineAtMs: performance.now() + opts.timeoutMs } : opts;
+  for (;;) {
+    const selected = await discoverMacGit(args, cwd, probeEnv, budget, offset);
+    if (!selected) {
+      const cause = Object.assign(new Error(developerToolsUnavailable
+        ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' });
+      if (!attempted && !developerToolsUnavailable) {
+        const diagnostic = beginExecFileDiagnostic('worktree.git', {
+          gitArgs: args, lowPriority: opts?.lowPriority ?? isLowPriorityGitScope(),
+        });
+        diagnostic.fail(cause, opts?.spawnEnoentDiagnosticLevel
+          ? { failureLevel: opts.spawnEnoentDiagnosticLevel } : undefined);
+      }
+      throw new GitExecError({
+        args, exitCode: null, stdout: '', stderr: '', developerToolsUnavailable,
+        cause,
+      });
+    }
+    offset = selected.next;
+    if (!selected.file) {
+      developerToolsUnavailable = true;
+      continue;
+    }
+    attempted = true;
+    try {
+      return await execSelectedGit(selected.file, args, cwd, probeEnv, budget, isVersionProbe);
+    } catch (error) {
+      if (!(error instanceof MissingGitExecutable)) throw error;
+    }
+  }
+}
+
+class MissingGitExecutable extends GitExecError {}
+
+function execSelectedGit(
+  file: string,
+  args: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+  opts: GitExecOpts | undefined,
+  isVersionProbe = false,
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
@@ -290,7 +380,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const directProbe = process.platform === 'darwin' && opts?.avoidMacGitInstallPrompt && isWorktreeProbe();
+    const lowPriority = directProbe || (opts?.lowPriority ?? isLowPriorityGitScope());
     const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
@@ -328,7 +419,7 @@ function execFileOnce(
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
       cwd,
       maxBuffer: opts?.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
-      env: opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined,
+      env,
       detached: process.platform !== 'win32',
       windowsHide: true,
     };
@@ -366,7 +457,7 @@ function execFileOnce(
     let child: ChildProcess;
     try {
       const bind = worktreeAdmission.getStore()?.bindCwd;
-      if (bind && (cwd || !(args.length === 1 && args[0] === '--version'))) {
+      if (bind && (cwd || !isVersionProbe)) {
         if (!cwd) throw new Error('Missing authorized Git directory');
         const bound = bind(cwd);
         const opened = statSync(bound, { bigint: true });
@@ -381,63 +472,65 @@ function execFileOnce(
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
         throw new Error('Invalid POSIX Git file creation mask');
       }
-      const program = posixUmask === undefined ? 'git' : '/bin/sh';
+      const program = posixUmask === undefined ? file : '/bin/sh';
       const gitArgs = posixUmask === undefined
         ? [...args]
         : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
-      const { command, prefix } = isWorktreeProbe()
+      const { command, prefix } = isWorktreeProbe() && !directProbe
         ? backgroundWorktreeCommand(program)
         : { command: program, prefix: [] };
-      child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        command,
-        [...prefix, ...gitArgs],
-        spawnOptions,
-        (err, stdout, stderr) => {
-          if (timedOut) {
-            stdioReleased = true;
-            onStdioReleased?.();
+      const onExit = (err: Error | null, stdout: string | Buffer, stderr: string | Buffer) => {
+        if (timedOut) {
+          stdioReleased = true;
+          onStdioReleased?.();
+          return;
+        }
+        const stdoutBuffer = Buffer.isBuffer(stdout) ? stdout : undefined;
+        const stderrBuffer = Buffer.isBuffer(stderr) ? stderr : undefined;
+        const stdoutStr = typeof stdout === 'string'
+          ? stdout
+          : stdoutBuffer
+            ? stdoutBuffer.toString('utf8')
+            : '';
+        const stderrStr = typeof stderr === 'string'
+          ? stderr
+          : stderrBuffer
+            ? stderrBuffer.toString('utf8')
+            : '';
+        const stderrLossyUtf8 = stderrBuffer ? decodeStrictUtf8(stderrBuffer) === null : false;
+        if (err) {
+          const errno = err as NodeJS.ErrnoException;
+          const numericCode = (err as unknown as { code?: unknown }).code;
+          const exitCode = typeof numericCode === 'number' ? numericCode : null;
+          if (errno.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            stdioReleased = process.platform === 'win32';
+            queueMicrotask(() => startTreeCleanup((treeConfirmedGone) => new GitExecError({
+              args, exitCode, stderr: stderrStr, stdout: '', cause: errno,
+              cleanupUnconfirmed: !treeConfirmedGone, stderrLossyUtf8,
+            })));
             return;
           }
-          const stdoutAny = stdout as unknown;
-          const stderrAny = stderr as unknown;
-          const stdoutStr =
-            typeof stdoutAny === 'string'
-              ? stdoutAny
-              : Buffer.isBuffer(stdoutAny)
-                ? stdoutAny.toString('utf8')
-                : '';
-          const stderrStr =
-            typeof stderrAny === 'string'
-              ? stderrAny
-              : Buffer.isBuffer(stderrAny)
-                ? stderrAny.toString('utf8')
-                : '';
-          if (err) {
-            const errno = err as NodeJS.ErrnoException;
-            const numericCode = (err as unknown as { code?: unknown }).code;
-            const exitCode = typeof numericCode === 'number' ? numericCode : null;
-            if (errno.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-              stdioReleased = process.platform === 'win32';
-              queueMicrotask(() => startTreeCleanup((treeConfirmedGone) => new GitExecError({
-                args, exitCode, stderr: stderrStr, stdout: '', cause: errno,
-                cleanupUnconfirmed: !treeConfirmedGone,
-              })));
-              return;
-            }
-            rejectWithGitError(
-              new GitExecError({
-                args,
-                exitCode,
-                stderr: stderrStr,
-                stdout: stdoutStr,
-                cause: errno,
-              }),
-            );
-            return;
-          }
-          resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
-        },
-      );
+          const Failure = opts?.avoidMacGitInstallPrompt && command === file
+            && errno.code === 'ENOENT' && child?.pid === undefined
+            ? MissingGitExecutable : GitExecError;
+          rejectWithGitError(
+            new Failure({
+              args,
+              exitCode,
+              stderr: stderrStr,
+              stdout: stdoutStr,
+              cause: errno,
+              stderrLossyUtf8,
+            }),
+          );
+          return;
+        }
+        resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
+      };
+      const launchArgs = [...prefix, ...gitArgs];
+      child = process.platform === 'win32'
+        ? execFile(command, launchArgs, spawnOptions, onExit)
+        : execDetachedGit(command, launchArgs, spawnOptions, onExit);
       if (child.pid !== undefined) {
         if (process.platform === 'win32') {
           processJob = createWin32ProcessJob(child.pid);
@@ -513,7 +606,7 @@ function execFileOnce(
         const records = (pending + chunk.toString()).split(/[\r\n]/);
         pending = records.pop()!.slice(-1024);
         for (const record of records) {
-          const match = /^(?:remote:\s*)?(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Checking connectivity):\s*(?:\d+%\s*\((\d+)\/\d+\)|(\d+))(?:,\s*([\d.]+)\s*(bytes|KiB|MiB|GiB))?/.exec(record.trim());
+          const match = /^(?:remote:\s*)?(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Checking connectivity|Updating files|Checking out files):\s*(?:\d+%\s*\((\d+)\/\d+\)|(\d+))(?:,\s*([\d.]+)\s*(bytes|KiB|MiB|GiB))?/.exec(record.trim());
           if (!match) continue;
           const objects = Number(match[2] ?? match[3]);
           const units: Record<string, number> = { bytes: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 };
@@ -699,12 +792,15 @@ function execFileOnce(
   return currentOperationBudget()?.track(pending) ?? pending;
 }
 
-function extractDubiousPath(stderr: string): string | null {
-  const quoted = stderr.match(/dubious ownership in repository at ['"]([^'"]+)['"]/i);
-  if (quoted) return quoted[1];
-  const bare = stderr.match(/dubious ownership in repository at\s+(\S+)/i);
-  if (bare) return bare[1];
-  return null;
+export function isDubiousOwnershipError(error: unknown): boolean {
+  return error instanceof GitExecError && /dubious ownership/i.test(error.stderr);
+}
+
+export function readDubiousRepositoryPath(error: unknown): string | null {
+  if (!(error instanceof GitExecError) || error.stderrLossyUtf8 || !isDubiousOwnershipError(error)) return null;
+  const target = error.stderr.match(/dubious ownership in repository at (['"])(.+)\1\r?$/im)?.[2];
+  if (!target || !path.isAbsolute(target) || /(^|[\\/])\*$/.test(target)) return null;
+  return target;
 }
 
 export function globalSafeDirectoryLockPath(): string {
@@ -713,15 +809,19 @@ export function globalSafeDirectoryLockPath(): string {
 }
 
 export function normalizeSafeDirectorySpelling(p: string): string {
-  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  if (process.platform !== 'win32') return p;
+  const normalized = p.replace(/\\/g, '/');
+  return normalized.startsWith('/') ? `%(prefix)/${normalized}` : normalized;
 }
 
 export function safeDirectorySpellings(p: string): string[] {
-  const normalized = normalizeSafeDirectorySpelling(p);
-  return normalized === p ? [p] : [normalized, p];
+  const slashed = process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  return [...new Set([normalizeSafeDirectorySpelling(p), slashed, p])];
 }
 
-async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<string[]> {
+type SafeDirectoryGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>;
+
+async function readGlobalSafeDirectories(opts?: SafeDirectoryGitOpts): Promise<string[]> {
   try {
     const { stdout } = await execFileOnce(['config', '--global', '--get-all', 'safe.directory'], undefined, opts);
     return stdout
@@ -734,7 +834,7 @@ async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 
   }
 }
 
-async function ensureGlobalSafeDirectory(targetPath: string, opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<void> {
+async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   const configArgs = ['config', '--global', 'safe.directory'];
   const remaining = remainingDeadlineMs(opts?.deadlineAtMs, configArgs);
   await withCrossProcessLock(
@@ -751,6 +851,10 @@ async function ensureGlobalSafeDirectory(targetPath: string, opts?: Pick<GitExec
       await execFileOnce(['config', '--global', '--add', 'safe.directory', normalized], undefined, opts);
     },
   );
+}
+
+export async function saveConfirmedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<void> {
+  await ensureGlobalSafeDirectory(repository, opts);
 }
 
 export async function gitExec(
@@ -785,6 +889,7 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
+  const isVersionProbe = !cwd && args.length === 1 && args[0] === '--version';
   const prefixArgs: string[] = [];
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
@@ -798,35 +903,12 @@ export async function gitExec(
     prefixArgs.push('-c', 'core.fsmonitor=true');
   }
   const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
-  const execute = () => execFileOnce(command, cwd, opts);
+  const execute = () => execFileOnce(command, cwd, opts, isVersionProbe);
   try {
     return await execute();
   } catch (err) {
-    if (!(err instanceof GitExecError)) throw err;
-    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd, err.cleanupProbe);
-    if (err.cause?.code === 'ENOENT') throw err;
-
-    if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
-      const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;
-      if (dubiousPath) {
-        try {
-          await ensureGlobalSafeDirectory(dubiousPath, {
-            timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
-          });
-          return await execute();
-        } catch (cause) {
-          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) {
-            quarantineGitDirectory(cwd, cause.cleanupProbe);
-          }
-          log.warn(
-            `gitExec auto safe.directory add failed for ${dubiousPath}:`,
-            cause instanceof Error ? cause.message : String(cause),
-          );
-          opts?.signal?.throwIfAborted();
-          if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
-          throw err;
-        }
-      }
+    if (err instanceof GitExecError && operation && cwd && err.cleanupUnconfirmed) {
+      quarantineGitDirectory(cwd, err.cleanupProbe);
     }
     throw err;
   }

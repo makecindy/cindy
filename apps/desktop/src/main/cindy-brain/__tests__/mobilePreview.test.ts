@@ -73,6 +73,40 @@ describe('mobile preview resource tunnel', () => {
   });
 });
 
+describe('preview size', () => {
+  const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
+  const origin = 'http://127.0.0.1:8020/';
+  const megabyte = 1024 * 1024;
+  const serve = (size: number) => vi.fn(async () => ({
+    status: 200, mime: 'application/octet-stream', bytes: new Uint8Array(size),
+  }));
+
+  it('serves hundreds of modules requested at once and again after a reload', async () => {
+    const read = serve(20);
+    const preview = new MobilePluginPreview(origin, read);
+    const load = () => Promise.all(Array.from({ length: 400 }, (_, index) =>
+      preview.fetch(ghost, { url: origin + index + '.js', offset: 0, revalidate: true, acceptGzip: true }, () => {})));
+    expect((await load()).every((part) => part.status === 200 && part.nextOffset === undefined)).toBe(true);
+    expect((await load()).every((part) => part.status === 200)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(800);
+  });
+
+  it('reads one resource past the former file limit in full', async () => {
+    const response = await readMobilePreview(origin, () => {}, async () => new Response(new Uint8Array(9 * megabyte)));
+    expect(response.bytes.byteLength).toBe(9 * megabyte);
+  });
+
+  it('keeps a large resource readable by a retry or a second reader until the preview closes', async () => {
+    const preview = new MobilePluginPreview(origin, serve(70 * megabyte));
+    const first = await preview.fetch(ghost, { url: origin + 'scene.glb', offset: 0 }, () => {});
+    const read = (offset: number) => preview.fetch(
+      ghost, { url: origin + 'scene.glb', offset, revision: first.revision }, () => {});
+    const [second, retry] = await Promise.all([read(first.nextOffset!), read(first.nextOffset!)]);
+    expect(second.revision).toBe(first.revision);
+    expect(retry.base64).toBe(second.base64);
+  });
+});
+
 describe('conditional phone preview reads', () => {
   const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
   const url = 'http://127.0.0.1:8020/app.js';

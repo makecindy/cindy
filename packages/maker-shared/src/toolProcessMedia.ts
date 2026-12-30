@@ -6,10 +6,12 @@ export interface NativeToolMedia {
   mimeType?: string;
   url?: string;
   path?: string;
+  createdAfter?: number;
 }
 export interface ProcessMediaRef {
   kind: "image" | "video";
   url: string;
+  source?: "command";
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -68,7 +70,7 @@ export function readToolProcessMedia(
         (item.kind === "image" || item.kind === "video") &&
         typeof item.url === "string" &&
         isProcessMediaUrl(item.url)
-        ? [{ kind: item.kind, url: item.url }]
+        ? [{ kind: item.kind, url: item.url, ...(item.source === "command" ? { source: "command" as const } : {}) }]
         : [];
     });
   } catch {
@@ -85,6 +87,41 @@ export function generatedImageStepImages(
   if (toolName !== GENERATE_IMAGE_TOOL_NAME || !result) return [];
   if (extractPayloadToolResultMedia(result).length > 0) return [];
   return readToolProcessMedia(result).filter((media) => media.kind === "image");
+}
+
+export const WORK_FOLD_IMAGE_LIMIT = 4;
+
+export function commandStepImages(result: string | undefined): ProcessMediaRef[] {
+  return readToolProcessMedia(result).filter((media) => media.kind === "image" && media.source === "command");
+}
+
+export function latestWorkFoldImages(images: readonly ProcessMediaRef[]): ProcessMediaRef[] {
+  const newestFirst = new Map([...images].reverse().map((image) => [image.url, image]));
+  return [...newestFirst.values()].slice(0, WORK_FOLD_IMAGE_LIMIT).reverse();
+}
+
+export function importedImageStepImages(
+  toolName: string | undefined,
+  result: string | undefined,
+): ProcessMediaRef[] {
+  if (toolName?.replace(/^mcp__/, "mcp:").replace(/__/g, ":") !== "mcp:cindy:media") return [];
+  if (!result?.includes("xdt_image_urls")) return [];
+  try {
+    const value = record(JSON.parse(result));
+    if (value?.ok !== true || typeof value.url !== "string" || !Array.isArray(value.xdt_image_urls)) return [];
+    if (value.xdt_image_urls.length !== 1 || value.xdt_image_urls[0] !== value.url) return [];
+    return isProcessMediaUrl(value.url) ? [{ kind: "image", url: value.url }] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function toolStepPreviewMedia(
+  toolName: string | undefined,
+  result: string | undefined,
+): ProcessMediaRef[] {
+  const media = [...readToolProcessMedia(result), ...importedImageStepImages(toolName, result)];
+  return [...new Map(media.map((item) => [`${item.kind}:${item.url}`, item])).values()];
 }
 
 export function readToolProcessText(text: string | undefined): string | undefined {

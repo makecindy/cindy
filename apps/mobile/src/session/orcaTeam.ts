@@ -175,7 +175,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
     ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
-    ...(model ? { fast: model.fast } : {}),
+    ...(model ? form.agent === 'acp' && model.fast ? { carriedFast: model.fast } : { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
     ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
     ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
@@ -218,8 +218,20 @@ const ORCA_ERROR_CODES = [
   'ORCA_ACTION_UNCONFIRMED',
 ] as const;
 
+const DETERMINISTIC_SETTINGS_DENIAL_MARKERS = [
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+] as const;
+
 export function isOrcaUnsupportedError(error: unknown): boolean {
   return formatRemoteError(error).includes('CHANNEL_NOT_ALLOWED');
+}
+
+export function isOrcaSettingsDeterministicallyDenied(error: unknown): boolean {
+  const text = formatRemoteError(error);
+  return DETERMINISTIC_SETTINGS_DENIAL_MARKERS.some((marker) => text.includes(marker));
 }
 
 export function isOrcaDuplicateLabelError(error: unknown): boolean {

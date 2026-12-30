@@ -246,6 +246,7 @@ import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
+  PiByomModelAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
   type PiNativeProvidersResult,
@@ -383,6 +384,80 @@ describe("Pi provider-aware model routing", () => {
     expect(captured.initialProvider).toBe('openai-codex');
     expect(captured.initialModel).toBe('gpt-6.2-sol');
     await restored.close();
+  });
+
+  describe('cold subscription routing', () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
+      return new PiAgent({
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+        binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger,
+        resolvePiAgentHome: () => agentHome,
+        capabilityAdditions: { availableModels: [] },
+        resolvePiRuntimeModels: () => [],
+        resolvePiRuntimeModelDescriptor: () => route === 'retained' ? {
+          id: model, displayName: 'Retained', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low',
+        } : null,
+        resolvePiGatewayModelApi: () => 'openai-responses',
+        resolvePiNativeProviders: async () => {
+          if (route === 'failed') throw new Error('catalog read failed');
+          return {
+            providers: route === 'missing' || route === 'alias' ? [{
+              id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+              baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+              models: [{ id: 'native-sol' }],
+              modelIdAliases: route === 'alias' ? { [model]: 'native-sol' } : undefined,
+            }] : [],
+            env: {},
+          };
+        },
+      });
+    }
+
+    function savedTask(resume: boolean) {
+      const resumeSessionId = resume ? path.join(agentHome, 'saved.jsonl') : undefined;
+      if (resumeSessionId) writeFileSync(resumeSessionId, '{"type":"session","id":"saved"}\n');
+      return { workingDir: cwd, model, resumeSessionId, isNewMakerTask: async () => false };
+    }
+
+    it.each([
+      ['missing', undefined, false], ['missing', undefined, true],
+      ['absent', 'openai', false], ['absent', 'openai', true],
+    ] as const)('prompts before spawn for %s (source %s, resume %s)', async (route, providerId, resume) => {
+      await expect(coldAgent(route).startSession({ ...savedTask(resume), providerId }))
+        .rejects.toThrow("Choose a different model for this task.");
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps the explicit native-source rejection on resume', async () => {
+      await expect(coldAgent('missing').startSession({ ...savedTask(true), providerId: 'openai' }))
+        .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps explicit gateway selection separate from an unstored source', async () => {
+      await expect(coldAgent('absent').startSession({ ...savedTask(true), providerId: null }))
+        .rejects.toThrow('[PI_GATEWAY_PROTOCOL_UNAVAILABLE]');
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it.each([
+      ['alias', undefined], ['retained', 'openai'], ['failed', undefined], ['failed', 'openai'],
+    ] as const)('preserves %s routing on resume (source %s)', async (route, providerId) => {
+      const task = { ...savedTask(true), providerId };
+      const handle = await coldAgent(route).startSession(task);
+      expect(captured.requests).toContainEqual({ type: 'switch_session', sessionPath: task.resumeSessionId });
+      expect(captured.initialProvider).toBe(route === 'alias' ? 'openai-codex' : 'cindy');
+      expect(captured.initialModel).toBe(route === 'alias' ? 'native-sol' : model);
+      await handle.close();
+    });
   });
 
   it('projects the upgraded subscription model into the next Pi launch', async () => {
@@ -6182,6 +6257,127 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it.each([
+    'unchanged', 'rollback', 'extension selection', 'extension without selection',
+    'restore rejected', 'restore timed out', 'restore transport error',
+  ] as const)('keeps the selected Pi route after stopping: %s', async (scenario) => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'old-model', contextWindow: 200_000 }, { id: 'extension-model', contextWindow: 200_000 }] },
+      { id: 'native-b', name: 'Native B', baseUrl: 'http://b.test', api: 'openai-completions',
+        models: [{ id: 'selected-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const warn = vi.fn();
+    deps.logger = { ...noopLogger, warn };
+    const packageRoot = path.join(agentHome, 'route-extension');
+    const extensionPath = path.join(packageRoot, 'index.ts');
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(extensionPath, 'export default () => {}');
+    deps.resolvePiManagedPackageResources = async () => ({
+      extensions: [extensionPath], skills: [], promptTemplates: [], packageRoots: [packageRoot],
+    });
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_commands') return { type: 'response', command: 'get_commands', success: true, data: { commands: [
+        ...['cindy-native-provider-refresh', 'cindy-runtime-settings-reload'].map(name => ({
+          name, source: 'extension', sourceInfo: {
+            path: path.join(String(captured.env.PI_CODING_AGENT_DIR), 'extensions', 'cindy-native-provider-refresh.ts'),
+          },
+        })),
+        { name: 'route-command', source: 'extension', sourceInfo: { path: extensionPath, source: 'extension' } },
+      ] } };
+      if (command.type === 'get_state') return { success: true, data: {
+        sessionFile: '/mock/s.jsonl', model: { contextWindow: 200_000 }, isStreaming: false,
+      } };
+      if (command.type === 'prompt' && command.message === '/route-command' && scenario === 'extension selection') {
+        captured.runtimeProvider = 'native-a';
+        captured.runtimeModel = 'extension-model';
+      }
+      return { success: true, data: {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'stopped-route', workingDir: cwd, model: 'old-model', providerId: 'native-a',
+    });
+    try {
+      await handle.setModel!('selected-model', { providerId: 'native-b' });
+      await handle.send({ type: 'user', content: 'first prompt' });
+      captured.onEvent!({ type: 'agent_start' });
+      await handle.abort();
+      const restoreFailureCode = {
+        'restore rejected': 'PI_MODEL_RESTORE_REJECTED',
+        'restore timed out': 'PI_MODEL_RESTORE_TIMEOUT',
+        'restore transport error': 'PI_MODEL_RESTORE_RPC_FAILED',
+        unchanged: undefined, rollback: undefined, 'extension selection': undefined, 'extension without selection': undefined,
+      }[scenario];
+      const rolledBack = scenario === 'rollback' || scenario === 'extension without selection' || !!restoreFailureCode;
+      if (rolledBack) {
+        captured.runtimeProvider = 'native-a';
+        captured.runtimeModel = 'old-model';
+      }
+      captured.onEvent!({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'aborted',
+        provider: captured.runtimeProvider, model: captured.runtimeModel,
+      } });
+      captured.onEvent!({ type: 'agent_settled' });
+
+      expect(handle.model).toBe('selected-model');
+      if (scenario === 'extension selection' || scenario === 'extension without selection') {
+        await handle.send({ type: 'user', content: '/route-command' });
+        expect(captured.requests).toContainEqual({ type: 'prompt', message: '/route-command' });
+      }
+      captured.requests.length = 0;
+      if (restoreFailureCode) {
+        const respond = captured.requestHandler;
+        if (scenario === 'restore transport error') captured.closeError = new Error('private close detail');
+        captured.requestHandler = async (command) => {
+          if (command.type !== 'set_model') return respond(command);
+          if (scenario === 'restore timed out') throw new PiRpcRequestTimeoutError('set_model', 1_000);
+          if (scenario === 'restore transport error') throw new Error('private RPC rejection detail');
+          return { success: false, error: 'private RPC rejection detail' };
+        };
+        await expect(handle.send({ type: 'user', content: 'continue' }))
+          .rejects.toMatchObject({
+            code: 'TURN_DISPATCH_REJECTED', message: 'Pi could not restore the selected model after stopping',
+          });
+        expect(captured.requests.some(request => request.type === 'prompt')).toBe(false);
+        expect(warn.mock.calls.filter(([, details]) => details?.stage === 'before_prompt'))
+          .toEqual([['pi model restoration failed after stopping', {
+            operation: 'set_model', stage: 'before_prompt', code: restoreFailureCode,
+          }]]);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private RPC rejection detail');
+        if (scenario === 'restore transport error') {
+          expect(warn).toHaveBeenCalledWith('pi could not close after unconfirmed model restoration', {
+            operation: 'set_model', stage: 'close', code: 'PI_MODEL_RESTORE_CLOSE_FAILED',
+          });
+          expect(JSON.stringify(warn.mock.calls)).not.toContain('private close detail');
+        }
+        captured.requestHandler = respond;
+        captured.requests.length = 0;
+        if (scenario !== 'restore rejected') {
+          expect(captured.closes).toBe(1);
+          await expect(handle.send({ type: 'user', content: '/route-command' }))
+            .rejects.toMatchObject({ code: 'TURN_DISPATCH_REJECTED' });
+          expect(captured.requests.some(request => request.type === 'prompt' || request.type === 'set_model')).toBe(false);
+          return;
+        }
+        expect(captured.closes).toBe(0);
+      }
+
+      await handle.send({ type: 'user', content: 'continue' });
+
+      const expectedModel = scenario === 'extension selection' ? 'extension-model' : 'selected-model';
+      expect(captured.runtimeProvider).toBe(scenario === 'extension selection' ? 'native-a' : 'native-b');
+      expect(captured.runtimeModel).toBe(expectedModel);
+      expect(captured.requests.filter(request => request.type === 'set_model' || request.type === 'prompt'))
+        .toEqual([
+          ...(rolledBack ? [{ type: 'set_model', provider: 'native-b', modelId: 'selected-model' }] : []),
+          { type: 'prompt', message: expect.stringContaining('continue') },
+        ]);
+    } finally {
+      captured.closeError = undefined;
+      await handle.close();
+    }
+  });
+
   it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
     const deps = byomDeps(async () => ({ providers: [
       { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
@@ -6803,6 +6999,16 @@ describe("Pi provider-aware model routing", () => {
       message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-resolve-fail-not-model-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.not.objectContaining({ name: "PiByomModelAbsentError" }),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6830,8 +7036,23 @@ describe("Pi provider-aware model routing", () => {
       }),
     ).rejects.toMatchObject({
       message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
-      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+      cause: expect.any(PiByomModelAbsentError),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-model-removed-not-route-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        name: "PiByomModelAbsentError",
+        providerId: "my-local",
+        modelId: "local-model",
+      }),
+    });
+    expect(new PiByomModelAbsentError("my-local", "local-model", "absent")).not.toBeInstanceOf(PiByomRouteAbsentError);
     expect(captured.args).toEqual([]);
   });
 
@@ -8187,7 +8408,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it.each(['413', 'gateway-400', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
+  it.each(['413', 'proxy-limit', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
     'prepares an identity-bound Pi retry without duplicating accepted input: %s', async mode => {
       let navigated = false;
       const controller = new AbortController();
@@ -8204,8 +8425,16 @@ describe("Pi provider-aware model routing", () => {
             { entry: { id: 'accepted', parentId: 'parent', type: 'message', message: { role: 'user' } }, children: [
               { entry: { id: 'failure', parentId: 'accepted', type: 'message', message: {
                 role: 'assistant', stopReason: 'error',
-                content: mode === 'output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                content: mode === 'output' || mode === 'item-limit-output' || mode === 'item-limit-responses-output' || mode === 'item-limit-cindy-output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                ...(mode.startsWith('item-limit-cindy') ? { provider: mode === 'item-limit-cindy-mismatch' ? 'native-a' : 'cindy' } : {}),
                 errorMessage: mode === 'other-error' ? 'network error'
+                : mode.startsWith('item-limit-cindy') ? 'cindy API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-json' || mode === 'item-limit-output' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1","param":"","type":"BadRequest"}'
+                : mode === 'item-limit-text' || mode === 'item-limit-nothing-to-compact' ? 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1'
+                : mode === 'item-limit-responses' || mode === 'item-limit-responses-output' ? 'OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-azure' ? 'Azure OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-other-400' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: expected string","type":"BadRequest"}'
+                : mode === 'proxy-limit' ? 'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes'
                 : mode === 'gateway-400' ? '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}'
                 : '413 length limit exceeded',
               } }, children: mode === 'settings-changed' ? [{
@@ -8235,7 +8464,7 @@ describe("Pi provider-aware model routing", () => {
         if (command.type === 'compact' && mode === 'cancelled-after-compaction') {
           controller.abort();
         }
-        if (command.type === 'compact' && mode === 'nothing-to-compact') {
+        if (command.type === 'compact' && (mode === 'nothing-to-compact' || mode === 'item-limit-nothing-to-compact')) {
           return { success: false, error: 'Nothing to compact' };
         }
         return { success: true, data: {} };
@@ -8246,9 +8475,9 @@ describe("Pi provider-aware model routing", () => {
       const promise = handle.send({ type: 'user', content: 'same input' }, {
         retryTranscriptUserEntryId: 'accepted', signal: controller.signal,
       });
-      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact'].includes(mode);
+      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact', 'item-limit-nothing-to-compact'].includes(mode);
       const cancelled = ['compaction-cancelled', 'cancelled-after-compaction'].includes(mode);
-      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'oversized-after-tree'].includes(mode);
+      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'item-limit-output', 'item-limit-responses-output', 'item-limit-cindy-output', 'oversized-after-tree'].includes(mode);
       if (mode === 'oversized-after-tree') await expect(promise).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
       else if (needsRollover) await expect(promise).rejects.toThrow('PI_REQUEST_BODY_RECOVERY_EXHAUSTED');
       else if (cancelled) await expect(promise).rejects.toThrow('cancelled before acceptance');
@@ -8256,7 +8485,7 @@ describe("Pi provider-aware model routing", () => {
       else await promise;
       expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(blocked ? 0 : 1);
       expect(captured.requests.filter(r => r.type === 'compact')).toHaveLength(
-        needsRollover || cancelled || ['413', 'gateway-400', 'settings-changed'].includes(mode) ? 1 : 0,
+        needsRollover || cancelled || ['413', 'proxy-limit', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
       );
       expect(handle.getUsageSnapshot?.().needsRollover === true).toBe(
         needsRollover,

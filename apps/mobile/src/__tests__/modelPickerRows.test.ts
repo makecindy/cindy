@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
+import { codexEffortDescription } from '@/session/modelQuickConfig';
 import { i18n } from '@/i18n';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
@@ -37,8 +38,10 @@ const capabilities: MobileAgentCapabilities = {
 const memoryWith = (effort?: string, fast?: boolean): MobileModelMemoryAccessors => ({
   getEffort: () => effort,
   setEffort: () => undefined,
+  clearEffort: () => undefined,
   getFast: () => fast,
   setFast: () => undefined,
+  clearFast: () => undefined,
 });
 
 describe('formatContextWindow(移植桌面)', () => {
@@ -396,5 +399,23 @@ describe('budgetRowDisabled(折扣版置灰三态)', () => {
     expect(budgetRowDisabled('openai-codex/gpt-6.1-sol', 'absent', { source: 'builtin' })).toBe(true);
     expect(budgetRowDisabled('openai-codex/gpt-6.1-sol', 'absent', { source: 'user' })).toBe(false);
     expect(budgetRowDisabled('codex/gpt-5.5', 'absent', { source: 'organization' })).toBe(false);
+  });
+});
+
+describe('codexEffortDescription', () => {
+  const gpt63Efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  const translate = (key: string, options?: { defaultValue?: string }) => i18n.t(key, options);
+
+  it('distinguishes ultra automatic parallel Subagents from max and persistent for Codex models with ultra', () => {
+    expect(codexEffortDescription(translate, 'codex', gpt63Efforts, 'ultra', { topTiersOnly: true })).toContain('自动拆分 Subagent');
+    expect(codexEffortDescription(translate, 'codex', gpt63Efforts, 'max', { topTiersOnly: true })).toContain('不主动拆分 Subagent');
+    expect(codexEffortDescription(translate, 'codex', gpt63Efforts, 'persistent', { topTiersOnly: true })).toContain('不主动拆分 Subagent');
+    expect(codexEffortDescription(translate, 'codex', gpt63Efforts, 'high', { topTiersOnly: true })).toBeNull();
+    expect(codexEffortDescription(translate, 'codex', gpt63Efforts, 'high')).toBeTruthy();
+  });
+
+  it('returns null for non-Codex engines or Codex models without ultra/persistent', () => {
+    expect(codexEffortDescription(translate, 'claude-code', ['low', 'medium', 'high', 'max'], 'max')).toBeNull();
+    expect(codexEffortDescription(translate, 'codex', ['low', 'medium', 'high', 'xhigh', 'max'], 'max')).toBeNull();
   });
 });

@@ -2,7 +2,8 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, ChevronRight, ChevronUp, ListTodo, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { Button } from '@/components/ui/button';
 import { SelectParts } from '@/components/ui/select';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
@@ -161,7 +162,10 @@ export function ProviderTaskListRow({ row, fallback, statusText, planned = false
       ? nextTurn.engineName ?? modelGroupHarnessLabel(nextTurn.agentKind) ?? t('newChat.pluginEngines.genericName') : undefined;
     const nextModelName = nextTurn?.modelName && localizedModelName(nextTurn.modelName, t);
     const nextTarget = [...new Set([nextModelName, nextSourceName, nextEngineName].filter(Boolean))].join(' · ');
-    const nextTurnText = nextTarget ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
+    const disabledSource = !planned && nextTurn?.kind === 'disabledSource';
+    const nextTurnText = disabledSource
+      ? t(nextTurn.disabledReason === 'model' ? `${key}.nextTurnDisabledModel` : `${key}.nextTurnDisabledSource`)
+      : nextTarget ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
     return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
       <div className="provider-task-row-main flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
@@ -187,7 +191,7 @@ export function ProviderTaskListRow({ row, fallback, statusText, planned = false
           </div>
         </div>
       </div>
-      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={planned ? undefined : nextTurn?.kind} data-provider-task-planned-target={planned || undefined}>
+      {nextTurnText && <div className={`flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] ${disabledSource ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]'}`} data-provider-task-next-turn={planned ? undefined : nextTurn?.kind} data-provider-task-planned-target={planned || undefined}>
         <span className="min-w-0 break-words">{nextTurnText}</span>
         {nextTurn?.routing && renderRoutingLabel?.(nextTurn.routing.routeId)}
       </div>}
@@ -236,7 +240,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
 }) {
   const { t, i18n } = useTranslation();
   const shown = useWindowShown();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
   const [modelFilter, setModelFilter] = useState(ALL_MODELS);
   const [dialogNode, setDialogNode] = useState<HTMLDivElement | null>(null);
@@ -301,7 +305,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     next.delete('section');
     next.set('route', routeId);
     onClose();
-    setSearchParams(next, { replace: true });
+    replaceSearchParams(next);
   }
 
   function renderRoutingLabel(routeId?: string) {

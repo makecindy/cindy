@@ -59,7 +59,7 @@ const store = createOverrideSettingsFile<MembershipFile>({
       pendingNativeImports[destination] = Object.fromEntries(Object.entries(sources).slice(0, 512)
         .filter(([source, ids]) => isProviderGroupProviderId(source) && Array.isArray(ids))
         .map(([source, ids]) => [source, ids.filter(id => typeof id === 'string'
-          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{36})$/.test(id)).slice(0, 512)]));
+          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id)).slice(0, 512)]));
     }
     return { members, order, legacyBindings, pendingNativeImports, ...(Array.isArray(saved?.disabledAutoSwitch) ? {
       disabledAutoSwitch: [...new Set(saved.disabledAutoSwitch.filter(isProviderGroupProviderId))].slice(0, 512),
@@ -203,6 +203,32 @@ export async function saveApiKeyPoolMembers(
         legacyBindings: { ...value.legacyBindings, ...legacyBindings } } : {}),
       ...(autoSwitch === false ? { disabledAutoSwitch: [...new Set([...(value.disabledAutoSwitch ?? []), providerId])] } : {}),
     };
+  });
+}
+
+function withoutRemovedProviders(value: MembershipFile, isRemoved: (providerId: string) => boolean): Partial<MembershipFile> | null {
+  const affected = Object.values(value.members).filter(member => isRemoved(member.connectionId) || isRemoved(member.providerId));
+  if (!affected.length && !Object.keys(value.order).some(isRemoved)) return null;
+  const members = { ...value.members };
+  for (const member of affected) {
+    if (isRemoved(member.connectionId)) delete members[member.connectionId];
+    else members[member.connectionId] = { ...member, providerId: member.connectionId };
+  }
+  const moved = new Set(affected.map(member => member.id));
+  return { members, order: Object.fromEntries(Object.entries(value.order).filter(([providerId]) => !isRemoved(providerId))
+    .map(([providerId, ids]) => [providerId, ids.filter(id => !moved.has(id))])) };
+}
+
+export async function detachApiKeyMembersOfRemovedProviders(
+  isRemoved: (providerId: string) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  if (!withoutRemovedProviders(read(), isRemoved)) return;
+  const owner = activeOwnerScopeKey();
+  await updateAtomically(({ value }) => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
+    assertCurrent();
+    return withoutRemovedProviders(value, isRemoved);
   });
 }
 

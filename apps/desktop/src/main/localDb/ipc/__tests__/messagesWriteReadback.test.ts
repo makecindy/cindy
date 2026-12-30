@@ -69,7 +69,10 @@ import { GoalController } from '../../../goal-host/controller';
 import { GoalStorage } from '../../../goal-host/storage';
 import type { SessionLike } from '../../../goal-host/types';
 import * as previews from '../../latestMessageText';
-import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
+import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, readMessagesList, updateMessageContent } from '../messages';
+import { mapServerMessages } from '../../../../renderer/lib/makerChatStore';
+import { projectMobileMessagePage } from '../../../device-link/mobileToolProjection';
+import { buildMessageToolResultPairing } from '@cindy/maker-shared/message-normalize';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { readPluginTaskMessages } from '../../../maker-ipc/pluginTaskMessagesCore.js';
@@ -706,7 +709,7 @@ describe('message write paths avoid large-content readback', () => {
         role: 'user',
         content: '123',
       });
-      expect(numericLike.content).toBe(123);
+      expect(numericLike.content).toEqual({ text: '123' });
 
       const objectContent = await createMessage('s1', {
         clientId: 'c-obj',
@@ -795,5 +798,48 @@ describe('message write paths avoid large-content readback', () => {
         .get('u3') as { content: string };
       expect(JSON.parse(stored.content)).toEqual({ status: 'answered', answers: { q: 'a' } });
     });
+  });
+});
+
+describe('tool output after reopening a task', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupDb();
+  });
+
+  const reopen = async (content: unknown, role: 'tool_result' | 'assistant' = 'tool_result') => {
+    await createMessage('s1', { clientId: 'call', role: 'tool_use', toolUseId: 'tool', createdAt: 1,
+      content: { toolUseId: 'tool', toolName: 'exec', input: { command: 'print' } } });
+    await createMessage('s1', { clientId: 'row', role, content, createdAt: 2,
+      ...(role === 'tool_result' ? { toolUseId: 'tool' } : {}) });
+    const rows = await readMessagesList('s1', {}, true);
+    const wire: typeof rows = JSON.parse(JSON.stringify(projectMobileMessagePage(rows, {})));
+    return {
+      read: rows.find((row) => row.clientId === 'row')?.content,
+      desktop: mapServerMessages(rows).find((row) => row.clientId === 'row')?.content,
+      phone: buildMessageToolResultPairing(wire).resultByToolUseId.get('tool'),
+    };
+  };
+
+  it.each([
+    '3', '3\n', '0', '-0', '1.0', '1.10\n', '1e3', '1e400', '12345678901234567890', '0.1000000000000000055',
+    'true', 'false\n', 'null', 'null\n', '"1.0.0"\n', ' "x"', 'main', '007', 'a\nb',
+  ])('shows %j unchanged on the computer and phone', async (output) => {
+    expect(await reopen(output)).toEqual({ read: output, desktop: output, phone: output });
+  });
+
+  it.each([
+    { value: { ok: true, count: 1e3 } }, { value: [{ type: 'text', text: 'hello' }] }, { value: {} }, { value: [] },
+    { value: { type: 'tool_result_compacted', version: 1, originalBytes: 90_000 } },
+  ])('still reads structured result $value', async ({ value }) => {
+    expect((await reopen(value)).read).toEqual(value);
+  });
+
+  it.each(['ok', '1e3', 'null', '', 'a\nb', '"x"'])('still unwraps imported output %j', async (output) => {
+    expect((await reopen(JSON.stringify(output))).read).toBe(output);
+  });
+
+  it('also keeps assistant numeric literal unchanged after reopening', async () => {
+    expect((await reopen('1e3', 'assistant')).read).toBe('1e3');
   });
 });

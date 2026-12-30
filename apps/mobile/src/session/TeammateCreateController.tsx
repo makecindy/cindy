@@ -9,6 +9,7 @@ import { BotGroupCreateSheet } from './BotGroupCreateSheet';
 import { CompanionCreateSheet } from './CompanionProfileSheet';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
 import { CompanionSheet } from './CompanionSheet';
+import { useHomePopupState } from './homePopupState';
 import { TEAMMATE_COLLECTION_ID } from './useTeammateRoster';
 
 type CreateKind = 'bot' | 'group';
@@ -33,8 +34,8 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [open, setOpen] = useState<Choice | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [kindChoosing, setKindChoosing] = useState(false);
+  const [visible, setVisible] = useHomePopupState(false);
+  const [kindChoosing, setKindChoosing] = useHomePopupState(false);
   const pendingKind = useRef<CreateKind | 'invite' | null>(null);
   const receipt = useRef<RemoteResourceRef | null>(null);
   const groupReceipt = useRef<string | null>(null);

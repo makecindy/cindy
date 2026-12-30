@@ -29,6 +29,8 @@ import { createOrcaMcpServer } from '@cindy/mcps';
 
 import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
+import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
+import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { createOrcaSavedTeamsJsonService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsJsonCore.ts';
 import { MAKER_PUSH, MAKER_INVOKE } from '../../../desktop/src/main/maker-ipc/channels.ts';
@@ -418,8 +420,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     });
     orca.team.forgetSessionMemoryState('lead');
     assert.equal(dispatchFactsForTurn('lead', 0).length, 0, 'host team forget clears the dispatch claim ledger');
+    const compactions = [];
     bindOrcaTeamStoreOutput({ broadcastSessionPatch: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, patch }),
-      compactSessionToolResults: async () => {} });
+      compactSessionToolResults: async input => { compactions.push(input); } });
     const approval = createOrcaWorkerApprovalContext({
       readInput: id => readOrcaWorkerApprovalInput(
         input.canSettleTurnControls() && input.isActiveInputAccountScoped(id) ? getCurrentDbClientSnapshot() : null,
@@ -506,7 +509,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => host.state().status === 'online');
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
-    return { orca, mcp, input, maker, maintenance, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
+    return { orca, mcp, input, maker, maintenance, compactions, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
@@ -697,6 +700,136 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       const denied = await runtime.mcp.listTaskModels({ ...options, callerSessionId });
       assert.equal(denied.errorCode, 'PERMISSION_DENIED');
     }
+  });
+  await t.test('listAvailableModels and remote readModels wait for expired dynamic plugin models', async t => {
+    await insert('plugin-catalog-lead', { source: 'desktop' });
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'orca-catalog-acp', name: 'Catalog ACP', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['acp.js'] },
+      harnesses: [{
+        id: 'engine',
+        name: 'Catalog Engine',
+        protocol: 'acp',
+        entry: 'acp.js',
+        accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+      }],
+    });
+    assert.equal(parsed.ok, true);
+    const ghost = {
+      manifest: parsed.manifest, dir: profile, enabled: true,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' },
+      approvedHarnesses: ['engine'], approvedNode: true,
+    };
+    const providerId = `acp-plugin:${installedGhostStoragePart(ghost)}:engine`;
+    let ghosts = [ghost];
+    configurePluginHarnessRegistry({
+      listGhosts: () => ghosts, isAvailable: () => true, uiLocale: () => 'en',
+      readAvailability: () => ({ harnesses: [{
+        id: 'engine', available: true, modes: ['auto'],
+        models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }],
+        accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+      }] }),
+      spawn: async () => { throw new Error('Catalog fixture does not spawn'); },
+    });
+    reconcilePluginHarnesses(ghosts);
+    let refreshed = false;
+    let pendingRefresh = null;
+    let refreshRequested = null;
+    const disposeEngines = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: () => [],
+        models: (_id, pending) => {
+          if (refreshed) {
+            return [
+              { id: 'fixed', displayName: 'Fixed', efforts: ['low'] },
+              { id: 'extra', displayName: 'Extra', efforts: ['high'] },
+            ];
+          }
+          if (pending && pendingRefresh) {
+            refreshRequested?.resolve();
+            pending.push(pendingRefresh.promise);
+          }
+          return [];
+        },
+        onChange: () => () => {},
+      },
+    });
+    t.after(() => {
+      pendingRefresh?.resolve();
+      writeModelGroupsConfig({ routes: [] });
+      disposeEngines();
+      ghosts = [];
+      reconcilePluginHarnesses(ghosts);
+    });
+    writeModelGroupsConfig({
+      routes: [{
+        id: 'extra-route',
+        name: 'Extra Route',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'acp', providerId, model: 'extra' }],
+      }],
+    });
+    const nextTick = () => new Promise(resolve => setImmediate(resolve));
+
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const mcpQuery = runtime.mcp.deps.listAvailableModels({ agent: 'acp', callerSessionId: 'plugin-catalog-lead' });
+    let mcpSettled = false;
+    mcpQuery.then(() => { mcpSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(mcpSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const mcpResult = await mcpQuery;
+    assert.equal(mcpResult.ok, true);
+    assert.deepEqual(
+      mcpResult.pluginEngines.find(entry => entry.providerId === providerId)?.models.map(m => m.id),
+      ['default', 'fixed', 'extra'],
+    );
+    assert.equal(mcpResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
+
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const codexQuery = runtime.mcp.deps.listAvailableModels({ agent: 'codex', callerSessionId: 'plugin-catalog-lead' });
+    let codexSettled = false;
+    codexQuery.then(() => { codexSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(codexSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const codexResult = await codexQuery;
+    assert.equal(codexResult.ok, true);
+    assert.equal(codexResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
+
+    const handoff = createHostSessionHandoff({
+      input: runtime.input, worktree: createHostWorktreeLifecycle(profile), isSelfDeviceId: () => false,
+      readProviders: async () => [provider], agents: () => ['codex'], hasCindyAiApiKey: () => true,
+      assertProviderExecutionSupported() {}, broadcastCreated() {},
+    });
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const remoteQuery = handoff.readModels({ agent: 'acp', agentDeviceId: null });
+    let remoteSettled = false;
+    remoteQuery.then(() => { remoteSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(remoteSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const remoteResult = await remoteQuery;
+    assert.deepEqual(
+      remoteResult.pluginEngines.find(entry => entry.providerId === providerId)?.models.map(m => m.id),
+      ['default', 'fixed', 'extra'],
+    );
+    assert.equal(remoteResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
   });
   await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
     await insert('member-test-lead');
@@ -1240,6 +1373,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await insert(id);
     assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
     assert.deepEqual((await fromAgent(runtime.mcp, id, 'list_workers', {})).workers, []);
+    const beforeCreateSeq = runtime.eventsSince(0).at(-1)?.seq ?? 0;
     const byPhone = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
       leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'phone-worker',
     });
@@ -1247,6 +1381,18 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'tool-worker',
     });
     assert.equal(byTool.ok, true, JSON.stringify(byTool));
+    const createdEvents = runtime.eventsSince(beforeCreateSeq).filter(
+      event => event.sessionId === byPhone.workerSessionId || event.sessionId === byTool.worker_session_id,
+    );
+    assert.deepEqual(
+      createdEvents.filter(event => event.type === 'session_changed' && event.action === 'create')
+        .map(({ type, action, sessionId }) => ({ type, action, sessionId })),
+      [
+        { type: 'session_changed', action: 'create', sessionId: byPhone.workerSessionId },
+        { type: 'session_changed', action: 'create', sessionId: byTool.worker_session_id },
+      ],
+    );
+    assert.equal(createdEvents.some(event => event.type === 'session_created'), false);
     const send = async (clientId, text) => {
       const sent = Promise.withResolvers();
       const stop = runtime.maker.onSent(taskId => { if (taskId === id) sent.resolve(); });
@@ -1303,6 +1449,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const archivedByTool = await fromAgent(runtime.mcp, id, 'archive_worker', { worker_id: afterRestart.workerSessionId });
     assert.equal(archivedByTool.ok, true);
     assert.equal(archivedByTool.worker_id, afterRestart.workerSessionId);
+    const compaction = runtime.compactions.at(-1);
+    assert.equal(compaction.sessionId, afterRestart.workerSessionId);
+    assert.doesNotThrow(compaction.assertCurrent);
     assert.doesNotMatch(await send('roster-six', 'Continue after archiving'), /团队名单/);
     assert.equal((await call(phone, MAKER_INVOKE.SESSION_DISABLE_ORCA, id)).ok, true);
   });
@@ -1396,11 +1545,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       runtime.publish({ type: 'interaction_dismissed', sessionId, requestId });
       for (const name of ['worker_status', 'read_worker']) {
         const cleared = await read(name);
-        assert.equal(cleared.waiting_for_user, false);
+        assert.ok(!cleared.waiting_for_user);
         assert.equal(cleared.interaction_kind, null);
       }
       const cleared = (await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {})).workers.find(w => w.worker_id === first.workerId);
-      assert.equal(cleared.waiting_for_user, false);
+      assert.ok(!cleared.waiting_for_user);
       assert.equal(cleared.interaction_kind, null);
     }
     assert.deepEqual(await runtime.orca.getSessionQueueSnapshot(sessionId), queueBefore);
@@ -2544,9 +2693,10 @@ test('Worker storage uses the original operation lease at startup, upsert and ro
 });
 
 test('a failed Worker ready turn rolls back only under the original operation lease', async t => {
-  for (const outcome of ['lease held', 'lease lost', 'session taken over']) {
+  for (const outcome of ['lease held', 'lease lost', 'session taken over', 'first enable', 'first enable close failed']) {
     await t.test(outcome, async t => {
-      const leaseLost = outcome !== 'lease held';
+      const firstEnable = outcome.startsWith('first enable');
+      const leaseLost = !firstEnable && outcome !== 'lease held';
       const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-rollback-lease-'));
       configureAppDataDir(profile);
       configureUserDataDir(profile);
@@ -2559,8 +2709,11 @@ test('a failed Worker ready turn rolls back only under the original operation le
       const sql = new Database(':memory:');
       const db = orcaDatabase(sql);
       setCurrentDbClient(db, ownerId);
+      const compactions = [];
+      bindOrcaTeamStoreOutput({ broadcastSessionPatch() {}, compactSessionToolResults: async input => { compactions.push(input); } });
       t.after(async () => {
         clearCurrentDbClient(db);
+        bindOrcaTeamStoreOutput({ broadcastSessionPatch() {}, compactSessionToolResults: async () => {} });
         sql.close();
         commitVolatileAppSession('signed-out', null, true);
         await fs.rm(profile, { recursive: true, force: true });
@@ -2568,7 +2721,7 @@ test('a failed Worker ready turn rolls back only under the original operation le
       const storage = new OwnerSessionStorage({ db: () => db });
       await storage.create({ id: 'lead', title: 'lead', workDir: profile, workspaceKind: 'project',
         agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto' });
-      await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
+      if (!firstEnable) await db.drizzle.insert(orcaTeams).values({ id: 'team', leadSessionId: 'lead', status: 'active',
         createdAt: 1, updatedAt: 1 });
       const maker = new Maker({
         agents: { codex: { capabilities: { availableModels: [model] }, async startSession() {
@@ -2582,7 +2735,11 @@ test('a failed Worker ready turn rolls back only under the original operation le
         profileDir: profile, ownerDir: profile, current: () => true, getMaker: () => maker,
         input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {}, isHeldForDesktop: () => false,
           profileRouteStartupSignal: () => undefined, startPorts: () => ({ buildCreateOptsWithStderr: opts => opts, bindSession() {} }),
-          closeRuntime: id => { closedById.push(id); return maker.closeSession(id); },
+          closeRuntime: async id => {
+            closedById.push(id);
+            await maker.closeSession(id);
+            if (outcome === 'first enable close failed') throw new Error('Close unconfirmed');
+          },
           send: async id => {
             revoked = leaseLost;
             if (outcome === 'session taken over') {
@@ -2590,19 +2747,31 @@ test('a failed Worker ready turn rolls back only under the original operation le
             }
             return { kind: 'session-dispatch', dispatched: false };
           } },
-        selection: { admitLocalRoute: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
+        selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {} }, modelGroups: {}, readProviderViews: async () => [provider],
         assertProviderExecutionSupported() {}, selfDeviceId: () => 'local', readClaudeApiKey: () => null, publish() {},
       });
-      const created = orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
-        agent: 'codex', providerId: provider.id, model: model.id }, check);
-      if (leaseLost) await assert.rejects(created, /operation lease expired/);
-      else assert.match((await created).message, /Worker ready turn was not accepted/);
+      if (firstEnable) {
+        await assert.rejects(orca.memberPorts.enableOrca('lead', {
+          workerAgent: 'codex', providerId: provider.id, model: model.id, label: 'worker',
+        }, check), { code: outcome === 'first enable' ? 'ORCA_ENABLE_ROLLED_BACK' : 'INTERNAL' });
+        assert.equal(sql.prepare('SELECT status FROM orca_teams').pluck().get(), 'failed');
+        assert.equal(sql.prepare("SELECT orca_role FROM sessions WHERE id = 'lead'").pluck().get(), null);
+        assert.equal(sql.prepare("SELECT status FROM sessions WHERE id <> 'lead'").pluck().get(), 'archived');
+      } else {
+        const created = orca.createWorker({ leadSessionId: 'lead', role: 'developer', label: 'worker',
+          agent: 'codex', providerId: provider.id, model: model.id }, check);
+        if (leaseLost) await assert.rejects(created, /operation lease expired/);
+        else assert.match((await created).message, /Worker ready turn was not accepted/);
+      }
       const workerSessionId = sql.prepare("SELECT id FROM sessions WHERE id <> 'lead'").pluck().get();
       const takenOver = outcome === 'session taken over';
       assert.equal(closes, takenOver ? 0 : 1);
       assert.equal(takeoverCloses, 0);
       assert.deepEqual(closedById, takenOver ? [] : [workerSessionId]);
       assert.equal(sql.prepare('SELECT count(*) FROM orca_workers').pluck().get(), leaseLost ? 1 : 0);
+      assert.deepEqual(compactions.map(input => input.sessionId), leaseLost ? [] : [workerSessionId]);
+      revoked = true;
+      for (const input of compactions) assert.throws(() => input.assertCurrent(), /operation lease expired/);
       if (takenOver) maker.activeSessions.delete(workerSessionId);
     });
   }
@@ -2624,8 +2793,11 @@ test('a failed Worker bootstrap leaves shared state alone after the original ope
       const sql = new Database(':memory:');
       const db = orcaDatabase(sql);
       setCurrentDbClient(db, ownerId);
+      const compactions = [];
+      bindOrcaTeamStoreOutput({ broadcastSessionPatch() {}, compactSessionToolResults: async input => { compactions.push(input); } });
       t.after(async () => {
         clearCurrentDbClient(db);
+        bindOrcaTeamStoreOutput({ broadcastSessionPatch() {}, compactSessionToolResults: async () => {} });
         sql.close();
         commitVolatileAppSession('signed-out', null, true);
         await fs.rm(profile, { recursive: true, force: true });
@@ -2673,6 +2845,9 @@ test('a failed Worker bootstrap leaves shared state alone after the original ope
       assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(workerSessionId),
         leaseLost ? 'active' : 'archived');
       assert.equal(sql.prepare('SELECT count(*) FROM orca_workers').pluck().get(), 0);
+      assert.deepEqual(compactions.map(input => input.sessionId), leaseLost ? [] : [workerSessionId]);
+      revoked = true;
+      for (const input of compactions) assert.throws(() => input.assertCurrent(), /operation lease expired/);
       if (takenOver) maker.activeSessions.delete(workerSessionId);
     });
   }
@@ -3023,4 +3198,55 @@ test('Worker lifecycle commits, compensation and receipts stay with the issuing 
       assert.equal(Object.values(row).every(value => revoked ? value === null : value > 0), true);
     });
   }
+});
+
+test('Host release retries a still-bound Maker runtime during abort and leaves a reopened session alone', async t => {
+  const ownerId = 'orca-live-release-owner';
+  const sql = new Database(':memory:');
+  const db = orcaDatabase(sql);
+  setCurrentDbClient(db, ownerId);
+  const abort = Promise.withResolvers();
+  const attempts = [];
+  const maker = new Maker({
+    agents: { codex: { capabilities: { availableModels: [] }, async dispose() {}, async startSession() {
+      const closed = Promise.withResolvers();
+      return { id: '<pending>', setInteractionResolver() {}, async *events() { await closed.promise; },
+        async abort() { await abort.promise; }, async close() { closed.resolve(); },
+        async setVendorOptions(patch) {
+          attempts.push(patch);
+          if (attempts.length === 1) throw Error('patch unavailable');
+        } };
+    } } },
+    storage: new OwnerSessionStorage({ db: () => db }),
+    logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    abort.resolve();
+    await maker.shutdown();
+    clearCurrentDbClient();
+    sql.close();
+  });
+  const opts = { id: 'live-release-worker', agentKind: 'codex', workingDir: '/repo', workspaceKind: 'project',
+    model: 'gpt-5.4', permissionMode: 'auto' };
+  const worker = await maker.createSession({ ...opts, vendorOptions: { orcaRemoteWorker: true } });
+  sql.prepare('UPDATE sessions SET orca_remote_lead=? WHERE id=?').run(JSON.stringify({
+    leadDeviceId: 'desktop', leadDeviceName: 'Desktop', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'review',
+  }), worker.id);
+  const remote = createHostRemoteWorker({
+    maker, input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {} }, publish() {},
+  }, { caller: { controllerDeviceId: 'desktop', controllerName: 'Desktop' }, assertAccess() {}, onWriteStarted() {} });
+  const stopping = worker.abort();
+  assert.equal(worker.getStatus(), 'aborting');
+  await assert.rejects(remote.release({ sessionId: worker.id }), /patch unavailable/);
+  assert.equal(worker.blocksOrcaUserQuestions(), true);
+  assert.deepEqual(await remote.release({ sessionId: worker.id }), { released: true });
+  assert.equal(worker.blocksOrcaUserQuestions(), false);
+  assert.equal(maker.getSession(worker.id), worker);
+  abort.resolve();
+  await stopping;
+  await maker.closeSession(worker.id);
+  const ordinary = await maker.createSession(opts);
+  assert.deepEqual(await remote.release({ sessionId: ordinary.id }), { released: true });
+  assert.equal(maker.getSession(ordinary.id), ordinary);
+  assert.equal(attempts.length, 2);
 });

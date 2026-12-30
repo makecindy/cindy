@@ -3,6 +3,7 @@ import { createHostGithubService, type GithubHostDeps } from '../git-context/git
 import { GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import type { PrFollowWatch } from '../../../desktop/src/main/git-context/prFollowWatch.js';
 import { setPrRefsChangedListener } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
@@ -22,6 +23,7 @@ const headChangedChannel = 'git-context:changed';
 const refsChangedChannel = 'git-context:pr-refs-changed';
 const statusChangedChannel = 'git-context:pr-status-changed';
 const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostGithubService>>();
+const watchers = new WeakMap<HostAssemblyContext, Pick<PrFollowWatch, 'observe' | 'reset'>>();
 
 function githubFor(ctx: HostAssemblyContext) {
   const existing = services.get(ctx);
@@ -42,6 +44,8 @@ function githubFor(ctx: HostAssemblyContext) {
       ctx.publish({ type: 'plugin_push', channel: headChangedChannel, gitWatchStream, ownerStamp, payload }),
     statusChanged: (ownerStamp, payload) =>
       ctx.publish({ type: 'plugin_push', channel: statusChangedChannel, ownerStamp, payload }),
+    pullRequestObserved: (query, result) => watchers.get(ctx)?.observe(query, result),
+    pullRequestsInvalidated: () => watchers.get(ctx)?.reset(),
   });
   setPrRefsChangedListener((sessionId, client) => {
     const ownerStamp = ports.owner();
@@ -73,4 +77,12 @@ export const connectAssembledGitWatch = (ctx: HostAssemblyContext, stream: strin
 
 export const resumeAssembledGitWatches = (ctx: HostAssemblyContext) => githubFor(ctx).watches.resume();
 
+export const watchAssembledPullRequests = (ctx: HostAssemblyContext, watcher: Pick<PrFollowWatch, 'observe' | 'reset'>) => {
+  watchers.set(ctx, watcher);
+};
+
 export const assembledPullRequestReader = (ctx: HostAssemblyContext) => githubFor(ctx).pulls;
+
+export const assembledGithubTokenReader = (ctx: HostAssemblyContext) =>
+  (caller: Parameters<ReturnType<typeof createHostGithubService>['readLocalToken']>[0]) =>
+    githubFor(ctx).readLocalToken(caller);

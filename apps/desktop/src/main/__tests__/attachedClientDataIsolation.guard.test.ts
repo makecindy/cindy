@@ -31,6 +31,8 @@ describe('attached client data isolation source contracts', () => {
   it('wires scoped single-instance lock, business profile reads, and hostClientMode subagent quit guards', () => {
     expect(bootstrapSrc).toContain('acquireScopedSingleInstanceLock({');
     expect(bootstrapSrc).toContain("resolveBusinessUserDataDir(app.getPath('userData'))");
+    expect(bootstrapSrc).toContain("profileDir: () => resolveAttachedServiceProfile(app.getPath('userData'))");
+    expect(bootstrapSrc).not.toContain("profileDir: () => app.getPath('userData')");
     expect(bootstrapSrc).toContain('if (!hostClientMode) {\n  void clearStalePiSubagentLaunchFence(');
     expect(bootstrapSrc).toContain("onQuit(\n  'pi-subagent-runners',\n  async () => {\n    if (hostClientMode) return;");
     expect(bootstrapSrc).toContain("onQuit(\n  'pi-subagent-final-sweep',\n  async () => {\n    if (hostClientMode) return;");

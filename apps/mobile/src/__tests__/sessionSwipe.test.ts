@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import {
   buildSessionActionMenu,
@@ -233,6 +234,18 @@ describe('createSessionWriteQueue', () => {
     expect(sendPin).toHaveBeenCalledTimes(1);
   });
 
+  it('旧笔退避中先被取代、再撤权 → 仍按让位收场,不冒旧失败', async () => {
+    const guard = createLatestWriteGuard();
+    const pin = guard.begin('s1', ['pinnedAt']);
+    const sendPin = vi.fn().mockRejectedValue(Object.assign(new Error('not connected'), { code: 'NOT_CONNECTED' }));
+    const superseded = retryPatchWhileLatest(pin.isLatest, sendPin);
+    await vi.waitFor(() => expect(sendPin).toHaveBeenCalledTimes(1));
+    guard.begin('s1', ['pinnedAt']);
+    endRemoteAccess('device-a');
+    await expect(superseded).resolves.toBeNull();
+    expect(sendPin).toHaveBeenCalledTimes(1);
+  });
+
   it('组合场景(review P1 二连):无交集字段互不取代——重命名退避中置顶,两笔都落地', async () => {
     const guard = createLatestWriteGuard();
     const queue = createSessionWriteQueue();
@@ -324,6 +337,20 @@ describe('createPendingWriteTracker', () => {
     release();
   });
 
+  it('compares array fields by element value so matching extraDirs echoes do not trigger reseed', () => {
+    const tracker = createPendingWriteTracker();
+    const release = tracker.track('s1', ['extraDirs']);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/b'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a', '/b'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/c'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    release();
+  });
+
   it('遮蔽标记随计数归零清除,不污染下一笔写;无遮蔽时 consume 为 false', () => {
     const tracker = createPendingWriteTracker();
     const r1 = tracker.track('s1', ['title']);
@@ -344,6 +371,23 @@ describe('createPendingWriteTracker', () => {
     expect(tracker.filterPatch('s2', { pinnedAt: null })).toEqual({ pinnedAt: null });
     r2();
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({ pinnedAt: null });
+  });
+
+  it('release 仅在计数归零且仍有未消费的遮蔽标记时返回 true', () => {
+    const tracker = createPendingWriteTracker();
+    const rWide = tracker.track('s1', ['model', 'effort']);
+    const rNarrow = tracker.track('s1', ['effort']);
+    tracker.filterPatch('s1', { model: 'C', effort: 'max' });
+    expect(rWide()).toBe(true);
+    expect(rWide()).toBe(false);
+    expect(tracker.consumeMaskedPush('s1', ['effort'])).toBe(true);
+    expect(rNarrow()).toBe(false);
+
+    const r1 = tracker.track('s1', ['model']);
+    const r2 = tracker.track('s1', ['model']);
+    tracker.filterPatch('s1', { model: 'D' });
+    expect(r1()).toBe(false);
+    expect(r2()).toBe(true);
   });
 });
 
@@ -482,7 +526,7 @@ describe('会话元数据写的设备解析(首页与会话页同口径)', () =>
 
   it('会话页乐观 patch / 对账 / 回滚落物理 shard,出网沿用路由设备', () => {
     const source = read('app/sessions/[sessionId].tsx');
-    const start = source.indexOf('const patchSessionMeta = useCallback((');
+    const start = source.indexOf('const patchSessionMeta = (');
     const block = source.slice(start, source.indexOf('const previewRewindAtMessage', start));
     expect(block).toContain('resolveSessionWriteDevices(sessionId, session, deviceId)');
     expect(block).toContain('remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);');

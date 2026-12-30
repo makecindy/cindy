@@ -40,4 +40,11 @@ describe('resolveLocalDbFatalView', () => {
     expect(resolveLocalDbFatalView('idle', 'MIGRATE_FAILED')).toBe('no-update');
     expect(resolveLocalDbFatalView('ready', undefined)).toBe('install-update');
   });
+
+  it('keeps runtime-corrupt recovery retryable when a pending recovery stamp has no specific fatal code', () => {
+    expect(resolveLocalDbFatalView('idle', undefined, true)).toBe('runtime-corrupt');
+    expect(resolveLocalDbFatalView('ready', undefined, true)).toBe('runtime-corrupt');
+    expect(resolveLocalDbFatalView('idle', 'DB_INIT_FAILED', true)).toBe('init-failed');
+    expect(resolveLocalDbFatalView('idle', 'DB_SCHEMA_LOCKED', true)).toBe('retry-local-db');
+  });
 });

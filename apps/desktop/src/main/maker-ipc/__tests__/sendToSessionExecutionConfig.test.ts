@@ -639,10 +639,67 @@ describe('resolveSendToSessionCreateRoute', () => {
     const pluginDeps = (opts: {
       local?: PluginEngineView[];
       remote?: () => Promise<PluginEngineView[]>;
+      localSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
     } = {}) => ({
       ...routingDeps(),
       readLocalPluginEngines: vi.fn(() => opts.local ?? [agyEngine(), dshEngine()]),
       readDevicePluginEngines: vi.fn(opts.remote ?? (async () => [agyEngine()])),
+      ...(opts.localSettings ? { readLocalPluginEngineSettings: opts.localSettings } : {}),
+    });
+
+    it('treats an empty local catalog as unconfirmed without asking to reselect, while still rejecting disabled, default and known missing models', async () => {
+      const emptyCatalog = agyEngine({ models: [], defaultModelAllowed: false });
+      const localSettings = (disabled: readonly string[]) => () => ({ disabledModels: disabled });
+      const resolveWith = (
+        model: string,
+        localSettingsOf: (provider: { key: string }) => { disabledModels?: readonly string[] },
+        deps = pluginDeps({ local: [emptyCatalog], localSettings: localSettingsOf }),
+      ) => resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model },
+      }, deps);
+
+      const unconfirmed = await resolveWith('gemini-4-neon', localSettings(['gemini-no-levels']));
+      expect(unconfirmed).toMatchObject({ ok: false, errorCode: 'MODEL_CATALOG_UNCONFIRMED' });
+      if (unconfirmed.ok) throw new Error('expected rejection');
+      expect(unconfirmed.message).toContain('模型列表暂无法确认');
+      expect(unconfirmed.message).toContain('稍后刷新重试');
+      expect(unconfirmed.message).not.toContain('重新选择模型');
+
+      expect(await resolveWith('gemini-no-levels', localSettings(['gemini-no-levels']))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('已在「设置 → 模型供应商」中关闭'),
+      });
+      expect(await resolveWith('default', localSettings(['gemini-no-levels']))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放默认模型'),
+      });
+
+      const partialCatalog = agyEngine({
+        models: [{ id: 'gemini-no-levels', displayName: 'No Levels' }],
+        defaultModelAllowed: false,
+      });
+      const settings = localSettings(['gemini-4-neon']);
+      expect(await resolveWith('neon-typo', settings, pluginDeps({ local: [partialCatalog], localSettings: settings }))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放这个模型'),
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        requestedAgentDeviceId: 'device-b',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+      }, pluginDeps({ remote: async () => [emptyCatalog], localSettings: localSettings(['gemini-no-levels']) }))).toMatchObject({
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: expect.stringContaining('没有开放这个模型'),
+      });
     });
 
     it('resolves built-in → local plugin engine with explicit model & effort and clears inherited Fast', async () => {
@@ -974,6 +1031,49 @@ describe('resolveSendToSessionCreateRoute', () => {
         overrides,
       }, pluginDeps({ local, remote }));
       expect(result).toMatchObject({ ok: false, errorCode });
+    });
+
+    it.each([
+      ['grok-4', 'openai-responses', false, 'high', undefined],
+      ['x-ai/grok-4', 'openai-responses', false, 'high', undefined],
+      ['xai~second/grok-4', 'openai-responses', false, 'high', undefined],
+      ['default', 'openai-responses', false, null, undefined],
+      [undefined, 'openai-responses', false, null, undefined],
+      ['grok-4', 'anthropic-messages', false, null, undefined],
+      ['grok-4', 'openai-responses', true, null, undefined],
+      [undefined, 'openai-responses', false, 'medium', {}],
+      [undefined, 'openai-responses', false, 'high', { effort: 'high' }],
+      [undefined, 'openai-responses', true, null, {}],
+    ] as const)('validates host-routed model %s with %s (disabled: %s)', async (model, protocol, disabled, expectedEffort, inheritedOverrides) => {
+      const engine = agyEngine({ models: [], hostModelRouting: { protocols: [protocol] } });
+      const providerId = `${engine.providerId}@xai~second`;
+      const result = await resolveSendToSessionCreateRoute({
+        source: inheritedOverrides
+          ? { ...fableSource(), agentKind: 'acp', providerId, model: 'xai~second/grok-4', effort: 'medium' }
+          : fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: inheritedOverrides ?? { agentKind: 'acp', providerId, model },
+      }, {
+        ...pluginDeps({ local: [engine] }),
+        readLocalPluginHostCatalog: async () => ({
+          providers: [{
+            id: 'xai~second', name: 'xAI', source: 'builtin', connected: true,
+            auth: { method: 'oauth', native: 'xai' },
+            agents: ['pi'],
+            routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+            models: { pi: [{
+              id: 'xai/grok-4', name: 'Grok 4', status: 'active',
+              mode: 'chat', contextWindow: 128000, defaultEnabled: true, efforts: ['medium', 'high'], defaultEffort: 'high',
+              piApi: 'openai-responses',
+            }] },
+          }],
+          access: { disabledModels: { 'xai~second:grok-4': disabled } },
+        }),
+      });
+      expect(result).toMatchObject(expectedEffort
+        ? { ok: true, config: { agentKind: 'acp', providerId, model: 'xai/grok-4', effort: expectedEffort } }
+        : inheritedOverrides ? { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' } : { ok: false });
     });
 
     it('rejects empty/whitespace model in direct plugin-engine helper', () => {

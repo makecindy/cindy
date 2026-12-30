@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyMakeSessionGate } from '../CindyMakeSessionGate';
 import { SessionRouteOriginGate } from '../SessionRouteOriginGate';
@@ -206,6 +206,49 @@ describe('remote task route origin', () => {
     expect(state.origins.get('child')).toBe('real-host');
     expect(state.getSession).not.toHaveBeenCalled();
     expect(screen.queryByText('Remote composer')).toBeNull();
+  });
+
+  it('keeps children mounted without flashing null when switching to an already-mirrored remote task', async () => {
+    state.remote = [{ id: 'child', source: 'desktop', model: 'model', workingDir: '/host/work' }];
+    let unmountCount = 0;
+    function ChildProbe() {
+      useEffect(() => () => { unmountCount += 1; }, []);
+      return <div>Preserved shell</div>;
+    }
+    function RouteGateWrapper() {
+      const { sessionId } = useParams<{ sessionId: string }>();
+      return (
+        <SessionRouteOriginGate sessionId={sessionId} ownsWindowRoute>
+          <ChildProbe />
+        </SessionRouteOriginGate>
+      );
+    }
+    function Switcher() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => navigate('/cc-agent/child?device=host')}>
+            go-remote
+          </button>
+          <Routes>
+            <Route path="/cc-agent/:sessionId" element={<RouteGateWrapper />} />
+          </Routes>
+        </>
+      );
+    }
+    const ui = render(
+      <MemoryRouter initialEntries={['/cc-agent/local-a']}>
+        <Switcher />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Preserved shell')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText('go-remote'));
+    });
+    expect(screen.getByText('Preserved shell')).toBeTruthy();
+    expect(unmountCount).toBe(0);
+    expect(state.origins.get('child')).toBe('host');
+    ui.unmount();
   });
 
   it.each([

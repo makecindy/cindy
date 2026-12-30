@@ -9,8 +9,11 @@ const h = vi.hoisted(() => ({
   privacy: false,
   hostMute: false,
   trace: (_stage: string, _code?: string) => {},
+  engine: {} as ClipboardSyncDeps,
+  platform: { OS: "ios" },
 }));
 vi.mock("react-native", () => ({
+  Platform: h.platform,
   AppState: {
     currentState: "active",
     addEventListener: () => ({ remove() {} }),
@@ -32,12 +35,14 @@ vi.mock("../../modules/cindy-remote-presentation/src", () => ({
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: { trace: (stage: string, code?: string) => void }) {
-      h.trace = options.trace;
+    constructor(options: ClipboardSyncDeps) {
+      h.engine = options;
+      h.trace = options.trace!;
     }
     tick = h.tick;
   },
 }));
+import type { ClipboardSyncDeps } from "./clipboardSync";
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 let root: Root;
 let latest: ReturnType<typeof useRemoteDesktopSafety>;
@@ -56,7 +61,7 @@ const caps = {
   privacyScreen: false,
   hostMute: false,
 };
-function Probe({ focused = true }: { focused?: boolean }) {
+function Probe({ focused = true, viewOnly = false }: { focused?: boolean; viewOnly?: boolean }) {
   latest = useRemoteDesktopSafety(
     "computer",
     lease,
@@ -64,6 +69,9 @@ function Probe({ focused = true }: { focused?: boolean }) {
     focused,
     caps,
     h.request,
+    false,
+    false,
+    viewOnly,
   );
   return null;
 }
@@ -234,6 +242,46 @@ it("keeps host sync enabled across focus changes without sending redundant enabl
   expect(h.tick).toHaveBeenCalledTimes(2);
 });
 
+it("does not start or resume automatic clipboard sync in view-only mode", async () => {
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.tick).not.toHaveBeenCalled();
+  expect(h.request.mock.calls.some(([message]) => message.op === "clipboardSync")).toBe(false);
+
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(h.tick).toHaveBeenCalledTimes(1);
+});
+
+it("turns host clipboard sync off for view-only mode and on again afterwards", async () => {
+  const syncRequests = () =>
+    h.request.mock.calls
+      .map(([message]) => message)
+      .filter(({ op }) => op === "clipboardSync")
+      .map(({ lease, enabled }) => ({ lease, enabled }));
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+  ]);
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+    { lease: "lease", enabled: true },
+  ]);
+});
+
+it("keeps selected host protection active in view-only mode", async () => {
+  caps.privacyScreen = true;
+  caps.hostMute = true;
+  h.privacy = true;
+  h.hostMute = true;
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.request.mock.calls.map(([message]) => message.op)).toEqual(
+    expect.arrayContaining(["privacyScreen", "hostMute"]),
+  );
+});
+
 it("pauses background polling while manual clipboard work runs and resumes afterward", async () => {
   await act(async () => root.render(createElement(Probe)));
   expect(h.tick).toHaveBeenCalledTimes(1);
@@ -384,3 +432,16 @@ it("keeps clipboardSyncPermission across idle polls and remote writes until a lo
   });
   expect(latest.safetyNotice).toBeNull();
 });
+
+it.each(["ios", "android"])(
+  "never clears the phone itself, and trusts an empty read only on iOS: %s",
+  async (os) => {
+    h.platform.OS = os;
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.engine).toMatchObject({
+      localEmptyIsCleared: os === "ios",
+      remoteClear: false,
+    });
+    expect(h.engine.clearLocal).toBeUndefined();
+  },
+);

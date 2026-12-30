@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fastModeToStorage } from '@cindy/maker-shared';
-import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { createBotLanePermissionEvaluator } from '@cindy/maker-shared/execution-policy';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import {
@@ -34,6 +35,7 @@ import { buildDbWorkerBundle, createMigratedSmokeDb } from '../../__tests__/dbWo
 import { batchAutoReviewProjection, readAutoReviewProjection } from '../../autoReviewProjection.js';
 import { installDeletedTaskVectorCleanup } from '../../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../../scheduleIndexWrites.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../../manualAcpRebuild.js';
 import {
   ACTIVE_REMOTE_WORKER_PROXY_SQL,
@@ -84,7 +86,8 @@ const cachedAfterModuleImport = inlineDbWorkerCode.isInlineDbWorkerCodeCached();
 
 const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]> = [
   ['readSqliteMemoryLimits', readSqliteMemoryLimits],
-  ['createBotLanePermissionPolicy', createBotLanePermissionPolicy],
+  ['createBotLanePermissionEvaluator', createBotLanePermissionEvaluator],
+  ['groupLaneGuestPolicy', groupLaneGuestPolicy],
   ['createScheduledModelBaselineParser', createScheduledModelBaselineParser],
   ['isPluginEngineProviderIdShape', isPluginEngineProviderIdShape],
   ['createBotLanePermissionTransactions', createBotLanePermissionTransactions],
@@ -113,6 +116,7 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
   ['updatePluginPage', updatePluginPage],
   ['installDeletedTaskVectorCleanup', installDeletedTaskVectorCleanup],
   ['installHistorySessionWriteCounters', installHistorySessionWriteCounters],
+  ['installScheduleIndexWriteCounters', installScheduleIndexWriteCounters],
   ['isSqliteCorruption', isSqliteCorruption],
   ['createCorruptDbUnavailableError', createCorruptDbUnavailableError],
   ['viewStateCardSql', viewStateCardSql],
@@ -356,7 +360,7 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(52);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(54);
     expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(15);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();
@@ -378,5 +382,122 @@ describe('inlineDbWorkerCode lazy loading', () => {
     }
 
     expect(() => new Function(code)).not.toThrow();
+  });
+
+  it('embeds self-contained bot lane permission functions without external module references', () => {
+    const evaluatorSource = createBotLanePermissionEvaluator.toString();
+    const guestPolicySource = groupLaneGuestPolicy.toString();
+
+    expect(evaluatorSource).not.toMatch(/__vite_ssr_import_|import_/);
+    expect(guestPolicySource).not.toMatch(/__vite_ssr_import_|import_/);
+
+    const runIsolated = new Function(
+      'const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });\n'
+      + `const createBotLanePermissionEvaluator = ${evaluatorSource};\n`
+      + `const groupLaneGuestPolicy = ${guestPolicySource};\n`
+      + 'const { effectiveBotLanePermissionModeFromPolicy: effectiveBotLanePermissionMode } = createBotLanePermissionEvaluator();\n'
+      + 'return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };',
+    ) as () => {
+      groupLaneGuestPolicy: typeof groupLaneGuestPolicy;
+      effectiveBotLanePermissionMode: ReturnType<typeof createBotLanePermissionEvaluator>['effectiveBotLanePermissionModeFromPolicy'];
+    };
+    const policy = runIsolated();
+    const pluginHash = 'a'.repeat(64);
+
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:ro')).toBe('ro');
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:auto')).toBe('auto');
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:full')).toBe('full');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:1:policy:ro')).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('plan', 'group', 'group:g:access:tools:1:policy:ro')).toBe('plan');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:1:mask:u1:policy:ro')).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:2:mask:u1:policy:auto:talk:m1')).toBe('auto');
+    expect(policy.effectiveBotLanePermissionMode('acceptEdits', 'group', 'group:g:access:tools:2:policy:auto')).toBe('acceptEdits');
+    expect(policy.effectiveBotLanePermissionMode('default', 'group', 'group:g:access:tools:2:policy:auto')).toBe('default');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:2:mask:u1:policy:full:personal-digest')).toBe('bypassPermissions');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:guest:${pluginHash}`)).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}:ask`)).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}:auto`)).toBe('auto');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}`)).toBe('bypassPermissions');
+  });
+
+  it('scopes message.rewindUserAfterClear onlySteerUuid identically across bundle and inline workers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-rewind-steer-uuid-'));
+    let bundleTransport: WorkerThreadTransport | undefined;
+    let inlineTransport: WorkerThreadTransport | undefined;
+    try {
+      const drizzleDir = path.join(dir, 'drizzle');
+      writeSmokeDrizzleDir(drizzleDir);
+      const workerScriptPath = await buildDbWorkerBundle(path.join(dir, 'build'));
+      const runMode = async (mode: 'bundle' | 'inline') => {
+        const dbPath = path.join(dir, `rewind-${mode}.db`);
+        createMigratedSmokeDb(dbPath, { smokeName: `rewind-${mode}` });
+        const transport = new WorkerThreadTransport({
+          userId: `test-${mode}`,
+          dbPath,
+          drizzleDir,
+          betterSqliteModulePath: require.resolve('better-sqlite3'),
+          ...(mode === 'inline' ? { useInlineWorker: true } : { workerScriptPath }),
+        });
+        if (mode === 'bundle') bundleTransport = transport;
+        else inlineTransport = transport;
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER)`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, client_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL, agent_meta TEXT, rewind_at INTEGER)`,
+        });
+        await transport.send('exec', {
+          sql: `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count) VALUES ('s1', 'p', 'user', 4)`,
+        });
+        await transport.send('exec', {
+          sql: `INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, rewind_at) VALUES
+                ('m-u1', 's1', 'cid-steer', 'user', 's1', '{"delivery":"steer","uuid":"u1"}', NULL),
+                ('m-u2', 's1', 'cid-other-steer', 'user', 's2', '{"delivery":"steer","uuid":"u2"}', NULL),
+                ('m-turn', 's1', 'cid-turn', 'user', 'turn', NULL, NULL),
+                ('m-tomb', 's1', 'cid-tomb', 'message_tombstone', 'null', NULL, 100)`,
+        });
+        const wrongUuid = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-other-steer', rewoundAt: 200, discard: true, onlySteerUuid: 'u1' },
+        });
+        const turnAttempt = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-turn', rewoundAt: 201, discard: true, onlySteerUuid: 'u1' },
+        });
+        const tombAttempt = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-tomb', rewoundAt: 202, discard: true, onlySteerUuid: 'u1' },
+        });
+        const matched = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-steer', rewoundAt: 203, discard: true, onlySteerUuid: 'u1' },
+        });
+        const remaining = await transport.send('query', {
+          sql: `SELECT id, role FROM messages WHERE session_id = 's1' ORDER BY id ASC`,
+        });
+        await transport.close();
+        if (mode === 'bundle') bundleTransport = undefined;
+        else inlineTransport = undefined;
+        return { wrongUuid, turnAttempt, tombAttempt, matched, remaining };
+      };
+
+      const bundleRes = await runMode('bundle');
+      const inlineRes = await runMode('inline');
+      for (const res of [bundleRes, inlineRes]) {
+        expect(res.wrongUuid).toEqual({ changes: 0 });
+        expect(res.turnAttempt).toEqual({ changes: 0 });
+        expect(res.tombAttempt).toEqual({ changes: 0 });
+        expect(res.matched).toEqual({ changes: 1 });
+        expect(res.remaining).toEqual([
+          { id: 'm-tomb', role: 'message_tombstone' },
+          { id: 'm-turn', role: 'user' },
+          { id: 'm-u2', role: 'user' },
+        ]);
+      }
+    } finally {
+      if (bundleTransport) await bundleTransport.close();
+      if (inlineTransport) await inlineTransport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

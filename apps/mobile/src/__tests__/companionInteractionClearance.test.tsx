@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const phone = vi.hoisted(() => ({ os: 'android', width: 443, height: 986 }));
+vi.mock('@/session/SidebarToggleEcho', () => ({ SidebarToggleEcho: () => null, SidebarToggleTouches: ({ children }: any) => children }));
+vi.mock('react-native-reanimated', () => ({ default: {} }));
 vi.mock('expo-image', () => ({ Image: {} }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-router', () => ({
@@ -22,7 +24,8 @@ vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => ({ selected: 'none', a
 vi.mock('@/session/NativeResidentHistory', () => ({
   NativeHistoryHost: null, NativeHistorySlot: null, needsResidentHistoryUpgrade: false,
 }));
-vi.mock('@/session/ResidentHomeList', () => ({ useResidentHomeListContextBridge: (children: ReactNode) => children }));
+vi.mock('@/session/ResidentHomeList', () => ({ useResidentHomeListContextBridge: (children: ReactNode) => children,
+  useSessionPaneLayout: () => ({ detail: { x: 0, width: 400 } }) }));
 vi.mock('@/session/webviewRuntimeAssets', () => ({ clearWebViewRuntimeCache: () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { releaseIdleMessageCaches: () => {} },
@@ -47,7 +50,7 @@ vi.mock('react-native', () => ({
 import { RecentMessageHistories, RecentMessageHistoriesProvider } from '@/session/RecentMessageHistories';
 import { recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
 import {
-  companionInteractionBottomInset, mobileMessageListBottomPadding, mobileMessageListEndOffset,
+  mobileMessageListBottomPadding, mobileMessageListEndOffset, resolveSessionContentBottomInset,
 } from '@/session/messageScroll';
 import { spacing } from '@/theme/tokens';
 
@@ -57,7 +60,7 @@ const COLLAPSED_CARD = 44;
 let container: HTMLDivElement;
 let root: Root;
 
-function CardList({ inset, composer, account }: { inset: number; composer: number; account: string }) {
+function CardList({ inset, composer, account }: { inset: number | undefined; composer: number; account: string }) {
   const [collapsed, setCollapsed] = useState(false);
   const card = collapsed ? COLLAPSED_CARD : EXPANDED_CARD;
   const padding = mobileMessageListBottomPadding(composer, inset);
@@ -66,11 +69,17 @@ function CardList({ inset, composer, account }: { inset: number; composer: numbe
   return <button data-account={account} data-collapsed={collapsed} data-card-bottom={HISTORY + card - offset}
     onClick={() => setCollapsed(value => !value)} />;
 }
-function Conversation({ kind = 'phone_diagnostics', composer, composerEditable = true, account = 'first' }: {
-  kind?: string; composer: number; composerEditable?: boolean; account?: string;
+function Conversation({ composer, composerEditable = true, account = 'first' }: {
+  composer: number; composerEditable?: boolean; account?: string;
 }) {
-  const inset = companionInteractionBottomInset({
-    platform: phone.os, kind, collapsed: false, composerEditable, bottomOverlayHeight: composer, gap: spacing.md,
+  const inset = resolveSessionContentBottomInset({
+    bottomOverlayHeight: composer,
+    companionInlineInteraction: true,
+    inlineFeedbackInteraction: false,
+    shareSelectionActive: false,
+    composerSlot: composerEditable ? 'editable' : 'pending-interaction',
+    nativeComposerFrameAvailable: phone.os === 'ios',
+    inlineGap: spacing.md,
   });
   return <RecentMessageHistoriesProvider>
     <RecentMessageHistories key={account} activeKey={recentTaskKey({ deviceId: 'computer', sessionId: 'topic' })} bottomInset={composer}>
@@ -133,7 +142,13 @@ it('keeps the card clear after switching accounts', async () => {
 });
 
 it('adds no composer space when another request has replaced the composer', () => {
-  expect(companionInteractionBottomInset({
-    platform: 'android', kind: 'phone_diagnostics', collapsed: false, composerEditable: false, bottomOverlayHeight: 24, gap: spacing.md,
+  expect(resolveSessionContentBottomInset({
+    bottomOverlayHeight: 24,
+    companionInlineInteraction: true,
+    inlineFeedbackInteraction: false,
+    shareSelectionActive: false,
+    composerSlot: 'pending-interaction',
+    nativeComposerFrameAvailable: false,
+    inlineGap: spacing.md,
   })).toBe(spacing.md);
 });

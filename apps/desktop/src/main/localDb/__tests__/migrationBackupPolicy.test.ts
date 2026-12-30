@@ -291,7 +291,7 @@ describe('isAdditiveOnlyCompanionScript', () => {
 
   it('classifies real desktop drizzle migrations accurately', () => {
     const bySeq = new Map(listMigrations(desktopDrizzle).map((m) => [m.seq, m]));
-    for (const seq of [178, 181, 182]) {
+    for (const seq of [178, 181, 182, 183]) {
       const m = bySeq.get(seq)!;
       expect(
         decideMigrationBackupRequirement({
@@ -406,6 +406,37 @@ describe('runMigrations pre-migration backup skip policy', () => {
       db
         .prepare(
           "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_session_visible'",
+        )
+        .get(),
+    ).toBeDefined();
+  });
+
+  it('skips full backup for 0183 pure additive authority partial index companion script', async () => {
+    const base = '0183_partial_messages_authority_index';
+    fs.copyFileSync(path.join(desktopDrizzle, `${base}.sql`), path.join(drizzleDir, `${base}.sql`));
+    fs.copyFileSync(
+      path.join(desktopDrizzle, 'scripts', `${base}.ts`),
+      path.join(drizzleDir, 'scripts', `${base}.ts`),
+    );
+    fs.writeFileSync(
+      path.join(drizzleDir, '0181_add_col.sql'),
+      'ALTER TABLE `sessions` ADD `extra_col` text;',
+    );
+    fs.writeFileSync(
+      path.join(drizzleDir, '0182_noop.sql'),
+      'SELECT 1;',
+    );
+    const backupSpy = vi.spyOn(db, 'backup');
+
+    await runMigrations(db, file);
+
+    expect(backupSpy).not.toHaveBeenCalled();
+    expect(listIsoBackups(file)).toEqual([]);
+    expect(readSchemaVersion(db)).toBe(183);
+    expect(
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_session_authority'",
         )
         .get(),
     ).toBeDefined();

@@ -23,7 +23,7 @@ import {
   sharedTaskGuestForceConfirmToolCall,
 } from '../../im/shared/channelToolPolicy';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
-import { execServerActions, execServerCommand } from '../controller/execServerRelay';
+import { execServerActions } from '../controller/execServerRelay';
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
@@ -61,6 +61,12 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('carries an Ultrafast plugin engine start to the engine computer', () => {
+  const options = { model: 'm', fastMode: 'ultrafast' } as Parameters<typeof encodeStartOptions>[0];
+  expect(decodeStartOptions(encodeStartOptions(options, 'acp')).fastMode).toBe('ultrafast');
+  expect(encodeStartOptions(options, 'codex')).not.toHaveProperty('fastMode');
+});
+
 it('only enables strict native resume for an explicit request with an original session', () => {
   const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
   const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
@@ -93,6 +99,10 @@ it('settles a hosted task budget against this computer\'s route', () => {
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
     .toEqual({ contextWindowBudget: 800_000 });
   expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
+  resolve.mockClear();
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve, { guest: true }))
+    .toEqual({ contextWindowBudget: 800_000 });
+  expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000, { guest: true });
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
   resolve.mockClear();
   expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});
@@ -488,6 +498,36 @@ describe('remote AgentSessionHandle close', () => {
     expect(callWithId).toHaveBeenCalledTimes(2);
   });
 
+  it('requires current executor support before sending Cindy message context', async () => {
+    const callWithId = vi.fn(async () => undefined);
+    const started = { id: 'remote', model: 'm', shadowDir: '', imessageSendContext: true, methods: [], state: {} };
+    const controller = createRemoteAgentHandle({
+      client: { callWithId } as unknown as RemoteAgentRunClient,
+      started: parseStartedInfo(started, 'pi'),
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      recordApproval() {}, newId: () => 'req', dispose: async () => undefined,
+    });
+    const origin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+    const policy = { origin, confirmationSurface: 'desktop' as const, forceConfirmToolCall: channelGuestForceConfirmToolCall };
+    const message = { type: 'user' as const, content: 'work' };
+    await expect(controller.handle.send(message, { turnPermissionPolicy: policy })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    await expect(controller.handle.steer!(message, { [MAIN_OWNED_SEND_CONTEXT]: { origin } })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    expect(callWithId).not.toHaveBeenCalled();
+    await controller.handle.send(message, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'feishu', taskId: 'feishu-1' },
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: channelForceConfirmToolCall,
+      },
+    });
+    controller.onReconnected(parseStartedInfo({ ...started, cindySendContext: true }, 'pi'));
+    await controller.handle.send(message, { turnPermissionPolicy: policy, [MAIN_OWNED_SEND_CONTEXT]: { origin } });
+    expect(callWithId).toHaveBeenCalledTimes(2);
+    controller.onReconnected(parseStartedInfo(started, 'pi'));
+    await expect(controller.handle.send(message, { turnPermissionPolicy: policy })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    expect(callWithId).toHaveBeenCalledTimes(2);
+  });
+
   it('refreshes optional handle methods when reconnect changes peer methods', async () => {
     const call = vi.fn(async () => undefined);
     const onWritableDirs = vi.fn();
@@ -837,10 +877,12 @@ describe('confirmations raised on this computer', () => {
 
 describe('exec-server relay gate', () => {
   it('maps exec-server requests to the actions checked on this computer', () => {
-    expect(execServerCommand(['/bin/zsh', '-lc', 'echo hi'])).toBe('echo hi');
-    expect(execServerCommand(['git', 'status'])).toBe('git status');
-    expect(execServerActions('process/start', { argv: ['/bin/bash', '-c', 'rm -rf /x'], cwd: `file://${root}` }, '/w'))
-      .toEqual([{ kind: 'exec', command: 'rm -rf /x', cwd: root }]);
+    const start = (argv: string[]) => execServerActions('process/start', { argv, cwd: pathToFileURL(root).href }, '/w');
+    expect(start(['git', 'status'])).toEqual([expect.objectContaining({ kind: 'exec', command: 'git status', cwd: root })]);
+    if (process.platform !== 'win32') {
+      expect(start(['/bin/zsh', '-lc', 'echo hi'])).toEqual([{ kind: 'exec', command: 'echo hi', cwd: root }]);
+      expect(start(['/bin/bash', '-c', 'rm -rf /x'])).toEqual([{ kind: 'exec', command: 'rm -rf /x', cwd: root }]);
+    }
     expect(execServerActions('fs/writeFile', { path: `file://${root}/a.txt`, dataBase64: '' }, '/w'))
       .toEqual([{ kind: 'write', path: path.join(root, 'a.txt') }]);
     expect(execServerActions('fs/readFile', { path: `file://${root}/.env` }, '/w'))
@@ -857,6 +899,32 @@ describe('exec-server relay gate', () => {
     expect(execServerActions('fs/canonicalize', { path: pathToFileURL(skills).href }, '/w')).toEqual([]);
     expect(execServerActions('fs/futureMethod', { path: pathToFileURL(skills).href }, '/w'))
       .toEqual([{ kind: 'write', path: skills }]);
+  });
+
+  it('checks a start by its program, its arguments and the command it contains', () => {
+    const gate = (mode: 'full' | 'normal' | 'plan') => new ExecutorGate(new ExecutorWorkspace({ workingDir: root }), mode, Date.now, {
+      confirmCredentials: true, homeDir: path.join(path.parse(root).root, 'Users', 'someone'),
+    });
+    const allowed = (mode: 'full' | 'normal' | 'plan', argv: string[]) =>
+      execServerActions('process/start', { argv, cwd: pathToFileURL(root).href }, root).map((action) => gate(mode).authorize(action).ok);
+    for (const start of [['cmd.exe', '/d', '/c'], ['powershell.exe', '-NoProfile', '-Command'], [path.join(root, 'bash'), '-c']]) {
+      expect(allowed('full', [...start, 'echo hi'])).toEqual([true]);
+      expect(allowed('normal', [...start, 'echo hi'])).toEqual([false]);
+      expect(allowed('plan', [...start, 'echo hi'])).toEqual([false]);
+      expect(allowed('full', [...start, 'cat .env'])).toEqual([false]);
+    }
+    const users = path.join(path.parse(root).root, 'Users');
+    for (const shell of [['bash', '--noprofile', '-c'], [path.join(root, 'bash'), '-c'], ['bash', '-e', '-c', '-u']]) {
+      expect(allowed('full', [...shell, "echo 'hi'"])).toEqual([true]);
+      expect(allowed('full', [...shell, `rm -rf '${users}'`])).toEqual([false]);
+      expect(allowed('full', [...shell, "cat '.env'"])).toEqual([false]);
+      expect(allowed('full', [...shell, "git show HEAD:a.txt; cat '.env'"])).toEqual([false]);
+    }
+    expect(allowed('plan', ['./link/../../usr/bin/ls'])).toEqual([false]);
+    expect(allowed('full', ['cmd.exe', '/c', 'rd /s /q', users])).toEqual([false]);
+    expect(allowed('normal', [path.join(root, 'tool'), 'x'])).toEqual([true]);
+    expect(allowed('plan', [path.join(root, 'tool'), 'x'])).toEqual([false]);
+    expect(allowed('plan', ['ls', '-la'])).toEqual([true]);
   });
 
   it('lets read-only exec-server operations follow the read rules (#5764)', () => {
@@ -1135,6 +1203,61 @@ describe('wire payloads', () => {
       { turnPolicy: { origin: { kind: 'im', channel: 'future-channel' } } },
       { cindy: { mainOwned: { origin: { kind: 'im', channel: 'future-channel' } } } },
     ]) await expect(decodeSendOptions(value, callbacks)).rejects.toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('preserves Cindy message permission origin alongside Feishu while rejecting unknown channels', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const cindyOrigin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+    const encodedCindy = await encodeSendOptions({
+      turnPermissionPolicy: {
+        origin: cindyOrigin,
+        confirmationSurface: 'desktop',
+        forceConfirmToolCall: channelGuestForceConfirmToolCall,
+      },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: cindyOrigin, rawChannelText: 'hello from peer' },
+    }, async () => Buffer.alloc(0));
+    const decodedCindy = await decodeSendOptions(JSON.parse(JSON.stringify(encodedCindy.wire)), callbacks);
+    expect(decodedCindy.turnPermissionPolicy?.origin).toEqual(cindyOrigin);
+    expect(decodedCindy.turnPermissionPolicy?.forceConfirmToolCall).toBe(channelGuestForceConfirmToolCall);
+    expect(decodedCindy[MAIN_OWNED_SEND_CONTEXT]).toEqual({ origin: cindyOrigin, rawChannelText: 'hello from peer' });
+
+    const feishuOrigin = { kind: 'im', channel: 'feishu', taskId: 'feishu-1' } as const;
+    const encodedFeishu = await encodeSendOptions({
+      turnPermissionPolicy: {
+        origin: feishuOrigin,
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: channelForceConfirmToolCall,
+      },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: feishuOrigin, rawChannelText: 'hello from feishu' },
+    }, async () => Buffer.alloc(0));
+    const decodedFeishu = await decodeSendOptions(JSON.parse(JSON.stringify(encodedFeishu.wire)), callbacks);
+    expect(decodedFeishu.turnPermissionPolicy?.origin).toEqual(feishuOrigin);
+    expect(decodedFeishu[MAIN_OWNED_SEND_CONTEXT]).toEqual({ origin: feishuOrigin, rawChannelText: 'hello from feishu' });
+
+    for (const value of [
+      { turnPolicy: { origin: { kind: 'im', channel: 'unknown-channel' } } },
+      { turnPolicy: { origin: { kind: 'im', channel: 'toString' } } },
+      { cindy: { mainOwned: { origin: { kind: 'im', channel: 'unknown-channel' } } } },
+      { cindy: { mainOwned: { origin: { kind: 'im', channel: 'constructor' } } } },
+    ]) await expect(decodeSendOptions(value, callbacks)).rejects.toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('roundtrips append-only executionActor and ignores malformed values from older or foreign peers', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const actor = { version: 1 as const, kind: 'guest' as const, surface: 'shared-task' };
+    const encoded = await encodeSendOptions({ executionActor: actor }, async () => Buffer.alloc(0));
+    expect(encoded.wire.cindy?.executionActor).toEqual(actor);
+    const decoded = await decodeSendOptions(JSON.parse(JSON.stringify(encoded.wire)), callbacks);
+    expect(decoded.executionActor).toEqual(actor);
+
+    for (const malformed of [
+      { cindy: { executionActor: { version: 2, kind: 'guest' } } },
+      { cindy: { executionActor: { version: 1, kind: 'bogus' } } },
+      { cindy: { executionActor: 'owner' } },
+    ]) {
+      const legacyDecoded = await decodeSendOptions(malformed, callbacks);
+      expect(legacyDecoded.executionActor).toBeUndefined();
+    }
   });
 
   it('carries Auto-review references in Main context and re-projects them on decode', async () => {

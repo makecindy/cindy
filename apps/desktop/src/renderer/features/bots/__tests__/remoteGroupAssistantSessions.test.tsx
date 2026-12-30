@@ -120,6 +120,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteInitialDiscoverySettled: () => true,
   useRemoteBootstrapLoadingDeviceIds: () => new Set(),
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => {
+  const readNone = () => undefined;
+  return { useInboxAutoRuns: () => readNone };
+});
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
 }));
@@ -146,10 +150,14 @@ vi.mock('@/lib/makerChatStore', () => {
       ensureInitialMessages: vi.fn(),
       getRunningSnapshot: () => running,
       subscribeAll: () => () => {},
+      subscribePendingInteractions: () => () => {},
+      peekPendingInteractions: () => null,
     },
   };
 });
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKinds: () => new Map(),
+  subscribeSessionAttention: () => () => {},
   useSessionAttentionKinds: () => new Map(),
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({

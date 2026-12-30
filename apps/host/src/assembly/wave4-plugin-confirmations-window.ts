@@ -6,6 +6,7 @@ import {
   createPluginConfirmationWindowCapabilities,
   type HostPluginWindowPrompts,
 } from '../agent/wave4/pluginConfirmationsCore.js';
+import { pluginPreviewAddresses } from '../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
 import { createHostPluginWindowOpens, type HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createHostPluginTaskFocus, type HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import {
@@ -43,6 +44,7 @@ export interface Wave4ConfirmationsWiringPorts {
   now?: () => number;
   forgeConfirmTimeoutMs?: number;
   confirmTimeoutMs?: number;
+  isRemoteCallActive?: (id: string, callId?: string) => boolean;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -70,7 +72,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   prompts: T,
   confirmations: Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>,
   ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'platform' | 'now' | 'log'>
-    & Partial<Pick<Wave4ConfirmationsWiringPorts, 'admission' | 'drafts'>>,
+    & Partial<Pick<Wave4ConfirmationsWiringPorts, 'admission' | 'drafts' | 'isRemoteCallActive'>>,
 ): T & {
   readonly windowOpens: HostPluginWindowOpens;
   readonly pickDialogs: HostPluginPickDialogs;
@@ -80,6 +82,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   const windowOpens = createHostPluginWindowOpens({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
+    rememberPreview: pluginPreviewAddresses.note,
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });
@@ -87,6 +90,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
     platform: () => ports.platform?.(),
+    ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });
@@ -153,6 +157,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     ...(ports.now ? { now: ports.now } : {}),
     ...(ports.forgeConfirmTimeoutMs !== undefined ? { forgeConfirmTimeoutMs: ports.forgeConfirmTimeoutMs } : {}),
     ...(ports.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: ports.confirmTimeoutMs } : {}),
+    ...(ports.isRemoteCallActive ? { isRemoteCallActive: ports.isRemoteCallActive } : {}),
     log: ports.log,
   });
   const pluginWindowPrompts = withPluginWindowOpens(prompts, confirmations, ports);

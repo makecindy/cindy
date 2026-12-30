@@ -177,4 +177,49 @@ describe('sniffMediaMime', () => {
     expect(sniffMediaMime(new Uint8Array())).toBeNull();
     expect(sniffMediaMime(new Uint8Array([0xff]))).toBeNull();
   });
+
+  it('recognizes valid WAV headers with odd RIFF declaredSize from macOS afconvert 24-bit and Python wave 8-bit', () => {
+    const afconvert24BitMonoHeader = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0xbf, 0x90, 0x00, 0x00,
+      0x57, 0x41, 0x56, 0x45,
+      0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00,
+      0x01, 0x00, 0x01, 0x00, 0x80, 0x3e, 0x00, 0x00,
+      0x80, 0xbb, 0x00, 0x00, 0x03, 0x00, 0x18, 0x00,
+      0x46, 0x4c, 0x4c, 0x52, 0xcc, 0x0f, 0x00, 0x00,
+    ]);
+    const pythonWave8BitMono = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x25, 0x00, 0x00, 0x00,
+      0x57, 0x41, 0x56, 0x45,
+      0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00,
+      0x01, 0x00, 0x01, 0x00, 0x40, 0x1f, 0x00, 0x00,
+      0x40, 0x1f, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00,
+      0x64, 0x61, 0x74, 0x61, 0x01, 0x00, 0x00, 0x00,
+      0x80,
+    ]);
+
+    expect(sniffMediaMime(afconvert24BitMonoHeader)).toBe('audio/wav');
+    expect(sniffMediaMime(pythonWave8BitMono)).toBe('audio/wav');
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'JUNK', size: 3 }, { id: 'fmt ', size: 16 }], 51))).toBe('audio/wav');
+  });
+
+  it('keeps even-RIFF-size WAV accepted and rejects invalid, truncated WAV or odd-RIFF-size WebP', () => {
+    const truncatedHeader = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x25, 0x00, 0x00, 0x00,
+      0x57, 0x41, 0x56, 0x45,
+      0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00,
+    ]);
+
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'fmt ', size: 16 }], 36))).toBe('audio/wav');
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'fmt ', size: 16 }], 11))).toBeNull();
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'fmt ', size: 16 }], 10))).toBeNull();
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'JUNK', size: 16 }], 37))).toBeNull();
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'fmt ', size: 15 }], 35))).toBeNull();
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'fmt ', size: 41 }], 61))).toBeNull();
+    expect(sniffMediaMime(truncatedHeader)).toBeNull();
+    expect(
+      sniffMediaMime(riff('WAVE', [{ id: 'JUNK', size: 32 }, { id: 'fmt ', size: 16 }], 69).subarray(0, 32)),
+    ).toBeNull();
+    expect(sniffMediaMime(riff('WAVE', [{ id: 'JUNK', size: 4 }, { id: 'fmt ', size: 16 }], 23))).toBeNull();
+    expect(sniffMediaMime(riff('WEBP', [{ id: 'VP8X', size: 10 }], 23))).toBeNull();
+  });
 });

@@ -5,63 +5,21 @@ appId: ${APP_ID}
 - extendedWaitUntil:
     visible: "Mock image fixture"
     timeout: 10000
-- assertVisible:
-    id: "message.filePreviewButton"
-- tapOn:
-    id: "message.filePreviewButton"
-- extendedWaitUntil:
-    visible:
-      id: "message.payloadModal"
-    timeout: 10000
-- assertVisible:
-    id: "message.payloadViewerHeader"
-- assertVisible:
-    id: "message.payloadViewerBody"
-- assertVisible: "mock-spec.md"
-- assertVisible:
-    id: "message.filePayloadBody"
-- assertVisible:
-    id: "message.payloadPathActions"
-- assertVisible:
-    id: "message.copyFilePathButton"
-- tapOn:
-    id: "message.filePreviewLoadButton"
-- extendedWaitUntil:
-    notVisible:
-      id: "message.filePreviewLoadButton"
-    timeout: 10000
-- tapOn:
-    id: "message.copyFilePathButton"
-- extendedWaitUntil:
-    visible:
-      id: "message.copyFilePathStatus"
-    timeout: 5000
-- tapOn:
-    id: "message.payloadCloseButton"
-- tapOn:
-    id: "message.filePreviewButton.pdf"
-- extendedWaitUntil:
-    visible:
-      id: "message.fileFallbackStatus.pdf"
-    timeout: 10000
-- assertVisible:
-    id: "message.copyFilePathButton"
-- assertVisible:
-    id: "message.payloadPathActions"
-- tapOn:
-    id: "message.payloadCloseButton"
-- tapOn:
-    id: "message.filePreviewButton.drawio"
-- extendedWaitUntil:
-    visible:
-      id: "message.fileFallbackStatus.drawio"
-    timeout: 10000
-- assertVisible:
-    id: "message.copyFilePathButton"
-- assertVisible:
-    id: "message.payloadPathActions"
-- tapOn:
-    id: "message.payloadCloseButton"
+- runFlow:
+    file: attachment_document.yaml
+    env:
+      CHIP_ID: message.filePreviewButton
+      DOCUMENT_NAME: mock-spec[.]md
+- runFlow:
+    file: attachment_document.yaml
+    env:
+      CHIP_ID: message.filePreviewButton.pdf
+      DOCUMENT_NAME: mock-spec[.]pdf
+- runFlow:
+    file: attachment_document.yaml
+    env:
+      CHIP_ID: message.filePreviewButton.drawio
+      DOCUMENT_NAME: workflow[.]drawio
 - tapOn:
     text: "展开已工作.*"
 - extendedWaitUntil:
@@ -75,7 +33,26 @@ appId: ${APP_ID}
       id: "message.diffPayloadBody"
     timeout: 10000
 - assertVisible:
+    id: "message.payloadModal"
+- assertVisible:
+    id: "message.payloadViewerBody"
+- assertVisible:
+    id: "preview.header"
+- assertVisible:
+    id: "preview.title"
+- tapOn:
+    id: "preview.more"
+- extendedWaitUntil:
+    visible: "^(Copy detail content|复制详情内容)$"
+    timeout: 5000
+- assertNotVisible: "^(Open detail link|打开详情链接)$"
+- tapOn: "^(Copy detail content|复制详情内容)$"
+- tapOn:
     id: "message.copyFilePathButton"
+- extendedWaitUntil:
+    visible:
+      id: "message.copyFilePathStatus"
+    timeout: 5000
 - assertVisible:
     id: "message.payloadPathActions"
 - tapOn:
@@ -88,5 +65,12 @@ appId: ${APP_ID}
     visible:
       id: "message.diffFilePreviewReady"
     timeout: 10000
+- assertVisible:
+    id: "message.diffFilePreviewText"
+    text: "(?s).*Mock remote file.*"
 - tapOn:
-    id: "message.payloadCloseButton"
+    id: "preview.close"
+- assertNotVisible:
+    id: "message.payloadModal"
+- assertVisible:
+    id: "message.diffPreviewButton"

@@ -18,6 +18,7 @@ vi.mock('node:worker_threads', async () => {
   } };
 });
 import { PluginTaskWriter } from '../../../maker-ipc/pluginTaskWriterCore.js';
+import { RemoteInvokeTiming, observeRemoteInvoke } from '../../../device-link/remoteInvokeTiming.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport';
 afterEach(() => {
   vi.useRealTimers();
@@ -85,6 +86,58 @@ it('renews the queued budget after sleep even when a reply precedes the queue ti
   replyToLatest();
   await closing;
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('distinguishes a timeout after dispatch from a different request expiring in the queue', async () => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const sent = new RemoteInvokeTiming(undefined, 'local-db:messages:view');
+  const queued = new RemoteInvokeTiming(undefined, 'maker:close-session');
+  const requests = Promise.allSettled([
+    sent.measure('handler', () => transport.send('query')),
+    queued.measure('handler', () => transport.send('queryOne')),
+  ]);
+  vi.advanceTimersByTime(100);
+  await expect(requests).resolves.toMatchObject([
+    { status: 'rejected', reason: { code: DB_TRANSPORT_OUTCOME_UNKNOWN } },
+    { status: 'rejected', reason: { code: DB_TRANSPORT_NOT_SENT } },
+  ]);
+  expect(sent.database).toMatchObject({ submitted: 1, dispatched: 1, timeouts: 1, queueTimeouts: 0, measured: 0 });
+  expect(queued.database).toMatchObject({ submitted: 1, dispatched: 0, timeouts: 0, queueTimeouts: 1, maxQueueMs: 100 });
+  expect(new RemoteInvokeTiming(undefined, 'unknown').database).toBeUndefined();
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+});
+
+it('keeps a queued remote read attached to its own handler across an unrelated worker reply', async () => {
+  vi.useFakeTimers();
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
+  const report = vi.fn();
+  const timing = new RemoteInvokeTiming(undefined, 'local-db:messages:nav-index');
+  const finish = observeRemoteInvoke(timing, report);
+  const blocker = transport.send('rawAll', { sql: 'SECRET_BLOCKER' });
+  const read = timing.measure('handler', () => transport.send('rawAll', { sql: 'SECRET_PROMPT' }));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(report.mock.calls[0]?.[0].database).toMatchObject({ submitted: 1, dispatched: 0, replies: 0 });
+  replyToLatest();
+  await blocker;
+  expect(JSON.stringify(h.worker!.sent)).not.toContain('invokeTiming');
+  const start = performance.timeOrigin + performance.now();
+  await vi.advanceTimersByTimeAsync(300);
+  h.worker!.emit('message', { id: h.worker!.sent.at(-1)!.id, ok: true, result: 'SECRET_RESULT',
+    timing: { startedAt: start + 20, finishedAt: start + 270 } });
+  await expect(read).resolves.toBe('SECRET_RESULT');
+  finish();
+  expect(report.mock.calls[0]?.[0].database.dispatched).toBe(0);
+  expect(report.mock.calls[1]?.[0]).toMatchObject({ outcome: 'settled', database: {
+    submitted: 1, dispatched: 1, replies: 1, measured: 1, queueTimeouts: 0, timeouts: 0,
+    maxQueueMs: 5_000, maxWorkerWaitMs: 20, maxWorkerExecutionMs: 250, maxDeliveryMs: 30,
+  } });
+  expect(JSON.stringify(report.mock.calls)).not.toContain('SECRET');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
 });
 
 it('separates transport queue, worker wait, execution and main delivery without logging private arguments', async () => {

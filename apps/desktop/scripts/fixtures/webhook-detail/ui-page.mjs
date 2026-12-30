@@ -12,6 +12,9 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
   },
   cases: {
+    'cron-full': { about: '完整工作日列表显示本地化摘要', data: { cronExpr: '0 9 * * 1,2,3,4,5', weekdays: true } },
+    'cron-range': { about: '工作日范围显示相同的本地化摘要', data: { cronExpr: '0 9 * * 1-5', weekdays: true } },
+    'cron-partial': { about: '部分工作日保留原 Cron', data: { cronExpr: '0 9 * * 1,3,5' } },
     'expired-order': { about: '全部列表的同组已到期项排在近期暂停和活跃项之后', viewport: { width: 960, height: 640 }, data: {} },
     expired: { about: '已到期的一次性自动化显示保留期限与未读失败保护', data: {} },
     'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
@@ -32,6 +35,19 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.data.cronExpr) {
+      const summary = ui.data.weekdays
+        ? await ui.t('scheduler.presentation.summary.weekdays', { time: '09:00' })
+        : ui.data.cronExpr;
+      const metadata = page.locator('header p[title]');
+      await metadata.waitFor();
+      const text = await metadata.innerText();
+      const title = await metadata.getAttribute('title');
+      if (!text.startsWith(`${summary} · `) || !title?.startsWith(`${summary} · `)) {
+        throw new Error(`Expected run history summary "${summary}", got text "${text}" and title "${title}"`);
+      }
+      return;
+    }
     if (ui.case === 'expired-order') {
       const rows = page.locator('aside [data-schedule-key]');
       await rows.nth(2).waitFor();

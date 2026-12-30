@@ -55,23 +55,27 @@ it('rejects the next document submitting the previous prepared package before up
   expect(h.upload).not.toHaveBeenCalled();
 });
 
-it.each(['failed', 'expired', 'awaiting_upload'] as const)('only reconciles the original operation after a lost reply (%s)', async status => {
+it.each(['failed', 'expired', 'awaiting_upload', 'validating'] as const)('reconciles the original operation after a lost reply (%s)', async status => {
   const request = { sizeBytes: 12, sha256: summary.sha256, source: 'manual' as const,
     target: { ghostId: 'hello', pluginId: null, version: '1', expectedRelease: null } };
   const value: Submission = { entry: entry(), request, prepared: summary, controller: new AbortController(),
     stage: 'prepared', operation: null, errorCode: null };
+  const nonTerminal = status === 'awaiting_upload' || status === 'validating';
   const operation = vi.fn().mockResolvedValueOnce({ operationId: 'old', status, receipt: null })
     .mockResolvedValue({ operationId: 'old', status: 'expired', receipt: null });
-  const prepare = vi.fn(), commit = vi.fn(), write = vi.fn(), upload = vi.fn();
+  const prepare = vi.fn(), commit = vi.fn(), write = vi.fn(), upload = vi.fn(), clear = vi.fn();
   await executeContributionSubmit(value, {
     api: { operation, detail: vi.fn() }, writer: () => ({ prepare, commit }), putLocalFile: upload,
     pendingCommits: () => [{ operationId: 'old', request, installationDir: 'dir', approvalToken: '1', instanceId: 'hello', contentSha256: summary.sha256 }],
-    writePendingCommits: write, clearPendingCommit() {}, assertContributionOwner() {}, assertWritableInstance() {},
+    writePendingCommits: write, clearPendingCommit: clear, assertContributionOwner() {}, assertWritableInstance() {},
     assertPreparedInstallation() {}, assertClientPublishingTarget() {}, endpoint: () => '', development: false,
   });
-  expect(operation.mock.calls).toEqual(status === 'awaiting_upload' ? [['old'], ['old']] : [['old']]);
+  expect(operation.mock.calls).toEqual(nonTerminal ? [['old'], ['old']] : [['old']]);
   expect(value.operation?.status).toBe(status === 'failed' ? 'failed' : 'expired');
-  for (const fn of [prepare, commit, write, upload]) expect(fn).not.toHaveBeenCalled();
+  expect(clear).toHaveBeenCalledExactlyOnceWith('A', 'old');
+  if (nonTerminal) expect(commit).toHaveBeenCalledExactlyOnceWith('old');
+  else expect(commit).not.toHaveBeenCalled();
+  for (const fn of [prepare, write, upload]) expect(fn).not.toHaveBeenCalled();
 });
 
 it('rechecks the document after waiting for the marker lock', async () => {

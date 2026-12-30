@@ -1,3 +1,5 @@
+import { deviceName } from '../device-link/deviceName.js';
+import { uiText } from '../uiText.js';
 import { randomUUID } from 'node:crypto';
 import type { Maker } from '@cindy/maker-core';
 import type { CustomMcpConfig } from '../../shared/customMcp.js';
@@ -116,6 +118,7 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
       url: address,
       transport: values.transport as 'http' | 'sse',
       headers: before?.headers ?? {},
+      ...(before?.headersUnreadable ? { headersUnreadable: true } : {}),
     };
   };
   const invoke = async (channel: string, args: unknown[], execution: ManagementExecution) => {
@@ -170,7 +173,7 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
         async run(values, execution) {
           await check(execution);
           const next = config(values, server);
-          if (next.url !== server.url && (hadToken || Object.keys(server.headers).length))
+          if (next.url !== server.url && (hadToken || server.headersUnreadable || Object.keys(server.headers).length))
             throw new Error('MANAGEMENT_MCP_CLEAR_CREDENTIALS_FIRST');
           await invoke('maker:mcp:custom:update', [next], execution);
         },
@@ -197,9 +200,10 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
         const name = values.headerName!.trim();
         if (['__proto__', 'constructor', 'prototype'].includes(name))
           throw new Error('MANAGEMENT_INVALID_INPUT');
+        const { headersUnreadable: _ignored, ...rest } = server;
         await invoke(
           'maker:mcp:custom:update',
-          [{ ...server, headers: { ...server.headers, [name]: values.headerValue! } }],
+          [{ ...rest, headers: { ...server.headers, [name]: values.headerValue! } }],
           execution,
         );
       },
@@ -220,7 +224,11 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
           await check(execution);
           const headers = { ...server.headers };
           delete headers[values.headerName!];
-          await invoke('maker:mcp:custom:update', [{ ...server, headers }], execution);
+          await invoke(
+            'maker:mcp:custom:update',
+            [{ ...server, headers, ...(Object.keys(headers).length === 0 ? { headersUnreadable: false } : {}) }],
+            execution,
+          );
         },
       });
     if (hadToken)
@@ -246,7 +254,12 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
         credentials.remove(server.id);
       },
     });
-    entries.push({ id: resource, label: server.name, status: 'available', actions });
+    entries.push({
+      id: resource, label: server.name, status: 'available', actions,
+      ...(!hadToken && !server.headersUnreadable && !Object.keys(server.headers).length ? {
+        description: [deviceName(), uiText('settings.mcp.oauthRemote', 'For OAuth, sign in on this computer in Settings → External tools.')].join(' · ').slice(0, 512),
+      } : {}),
+    });
   }
   caller.assertCurrent();
   return entries;

@@ -4,6 +4,7 @@ import { createLogger } from '@/lib/logger';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { gitReviewApiFor } from '@/lib/gitReviewTransport';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import type {
   ReviewBranchDiffData,
   ReviewCommitDiffData,
@@ -248,6 +249,14 @@ function useGitReviewLoad<T>(
       unsubscribe();
     };
   }, [sessionId, enabled, debouncedLoad, scheduleDebouncedRefresh, cancelTurnStartRefresh]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    return onRepositoryTrusted(() => {
+      if (enabled) load();
+      else dirtyWhileHiddenRef.current = true;
+    });
+  }, [sessionId, enabled, load]);
 
   return { data, loading, error, errorCode, refresh: load, setData };
 }

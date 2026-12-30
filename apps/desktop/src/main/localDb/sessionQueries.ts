@@ -11,7 +11,10 @@ import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
-import { sessionToCamel, type SessionRowWithCount } from './mapper';
+import { finalizePlainPreview, sessionToCamel, type SessionRowWithCount } from './mapper';
+import { sessionListRevision } from './ipc/sessionListSingleFlight.js';
+import { withSyncReadBatch } from '../readBatchScope.js';
+import { scanPreviewRows } from './previewScan.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
@@ -67,6 +70,7 @@ const LATEST_MSG_ROLE_SQL = sql<string | null>`(
 )`.as('latest_message_role');
 
 export interface SessionListRow {
+  preparedPreview?: string | null;
   archivedSchedule?: { id: string; name: string } | null;
   session: typeof sessions.$inferSelect;
   messageCount: number;
@@ -118,6 +122,7 @@ function hideSilentGroupPreview(row: SessionListRow, isSilent: ReturnType<typeof
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
   return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
+    preparedPreview: row.preparedPreview,
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
@@ -130,6 +135,47 @@ export function projectSessionReadResult(
   resolve?: (session: ContextWindowSession) => number | null,
 ) {
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
+}
+
+function formatListPreview(row: SessionListRow) {
+  return row.session.listPreview
+    ? finalizePlainPreview(row.session.listPreview, row.session.listPreviewRole)
+    : finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole);
+}
+
+export async function readSessionListWithPreviews(
+  read: () => Promise<SessionListRow[]>,
+  assertCurrent: () => void,
+): Promise<SessionListRow[]> {
+  const revision = sessionListRevision();
+  const rows = await read();
+  assertCurrent();
+  if (!rows.length) return rows;
+  await scanPreviewRows(rows, 'sessions:list:preview', assertCurrent, row => {
+    row.preparedPreview = formatListPreview(row);
+  });
+  if (revision === sessionListRevision()) return rows;
+
+  const current = await read();
+  assertCurrent();
+  const previous = new Map(rows.map(row => [row.session.id, row]));
+  for (const row of current) {
+    const old = previous.get(row.session.id);
+    row.preparedPreview = old && old.session.listPreview === row.session.listPreview
+      && old.session.listPreviewRole === row.session.listPreviewRole
+      && old.latestMessageExtract === row.latestMessageExtract && old.latestMessageRole === row.latestMessageRole
+      ? old.preparedPreview : formatListPreview(row);
+  }
+  return current;
+}
+
+export function projectSessionListRows(
+  rows: readonly SessionListRow[],
+  resolve?: (session: ContextWindowSession) => number | null,
+) {
+  return withSyncReadBatch(() =>
+    rows.map((row) => projectSessionReadResult(flattenSessionReadRow(row), resolve)),
+  );
 }
 
 export function projectSessionDetail(
@@ -167,9 +213,9 @@ export async function selectSessionWithCount(
 }
 
 export async function selectOrdinarySessionWithCount(
-  db: DbClient['drizzle'], id: string,
+  db: DbClient['drizzle'], id: string, includePluginSession = false,
 ): Promise<SessionRowWithCount | undefined> {
-  const [row] = await db.select(sessionReadSelection(false)).from(sessions)
+  const [row] = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
     .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
     .limit(1);
   return row && flattenSessionReadRow(hideSilentGroupPreview(row, createSilentGroupRunLookup()));
@@ -213,6 +259,7 @@ export async function selectOrdinarySessionListRows(
     cap: number;
     statusFilter: 'active' | 'archived' | null;
     includePinned?: boolean;
+    separatePinned?: boolean;
     includePluginSession?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
@@ -225,7 +272,8 @@ export async function selectOrdinarySessionListRows(
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
   const isSilent = createSilentGroupRunLookup();
-  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession, isSilent);
+  const windowFilter = query.separatePinned ? and(where, isNull(sessions.pinnedAt)) : where;
+  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent);
   if (query.includePinned) {
     const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
     const seen = new Set(rows.map(row => row.session.id));
@@ -275,7 +323,6 @@ export async function selectSessionListRows(
     })
     .from(sessions)
     .innerJoin(picked, eq(picked.id, sessions.id))
-    .where(where)
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
   return rows.map(row => hideSilentGroupPreview(row, isSilent));
 }

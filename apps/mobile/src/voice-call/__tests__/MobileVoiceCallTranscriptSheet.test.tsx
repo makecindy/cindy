@@ -202,3 +202,29 @@ it('renders attached handoffs and leftover handoffs with their labels', () => {
   expect(view.getByText('message.voiceCall.handoff.failed')).toBeTruthy();
   expect(view.queryByText('message.voiceCall.sendFailed')).toBeNull();
 });
+
+it('displays serverModel over the tier label when confirmed and falls back when cleared', async () => {
+  store.setTargetAndSnapshot(
+    callTarget,
+    makeSnapshot({
+      modelName: 'Cindy Realtime',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    }),
+  );
+  store.openTranscript();
+  const view = render(<MobileVoiceCallTranscriptSheet />);
+  expect(view.getByText('gpt-realtime-2-2026-09-01')).toBeTruthy();
+  expect(view.queryByText('message.voiceCall.settings.cindyStandard')).toBeNull();
+
+  await act(async () => {
+    store.setTargetAndSnapshot(
+      callTarget,
+      makeSnapshot({
+        modelName: 'Cindy Realtime',
+        serverModel: undefined,
+      }),
+    );
+  });
+  expect(view.getByText('message.voiceCall.settings.cindyStandard')).toBeTruthy();
+  expect(view.queryByText('gpt-realtime-2-2026-09-01')).toBeNull();
+});

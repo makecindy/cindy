@@ -16,6 +16,29 @@ const messages = [
   })),
 ];
 
+const measureRows = (trigger) => {
+  const visibleRight = trigger.getBoundingClientRect().right;
+  const rows = new Map();
+  const walker = document.createTreeWalker(trigger, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const range = document.createRange();
+    range.selectNodeContents(walker.currentNode);
+    const { right, top, height } = range.getBoundingClientRect();
+    const key = Math.round((top + height / 2) / 10);
+    const row = rows.get(key) ?? { right: 0, separators: [] };
+    row.right = Math.max(row.right, right);
+    rows.set(key, row);
+  }
+  for (const separator of trigger.querySelectorAll('[aria-hidden="true"]')) {
+    const { left, top, height } = separator.getBoundingClientRect();
+    if (left < visibleRight - 0.5) rows.get(Math.round((top + height / 2) / 10))?.separators.push(left);
+  }
+  return [...rows.values()].map(({ right, separators }) => ({
+    right,
+    trailingSeparator: separators.some((left) => left >= right),
+  }));
+};
+
 export default {
   name: 'claude-quota-warning',
   entry: './quota-fixture.tsx',
@@ -47,6 +70,7 @@ export default {
     critical: { about: 'Only the depleted total-week percentage turns red', data: { totalUsed: 95 } },
     rejected: { about: 'Request rejection is a separate red status with quota details', data: { totalUsed: 76, rejected: true } },
     narrow: { about: 'Extra total-week warning at narrow desktop width', viewport: { width: 320, height: 400 }, data: { totalUsed: 76 } },
+    'wrapped-rows': { about: 'Rows stay right-aligned without a dangling separator at every wrapping width', data: { totalUsed: 76 } },
     days: { about: 'Weekly window resets in 4 days 1 hour: the chip keeps the hour instead of rounding the day up', data: { totalUsed: 76, resetInDays: 4 } },
   },
   async ready(page) {
@@ -67,6 +91,22 @@ export default {
     assert.ok(!(await trigger.getAttribute('class')).includes('error-fg'));
     const box = await trigger.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= await page.evaluate(() => window.innerWidth), 'quota chip stays inside the viewport');
+    if (ui.case === 'wrapped-rows') {
+      const rowCounts = new Set();
+      for (let width = 720; width >= 240; width -= 8) {
+        await page.setViewportSize({ width, height: 400 });
+        const rows = await trigger.evaluate(measureRows);
+        rowCounts.add(rows.length);
+        for (const row of rows) {
+          assert.equal(row.trailingSeparator, false, `no separator after the last item of a row at ${width}px`);
+          assert.ok(Math.abs(row.right - rows[0].right) < 1, `row right edges line up at ${width}px`);
+        }
+      }
+      assert.ok(rowCounts.has(1) && rowCounts.has(2), `widths cover one and two rows: ${[...rowCounts]}`);
+      await page.setViewportSize({ width: 360, height: 400 });
+      await ui.capture('two-rows');
+      return;
+    }
     const total = await ui.t('todaySpend.claude.totalWeeklyLabel');
     assert.equal((await trigger.textContent()).includes(total), ui.case !== 'normal');
     assert.equal(await trigger.locator('[class*="error-fg"]').count(), ui.case === 'rejected' ? 1 : 0);

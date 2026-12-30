@@ -182,6 +182,7 @@ const branchDiff = object({
     kind: enumText('upstream', 'remote-default', 'local', 'remote'),
     remote: nullableText,
     oid: text,
+    isLocalUpstream: optional(boolean),
     isStaleRisk: optional(boolean),
     isDefaultBranch: optional(boolean),
   })),

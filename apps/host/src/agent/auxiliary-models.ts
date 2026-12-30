@@ -200,6 +200,8 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     settings,
     chain,
     hasOneshotProviderCredential: hasCredential,
+    reportPluginTaskAuxiliaryFallback: (route: Parameters<typeof service.reportPluginTaskAuxiliaryFallback>[0]) =>
+      service.reportPluginTaskAuxiliaryFallback(route),
     oneShotHealth: {
       isAuxiliaryModelTemporarilyUnavailable: (...args: Parameters<typeof routeHealth.isAuxiliaryModelTemporarilyUnavailable>) =>
         routeHealth.isAuxiliaryModelTemporarilyUnavailable(...args),

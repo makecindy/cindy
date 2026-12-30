@@ -7,6 +7,8 @@ import {
 import { inputHandoffTextFields } from "./inputHandoffNative";
 import type { InputHandoffQrView } from "./useInputHandoffQr";
 
+export const INPUT_HANDOFF_COMPACT_HEIGHT = 760;
+
 export interface InputHandoffQrSheet {
   view: InputHandoffQrView;
   onOpen(): void;

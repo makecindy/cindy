@@ -195,10 +195,10 @@ describe('filterFileNameMatchesFromIndex', () => {
     expect(typeof fileBrowserGridModule.filterFileNameMatchesFromIndex).toBe('function');
     const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
     try {
-      const index = fileBrowserGridModule.precomputeFileNameSearchIndex(files);
+      const index = fileBrowserGridModule.precomputeFileNameSearchIndex([...files, 'docs/résumé.md']);
       const afterPrecompute = normalizeSpy.mock.calls.length;
-      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'file');
-      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'docs');
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'résumé');
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'été');
       expect(normalizeSpy.mock.calls.length - afterPrecompute).toBe(2);
     } finally {
       normalizeSpy.mockRestore();

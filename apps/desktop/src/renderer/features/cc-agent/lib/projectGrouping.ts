@@ -40,6 +40,7 @@ export interface ProjectNode {
   displayName: string;
   segments: number;
   sessions: Session[];
+  pinnedOnlySessions?: readonly Session[];
   searchableExtraSessionIds?: readonly string[];
   latestActivityAt: string;
   isPersistentLocal?: boolean;
@@ -221,6 +222,9 @@ export function filterSidebarProjectNodes(
     ) {
       return [];
     }
+    if (unpinnedSessions.length === 0 && matchingSessions.length > 0) {
+      return [{ ...project, sessions: unpinnedSessions, pinnedOnlySessions: matchingSessions }];
+    }
     return [withProjectSessions(project, unpinnedSessions)];
   });
 }
@@ -343,7 +347,7 @@ function getRequiredMapValue<K, V>(map: ReadonlyMap<K, V>, key: K, label: string
 
 const toMs = (iso: string | null | undefined): number => {
   if (!iso) return 0;
-  const t = new Date(iso).getTime();
+  const t = Date.parse(iso);
   return Number.isFinite(t) ? t : 0;
 };
 

@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import { resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode } from '@/lib/pluginEngineSelection';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
@@ -60,6 +62,7 @@ function setup(
     },
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
+    recordToolRoute: vi.fn(),
     noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, t: (key: string) => key,
     stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
@@ -82,7 +85,7 @@ function setupPluginRoute(device: string | null, mode: string) {
     switchSessionAgent: vi.fn(async () => ({ sameEngineSuperseded: mode === 'cancel' })),
   };
   const deps = {
-    ...ctx, mapIpcErrorToI18nKey, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
+    ...ctx, mapIpcErrorToI18nKey, modelSwitchErrorText, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
     session: { ...session, status: mode === 'archived' ? 'archived' : 'active' },
     pluginEngineDeviceId: device, pluginEngineAgentDeviceId: null, pluginEngineTask: true,
     pluginEngineOnTaskComputer: true, pluginEngineSwitchEligible: mode !== 'archived' && mode !== 'readOnly',
@@ -90,6 +93,7 @@ function setupPluginRoute(device: string | null, mode: string) {
     makerApiFor: () => api, makerApiForDevice: () => api, refreshServerSession: vi.fn(),
     makerChatStore: { getAgentSwitchIntent: () => mode === 'cancel' },
     switchablePluginEngines: [], resolvePluginEngineSessionSwitchEffort: () => undefined,
+    pluginEngine: null, resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode,
     runningSessionPluginEngineChoice: null, activeSessionPluginEngineChoice: null,
     log: { warn: vi.fn() },
     t: (key: string, params?: { reason?: string }) => params?.reason ?? key,
@@ -163,6 +167,7 @@ it('stages a built-in route without switching the running plugin', async () => {
   });
   expect(await pick(selection)).toBe(true);
   expect(stageSessionModelGroup).toHaveBeenCalledExactlyOnceWith('target', selection, {});
+  expect(ctx.recordToolRoute).toHaveBeenCalledExactlyOnceWith(selection, offer.model);
   expect(ctx.pluginEngineSwitchSelectRef.current).not.toHaveBeenCalled();
   expect(ctx.toast.warning).not.toHaveBeenCalled();
   expect(bind).not.toHaveBeenCalled();
@@ -192,6 +197,7 @@ it.each([
   const { ctx, pick, bind } = setup(null, { current, target });
   expect(await pick(selection)).toBe(true);
   expect(ctx.stageSessionModelGroup).toHaveBeenCalledTimes(Number(staged));
+  expect(ctx.recordToolRoute).toHaveBeenCalledTimes(Number(staged));
   expect(ctx.pluginEngineSwitchSelectRef.current).toHaveBeenCalledTimes(Number(!staged));
   expect(bind).toHaveBeenCalledTimes(Number(!staged));
 });

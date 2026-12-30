@@ -1,3 +1,5 @@
+import { LocalMerge } from './LocalMerge';
+import { ReviewComments, useAddReviewComment } from './ReviewComments';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -104,6 +106,10 @@ import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMet
 import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
+import {
+  discardTargetFromDiff,
+  isStaleReviewStageError,
+} from '../../../../../shared/gitReviewDiscardSnapshot';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
 import {
   hasTurnChangeCaptureFailure,
@@ -983,60 +989,161 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     [confirm, t],
   );
 
+  const latestDiscardScopeRef = useRef({
+    sessionId,
+    repoRoot: data?.scope.repoRoot ?? null,
+    workdir: ctx.workdir,
+  });
+  latestDiscardScopeRef.current = {
+    sessionId,
+    repoRoot: data?.scope.repoRoot ?? null,
+    workdir: ctx.workdir,
+  };
+
+  const isDiscardScopeStillCurrent = useCallback(
+    (
+      capturedSessionId: string,
+      capturedRepoRoot: string | null,
+      capturedWorkdir: string,
+    ): boolean => {
+      const latest = latestDiscardScopeRef.current;
+      if (latest.sessionId !== capturedSessionId) return false;
+      if (latest.workdir !== capturedWorkdir) return false;
+      if (
+        capturedRepoRoot !== null &&
+        latest.repoRoot !== null &&
+        latest.repoRoot !== capturedRepoRoot
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
   const runDiscardFileOperation = useCallback(
     (diff: FileDiff) => {
       if (!sessionId) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedHideWhitespace = hideWhitespace;
+      const capturedTarget = discardTargetFromDiff(diff);
       void (async () => {
         if (!(await confirmDiscard('file', [diff]))) return;
+        if (!isDiscardScopeStillCurrent(capturedSessionId, capturedRepoRoot, capturedWorkdir)) {
+          setOperationError(t('rightSidebar.review.staleDiff'));
+          setOperationSummary(null);
+          refresh();
+          return;
+        }
         await runWrite(`discard:file:${diff.id}`, async () => {
           const result = await window.electronAPI.gitReview.discardFile({
-            sessionId,
-            targets: [targetFromDiff(diff)],
+            sessionId: capturedSessionId,
+            targets: [capturedTarget],
+            expectedRepoRoot: capturedRepoRoot,
+            ignoreWhitespace: capturedHideWhitespace,
           });
           updateReviewDataFromWrite(result.data);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const runDiscardHunkOperation = useCallback(
     (diff: FileDiff, hunkIndex: number) => {
       if (!sessionId) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedHideWhitespace = hideWhitespace;
       void (async () => {
         if (!(await confirmDiscard('hunk', [diff]))) return;
+        if (!isDiscardScopeStillCurrent(capturedSessionId, capturedRepoRoot, capturedWorkdir)) {
+          setOperationError(t('rightSidebar.review.staleDiff'));
+          setOperationSummary(null);
+          refresh();
+          return;
+        }
         await runWrite(`discard:hunk:${diff.id}:${hunkIndex}`, async () => {
           const result = await window.electronAPI.gitReview.discardHunk({
-            sessionId,
+            sessionId: capturedSessionId,
             diff,
             hunkIndex,
-            ignoreWhitespace: hideWhitespace,
+            ignoreWhitespace: capturedHideWhitespace,
           });
           updateReviewDataFromWrite(result.data);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, hideWhitespace, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const runDiscardSectionOperation = useCallback(
     (diffsToDiscard: FileDiff[], key: string) => {
       if (!sessionId || diffsToDiscard.length === 0) return;
+      const capturedSessionId = sessionId;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const capturedHideWhitespace = hideWhitespace;
+      const capturedTargets = diffsToDiscard.map(discardTargetFromDiff);
       void (async () => {
         if (!(await confirmDiscard('section', diffsToDiscard))) return;
+        if (!isDiscardScopeStillCurrent(capturedSessionId, capturedRepoRoot, capturedWorkdir)) {
+          setOperationError(t('rightSidebar.review.staleDiff'));
+          setOperationSummary(null);
+          refresh();
+          return;
+        }
         await runWrite(key, async () => {
           const result = await window.electronAPI.gitReview.discardAll({
-            sessionId,
-            targets: diffsToDiscard.map(targetFromDiff),
+            sessionId: capturedSessionId,
+            targets: capturedTargets,
+            expectedRepoRoot: capturedRepoRoot,
+            ignoreWhitespace: capturedHideWhitespace,
           });
           updateReviewDataFromWrite(result.data);
           setOperationSummary(result.operation);
         });
       })();
     },
-    [confirmDiscard, runWrite, sessionId, updateReviewDataFromWrite],
+    [
+      confirmDiscard,
+      ctx.workdir,
+      data?.scope.repoRoot,
+      hideWhitespace,
+      isDiscardScopeStillCurrent,
+      refresh,
+      runWrite,
+      sessionId,
+      t,
+      updateReviewDataFromWrite,
+    ],
   );
 
   const applyPushResult = useCallback(
@@ -1473,6 +1580,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+      <ReviewComments sessionId={crossSession ? '' : sessionId} deviceId={deviceLinkDeviceId}>
       <header
         ref={setHeaderEl}
         className={cn(
@@ -1604,6 +1712,21 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             />}
           </div>
         </div>
+        {source === 'branch' && sessionId && !svn && !deviceLinkDeviceId &&
+          !window.electronAPI.hostClientMode && data?.scope.worktreePath && data.scope.branch &&
+          data.scope.source !== 'remote' && window.electronAPI.gitReview.previewLocalMerge &&
+          window.electronAPI.gitReview.localMerge && (
+            <LocalMerge
+              key={JSON.stringify([sessionId, data.scope.repoRoot, data.scope.branch])}
+              sessionId={sessionId}
+              sourceBranch={data.scope.branch}
+              candidates={branchCandidates}
+              disabled={!canWrite}
+              preview={window.electronAPI.gitReview.previewLocalMerge}
+              merge={window.electronAPI.gitReview.localMerge}
+              refresh={sourceState.refresh}
+            />
+          )}
         {!svn && effectiveWriteDisabledReasons.length > 0 && (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
@@ -1926,6 +2049,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           }
         />
       )}
+      </ReviewComments>
     </div>
   );
 }
@@ -2277,7 +2401,7 @@ function CommitDropdownAction({
   );
 }
 
-function FileJumpPopover({
+export function FileJumpPopover({
   diffs,
   onSelectFile,
 }: {
@@ -2324,6 +2448,7 @@ function FileJumpPopover({
   );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setSelectedIndex((current) => moveReviewFileJumpSelection(current, 1, results.length));
@@ -2374,6 +2499,9 @@ function FileJumpPopover({
       <PopoverContent
         align="end"
         sideOffset={6}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => inputRef.current?.focus());
@@ -3075,24 +3203,35 @@ function OperationNotice({
   const errorTitle = errorLines[0] ?? null;
   const errorDetails = errorLines.slice(1).join('\n').trim();
   if (!error && failed.length === 0) return null;
+  const allFailedStale =
+    !errorTitle &&
+    (summary?.succeeded.length ?? 0) === 0 &&
+    failed.length > 0 &&
+    failed.every((item) => isStaleReviewStageError(item.error));
+  const formatFailedItem = ({ path, error, stderr }: ReviewStageOperationSummary['failed'][number]) => {
+    if (isStaleReviewStageError(error)) {
+      return `${path}: ${t('rightSidebar.review.staleDiff')}`;
+    }
+    const diagnostic = stderr?.trim();
+    const reason = diagnostic && !error.includes(diagnostic) ? `${error} (${diagnostic})` : error;
+    return `${path}: ${reason}`.replace(/\r?\n/g, ' ');
+  };
+  const failedDetailText = allFailedStale
+    ? failed.map((item) => item.path).join('\n')
+    : failed.map(formatFailedItem).join('\n');
   return (
     <ErrorNotice
       className="mt-2"
       message={
         errorTitle ??
-        t('rightSidebar.review.actions.partialFailure', {
-          succeeded: summary?.succeeded.length ?? 0,
-          failed: failed.length,
-        })
+        (allFailedStale
+          ? t('rightSidebar.review.staleDiff')
+          : t('rightSidebar.review.actions.partialFailure', {
+              succeeded: summary?.succeeded.length ?? 0,
+              failed: failed.length,
+            }))
       }
-      details={
-        [
-          errorDetails,
-          failed.length > 0 ? `${failed[0].path}: ${failed[0].stderr || failed[0].error}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n') || undefined
-      }
+      details={[errorDetails, failedDetailText].filter(Boolean).join('\n') || undefined}
     />
   );
 }
@@ -4387,7 +4526,7 @@ export function BranchBaseDropdown({
     options: {
       current: (rows) => rows.find((row) => row.hasAttribute('data-menu-current')),
       currentAttributes: ['data-menu-current'],
-      keyboardSource: inputRef.current ?? undefined,
+      keyboardSource: () => inputRef.current,
     },
   });
   const normalizedQuery = query.trim().toLowerCase();
@@ -4904,8 +5043,10 @@ function FileRow({
         ]
       : []),
   ];
+  const onComment = useAddReviewComment();
   const plainDiffBody = (
     <PlainUnifiedDiff
+      onComment={onComment}
       diff={diff}
       viewMode={viewMode}
       wordWrap={wordWrap}

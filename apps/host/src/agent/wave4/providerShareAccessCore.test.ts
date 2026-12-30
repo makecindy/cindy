@@ -10,6 +10,7 @@ function fakeRuntime(tag: string) {
       list: () => [{ shareId: tag }],
       accessEpoch: () => 7,
       state: () => 'confirmed' as const,
+      removed: (shareId: string) => shareId === `${tag}-gone`,
       onChanged(listener: () => void) { state.received.add(listener); return () => { state.received.delete(listener); }; },
       requests: { tag },
       snapshot: (recovery?: unknown) => ({ tag, recovery: recovery ?? null }),
@@ -73,11 +74,13 @@ test('a view or capture taken in one scope refuses after the scope changes', asy
   const directory = access.shareDirectory()!;
   const captured = directory.captureShareGuestAccess('s1');
   captured.assertCurrent();
+  assert.deepEqual([received.removed('a-gone'), received.removed('s1')], [true, false]);
   swap(fakeRuntime('b').runtime);
   assert.throws(() => captured.assertCurrent(), expired, 'capture from the old scope');
   assert.throws(() => received.list(), expired);
   assert.throws(() => received.accessEpoch('s1'), expired);
   assert.equal(received.state(), 'unavailable', 'state degrades instead of reporting the old scope');
+  assert.equal(received.removed('a-gone'), false, 'the old scope never marks a share removed');
   assert.throws(() => directory.captureShareGuestAccess('s1'), expired);
   await assert.rejects(async () => directory.readCatalog('s1', [], { signal: new AbortController().signal, assertCurrent() {} }), expired);
   assert.equal(a.state.captures, 1, 'no capture reaches the old scope after the change');
