@@ -9,7 +9,10 @@ import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { ownerDatabasePath, prepareModelDefaultsProfile } from '../../localDb/modelDefaultsProfile';
 import { acquireSchemaMigrationReaderLease } from '../../localDb/schemaMigrationLease';
+import type { WechatTransport } from '@cindy/wechat-ilink';
 import { describeErrorChain } from '../../utils/errorChain';
+import { createWechatMediaStaging } from '../../im/wechat/mediaStagingCore';
+import { isStagedBlobHashRetained, retainStagedBlobHash } from '../blobIngestGate';
 import type { LedgerDb } from '../ledger';
 
 const harness = vi.hoisted(() => ({
@@ -757,6 +760,99 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
       writeSpy.mockRestore();
       readdirSpy.mockRestore();
       fs.rmSync(peerWhileGated, { force: true });
+    }
+  });
+
+  it('protects staged WeChat media blobs from rollback recycling until the poll batch commits', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const pngBytes = Buffer.concat([PNG, Buffer.from('wechat-staged-image')]);
+    const releases: Array<() => void> = [];
+    const staging = createWechatMediaStaging({
+      ownerPath: (...parts) => path.join(harness.userData, ...parts),
+      blobStore,
+      ingestMedia: (params) => ingestMedia(params, db),
+    });
+    const transport = {
+      downloadMedia: async () => pngBytes,
+    } as unknown as WechatTransport;
+    try {
+      const staged = await staging.stageWechatTaskMedia({
+        bindingEpoch: 'epoch-1',
+        taskId: 'task-wechat-1',
+        sessionId: 'session-wechat-1',
+        media: [{ kind: 'image' }],
+        transport,
+        signal: new AbortController().signal,
+        now: Date.now(),
+        onStagedBlobHash: (hash) => releases.push(retainStagedBlobHash(hash)),
+      });
+      expect(staged.mediaBlobs).toHaveLength(1);
+      const blob = staged.mediaBlobs[0]!;
+      const blobPath = blobStore.resolveHashRef(blob.hash, blob.ext).absPath;
+      expect(isStagedBlobHashRetained(blob.hash)).toBe(true);
+
+      await recycleRolledBackBlob(blob.hash, db);
+      expect(fs.existsSync(blobPath)).toBe(true);
+      expect(fs.readFileSync(blobPath)).toEqual(pngBytes);
+      expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
+
+      await ledger.addRef(
+        {
+          hash: blob.hash,
+          refKind: 'im-inbox',
+          refId: 'task-wechat-1',
+          originKind: 'integration',
+          originId: 'wechat',
+          label: 'wechat-image.png',
+        },
+        db,
+      );
+      while (releases.length > 0) releases.pop()!();
+      expect(isStagedBlobHashRetained(blob.hash)).toBe(false);
+      await recycleRolledBackBlob(blob.hash, db);
+      expect(fs.existsSync(blobPath)).toBe(true);
+
+      const racedBytes = Buffer.concat([PNG, Buffer.from('wechat-lstat-raced-image')]);
+      const racedWritten = await blobStore.writeBlob({ buffer: racedBytes, mimeType: 'image/png' });
+      await ledger.recordBlob(
+        {
+          hash: racedWritten.hash,
+          ext: racedWritten.ext,
+          mimeType: racedWritten.mimeType,
+          bytes: racedWritten.bytes,
+          isCache: false,
+        },
+        db,
+      );
+      const racedPath = blobStore.resolveHashRef(racedWritten.hash, racedWritten.ext).absPath;
+      const realLstat = fs.promises.lstat.bind(fs.promises);
+      let retainedDuringLstat: (() => void) | undefined;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+        const target = String(args[0]);
+        if (!retainedDuringLstat && target.endsWith(path.sep + racedWritten.hash + racedWritten.ext)) {
+          retainedDuringLstat = retainStagedBlobHash(racedWritten.hash);
+        }
+        return realLstat(...args);
+      });
+      try {
+        await recycleRolledBackBlob(racedWritten.hash, db);
+        expect(retainedDuringLstat).toBeDefined();
+        expect(fs.existsSync(racedPath)).toBe(true);
+      } finally {
+        lstatSpy.mockRestore();
+        retainedDuringLstat?.();
+      }
+      expect(isStagedBlobHashRetained(racedWritten.hash)).toBe(false);
+
+      const uncommitted = await seedAgedBlob('wechat-aborted-poll-blob');
+      const releaseUncommitted = retainStagedBlobHash(uncommitted.hash);
+      await recycleRolledBackBlob(uncommitted.hash, db);
+      expect(fs.existsSync(blobStore.resolveHashRef(uncommitted.hash, uncommitted.ext).absPath)).toBe(true);
+      releaseUncommitted();
+      await recycleRolledBackBlob(uncommitted.hash, db);
+      expect(fs.existsSync(blobStore.resolveHashRef(uncommitted.hash, uncommitted.ext).absPath)).toBe(false);
+    } finally {
+      while (releases.length > 0) releases.pop()!();
     }
   });
 });

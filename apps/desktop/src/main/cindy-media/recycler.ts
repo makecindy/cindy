@@ -1,6 +1,6 @@
 import { removeMediaCandidates } from './storageMaintenanceCore.js';
 import { createLogger } from '../logger';
-import { withBlobDeleteExclusive } from './blobIngestGate.js';
+import { isStagedBlobHashRetained, withBlobDeleteExclusive } from './blobIngestGate.js';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { assertActiveOutboxWriterFence, filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
@@ -93,11 +93,19 @@ async function deleteZeroRefBefore(
   hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb, assertStillValid?: () => void,
 ): Promise<DeleteResult> {
   const assertEnrolled = getEnrolledOutboxRootAssertion(db);
+  let activeHash: string | undefined;
   return removeMediaCandidates({
     records: ledger, database: db,
     withUnprotected: (items, consume) => filterOutboxCandidates(
       items,
-      (hash) => withBlobDeleteExclusive(() => consume(hash)),
+      (hash) => withBlobDeleteExclusive(async () => {
+        activeHash = hash;
+        try {
+          await consume(hash);
+        } finally {
+          activeHash = undefined;
+        }
+      }),
       assertEnrolled,
     ),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
@@ -107,6 +115,9 @@ async function deleteZeroRefBefore(
   }, hashes, live, { cutoff }, () => {
     assertStillValid?.();
     assertActiveOutboxWriterFence();
+    if (activeHash && isStagedBlobHashRetained(activeHash)) {
+      throw new Error('Media is staged for commit');
+    }
   });
 }
 
@@ -125,11 +136,19 @@ export async function evictCacheBlobs(
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   const assertEnrolled = getEnrolledOutboxRootAssertion(db);
+  let activeHash: string | undefined;
   return removeMediaCandidates({
     records: ledger, database: db,
     withUnprotected: (items, consume) => filterOutboxCandidates(
       items,
-      (hash) => withBlobDeleteExclusive(() => consume(hash)),
+      (hash) => withBlobDeleteExclusive(async () => {
+        activeHash = hash;
+        try {
+          await consume(hash);
+        } finally {
+          activeHash = undefined;
+        }
+      }),
       assertEnrolled,
     ),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
@@ -139,6 +158,9 @@ export async function evictCacheBlobs(
   }, params.hashes, params.live, { integration: params.integration }, () => {
     params.assertStillValid?.();
     assertActiveOutboxWriterFence();
+    if (activeHash && isStagedBlobHashRetained(activeHash)) {
+      throw new Error('Media is staged for commit');
+    }
   });
 }
 

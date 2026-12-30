@@ -3,6 +3,23 @@ let pendingExclusive = 0;
 let exclusiveActive = false;
 const sharedWaiters: Array<() => void> = [];
 const exclusiveWaiters: Array<() => void> = [];
+const stagedBlobRefCounts = new Map<string, number>();
+
+export function retainStagedBlobHash(hash: string): () => void {
+  stagedBlobRefCounts.set(hash, (stagedBlobRefCounts.get(hash) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (stagedBlobRefCounts.get(hash) ?? 0) - 1;
+    if (next > 0) stagedBlobRefCounts.set(hash, next);
+    else stagedBlobRefCounts.delete(hash);
+  };
+}
+
+export function isStagedBlobHashRetained(hash: string): boolean {
+  return (stagedBlobRefCounts.get(hash) ?? 0) > 0;
+}
 
 function notifyWaiters(): void {
   if (exclusiveActive) return;
