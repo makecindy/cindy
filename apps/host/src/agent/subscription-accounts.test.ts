@@ -612,6 +612,26 @@ test('an account added on Host signs in to its own folder and the next task star
   assert.deepEqual(f.launchedAs(), [folder]);
 });
 
+test('adding another Claude account keeps the main account\'s model list', unix, async t => {
+  const f = await fixture(t);
+  fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+  readOpenAiLegacyAccountsIfReadable();
+  const { nativeModelDiscovery, subscriptionAccounts } = f.config;
+  await f.config.publicViews();
+  nativeModelDiscovery.authChanged('anthropic', true, { email: 'default@example.com' });
+  nativeModelDiscovery.noteClaudeModels('anthropic', [{ value: 'claude-opus-9-1', displayName: 'Opus 9.1' }]);
+  await nativeModelDiscovery.waitForIdleForTest();
+  const offered = async () => ((await f.config.publicViews()).find((row: { id: string }) => row.id === 'anthropic')?.models['claude-code'] ?? [])
+    .some((model: { id: string }) => model.id === 'claude-opus-9-1');
+  assert.equal(await offered(), true);
+
+  f.nextLogin('work@example.com');
+  await subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await nativeModelDiscovery.waitForIdleForTest();
+
+  assert.equal(await offered(), true);
+});
+
 test('the main Claude login already on this computer is connected without signing in again', unix, async t => {
   const f = await fixture(t);
   await updatePool('anthropic', pool => ({ ...pool, disconnected: true, accounts: pool.accounts.filter(account => account.id !== 'default') }));
@@ -714,7 +734,7 @@ test('a main-account task that was open before other accounts were added stops w
   f.nextLogin('default@example.com');
   await signInAgain();
   await replied(quiet, 'me again');
-  assert.deepEqual(f.launchedAs(), [MAIN, MAIN, MAIN]);
+  assert.deepEqual(f.calls('turn').map(call => call.configDir), ['', '', '', '', '', ''], 'every message went out from the main account');
 });
 
 for (const open of [false, true]) {

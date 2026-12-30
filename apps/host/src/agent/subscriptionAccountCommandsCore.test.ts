@@ -9,10 +9,10 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { createHostSubscriptionAccountCommands, shareSubscriptionAccountUse, type HostAccountSignIn } from './subscriptionAccountCommandsCore.js';
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { accountProviderId, createSubscriptionProvider, deleteCreatedSubscriptionProvider, discardUnusedSubscriptionAccountPlacement,
-  readCreatedSubscriptionProviders, readProviderStrategy, readSubscriptionAccountName, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.js';
+  readCreatedSubscriptionProviders, readCreatedSubscriptionProvidersIfReadable, readProviderStrategy, readSubscriptionAccountName, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { defaultPool, readPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, MAX_SUBSCRIPTION_ACCOUNTS, type SubscriptionAccountConfig, type SubscriptionPoolConfig,
@@ -370,14 +370,23 @@ for (const moment of ['while the person signs in', 'after the account got its pl
     const f = await fixture(t, { accounts: [{}] });
     const connection = await createSubscriptionProvider('anthropic', f.ids[0]!, 'Work', () => 'aaaaaaaa');
     const other = await createSubscriptionProvider('anthropic', f.ids[0]!, 'Other', () => 'bbbbbbbb');
-    let gone: Promise<void> | undefined;
-    const disappear = () => gone ??= deleteCreatedSubscriptionProvider(connection);
-    if (moment === 'while the person signs in') f.box.signIn = async () => { await disappear(); return { identity: 'new@example.invalid' }; };
-    else f.state.checking = () => { if (f.requests.length && accountProviderId('anthropic', f.requests[0]!.accountId) === connection) void disappear(); };
+    let gone = false;
+    const disappear = () => {
+      if (gone) return;
+      gone = true;
+      const file = ownerScopedUserDataPath('subscription-account-placement.json');
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      delete saved.providers[connection];
+      saved.accounts = Object.fromEntries(Object.entries(saved.accounts).filter(([, id]) => id !== connection));
+      fs.writeFileSync(file, JSON.stringify(saved));
+      readCreatedSubscriptionProvidersIfReadable();
+    };
+    if (moment === 'while the person signs in') f.box.signIn = async () => { disappear(); return { identity: 'new@example.invalid' }; };
+    else f.state.checking = () => { if (f.requests.length && accountProviderId('anthropic', f.requests[0]!.accountId) === connection) disappear(); };
 
     await assert.rejects(f.run({ action: 'add', providerId: connection, loginKey: 'one' }), { message: 'Unknown subscription provider' });
 
-    await gone;
+    assert.equal(gone, true);
     f.state.checking = undefined;
     assert.deepEqual(f.accountsNow().map(account => account.id), f.ids);
     assert.deepEqual(Object.keys(readCreatedSubscriptionProviders()), [other]);

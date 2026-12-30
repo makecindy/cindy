@@ -183,6 +183,7 @@ export interface HostAgentGraphOptions {
   appVersion?: string;
   reportGatewayKeyRejected?: (key: string) => void;
   readAuthRealm?: () => string | null;
+  onNativeModelsChanged?: (providerId: 'anthropic' | 'openai') => void;
   onPiPackagesChanged?: () => void;
   assertWritable?: () => void;
   isProfileHeld?: () => boolean;
@@ -690,9 +691,18 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const codexAuth = createCodexLocalCliAuth(options.gateway, options.resolveProviderRoute, path.join(options.userDataDir, 'codex-home'), options.providerConfig.codexAccounts, options.providerConfig,
     options.codexRuntime ? {
       invalidate: (reason, context) => options.codexRuntime!.invalidateNative(reason, context),
-      onAuthBoundary() { options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache(); options.providerConfig.subscriptionAccounts?.loginChanged('openai'); },
-      afterLogin: () => options.codexRuntime!.authBoundary.afterLogin(),
-      afterLogout: () => options.codexRuntime!.authBoundary.afterLogout(),
+      onAuthBoundary() {
+        options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache();
+        options.providerConfig.subscriptionAccounts?.loginChanged('openai');
+      },
+      afterLogin: async () => {
+        await options.codexRuntime!.authBoundary.afterLogin();
+        options.providerConfig.nativeModelDiscovery?.authChanged('openai', true);
+      },
+      afterLogout: async () => {
+        options.providerConfig.nativeModelDiscovery?.authChanged('openai', false);
+        await options.codexRuntime!.authBoundary.afterLogout();
+      },
       systemLogin: options.codexRuntime!.systemLogin,
       isProfileHeld: options.isProfileHeld, profileHoldGeneration: options.profileHoldGeneration,
       assertNativeLoginUsable: () => options.codexRuntime!.assertNativeLoginUsable(),
@@ -727,6 +737,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     readGatewayKey: () => options.gateway?.credential || null, hasCodexOAuthLogin: () => false,
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
     projectCatalog: config.piGoogleAiUltra?.projectCatalog,
+    readSubscriptionPoolCodexModels: config.nativeModelDiscovery?.readSubscriptionPoolCodexModels,
+    readSubscriptionPoolClaudeModels: config.nativeModelDiscovery?.readSubscriptionPoolClaudeModels,
   });
   const startOptions = createHostStartOptions({
     onWorktreeChanged: options.onWorktreeChanged,
@@ -783,7 +795,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId,
     getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: resolveCodexBinaryPath,
   }) : null;
-  const piModelResolvers = createPiModelResolvers({ getCatalog: () => config.piGoogleAiUltra?.projectCatalog(getActiveCatalog()) ?? getActiveCatalog(), resolveContextProviderId: resolveModelContextProviderId });
+  const piModelResolvers = createPiModelResolvers({ getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
     readMaxConcurrent: () => {
       const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
@@ -1300,6 +1312,17 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
+  const refreshModels = () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog());
+  config.nativeModelDiscovery?.attachRuntime({
+    maker,
+    ...(agent ? { claudeAuth: () => claudeAuth.getState({ credentialMode: 'oauth-bearer' }) } : {}),
+    ...(codex ? { codexAuth: () => codexAuth.getState({ credentialMode: 'oauth-bearer' }) } : {}),
+    ...(subscriptionAccounts?.discoverCodexAccount ? { discoverPoolCodexAccount: subscriptionAccounts.discoverCodexAccount } : {}),
+    onModelsChanged: providerId => {
+      refreshModels();
+      options.onNativeModelsChanged?.(providerId);
+    },
+  });
   return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, checkTurnProvider, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     verifyCodexRecoveryWithAccountRpc: codexAuth.verifyRecoveryWithAccountRpc,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
@@ -1308,7 +1331,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine, sharedModelTasks,
     listBotCreationCapabilities: options.companion?.listCreationCapabilities,
-    refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
+    refreshModels,
     ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
     agents: Object.keys(agents) as AgentKind[] };
 }
