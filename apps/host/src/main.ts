@@ -2154,6 +2154,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
+    imChannels: {
+      holdGeneration: () => inputQueue.profileHoldGeneration(),
+      getInputState: id => inputQueue.taskActionInput(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      authorizePath: request => pluginGateway?.authorizeSessionPath(request)
+        ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
+      getPersonalDiscordIm: check => telegram?.personalDiscordIm?.(check) ?? null,
+    },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await pluginChromium.probe();
@@ -3912,6 +3922,7 @@ const runtimeSelection = createHostRuntimeSelection({
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.modelWindow.contextWindowBudgetChangesEffectiveWindow(input);
   },
+  getContextWindowCatalog: () => agentGraph?.modelContext.getRoutingCatalog() ?? getActiveCatalog(),
   codexProxyAuthInjectionState: () => codexRuntime?.proxy.getCodexProxyAuthInjectionState() ?? null,
   inputQueue: inputQueue as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
   readProviderGroupBinding: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
