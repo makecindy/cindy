@@ -62,14 +62,16 @@ export function parseProfileCheck(output: string): ProfileCheck | undefined {
   return { ok: false, operation, stage, code: code as ProfileDiagnostic['code'], kind, ...(path !== undefined ? { path } : {}) };
 }
 
-const MOVABLE: ReadonlySet<ProfileEntryKind> = new Set(['link', 'socket', 'pipe', 'device', 'hard-link']);
+export type ProfileEntryRemedy = 'move' | 'copy';
+const MOVABLE: ReadonlySet<ProfileEntryKind> = new Set(['link', 'socket', 'pipe', 'device']);
 const KEPT_FILE = /\.(?:json|db|sqlite)(?:-(?:wal|shm|journal))?$/i;
 
-export function canMoveAway(profile: string, path: string, kind: ProfileEntryKind): boolean {
+export function entryRemedy(profile: string, path: string, kind: ProfileEntryKind): ProfileEntryRemedy | undefined {
   const inside = relative(profile, path);
-  if (!MOVABLE.has(kind) || !inside || isAbsolute(inside)) return false;
   const parts = inside.split(sep);
-  if (parts[0] === '..') return false;
+  if (!inside || isAbsolute(inside) || parts[0] === '..') return;
+  if (kind === 'hard-link') return 'copy';
+  if (!MOVABLE.has(kind)) return;
   const depth = parts[0] === 'owners' ? parts.length - 2 : parts.length;
-  return depth > 1 || (depth === 1 && kind !== 'link' && !KEPT_FILE.test(inside));
+  if (depth > 1 || (depth === 1 && kind !== 'link' && !KEPT_FILE.test(inside))) return 'move';
 }

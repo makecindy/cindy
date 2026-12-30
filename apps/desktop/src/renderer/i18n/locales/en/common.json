@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
+    "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
+    "ENTRY_LINKED_HELP": "Quit any app that may be using the file, make a copy of it, then replace the original with the copy and keep the same name. Then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",

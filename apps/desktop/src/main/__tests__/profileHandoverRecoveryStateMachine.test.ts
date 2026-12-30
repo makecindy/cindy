@@ -10,11 +10,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 
+const polling = vi.hoisted(() => ({ waiting: 0, pause: (ms: number) => ms }));
 vi.mock('node:timers/promises', async importOriginal => ({
   ...await importOriginal<typeof import('node:timers/promises')>(),
-  setTimeout: <T>(ms?: number, value?: T, options?: { signal?: AbortSignal }) => new Promise<T | undefined>((resolve, reject) => {
-    const timer = setTimeout(() => { resolve(value); }, ms);
-    options?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal!.reason as Error); }, { once: true });
+  setTimeout: <T>(ms = 1, value?: T, options?: { signal?: AbortSignal }) => new Promise<T | undefined>((resolve, reject) => {
+    const signal = options?.signal;
+    polling.waiting++;
+    const stop = () => { polling.waiting--; clearTimeout(timer); signal?.removeEventListener('abort', abort); };
+    const abort = () => { stop(); reject(signal!.reason as Error); };
+    const timer = setTimeout(() => { stop(); resolve(value); }, polling.pause(ms));
+    signal?.addEventListener('abort', abort, { once: true });
   }),
 }));
 
@@ -51,6 +56,8 @@ const linuxOwnedDirectory = it.skipIf(!posixOwnership || process.getuid?.() === 
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   vi.useRealTimers();
+  polling.waiting = 0;
+  polling.pause = ms => ms;
   for (const close of dispose.splice(0).reverse()) await close();
 });
 
@@ -896,26 +903,39 @@ async function slowHost(platform: 'win32' | 'darwin', port: number) {
   let elapsed = 0;
   let starts = 0;
   const plans: Array<{ at: number; run(): unknown }> = [];
+  let untilPoll = Infinity;
+  const untilPlan = () => Math.max(100, Math.min(2_000, ...plans.map(({ at }) => at - elapsed)));
+  polling.pause = ms => untilPoll = Math.max(ms, untilPlan());
   const open = async (start: () => ReturnType<typeof running> | Promise<ReturnType<typeof running>>, preflight?: () => Promise<number>) => {
     let settled = false;
     const from = elapsed;
     const run = runManagedCoordinator(f.context(), retired.pid!, binding, {
-      preflight: preflight ?? (async () => { throw new Error('unexpected preflight'); }),
+      async preflight() {
+        if (!preflight) throw new Error('unexpected preflight');
+        polling.waiting++;
+        try { return await preflight(); } finally { polling.waiting--; }
+      },
       async start() { starts++; return start(); },
     }).finally(() => { settled = true; });
     while (!settled) {
       await new Promise(resolve => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(100);
-      elapsed += 0.1;
-      for (const plan of plans.splice(0)) if (plan.at <= elapsed) await plan.run(); else plans.push(plan);
+      if (!polling.waiting) continue;
+      const step = Math.min(untilPoll, untilPlan());
+      elapsed += step;
+      untilPoll = untilPoll > step ? untilPoll - step : Infinity;
+      await vi.advanceTimersByTimeAsync(step);
+      for (const plan of plans.filter(({ at }) => at <= elapsed)) {
+        await plan.run();
+        plans.splice(plans.indexOf(plan), 1);
+      }
     }
-    return { result: await run, seconds: Math.round(elapsed - from) };
+    return { result: await run, seconds: Math.round((elapsed - from) / 1_000) };
   };
   const restart = () => { f.state.boot = `${platform}:${randomUUID()}`; f.state.started = Date.now() - 1_000; };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.now() + 60_000 });
   return {
     ...f, endpoint, open, restart, starts: () => starts,
-    after(seconds: number, run: () => unknown) { plans.push({ at: elapsed + seconds, run }); },
+    after(seconds: number, run: () => unknown) { plans.push({ at: elapsed + seconds * 1_000, run }); },
     async readProfile() {
       const gate = await f.openGate();
       try { await gate.cutover.verifyRetirement(f.target); } catch {} finally { await gate.release(); }
@@ -1079,6 +1099,100 @@ slowly('a change found after the wait ran out is picked up by the next start', a
   expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
   f.restart();
   expect((await f.open(() => { f.after(1, () => f.admitAndServe(f.endpoint)); return running(f.endpoint.pid); })).result).toBe('CLIENT');
+});
+
+slowly('a change found after the wait ran out still needs a restart when the computer restarted before Cindy was opened', async platform => {
+  const f = await slowHost(platform, 42112);
+  await f.ready();
+  writeFileSync(join(f.source, 'notes.json'), '{}');
+  let release!: () => void;
+  expect((await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).result).toBe('BUSY');
+  await f.readProfile();
+  release();
+  f.restart();
+  for (const _ of [1, 2]) {
+    expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
+    expect(recoveryStage(await managedRoute(f.context(), 'REBOOT').catch(error => error))).toBe('REBOOT');
+  }
+  f.restart();
+  expect((await f.open(() => { f.after(1, () => f.admitAndServe(f.endpoint)); return running(f.endpoint.pid); })).result).toBe('CLIENT');
+  expect(f.starts()).toBe(2);
+});
+
+slowly('a record rewritten after the restart never lets the Host start without another restart', async platform => {
+  const f = await slowHost(platform, 42113);
+  await f.ready();
+  const first = readManagedReceipt(f.file, platform === 'win32').reboot!.boot;
+  writeFileSync(join(f.source, 'notes.json'), '{}');
+  await f.readProfile();
+  const rewrite = (boot: string) => {
+    const db = new DatabaseSync(f.file);
+    try { db.prepare(`UPDATE ${platform === 'win32' ? 'windows_reboot' : 'reboot'} SET boot=?`).run(boot); }
+    finally { db.close(); }
+  };
+  for (const boot of [first, `${platform}:not-a-restart`, `${platform}:00000000-0000-0000-0000-000000000000`]) {
+    rewrite(boot);
+    expect((await f.open(unexpectedStart).catch(() => ({ result: 'VERIFY' }))).result).toBe('VERIFY');
+  }
+  rewrite(`${platform}:${randomUUID()}`);
+  for (const _ of [1, 2]) expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
+  expect(f.starts()).toBe(0);
+  f.restart();
+  let release!: () => void;
+  expect((await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).result).toBe('BUSY');
+  f.after(20, () => {
+    rewrite(`${platform}:${randomUUID()}`);
+    release();
+  });
+  expect(await f.open(unexpectedStart)).toEqual({ result: 'REBOOT', seconds: 20 });
+  expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
+  f.restart();
+  expect((await f.open(() => { f.after(1, () => f.admitAndServe(f.endpoint)); return running(f.endpoint.pid); })).result).toBe('CLIENT');
+});
+
+slowly('after takeover a Host that asked for a restart is not started again before it', async platform => {
+  const f = await slowHost(platform, 42114);
+  await f.ready();
+  let host!: Awaited<ReturnType<typeof f.admitAndServe>>;
+  const serve = () => { f.after(1, async () => { host = await f.admitAndServe(f.endpoint); }); return running(f.endpoint.pid); };
+  for (const joins of [true, false]) {
+    expect((await f.open(serve)).result).toBe('CLIENT');
+    await host.crash();
+    let release!: () => void;
+    expect(await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).toEqual({ result: 'BUSY', seconds: 120 });
+    const ends = async () => { await f.readProfile(); release(); };
+    if (joins) f.after(20, ends); else await ends();
+    const starts = f.starts();
+    expect(await f.open(unexpectedStart)).toEqual({ result: 'REBOOT', seconds: joins ? 20 : 0 });
+    expect(recoveryStage(await managedRoute(f.context(), 'REBOOT').catch(error => error))).toBe('REBOOT');
+    expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
+    expect(f.starts()).toBe(starts);
+    f.restart();
+  }
+  expect((await f.open(serve)).result).toBe('CLIENT');
+});
+
+slowly('after takeover, closing Cindy and opening it again needs no restart', async platform => {
+  const f = await slowHost(platform, 42115);
+  await f.ready();
+  let host!: Awaited<ReturnType<typeof f.admitAndServe>>;
+  const serve = () => { f.after(1, async () => { host = await f.admitAndServe(f.endpoint); }); return running(f.endpoint.pid); };
+  expect((await f.open(serve)).result).toBe('CLIENT');
+  await host.crash();
+  await f.readProfile();
+  const { transport, reboot } = readManagedReceipt(f.file, platform === 'win32');
+  expect(reboot!.boot).toBe(f.state.boot);
+  const db = new DatabaseSync(f.file);
+  try {
+    if (platform === 'win32') db.exec("UPDATE windows_reboot SET clean='ledger'");
+    else {
+      db.exec('CREATE TABLE clean_exit(id INTEGER PRIMARY KEY, boot TEXT, receipt TEXT)');
+      db.prepare('INSERT INTO clean_exit VALUES(1,?,?)').run(f.state.boot, transport.id);
+    }
+  } finally { db.close(); }
+  const starts = f.starts();
+  await f.open(() => ({ ...running(f.endpoint.pid), exitCode: 1 }));
+  expect(f.starts()).toBe(starts + 1);
 });
 
 slowly('a new record is not followed before the Host that wrote it has stopped', async platform => {

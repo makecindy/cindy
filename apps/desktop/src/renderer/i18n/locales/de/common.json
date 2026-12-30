@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "Der Wechsel zum Hintergrunddienst hat diesmal nicht geklappt. Du kannst Cindy wie gewohnt verwenden. Beim nächsten Öffnen wird es erneut versucht.",
     "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
     "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
+    "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
+    "ENTRY_LINKED_HELP": "Beende Programme, die die Datei verwenden könnten, erstelle eine Kopie der Datei, ersetze das Original unter demselben Namen durch die Kopie und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
     "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
     "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",

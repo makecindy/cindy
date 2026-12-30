@@ -11,17 +11,18 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   checkManagedRetirement, hasManagedRetirement, postponeManagedSwitch, requestManagedRetirement,
 } from '../profileHandoverLauncher.js';
+import { evaluateRelaunchBusyActivity, type RelaunchBusyActivitySources } from '../relaunchBusyActivity.js';
 import { localBuddies } from './localBuddies.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate } from './v1RoutineHandoverCore.js';
 
 const log = createLogger('maker-ipc:v1-routine-handover');
 const NOTICE_TIMEOUT_MS = 24 * 60 * 60_000;
 
-export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, busy: () => boolean) {
+export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, activity: () => RelaunchBusyActivitySources) {
   const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   return createRoutineHandoverGate({
     handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
-    busy,
+    working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),

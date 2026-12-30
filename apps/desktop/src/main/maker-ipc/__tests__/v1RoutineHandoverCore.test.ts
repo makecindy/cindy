@@ -29,7 +29,7 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
   return { retire, tell, notify, watchers, state, waiting, check, postpone, hinted, ...createRoutineHandoverGate({
-    handingOver: () => state.handingOver, busy: () => state.busy, ownerRoot: () => state.root, waiting, retire, check, postpone,
+    handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint() { if (state.window) hinted(); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -186,15 +186,27 @@ it.each([
   expect(run.hinted).not.toHaveBeenCalled();
 });
 
-it('does not close Desktop under a task the user started during the check', async () => {
-  const started = gate();
-  started.check.mockImplementation(async () => { started.state.busy = true; return { ok: true }; });
-  await started.signedIn();
-  expect(started.retire).not.toHaveBeenCalled();
-  expect(started.hinted).toHaveBeenCalledOnce();
-  const resumed = gate();
-  resumed.state.busy = true;
-  resumed.check.mockResolvedValue({ ok: true });
-  await resumed.signedIn();
-  expect(resumed.retire).toHaveBeenCalledOnce();
+it.each([
+  ['was already running and still runs', true, true],
+  ['was already running and ended during the check', true, false],
+  ['started during the check', false, true],
+])('does not close Desktop under a task that %s', async (_, before, after) => {
+  const run = gate();
+  run.state.busy = before;
+  run.check.mockImplementation(async () => { run.state.busy = after; return { ok: true }; });
+  await run.signedIn();
+  run.state.busy = false;
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledOnce();
+  expect(run.hinted).toHaveBeenCalledOnce();
+});
+
+it('hands over as before at sign-in where nothing is checked', async () => {
+  const run = gate();
+  run.state.busy = true;
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.hinted).not.toHaveBeenCalled();
 });

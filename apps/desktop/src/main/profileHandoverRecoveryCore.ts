@@ -3,6 +3,11 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const BOOT = /^(?:darwin|linux|win32):(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export function isBootIdentity(value: unknown, platform = ''): value is string {
+  return typeof value === 'string' && BOOT.test(value) && value.startsWith(platform && platform + ':');
+}
 
 export type RecoveryWitness = Readonly<{
   boot: string;
@@ -90,6 +95,7 @@ export interface TransportIdentity {
 export interface StoredRecoveryCheckpoint extends TransportIdentity {
   readonly binding: string;
   readonly witnessBoot?: string;
+  readonly followedBoot?: string;
   readonly fingerprint: string | null;
   readonly started: boolean;
   readonly recovery?: RecoveryWitness;
@@ -105,8 +111,8 @@ export function sameCheckpointRecord(stored: StoredRecoveryCheckpoint | null, ex
   if (!stored) return false;
   return stored.id === expected.id && stored.boot === expected.boot && stored.owner === expected.owner &&
     stored.generation === expected.generation && stored.binding === expected.binding &&
-    stored.witnessBoot === expected.witnessBoot && stored.fingerprint === expected.fingerprint &&
-    stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
+    stored.witnessBoot === expected.witnessBoot && stored.followedBoot === expected.followedBoot &&
+    stored.fingerprint === expected.fingerprint && stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
 }
 
 export function evaluateFirstStartRollback(input: {
