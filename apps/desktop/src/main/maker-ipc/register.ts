@@ -1043,7 +1043,7 @@ import { modelDisplayNames } from '../menubar/collect.js';
 import { usageModelIdentity } from '../../shared/usageModelLabel.js';
 import { botGroupMembersVisibleRemotely, registerBotGroupRemoteResourceProvider } from './botGroupRemoteResourceProvider.js';
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
-import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody } from '../sessionNotificationCopy.js';
+import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody, getSessionNotificationBody, getSessionNotificationUntitled } from '../sessionNotificationCopy.js';
 import { readSessionTitle } from '../im/shared/controlProjects.js';
 import { readBotNotificationIdentity, readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
@@ -5737,6 +5737,14 @@ function noteAsyncQuestionReplyClientId(requestId: string, clientId: string): vo
 const desktopConfirmImNotifier = createFeishuDesktopConfirmNotifier();
 
 const issueConfirmBridge = new IssueConfirmBridge({
+  activity: {
+    service: sessionId => shouldNotifyAgentIslandForSession(sessionId) ? getAgentIslandService() : null,
+    muted: isSessionNotificationsMutedSync,
+    generation: () => getMobileNotifyGeneration(),
+    send: payload => sendMobileSessionNotify(payload),
+    title: () => getSessionNotificationUntitled(),
+    detail: () => getSessionNotificationBody('needs-reply'),
+  },
   broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
   logger: log,
   onDesktopOnlyConfirmPending: (sessionId) =>

@@ -4809,7 +4809,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openMediaWithDefaultApp: (params: { url: string }): Promise<void> =>
     ipcRenderer.invoke('media:open-with-default-app', params),
 
-  saveMediaAs: (params: { url: string }): Promise<{ canceled: boolean; savedPath?: string }> =>
+  saveMediaAs: (params: { url: string; exactPath?: boolean }): Promise<{ canceled: boolean; savedPath?: string }> =>
     ipcRenderer.invoke('media:save-as', params),
 
   cacheMediaForSession: (params: {
