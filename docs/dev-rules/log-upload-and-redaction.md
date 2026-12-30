@@ -122,7 +122,8 @@
 - `DEVICE_LINK_CONTROL_DISABLED`、`DEVICE_LINK_STANDBY`、`PERMISSION_DENIED`：本机关闭了对这台设备的控制、连接归本机另一个实例，或当前账号不能使用设备互联。
 - `UNSUPPORTED_CAPABILITY`、`FILE_PEER_CANCELLED`、`REMOTE_DAEMON_OUTBOUND_FAILED`、`ABORTED`：对方版本不支持、直连已取消、后台服务没有给出原因、请求被取消。
 - `reason=NOT_FOUND` 时，`meta.code` 为 `NO_LOCAL_HANDLER` 表示对方在线但没有注册这项操作，`SESSION_NOT_FOUND` 表示对方回答任务不存在，处理期间对方切换账号也会这样回答。
-- 同一窗口、设备和操作里，这些没有连接错误码的失败在 30 秒内只报第一次，所以条数不是失败总数，同一时段的其他原因可能没有报出。
+- 失败按窗口、设备、操作、通道、集合和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
+- 10 秒内相邻的同类记录会合并进 `repeatCount`，`reason` 或 `meta.code` 不同的不合并。和旧版本比总量时，要按 `repeatCount` 累加，不能直接比条数。
 
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 

@@ -331,7 +331,7 @@ describe('device-link IPC diagnostics', () => {
     }
   });
 
-  it('gives every uncoded local failure a closed-set reason without adding events or exporting its text', async () => {
+  it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
     try {
