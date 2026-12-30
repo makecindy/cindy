@@ -360,6 +360,10 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
     reconcileFallbackTimer('desktop-disconnected');
   };
 
+  const needsRecovery = (ownerId: string): boolean => {
+    const record = parseGuestAdoptionRecord(buildDeps(() => {}, () => false).readRecord(ownerId));
+    return record?.status === 'adopting' || record?.nativeTransferPending === true;
+  };
   const shouldDeferDefaultBot = (ownerId: string | null): boolean => {
     if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID || noPromptOwners.has(ownerId)) return false;
     try {
@@ -483,7 +487,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
         } catch (error) {
           if (!isWritable(assertWritable) && !ports.isAwaitingOwner(normalized)) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
           awaitingOwnerId = ports.isAwaitingOwner(normalized) ? normalized : null;
-          recoveryPending = parseGuestAdoptionRecord(buildDeps(() => {}, () => false).readRecord(normalized))?.status === 'adopting';
+          recoveryPending = needsRecovery(normalized);
           ports.log?.warn?.('guest content adoption into empty cloud runtime failed', {
             ownerId: normalized,
             step: error instanceof GuestAdoptionStepError ? error.step : 'unexpected',
@@ -523,7 +527,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       } catch (error) {
         if (!isWritable(assertWritable) || !ports.isAwaitingOwner(normalized)) return fail('DB_INIT_FAILED', STALE_OWNER_MESSAGE);
         awaitingOwnerId = normalized;
-        recoveryPending = parseGuestAdoptionRecord(buildDeps(() => {}, () => false).readRecord(normalized))?.status === 'adopting';
+        recoveryPending = needsRecovery(normalized);
         ports.log?.warn?.('guest content adoption failed; waiting for retry or skip', {
           ownerId: normalized,
           step: error instanceof GuestAdoptionStepError ? error.step : 'unexpected',
@@ -544,6 +548,12 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
         return fail('DB_INIT_FAILED', 'unfinished local database publication could not be recovered');
       }
       if (resolution.kind === 'adopted') ports.log?.info?.('local profile database adopted for cloud owner', { ownerId: normalized });
+      if (resolution.kind === 'adopted' && needsRecovery(normalized)) {
+        awaitingOwnerId = normalized;
+        recoveryPending = true;
+        ports.log?.warn?.('native subscription transfer still pending; waiting for retry', { ownerId: normalized });
+        return fail(GUEST_ADOPTION_FAILED, GUEST_ADOPTION_FAILED_MESSAGE);
+      }
       try {
         await ports.activateDeferredCloudRuntime(normalized);
       } catch (error) {
