@@ -182,10 +182,11 @@ function useSlidingColumnProps(persistent: boolean) {
   };
 }
 
-export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
+export function SessionListDrawerSurface({ currentSessionId, yieldsToBody, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
   onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false, live = true, popupsHidden = false, sliding = false,
 }: {
   currentSessionId: string;
+  yieldsToBody?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
@@ -203,8 +204,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   onClosed?(): void;
   onModalDismissed?(): void;
   onColumnReady?(): void;
-  onSelectSession?(item: RemoteSessionListItem): void;
-  runNavigation(action: () => void): void;
+  onSelectSession?(item: RemoteSessionListItem): boolean | void;
+  runNavigation(action: () => boolean | void): boolean | void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
@@ -597,13 +598,13 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const homeHost = useRef({ onSelectSession, runNavigation });
   homeHost.current = { onSelectSession, runNavigation };
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
-  const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
+  const runHomeNavigation = useCallback((action: () => boolean | void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} yieldsToBody={yieldsToBody} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, yieldsToBody, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
   const surfaceReady = mounted && !collapsingColumn && (!coordinatesFloatingModal || floatingModalPhase === 'presented');
   const listActive = surfaceReady && (!holdsOpening || openingSettled);
   const contentInteractive = open && !popupsHidden && (!sharedList || !retainHome || surfaceReady);
@@ -681,6 +682,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
         floatingModalPhaseRef.current = nextPhase;
         setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') setFloatingModalHosted(false);
         mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
           event: 'dismiss-timeout',
           open: openRef.current,

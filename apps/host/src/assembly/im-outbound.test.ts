@@ -23,6 +23,7 @@ import { IM_DEFAULT_SETTINGS } from '../../../desktop/src/shared/imDefaultSettin
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import type { ProfileHold } from '../agent/profile-hold.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostImChannelCaller } from './im-channel-caller.js';
 import { createHostImOutboundProvider, type HostOfficialImConnection } from './im-outbound.js';
 
 const OWNER_CHAT = '111';
@@ -121,7 +122,7 @@ async function setup(context: TestContext) {
     official: null as HostOfficialImConnection | null, officialRefused: false };
   const pathRequests: SessionPathAuthorizationRequest[] = [];
   const allowedPaths = new Set<string>();
-  const provider = createHostImOutboundProvider({
+  const caller = createHostImChannelCaller({
     current: () => host.current,
     profileHold: () => host.hold,
     holdGeneration: () => host.generation,
@@ -134,6 +135,8 @@ async function setup(context: TestContext) {
       pathRequests.push(request);
       return allowedPaths.has(request.path) ? { allowed: true } : { allowed: false, reason: 'not granted' };
     },
+  });
+  const provider = createHostImOutboundProvider(caller, {
     officialConnection: () => {
       if (host.officialRefused) throw new Error('Official IM settings are not ready');
       return host.official;

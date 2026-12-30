@@ -1948,3 +1948,374 @@ describe('列表快照的采集口径', () => {
     });
   });
 });
+
+describe('软淘汰与权威对齐后的缓存恢复边界', () => {
+  it('离线远端会话经软淘汰清空后再次打开仍能重新从镜像缓存恢复消息', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = sid();
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        dbMessage(s, 'offline-m1', 'cached offline history', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      remoteProjectsStore.hydrateFromCache([
+        {
+          deviceId: DEVICE_ID,
+          deviceName: 'Remote Mac',
+          sessions: [{ id: s, title: 'Offline Task', status: 'active', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }] as never,
+        },
+      ]);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+
+      const leaveFirst = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+
+      leaveFirst();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      const leaveSecond = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+      } finally {
+        leaveSecond();
+      }
+    } finally {
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('首拉在途期间触发软淘汰会释放旧在途锁且不因旧请求迟到而在后台复活已淘汰会话', async () => {
+    vi.useFakeTimers();
+    let resolveStale: (rows: Message[]) => void = () => {};
+    try {
+      const s = sid();
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        dbMessage(s, 'cached-m1', 'cached history', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      registerRemote(s);
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveStale = resolve;
+      });
+
+      const leaveFirst = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(true);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-cached-m1']);
+
+      leaveFirst();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(false);
+
+      const listCallsBeforeLateResolve = invoke.mock.calls.filter(
+        ([, channel]) => channel === 'local-db:messages:list',
+      ).length;
+      putMessages.mockClear();
+      resolveStale([dbMessage(s, 'stale-m1', 'stale', '2026-01-01T00:00:00.000Z')]);
+      resolveStale = () => {};
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:list'),
+      ).toHaveLength(listCallsBeforeLateResolve);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+      expect(putMessages).not.toHaveBeenCalled();
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteListPromise = null;
+      remoteList = [dbMessage(s, 'fresh-m2', 'fresh', '2026-01-02T00:00:00.000Z')];
+      const leaveSecond = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
+        expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+        expectPut(DEVICE_ID, s, remoteList);
+      } finally {
+        leaveSecond();
+      }
+    } finally {
+      resolveStale([]);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('软淘汰后重开的新首拉先落盘时,早先被淘汰的迟到首拉不会覆盖新镜像快照', async () => {
+    vi.useFakeTimers();
+    let resolveStale: (rows: Message[]) => void = () => {};
+    let resolveFresh: (rows: Message[]) => void = () => {};
+    try {
+      const s = sid();
+      const staleRow = dbMessage(s, 'stale-m1', 'stale response', '2026-01-01T00:00:00.000Z');
+      const freshRow = dbMessage(s, 'fresh-m2', 'newer snapshot', '2026-01-02T00:00:00.000Z');
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        dbMessage(s, 'cached-m0', 'initial cache', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      registerRemote(s);
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveStale = resolve;
+      });
+
+      const leaveFirst = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(true);
+
+      leaveFirst();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(false);
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveFresh = resolve;
+      });
+      putMessages.mockClear();
+      const leaveSecond = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+
+      resolveFresh([freshRow]);
+      resolveFresh = () => {};
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+      expectPut(DEVICE_ID, s, [freshRow]);
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [freshRow as unknown as Record<string, unknown>]);
+
+      putMessages.mockClear();
+      resolveStale([staleRow]);
+      resolveStale = () => {};
+      await vi.advanceTimersByTimeAsync(0);
+      expect(putMessages).not.toHaveBeenCalled();
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+
+      leaveSecond();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveOffline = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+      } finally {
+        leaveOffline();
+      }
+    } finally {
+      resolveStale([]);
+      resolveFresh([]);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('删消息作废缓存后经权威 reconcile 恢复的新镜像可在软淘汰离线重开时恢复,但对齐在途又作废时保持抑制', async () => {
+    vi.useFakeTimers();
+    let resolveInFlightReconcile: (rows: Message[]) => void = () => {};
+    try {
+      const s = sid();
+      registerRemote(s);
+      remoteList = [dbMessage(s, 'm1', 'initial', '2026-01-01T00:00:00.000Z')];
+      const leaveInitial = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
+
+      makerChatStore.removeMessagesByClientIds(s, ['client-m1']);
+      await vi.advanceTimersByTimeAsync(0);
+
+      remoteList = [dbMessage(s, 'm2', 'authoritative after delete', '2026-01-02T00:00:00.000Z')];
+      putMessages.mockClear();
+      await makerChatStore.reconcileRemoteMessages(s, { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-m2']);
+      expectPut(DEVICE_ID, s, remoteList);
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        remoteList[0] as unknown as Record<string, unknown>,
+      ]);
+
+      leaveInitial();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveOffline = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-m2']);
+      leaveOffline();
+
+      const s2 = sid();
+      registerRemote(s2);
+      remoteList = [
+        dbMessage(s2, 'a1', 'before race', '2026-01-01T00:00:00.000Z'),
+        dbMessage(s2, 'a2', 'kept', '2026-01-01T00:01:00.000Z'),
+      ];
+      const leaveRace = makerChatStore.enterView(s2);
+      makerChatStore.ensureInitialMessages(s2);
+      await vi.advanceTimersByTimeAsync(0);
+
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveInFlightReconcile = resolve;
+      });
+      const reconcileRun = makerChatStore.reconcileRemoteMessages(s2, { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+      makerChatStore.removeMessagesByClientIds(s2, ['client-a1'], { invalidateHistory: false });
+      resolveInFlightReconcile([dbMessage(s2, 'a2', 'kept', '2026-01-01T00:01:00.000Z')]);
+      resolveInFlightReconcile = () => {};
+      await reconcileRun;
+      await vi.advanceTimersByTimeAsync(0);
+      leaveRace();
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s2).messages).toHaveLength(0);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+
+      cachedMessages.set(`${DEVICE_ID}::${s2}`, [
+        dbMessage(s2, 'stale-disk', 'must stay suppressed', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveSuppressed = makerChatStore.enterView(s2);
+      try {
+        makerChatStore.ensureInitialMessages(s2);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s2).messages).toHaveLength(0);
+      } finally {
+        leaveSuppressed();
+      }
+    } finally {
+      resolveInFlightReconcile([]);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('outline history view 经删消息作废后由权威 reconcile 刷新成功会解除缓存抑制并允许软淘汰离线恢复', async () => {
+    vi.useFakeTimers();
+    const baseInvoke = invoke.getMockImplementation();
+    try {
+      const s = sid();
+      const row1 = dbMessage(s, 'hv1', 'first view row', '2026-01-01T00:00:00.000Z');
+      const row2 = dbMessage(s, 'hv2', 'second view row', '2026-01-02T00:00:00.000Z');
+      let currentPageRows = [row1];
+      invoke.mockImplementation(async (deviceId, channel, args) => {
+        if (channel === 'local-db:messages:view') {
+          return {
+            version: 1,
+            items: projectHistoryView(currentPageRows, false),
+            hasMore: false,
+            nextCursor: null,
+          } as never;
+        }
+        return baseInvoke ? baseInvoke(deviceId, channel, args) : null;
+      });
+      registerRemote(s);
+
+      const leaveFirst = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getRemoteHistoryView(s)?.getSnapshot().ready).toBe(true);
+
+      makerChatStore.removeMessagesByClientIds(s, ['client-hv1']);
+      await vi.advanceTimersByTimeAsync(0);
+
+      currentPageRows = [row2];
+      await makerChatStore.reconcileRemoteMessages(s, { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        row2 as unknown as Record<string, unknown>,
+      ]);
+      leaveFirst();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveOffline = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-hv2']);
+      } finally {
+        leaveOffline();
+      }
+
+      const s2 = sid();
+      const raceRow1 = dbMessage(s2, 'hv-r1', 'before race', '2026-01-01T00:00:00.000Z');
+      const raceRow2 = dbMessage(s2, 'hv-r2', 'kept row', '2026-01-01T00:01:00.000Z');
+      const pendingViewPage = Promise.withResolvers<unknown>();
+      let holdNextViewPage = false;
+      invoke.mockImplementation(async (deviceId, channel, args) => {
+        if (channel === 'local-db:messages:view') {
+          if (holdNextViewPage) {
+            holdNextViewPage = false;
+            return pendingViewPage.promise as never;
+          }
+          return {
+            version: 1,
+            items: projectHistoryView([raceRow1, raceRow2], false),
+            hasMore: false,
+            nextCursor: null,
+          } as never;
+        }
+        return baseInvoke ? baseInvoke(deviceId, channel, args) : null;
+      });
+      registerRemote(s2);
+      const leaveRace = makerChatStore.enterView(s2);
+      makerChatStore.ensureInitialMessages(s2);
+      await vi.advanceTimersByTimeAsync(0);
+
+      holdNextViewPage = true;
+      const raceReconcile = makerChatStore.reconcileRemoteMessages(s2, { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+      makerChatStore.removeMessagesByClientIds(s2, ['client-hv-r1'], { invalidateHistory: false });
+      pendingViewPage.resolve({
+        version: 1,
+        items: projectHistoryView([raceRow2], false),
+        hasMore: false,
+        nextCursor: null,
+      });
+      await raceReconcile;
+      await vi.advanceTimersByTimeAsync(0);
+      leaveRace();
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s2).messages).toHaveLength(0);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+
+      cachedMessages.set(`${DEVICE_ID}::${s2}`, [
+        dbMessage(s2, 'hv-stale', 'must stay suppressed', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveSuppressed = makerChatStore.enterView(s2);
+      try {
+        makerChatStore.ensureInitialMessages(s2);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s2).messages).toHaveLength(0);
+      } finally {
+        leaveSuppressed();
+      }
+    } finally {
+      if (baseInvoke) invoke.mockImplementation(baseInvoke);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+});

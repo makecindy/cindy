@@ -1,4 +1,4 @@
-import { ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { providerShareGuestPeer, ProviderShareScopeChangedError, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import {
   isModelSelectableForNewRoute,
   remoteInvocationModels,
@@ -7,6 +7,8 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
+import type { ProviderShareReshareRecord } from './providerShareReshareStore.js';
 import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
 import type { ResolvedProviderGroupMember as ProviderGroupResolvedMember } from '../provider-group/directory.js';
 import {
@@ -23,10 +25,18 @@ import {
 import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 
-export interface ShareAvailabilityExecutor { deviceId: string; providerId: string; models: Model[]; limit: number }
+export interface ShareAvailabilityExecutor {
+  deviceId: string;
+  providerId: string;
+  models: Model[];
+  limit: number;
+  reshare?: { shareId: string; memberId: string };
+}
 export interface ShareAvailabilityPolicy {
   revision: number;
   executors: ShareAvailabilityExecutor[];
+  reshareExecutors?: ShareAvailabilityExecutor[];
+  reshareGrants?: Array<{ memberId: string; joinedAt: number; deviceId: string; key: string; models: string[] }>;
   members: Array<{ memberId: string; joinedAt: number; models: string[] }>;
   allowFast: boolean;
   fastRevision: number;
@@ -44,6 +54,9 @@ export interface ShareAvailabilityPublisherPorts {
   publishKey(shareId: string): string;
   legacyAllowed(): boolean;
   agentNetShare(shareId: string): boolean;
+  receivedLocalShare(shareId: string): ProviderShareReceived | null;
+  reshares(): readonly ProviderShareReshareRecord[];
+  ownerQuotaAllows(providerId: string): boolean;
   deviceId(): string | null;
   readGroup(providerId: string): ProviderGroupConfig | null;
   settings(): ShareAvailabilityPublisherSettings;
@@ -68,8 +81,32 @@ const MODEL_METADATA_FIELDS = ['supportsToolCalls', 'reasoningRequired', 'suppor
   'contextWindowMax', 'contextWindowVerified'] as const;
 
 export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublisherPorts): (shares: readonly ProviderShareOwned[]) => Promise<void> {
-  const enabledFor = (providerId: string, group: ProviderGroupConfig | null) =>
-    !!group && ports.settings().remoteControlEnabled && ports.remoteInvocationAllowed(providerId);
+  function approvals(share: ProviderShareOwned) {
+    return ports.reshares().filter(record => record.shareId === share.shareId && record.state === 'approved');
+  }
+
+  function grantsFor(share: ProviderShareOwned, source: ProviderView) {
+    const approved = approvals(share);
+    if (!approved.length || !source.connected || !ports.ownerQuotaAllows(share.providerId)) return [];
+    const models = remoteInvocationModels(source).models;
+    const ids = [...new Set((['claude-code', 'codex', 'pi'] as const).flatMap(kind =>
+      (models[kind] ?? []).filter(model => !model.disabled && model.availability !== 'requires_payment').map(model => model.id)))];
+    const blocked = new Set(ports.settings().revokedControllers);
+    return share.members.flatMap(member => {
+      const { memberId } = member;
+      const joinedAt = Date.parse(member.joinedAt);
+      if (member.status !== 'active' || !Number.isSafeInteger(joinedAt)
+        || !ports.memberGenerationReady(share, memberId, member.joinedAt)) return [];
+      const entries = approved.filter(record => record.memberId === memberId && record.requestedAt >= joinedAt
+        && !blocked.has(record.deviceId) && !blocked.has(providerShareGuestPeer(share.shareId, memberId, record.deviceId)));
+      if (!entries.length) return [];
+      const allowed = ids.filter(id => ports.allowsDelegatedExecution(share.providerId, id, memberId));
+      return allowed.length ? entries.map(({ deviceId, key }) => ({ memberId, joinedAt, deviceId, key, models: allowed })) : [];
+    });
+  }
+
+  const enabledFor = (share: ProviderShareOwned, group: ProviderGroupConfig | null) =>
+    ports.settings().remoteControlEnabled && (!!group || approvals(share).length > 0) && ports.remoteInvocationAllowed(share.providerId);
 
   async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<void> {
     const assertCurrent = ports.captureManagement();
@@ -79,7 +116,7 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
         || pluginEngineKeyFromProviderId(share.providerId) || ports.agentNetShare(share.shareId)) continue;
       const key = ports.publishKey(share.shareId);
       const group = ports.readGroup(share.providerId);
-      const enabledLocally = enabledFor(share.providerId, group);
+      const enabledLocally = enabledFor(share, group);
       if (enabledLocally) {
         clearStandbyDisabledConvergence(key);
       } else if (isStandbyDisabledConverged(key)) {
@@ -100,17 +137,19 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
       };
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const current = await ports.request<{ revision: number; executors: ShareAvailabilityExecutor[] }>(share.shareId, 'policy', {}, probeOptions);
+          const current = await ports.request<Pick<ShareAvailabilityPolicy, 'revision' | 'executors' | 'reshareExecutors'>
+            & { reshareSupported?: true; hasReshareGrants?: boolean }>(share.shareId, 'policy', {}, probeOptions);
           assertScope();
           if (attempt > 0 && current.revision === previousRevision) {
             throw Object.assign(new Error('Standby policy conflict'), { statusCode: 409, code: 'CONFLICT' });
           }
           previousRevision = current.revision;
           const currentGroup = attempt === 0 ? group : ports.readGroup(share.providerId);
-          const currentEnabled = attempt === 0 ? enabledLocally : enabledFor(share.providerId, currentGroup);
+          const reshareSupported = current.reshareSupported === true;
+          const currentEnabled = (!!currentGroup || reshareSupported) && enabledFor(share, currentGroup);
           lastEnabled = currentEnabled;
-          if (!currentEnabled || !currentGroup) {
-            if (current.revision === 0 && current.executors.length === 0) {
+          if (!currentEnabled) {
+            if (current.revision === 0 && current.executors.length === 0 && !current.hasReshareGrants && !current.reshareExecutors?.length) {
               clearStandbyPublishedPolicy(key);
               markStandbyDisabledConverged(key);
               standbyPublishBackoff.success(key);
@@ -138,14 +177,29 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
             break;
           }
           const offered = new Set(Object.values(source.models).flatMap(rows => (rows ?? []).filter(model => !model.disabled).map(model => model.id)));
-          const resolved = await ports.resolveMembers(share.providerId, currentGroup);
+          const resolved = currentGroup ? await ports.resolveMembers(share.providerId, currentGroup) : [];
           assertScope();
           for (const row of resolved) {
             const member = row.member;
-            if (member.kind !== 'device' || member.paused || !member.agentDeviceId
+            if (member.kind === 'local' || member.paused || !member.agentDeviceId
               || ports.settings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
+            let deviceId = member.agentDeviceId;
+            let reshare: ShareAvailabilityExecutor['reshare'];
+            if (member.kind === 'share') {
+              const shareId = providerShareIdOfAgentDeviceId(deviceId);
+              if (!reshareSupported || !shareId || ports.agentNetShare(shareId)) continue;
+              const upstream = ports.receivedLocalShare(shareId);
+              if (!upstream || upstream.status !== 'active' || upstream.providerId !== member.providerId
+                || upstream.shareId !== shareId || !upstream.hostDeviceId || !upstream.memberId
+                || upstream.hostDeviceId === share.hostDeviceId || (member.hostDeviceId && member.hostDeviceId !== upstream.hostDeviceId)
+                || ports.settings().disabledControlDeviceIds.includes(upstream.hostDeviceId)) continue;
+              deviceId = upstream.hostDeviceId;
+              reshare = { shareId, memberId: upstream.memberId };
+            }
             if (row.state === 'offline') {
-              const registered = current.executors.find(target => target.deviceId === member.agentDeviceId && target.providerId === member.providerId);
+              const registered = (reshare ? current.reshareExecutors : current.executors)?.find(target =>
+                target.deviceId === deviceId && target.providerId === member.providerId
+                && target.reshare?.shareId === reshare?.shareId && target.reshare?.memberId === reshare?.memberId);
               if (registered) policy.executors.push({ ...registered, limit: member.limit });
               continue;
             }
@@ -165,11 +219,12 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
                   contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
               }
             }
-            if (models.length) policy.executors.push({ deviceId: member.agentDeviceId, providerId: member.providerId, models, limit: member.limit });
+            if (models.length) policy.executors.push({ deviceId, providerId: member.providerId, models, limit: member.limit,
+              ...(reshare ? { reshare } : {}) });
           }
           const fast = ports.outgoingFastPolicy(share.providerId);
           policy.fastRevision = fast?.revision ?? 0;
-          policy.allowFast = fast?.allowFast === true && currentGroup.allowFast !== false;
+          policy.allowFast = fast?.allowFast === true && currentGroup?.allowFast !== false;
           if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
             policy.executors = policy.executors.map(executor => ({ ...executor,
               models: executor.models.map(model => ({ ...model,
@@ -179,6 +234,11 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
           }
           policy.executors = consistentShareAvailabilityModels(policy.executors);
           const ids = [...new Set(policy.executors.flatMap(row => row.models.map(model => model.id)))];
+          if (reshareSupported) {
+            policy.reshareExecutors = policy.executors.filter(target => target.reshare);
+            policy.executors = policy.executors.filter(target => !target.reshare);
+            policy.reshareGrants = grantsFor(share, source);
+          }
           policy.members = share.members.flatMap(member => {
             if (member.status !== 'active') return [];
             const joinedAt = Date.parse(member.joinedAt);
@@ -197,7 +257,7 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
             break;
           }
           policy.revision = current.revision;
-          if (policy.executors.length > 0 || policy.members.length > 0) {
+          if (policy.executors.length > 0 || policy.members.length > 0 || policy.reshareExecutors?.length || policy.reshareGrants?.length) {
             await ports.rememberShare(share.shareId, share.providerId);
             assertScope();
           }

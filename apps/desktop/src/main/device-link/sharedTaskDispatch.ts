@@ -120,7 +120,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolean {
   const update = record(value);
   if (!update || update.destination !== 'session') return false;
-  if (update.type === 'codexSessionApproval') {
+  if (update.type === 'codexSessionApproval' || update.type === 'acpSessionApproval') {
     return Object.keys(update).every((key) => key === 'type' || key === 'destination');
   }
   if (update.type !== 'addRules' || update.behavior !== 'allow' ||
@@ -159,7 +159,7 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.hostOwnedConfirmation) deny();
   if (interaction?.toolName && (
     OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName)
-    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName)
+    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_delist_plugin', 'ghost_reply_to_review', 'ghost_mark_review_read'].includes(interaction.toolName)
     || isCindyMemoryToolCall(interaction.toolName, undefined)
   )) deny();
   const decision = record(args[1]);

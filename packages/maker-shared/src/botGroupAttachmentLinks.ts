@@ -1,9 +1,10 @@
 export const BOT_GROUP_ATTACHMENT_LINK_PROTOCOL = 'cindy-attachment:';
 
+const ATTACHMENT_LINK_SCHEME = `${BOT_GROUP_ATTACHMENT_LINK_PROTOCOL}//`;
 const ATTACHMENT_LINK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ATTACHMENT_LINK_HREF_RE = /^cindy-attachment:\/\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/i;
 const ATTACHMENT_LINK_TARGET_RE = /^\(\s*<?(cindy-attachment:\/\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127})>?\s*\)/i;
-const DANGLING_ATTACHMENT_LINK_TAIL_RE = /\[([^\]\r\n]+)\]\(\s*<?cindy-attachment:\/\/[A-Za-z0-9._:-]*>?(…)?$/i;
+const WHITESPACE_CHAR_RE = /^\s$/;
 
 export function isValidBotGroupAttachmentLinkId(attachmentId: string): boolean {
   return ATTACHMENT_LINK_ID_RE.test(attachmentId) && !attachmentId.includes('..');
@@ -147,6 +148,41 @@ export function stripBotGroupAttachmentLinks(text: string): string {
   return out;
 }
 
+function isAttachmentLinkIdChar(ch: string): boolean {
+  return (ch >= 'a' && ch <= 'z')
+    || (ch >= 'A' && ch <= 'Z')
+    || (ch >= '0' && ch <= '9')
+    || ch === '.'
+    || ch === '_'
+    || ch === ':'
+    || ch === '-';
+}
+
 export function stripDanglingBotGroupAttachmentLinkTail(text: string): string {
-  return text.replace(DANGLING_ATTACHMENT_LINK_TAIL_RE, '$1$2');
+  let cursor = text.length;
+  const hasEllipsis = cursor > 0 && text[cursor - 1] === '…';
+  if (hasEllipsis) cursor -= 1;
+  if (cursor > 0 && text[cursor - 1] === '>') cursor -= 1;
+  while (cursor > 0 && isAttachmentLinkIdChar(text[cursor - 1]!)) {
+    cursor -= 1;
+  }
+  if (cursor < ATTACHMENT_LINK_SCHEME.length) return text;
+  if (text.slice(cursor - ATTACHMENT_LINK_SCHEME.length, cursor).toLowerCase() !== ATTACHMENT_LINK_SCHEME) {
+    return text;
+  }
+  cursor -= ATTACHMENT_LINK_SCHEME.length;
+  if (cursor > 0 && text[cursor - 1] === '<') cursor -= 1;
+  while (cursor > 0 && WHITESPACE_CHAR_RE.test(text[cursor - 1]!)) {
+    cursor -= 1;
+  }
+  if (cursor < 4 || text[cursor - 1] !== '(' || text[cursor - 2] !== ']') return text;
+  const closeBracket = cursor - 2;
+  let openBracket = -1;
+  for (let index = closeBracket - 1; index >= 0; index -= 1) {
+    const ch = text[index]!;
+    if (ch === ']' || ch === '\r' || ch === '\n') break;
+    if (ch === '[') openBracket = index;
+  }
+  if (openBracket < 0 || openBracket === closeBracket - 1) return text;
+  return `${text.slice(0, openBracket)}${text.slice(openBracket + 1, closeBracket)}${hasEllipsis ? '…' : ''}`;
 }

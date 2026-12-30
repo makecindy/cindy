@@ -20,14 +20,14 @@ import {
 } from '../../../desktop/src/main/mcp-integrations/imOutboundMcpServer.js';
 import type { PeerInbox } from '../../../desktop/src/main/peer-inbox/peerInboxCore.js';
 import { createPeerOutbound } from '../../../desktop/src/main/peer-inbox/peerInboxOutboundCore.js';
-import { createHostImChannelCaller, type HostImCallerPorts } from './im-channel-caller.js';
+import type { HostImChannelCaller } from './im-channel-caller.js';
 
 export interface HostOfficialImConnection {
   readonly manager: Pick<HookControlManager, 'getOfficialImAvailability' | 'callOfficialImTool'>;
   assertCurrent(): void;
 }
 
-export interface HostImOutboundPorts extends HostImCallerPorts {
+export interface HostImOutboundPorts {
   officialConnection(): HostOfficialImConnection | null;
   slackBridge(): SlackToolBridge | null;
   peerInbox(): PeerInbox | null;
@@ -102,8 +102,7 @@ function officialBridgeOf(connection: HostOfficialImConnection | null): ImOutbou
   };
 }
 
-export function createHostImOutboundProvider(ports: HostImOutboundPorts): LiziMcpProvider {
-  const caller = createHostImChannelCaller(ports);
+export function createHostImOutboundProvider(caller: HostImChannelCaller, ports: HostImOutboundPorts): LiziMcpProvider {
   const officialConnection = () => {
     try { return ports.officialConnection(); }
     catch { return null; }

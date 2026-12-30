@@ -422,6 +422,8 @@ export function createSetupMigrationReader(deps: Reader) {
         }
         return hidden;
       }
+      const current = deps.readState();
+      if (!current.pendingMigrationOffer || current.lastRun) return hidden;
       return {
         show: true,
         migration: true,

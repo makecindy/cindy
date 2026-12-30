@@ -124,6 +124,29 @@ beforeEach(() => {
 });
 
 describe('updateAllController', () => {
+  it('removes a downloaded row from the open batch while another plugin updates', async () => {
+    installedGhosts.push({ manifest: manifest({ id: 'ghost-b', version: '1.0.0' }) });
+    const second = marketItem({ pluginId: 'plugin-b', ghostId: 'ghost-b' });
+    startUpdateAllBatch([marketItem(), second]);
+    reconcileUpdateAllBatch([marketItem(), { ...second, pendingUpdateVersion: second.version }]);
+    expect(getUpdateAllBatchState().rows?.map(row => row.pluginId)).toEqual(['plugin-a']);
+    await waitForFinishedBatch();
+    expect(detailMock).toHaveBeenCalledTimes(1);
+    expect(installMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['refresh', 'detail', 'install'])('drops the last waiting row on %s without a skipped toast', async source => {
+    const waiting = { pendingUpdateVersion: '1.1.0' };
+    if (source === 'detail') detailMock.mockResolvedValueOnce(detail(waiting));
+    if (source === 'install') installMock.mockResolvedValueOnce({ deferred: true });
+    startUpdateAllBatch([marketItem()]);
+    if (source === 'refresh') reconcileUpdateAllBatch([marketItem(waiting)]);
+    await vi.waitFor(() => expect(getUpdateAllBatchState().running).toBe(false));
+    expect(getUpdateAllBatchState().rows).toBeNull();
+    expect(installMock).toHaveBeenCalledTimes(source === 'install' ? 1 : 0);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('serially delegates every row with its release and installed receipt preconditions', async () => {
     installedGhosts.push({ manifest: manifest({ id: 'ghost-b', version: '2.0.0' }) });
     detailMock.mockImplementation(async (pluginId) =>

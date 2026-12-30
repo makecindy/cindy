@@ -730,6 +730,25 @@ function sameReleaseRecoveryHarness(
   return { ...h, item, evidence, dir };
 }
 
+it('resolves only accessible enterprise summaries without fetching details', async () => {
+  setCurrentOrganization();
+  const org = organizationDefaultSummary();
+  const other = summary({ id: 'c' + 'b'.repeat(24) });
+  const h = harness([org, other]);
+  await expect(h.service.organizationPreviews([org.id, other.id, org.id])).resolves.toEqual([
+    { pluginId: org.id, name: org.name, description: org.description, icon: null },
+  ]);
+  expect(h.api.resolve).toHaveBeenCalledTimes(1);
+  expect(h.api.resolve.mock.calls[0]![0]).toHaveLength(2);
+  expect(h.api.detail).not.toHaveBeenCalled();
+  await expect(h.service.organizationPreviews(['local:demo'])).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(h.service.organizationPreviews(Array(101).fill(org.id))).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  h.api.resolve.mockResolvedValueOnce({ schemaVersion: 2, removals: [], results: [{ key: '0', status: 'unavailable' }],
+    currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+    organizationAccessError: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', message: 'Unavailable' } });
+  await expect(h.service.organizationPreviews([org.id])).rejects.toMatchObject({ code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' });
+});
+
 describe('workflow display author projection', () => {
   it.each(['verified', 'missing', 'mismatch'] as const)('binds older-version attribution only to verified installed package evidence (%s)', async state => {
     const h = sameReleaseRecoveryHarness('market', 'legacy');
@@ -8762,6 +8781,83 @@ describe('PluginMarketService install consent', () => {
     );
   });
 
+  it.each(['withdrawn', 'new-release', 'lost-file', 'new-permissions', 'owner-change'] as const)(
+    'invalidates a prepared package on %s without interrupting active calls', async cause => {
+      const { h, item } = upgradeFixture(cause === 'new-permissions' ? { nextCapabilities: ['notify', 'fs'] } : {});
+      runtime.additionalActivity = true;
+      h.service.configureIdleUpgradeGate({
+        readSyncGlobalBusy: () => false,
+        readAsyncGlobalBusy: async () => false,
+        readPluginLastActivityAt: () => null,
+        readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      });
+      vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, file) => {
+        fs.writeFileSync(file, 'fixture');
+      });
+      try {
+        const first = await h.service.snapshot();
+        const file = vi.mocked(downloadVerifiedPlugin).mock.calls[0]![2];
+        if (cause === 'new-permissions') {
+          expect(first.items[0]?.updateRequiresConsent).toBe(true);
+          expect(first.items[0]?.pendingUpdateVersion).toBeUndefined();
+        } else {
+          expect(first.items[0]?.pendingUpdateVersion).toBe('2.0.0');
+          if (cause === 'withdrawn') h.api.read.mockResolvedValue({ plugins: [], removals: [], currentOrganization: runtime.currentOrganization });
+          if (cause === 'lost-file') fs.unlinkSync(file);
+          if (cause === 'new-release') item.currentRelease = { ...item.currentRelease, id: 'release-3' };
+          if (cause === 'owner-change') h.service.notifyIdleOwnerChanged();
+          else await h.service.snapshot();
+        }
+        const replaced = cause === 'new-release' || cause === 'lost-file';
+        expect(h.service.pendingIdleUpgradeCount()).toBe(replaced ? 1 : 0);
+        expect(h.api.download).toHaveBeenCalledTimes(replaced ? 2 : 1);
+        expect(runtime.install).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(fs.existsSync(file)).toBe(false));
+      } finally {
+        h.service.disposeIdleUpgradeGate();
+      }
+    },
+  );
+
+  it('prepares once during a call, reports the exact pending version and commits on release', async () => {
+    const { h, item } = upgradeFixture({});
+    runtime.additionalActivity = true;
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginLastActivityAt: () => Date.now(),
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+    });
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, file) => {
+      fs.writeFileSync(file, 'fixture');
+    });
+    try {
+      const first = await h.service.snapshot();
+      expect(first.items[0]?.pendingUpdateVersion).toBe('2.0.0');
+      expect((await h.service.detail(item.id)).pendingUpdateVersion).toBe('2.0.0');
+      const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => false);
+      const duplicate = await h.service.install(item.id, {
+        expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, { consent: { prompt, initiator: 'user' } });
+      expect(duplicate).toMatchObject({ deferred: true, ghost: { manifest: { version: '1.0.0' } } });
+      expect(prompt).not.toHaveBeenCalled();
+      await h.service.snapshot();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.api.download).toHaveBeenCalledOnce();
+      runtime.additionalActivity = false;
+      const waiting = await h.service.detail(item.id);
+      expect(waiting.updateScheduled).toBe(true);
+      expect(waiting.pendingUpdateVersion).toBeUndefined();
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.api.download).toHaveBeenCalledOnce();
+      expect((await h.service.detail(item.id)).pendingUpdateVersion).toBeUndefined();
+      expect(fs.existsSync(vi.mocked(downloadVerifiedPlugin).mock.calls[0]![2])).toBe(false);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('defers automatic updates while additional plugin runtime activity is in flight', async () => {
     const { h } = upgradeFixture({});
     runtime.additionalActivity = true;
@@ -8874,7 +8970,7 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
-  it('defers automatic updates during active tasks or recent use and drains on idle without re-polling catalog', async () => {
+  it('defers automatic updates during active tasks and drains after release without re-polling catalog', async () => {
     const { h } = upgradeFixture({});
     let nowMs = 1_000_000;
     let globalBusy = true;
@@ -8902,12 +8998,7 @@ describe('PluginMarketService install consent', () => {
 
       globalBusy = false;
       h.service.notifyIdleGlobalBusyActivity();
-      nowMs += 60_000;
-      await h.service.runIdleUpgradeCheck();
-      expect(runtime.install).not.toHaveBeenCalled();
-      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
-
-      nowMs += 5 * 60_000;
+      nowMs += 1;
       await h.service.runIdleUpgradeCheck();
       expect(runtime.install).toHaveBeenCalledTimes(1);
       expect(h.service.pendingIdleUpgradeCount()).toBe(0);
@@ -8918,7 +9009,7 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
-  it('holds stateful plugin updates on foreground until OS idle, while allowing cold owner-ready updates', async () => {
+  it('updates unused resident plugins on foreground even while the computer is active', async () => {
     const { item, h } = upgradeFixture({});
     const residentManifest = { ...runtime.ghosts[0]!.manifest, launch: 'resident' as const };
     fs.writeFileSync(path.join(runtime.ghosts[0]!.dir, 'ghost.json'), JSON.stringify(residentManifest));
@@ -8943,8 +9034,8 @@ describe('PluginMarketService install consent', () => {
     });
     try {
       await h.service.snapshot({ trigger: 'foreground' });
-      expect(runtime.install).not.toHaveBeenCalled();
-      expect(h.service.pendingIdleUpgradeCount()).toBe(1);
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
 
       idleState = 'locked';
       idleTimeSeconds = 300;

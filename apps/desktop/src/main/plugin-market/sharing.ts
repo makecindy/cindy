@@ -3,7 +3,11 @@ import * as auth from '../authManager.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { rememberIssuedClipboardText } from '../textClipboard.js';
-import { prepareMarketShare } from './stage5MarketShareCore.js';
+import { prepareMarketShare, readMarketSharePreview } from './stage5MarketShareCore.js';
+
+export function readPublicPluginShare(url: string) {
+  return readMarketSharePreview({ baseUrl: () => getBuildClientEndpoint('shareBaseUrl'), request: serverApiFetch }, url);
+}
 
 export function preparePluginShare(pluginId: unknown, options?: unknown) {
   return prepareMarketShare({

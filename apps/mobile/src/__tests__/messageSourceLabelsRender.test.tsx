@@ -78,7 +78,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText,
+    collapsable, importantForAccessibility }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -86,6 +87,7 @@ vi.mock("react-native", async () => {
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-keeps-native-view": collapsable === false || (importantForAccessibility ?? 'auto') !== 'auto' ? '' : undefined,
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
@@ -1058,6 +1060,27 @@ it('opens an agent-created private topic before its first reply', () => {
   }
 });
 
+it('leaves the list in the same native containers when it is revealed, so a finger already on it keeps dragging', () => {
+  const h = mount([msg('drag', 'Reply under the finger', null)], { scrollResetKey: 'drag-through-reveal' });
+  const containers = () => {
+    const found: Element[] = [];
+    for (let parent = h.host.querySelector('section')!.parentElement; parent && parent !== h.host; parent = parent.parentElement) {
+      if (parent.hasAttribute('data-keeps-native-view')) found.push(parent);
+    }
+    return found;
+  };
+  try {
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).not.toBeNull();
+    const covered = containers();
+    expect(covered).not.toHaveLength(0);
+    act(() => viewportHarness.finishReveal({ finished: true }));
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
+    expect(containers()).toEqual(covered);
+  } finally {
+    h.unmount();
+  }
+});
+
 it('keeps revealed messages visible after a late native opacity write and keyboard resize', () => {
   viewportHarness.captureNativeOpacity = true;
   viewportHarness.opacityTargets.clear();
@@ -1153,6 +1176,24 @@ it('diagnoses a historical execution error through the real message renderer', (
     expect(host.textContent).not.toContain('private-history-value');
     act(() => host.querySelector<HTMLElement>('[data-testid="agentError.diagnose"]')!.click());
     expect(onDiagnoseError).toHaveBeenCalledWith(expect.objectContaining({ details: raw }));
+  } finally {
+    unmount();
+  }
+});
+
+it('renders acp-policy-refusal explanation directly without retry button in MessageRenderer', () => {
+  const refusal = 'Policy declined guest turn: 401 unauthorized token rule.';
+  const onRetryError = vi.fn();
+  const { host, unmount } = mount([{
+    ...msg('policy-refusal-error', JSON.stringify({ message: refusal, reason: 'acp-policy-refusal' }), null),
+    role: 'error',
+  }], {
+    onRetryError,
+    retryErrorClientId: 'policy-refusal-error',
+  });
+  try {
+    expect(host.textContent).toContain(refusal);
+    expect(host.querySelector('[data-testid="message.errorRetry"]')).toBeNull();
   } finally {
     unmount();
   }
@@ -1295,6 +1336,74 @@ describe("message delete entry", () => {
       act(() => root.unmount());
       viewportHarness.contentLength = undefined;
       remoteSessionStore.setMessages(session, []);
+    }
+  });
+
+  it.each([
+    ["drag end", "a deletion"], ["drag end", "a task switch"],
+    ["momentum end", "a deletion"], ["momentum end", "a task switch"],
+  ])("ignores a late %s from before %s but keeps saving the current list", (late, change) => {
+    const device = "reader";
+    const list = () => viewportHarness.list;
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const handler = () => late === "drag end" ? list().onScrollEndDrag : list().onMomentumScrollEnd;
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History({ task }: { task: string }) {
+      const messages = useRemoteSessionMessages(task);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={task} />;
+    }
+    const rows = (task: string): RemoteMessage[] => ["q1", "m1", "q2", "m2"].map((id) => ({
+      ...msg(`${task}-${id}`, id, id.startsWith("m") ? { turnCompleted: true } : null),
+      ...(id.startsWith("m") ? { role: "assistant" as const } : {}),
+    }));
+    for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, rows(task));
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement("div"));
+    const show = (task: string) => act(() => root.render(
+      <MessageHistoryActive.Provider value>
+        <MessageHistoryPositioning.Provider value><History task={task} /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show("one");
+      drag(330);
+      const old = handler();
+      const task = change === "a deletion" ? "one" : "two";
+      if (task === "one") {
+        act(() => remoteSessionStore.removeMessages("one", ["one-m2"], device));
+        viewportHarness.contentLength = 900;
+      } else show("two");
+      const bookmark = () => messageReadingPosition(device, task).read();
+      drag(330);
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => old(event(30)));
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      const settled = bookmark();
+      expect(settled?.anchor).toBeTruthy();
+      act(() => {
+        list().onMomentumScrollBegin();
+        list().onMomentumScrollEnd(event(370));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 20);
+      act(() => {
+        list().onScrollBeginDrag(event(370));
+        list().onScrollEndDrag(event(390));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 40);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, []);
     }
   });
 

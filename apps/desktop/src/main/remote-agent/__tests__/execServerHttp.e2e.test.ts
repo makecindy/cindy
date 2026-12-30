@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as registry from '../../process-monitor/codex-process-registry';
 import { httpServersForTask } from '../controller/execServerHttpServers';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { startRemoteAgentSession } from '../controller/startRemote';
@@ -282,6 +283,25 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     };
     return { peer, close: () => socket?.close() };
   }
+
+  it('associates each live exec-server with its controller task and forgets it on disconnect', { timeout: 30_000 }, async () => {
+    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
+    const sessionId = randomUUID();
+    let pid: number | undefined;
+    try {
+      await runTask(sessionId, async peer => {
+        await peer.open();
+        pid = track.mock.calls.at(-1)?.[0].pid;
+        expect(pid).toBeDefined();
+        expect(registry.resolveAgentProcessRegistration(pid!)).toMatchObject({
+          kind: 'codex', role: 'task-executor', sessionId,
+        });
+      });
+      await expect.poll(() => registry.resolveAgentProcessRegistration(pid!)).toBeNull();
+    } finally {
+      track.mockRestore();
+    }
+  });
 
   it('forwards nothing for a read-only project query', { timeout: 60_000 }, async () => {
     const work = (expected: object) => async (peer: Parameters<Parameters<typeof runTask>[1]>[0]) => {

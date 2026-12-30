@@ -87,8 +87,8 @@ describe('mobile Home connection feedback', () => {
     try {
       const startSilentHomeSync = vi.fn();
       const schedule = (attempt: number) => new Function('shouldRetryHomeDirectory', 'startSilentHomeSync',
-        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'AppState', 'syncInFlightRef',
-        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, { currentState: 'active' }, { current: null });
+        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'getEffectiveAppState', 'syncInFlightRef',
+        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, () => 'active', { current: null });
       const cancelFirst = schedule(1);
       vi.advanceTimersByTime(14_999);
       expect(startSilentHomeSync).not.toHaveBeenCalled();
@@ -814,7 +814,8 @@ describe('mobile home desktop-first surface', () => {
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
-    expect(source).toContain('void loadHome({ visible: false });');
+    expect(source).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(source).toContain('void loadHome(request);');
     expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
@@ -897,10 +898,11 @@ describe('mobile home desktop-first surface', () => {
     expect(silentSync).toContain('!deviceIdentityCacheReady');
     expect(silentSync).toContain('!homeListCacheHydrated');
     expect(silentSync).toContain('!homeViewPreferencesHydrated');
-    expect(silentSync).toContain('void loadHome({ visible: false });');
+    expect(silentSync).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(silentSync).toContain('void loadHome(request);');
     expect(silentSync).toContain('useFocusEffect(');
     expect(silentSync).toContain('startSilentHomeSync();');
-    expect(silentSync).toContain("AppState.addEventListener('change'");
+    expect(silentSync).toContain('subscribeAppForegroundState((nextState) => {');
     expect(silentSync).toContain("if (nextState === 'active') startSilentHomeSync();");
     expect(silentSync).toContain('}, [connectionEpoch, startSilentHomeSync]);');
   });
@@ -1161,7 +1163,9 @@ describe('Home list sync wiring', () => {
     expect(index.get('relinked')).toEqual(unread);
   });
 
-  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
+  it.each([
+    ['active', 'active'], ['archived', 'active'], ['all', 'active'], ['active', 'background'],
+  ])('applies current %s Home index reads with the newer skipped timing (raw %s, effective active)', async (requestedListFilter, rawState) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1176,13 +1180,13 @@ describe('Home list sync wiring', () => {
       accountGeneration: 1, homeAccountGenerationRef: { current: 1 },
       homeSyncTargetDeviceIdsRef: { current: new Set(['dev']) },
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
-      screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
+      screenFocusedRef: { current: true }, AppState: { currentState: rawState }, getEffectiveAppState: () => 'active',
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
       requestedListFilter,
       remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
       isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn((_device, _invoke, current) => current() ? load : Promise.resolve(null)), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndexInBackground: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
@@ -1203,7 +1207,7 @@ describe('Home list sync wiring', () => {
   it('keeps automation badge refreshes pending until one is applied', () => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     expect(refresh.indexOf('const pendingSeq = markHomeScheduleIndexDirty(deviceId);'))
-      .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || AppState.currentState !== 'active') return;"));
+      .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || getEffectiveAppState() !== 'active') return;"));
     const apply = refresh.slice(refresh.indexOf('setScheduleIndexInBackground((current) => replaceSessionScheduleIndexEntries('));
     expect(apply).toMatch(/if \(homeScheduleIndexDirtyRef\.current\.get\(deviceId\) === pendingSeq\) \{\s*homeScheduleIndexDirtyRef\.current\.delete\(deviceId\);/);
     const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const hydrateDeviceSessions = useCallback('));
