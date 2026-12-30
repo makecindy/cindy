@@ -3435,6 +3435,52 @@ describe('teammate list drop', () => {
     }
   });
 
+  const cloudHome = (homeDeviceId: string) => {
+    mocks.cloud = {
+      enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [],
+      actors: [{ id: 'actor-a', externalId: 'A', name: 'A', avatar: null, homeDeviceId }],
+    };
+  };
+  const order = () => Array.from(document.querySelectorAll('[data-teammate-order]'),
+    el => JSON.parse(el.getAttribute('data-teammate-order')!));
+
+  it('keeps a cloud actor in place across local and remote home changes', async () => {
+    setup();
+    cloudHome('desk');
+    const view = await renderSidebar();
+    drag('A', 'B').drop();
+    for (const device of ['mini', 'laptop', 'desk']) {
+      cloudHome(device);
+      view.rerender(<TeammatesSection />);
+      expect(order()).toEqual([['bot', null, 'B'], ['actor', 'actor-a'], ['bot', null, 'C']]);
+    }
+  });
+
+  it('preserves pin rank through missing remote metadata but honors an explicit unpin', async () => {
+    cloudHome('mini');
+    mocks.profiles = [bot({ id: 'B', name: 'B', pinnedAt: 20 }), bot({ id: 'C', name: 'C', pinnedAt: 10 })];
+    const remote = {
+      id: 'A', deviceId: 'mini', deviceName: 'Mini', name: 'Remote Alpha', pinned: true, pinnedAt: 30,
+      avatar: '', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+      online: true, activityAt: 10,
+    };
+    mocks.remoteBots = [remote];
+    const view = await renderSidebar();
+    drag('B', 'Remote Alpha', 45).drop();
+    const expected = [['bot', null, 'B'], ['actor', 'actor-a'], ['bot', null, 'C']];
+    expect(order()).toEqual(expected);
+    mocks.remoteBots = [];
+    view.rerender(<TeammatesSection />);
+    expect(order()).toEqual(expected);
+    cleanup();
+    mocks.remoteBots = [remote];
+    const next = await renderSidebar();
+    expect(order()).toEqual(expected);
+    mocks.remoteBots = [{ ...remote, pinned: false, pinnedAt: null }];
+    next.rerender(<TeammatesSection />);
+    expect(order()).toEqual([expected[0], expected[2], expected[1]]);
+  });
+
   it('cancels a pending drop when the account generation changes', async () => {
     setup();
     await renderSidebar();

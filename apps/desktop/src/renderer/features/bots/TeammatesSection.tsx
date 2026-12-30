@@ -96,7 +96,7 @@ import { useStableCallback } from '@/hooks/useStableCallback';
 import { useAgentIslandActivitiesFor } from '@/state/agentIslandActivity';
 import { setRemoteBotPinned, useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
-import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
+import { cloudCompanionAt, cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -798,9 +798,16 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [groups, visibleGroups, railCollapsed]);
+  const chatOrderKey = (bot: (typeof visibleBots)[number]) => {
+    if (cindyOptions.some(option => option.bot === bot)) return 'cindy';
+    const remote = 'deviceId' in bot;
+    const actor = cloudCompanionAt(cloud, remote ? bot.deviceId : cloud.selfDeviceId ?? undefined, bot.id);
+    return actor ? JSON.stringify(['actor', actor.id]) : JSON.stringify(['bot', remote ? bot.deviceId : null, bot.id]);
+  };
   const automaticChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      orderKey: cindyOptions.some(option => option.bot === bot) ? 'cindy' : JSON.stringify(['bot', 'deviceId' in bot ? bot.deviceId : null, bot.id]),
+      orderKey: chatOrderKey(bot),
+      pinUnknown: 'deviceId' in bot && bot.pinned === undefined,
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
       pinnedAt: bot.pinnedAt ?? 0,
       pinTieKey: 'deviceId' in bot ? remoteBotKey(bot) : bot.id,

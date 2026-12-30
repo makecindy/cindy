@@ -14,7 +14,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-type Chat = { orderKey: string; pinned: boolean };
+type Chat = { orderKey: string; pinned: boolean; pinUnknown?: boolean };
 type Order = { pinned: string[]; regular: string[] };
 type Gesture = {
   source: string;
@@ -63,10 +63,13 @@ export function useTeammateOrder<T extends Chat>(ownerId: string | null, automat
   const manual = parse(stored);
   const [drag, setDrag] = useState<Gesture | null>(null);
   const active = drag && drag.owner.dataOwnerId === ownerId && isDataOwnerGenerationCurrent(drag.owner) && drag.stored === stored ? drag : null;
-  const order = reconcileTeammates(automatic, active?.snapshot ?? manual);
+  const previous = active?.snapshot ?? manual;
+  const pinned = new Set(previous?.pinned);
+  const resolved = automatic.map(row => row.pinUnknown && pinned.has(row.orderKey) ? { ...row, pinned: true } : row);
+  const order = reconcileTeammates(resolved, previous);
   const ranks = new Map([...order.pinned, ...order.regular].map((key, i) => [key, i]));
   const rows = manual || active
-    ? [...automatic].sort((a, b) => ranks.get(a.orderKey)! - ranks.get(b.orderKey)!)
+    ? resolved.sort((a, b) => ranks.get(a.orderKey)! - ranks.get(b.orderKey)!)
     : automatic;
   const serialized = manual && !active ? JSON.stringify(order) : null;
   const save = (value: string) => {
