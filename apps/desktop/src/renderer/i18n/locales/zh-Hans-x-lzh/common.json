@@ -13649,6 +13649,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
           "action": "请重新启动 Cindy 后台服务，然后重新打开 Cindy。如果还是出错，运行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "须重登录",
+          "body": "此电脑所存登录之信已不可读。君之本地资料与对话俱在，重登即可续用。",
+          "multipleAccounts": "其余账号亦须各重登一次。"
         }
       }
     },

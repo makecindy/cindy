@@ -53,7 +53,8 @@ import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinne
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
 import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartFailure.js';
-import { classifyHostStartFailure, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { classifyHostStartFailure, classifyHostStartFailureDetail, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { isUndecryptableCredentialError } from '../../desktop/src/main/authSafeStorageHealth.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
@@ -685,7 +686,9 @@ if (command === 'providers') {
     const login = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
-    }).catch(() => ({ authenticated: null, realm: null, credentialStoreUnavailable: true }));
+    }).catch((error: unknown) => (isUndecryptableCredentialError(error)
+      ? { authenticated: null, realm: null, signInUnreadable: true }
+      : { authenticated: null, realm: null, credentialStoreUnavailable: true }));
     const processStatus = await readHostProcessStatus(resolveHostDataDir());
     const state = { ...login, ...processStatus,
       skillProjectionBoundary: await readStatusSkillProjectionBoundary(processStatus) };
@@ -710,6 +713,7 @@ if (command === 'providers') {
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
         console.log('Run cindy-host login again to finish setting up this account\'s Skills.');
       }
+      if ('signInUnreadable' in login) console.error('Saved sign-in cannot be read. Your local data is intact; sign in again with Cindy or cindy-host login.');
       if ('credentialStoreUnavailable' in login) console.error('Credential store is unavailable; unlock it to inspect sign-in status.');
     }
   } catch (error) {
@@ -903,6 +907,7 @@ interface RuntimeState {
   detail?: string;
   coexistence?: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] };
   unavailable?: HostStartFailureReason | null;
+  unavailableMultipleAccounts?: boolean;
 }
 
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
@@ -1382,6 +1387,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
     if (errors.length) throw errors[0];
     if (ran && deleted && !shuttingDown) {
       runtime.unavailable = null;
+      runtime.unavailableMultipleAccounts = false;
       server.resumeOwnerRequests();
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
     }
@@ -1674,6 +1680,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (!state.authenticated) throw new HostSignInRequiredError();
@@ -3039,6 +3046,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
+  runtime.unavailableMultipleAccounts = false;
   await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) {
     if (!telegram) flushScheduleNotifications();
@@ -5366,7 +5374,10 @@ const serverDeps = {
       }
       finally {
         logoutInFlight = false;
-        if (loggedOut) runtime.unavailable = null;
+        if (loggedOut) {
+          runtime.unavailable = null;
+          runtime.unavailableMultipleAccounts = false;
+        }
         commitVolatileAppSession('signed-out', null, true);
         releaseBoundary();
         eventHub.clear();
@@ -5714,7 +5725,11 @@ function projectAuthState() {
     ...(local ? { mode: 'local' as const } : {}),
     generation: session.generation, deviceId: currentDeviceId,
     accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
-    unavailable: runtime.unavailable ?? null });
+    unavailable: runtime.unavailable
+      ? (runtime.unavailable === 'HOST_SIGN_IN_UNREADABLE' && runtime.unavailableMultipleAccounts
+        ? { reason: runtime.unavailable, hasMultipleAccounts: true }
+        : runtime.unavailable)
+      : null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -6077,8 +6092,9 @@ const accountSwitcher = createHostAccountSwitcher({
     runtime.state = 'error';
     runtime.detail = reason;
     runtime.unavailable = reason;
+    runtime.unavailableMultipleAccounts = false;
   },
-  clearUnavailable: () => { runtime.unavailable = null; },
+  clearUnavailable: () => { runtime.unavailable = null; runtime.unavailableMultipleAccounts = false; },
   clearEvents: () => eventHub.clear(),
   publishAuthChanged: () => {
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -6185,6 +6201,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     accountUser = null;
     currentSessionToken = null;
     runtime.unavailable = null;
+    runtime.unavailableMultipleAccounts = false;
     runtime.detail = target.mode === 'signed-out' ? 'no signed-in session' : undefined;
     localRuntimePending = target.mode === 'local' && startupSettled;
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -7498,6 +7515,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       readAdoptedSessionState: () => readAdoptedSessionState({
         userDataDir: dataDir,
         keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        log: (level, message, fields) => hostLog[level](message, fields),
       }),
       setAccountRealm: (realm) => { account = { authenticated: false, realm }; },
       resolveAccountUser: (expectedOwner) => resolveAccountUser(expectedOwner),
@@ -7537,6 +7555,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (state.authenticated) await refreshAuthSession();
@@ -7547,7 +7566,9 @@ server.listen(PORT, '127.0.0.1', async () => {
     finally { commitVolatileAppSession('signed-out', null, true); }
     runtime.state = blocked ? 'blocked' : 'error';
     runtime.detail = error instanceof Error ? error.message : String(error);
-    runtime.unavailable = classifyHostStartFailure(error);
+    const classified = classifyHostStartFailureDetail(error);
+    runtime.unavailable = classified?.reason ?? null;
+    runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
     if (unattended && !shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
       process.exitCode = 1;

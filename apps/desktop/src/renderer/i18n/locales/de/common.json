@@ -13745,6 +13745,11 @@
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
           "action": "Starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Wenn es wieder passiert, führe cindy-host status aus, um den Grund zu sehen."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Erneut anmelden",
+          "body": "Die auf diesem Computer gespeicherte Anmeldung konnte nicht gelesen werden. Deine lokalen Daten und Unterhaltungen sind weiterhin vorhanden und können nach der erneuten Anmeldung weiterverwendet werden.",
+          "multipleAccounts": "Andere Konten müssen sich ebenfalls jeweils erneut anmelden."
         }
       }
     },

@@ -341,3 +341,11 @@ for (const reason of ['account', 'realm', 'lease', 'release', 'navigation', 'doc
     assert.throws(check);
   });
 }
+
+test('committed account deletion removes unreadable login backups from safe-storage', async t => {
+  const f = await fixture(t);
+  const backupPath = f.store.writeRawBackup(AUTH_SESSION_KEY, 'stale-unreadable-ciphertext');
+  assert.equal(fs.existsSync(backupPath), true);
+  await f.confirm();
+  assert.equal(fs.existsSync(backupPath), false);
+});

@@ -13696,6 +13696,11 @@
         "HOST_START_FAILED": {
           "body": "Layanan latar Cindy mengalami error saat mulai.",
           "action": "Mulai ulang layanan latar Cindy dan buka lagi Cindy. Jika terulang, jalankan cindy-host status untuk melihat penyebabnya."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Masuk lagi",
+          "body": "Info masuk yang tersimpan di komputer ini tidak dapat dibaca. Data lokal dan percakapan Anda masih ada, dan Anda dapat melanjutkan setelah masuk lagi.",
+          "multipleAccounts": "Akun lain juga perlu masuk lagi masing-masing."
         }
       }
     },

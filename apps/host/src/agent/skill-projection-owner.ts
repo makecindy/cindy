@@ -114,6 +114,7 @@ export async function commitLoginSessionAndOwner(input: {
   previousOwnerId: string | null;
   withVaultLock<T>(task: () => Promise<T>): Promise<T>;
   writeVault?: () => (() => void) | void;
+  skipPreviousSessionRead?: boolean;
   commitOwner(options: {
     previousOwnerId: string | null;
     nextOwnerId: string;
@@ -122,7 +123,7 @@ export async function commitLoginSessionAndOwner(input: {
   }): Promise<void>;
 }): Promise<void> {
   await input.withVaultLock(async () => {
-    const previousRecord = input.store.read(input.sessionKey);
+    const previousRecord = input.skipPreviousSessionRead ? undefined : input.store.read(input.sessionKey);
     const restoreVault = input.writeVault?.();
     let sessionWritten = false;
     try {
@@ -135,7 +136,7 @@ export async function commitLoginSessionAndOwner(input: {
         commit: () => undefined,
       });
     } catch (error) {
-      if (sessionWritten) {
+      if (sessionWritten && previousRecord !== undefined) {
         try {
           if (previousRecord === null) input.store.remove(input.sessionKey);
           else input.store.write(input.sessionKey, previousRecord);
