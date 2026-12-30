@@ -26,6 +26,7 @@ interface Request {
 interface Reporting {
   realm(): 'cn' | 'global' | null;
   dispatch(realm: 'cn' | 'global', body: object, signal: AbortSignal, check: () => void): Promise<void>;
+  onCommitted?(state: { enabled: boolean; consent: boolean; reset: boolean }): void;
 }
 interface Session {
   next: Exclude<Step, 'drain'>;
@@ -131,6 +132,11 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
           values[owner] = { ...enrollment.legacy, account: enrollment.account };
           save(values);
         },
+      });
+      reporter.onCommitted?.({
+        enabled: state.value.analyticsEnabled,
+        consent: state.value.privacyConsentAccepted,
+        reset,
       });
       deliver();
       return result(arm ? 'batch' : null, state);

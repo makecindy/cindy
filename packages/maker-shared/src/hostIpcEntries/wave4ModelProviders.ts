@@ -83,8 +83,11 @@ const preview = object({
   oauth: optional(object({ flow: choice('authorization-code', 'device-code'), authorizeHost: string, tokenHost: string })),
 });
 const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
-const model = (imageCatalog: boolean) => object({
-  id: string, name: string, opaqueModelId: optional(yes), ...(imageCatalog && { openRouterTextOnly: optional(yes) }), discoverySnapshotId: optional(string),
+type CatalogVersion = 1 | 2 | 3;
+const model = (version: CatalogVersion) => object({
+  id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
+  ...(version >= 2 && { openRouterTextOnly: optional(yes) }),
+  ...(version >= 3 && { nativeApiInferred: optional(yes) }),
   discoveredSource: optional(object({ kind: choice('magpie'), providerId: string, label: optional(string),
     discoveredName: optional(string), snapshotId: optional(string) })),
   supportsUltrafastMode: flag, contextWindow: optional(number),
@@ -107,13 +110,13 @@ const code = optional(choice('AUTH_INVALID', 'AUTH_FORBIDDEN', 'RATE_LIMITED', '
   'PROBE_REFUSED', 'UPSTREAM_ERROR', 'UPSTREAM_UNREACHABLE', 'TIMEOUT', 'CERT_ERROR', 'UNKNOWN',
   'PROVIDER_CLIENT_ADMISSION_REJECTED'));
 const status = optional(number);
-const listing = (imageCatalog: boolean, codes: HostIpcSchema) => ({ ok: bool, models: optional(list(model(imageCatalog))), code: codes, status });
-const detected = (imageCatalog: boolean, codes: HostIpcSchema) => object({
+const listing = (version: CatalogVersion, codes: HostIpcSchema) => ({ ok: bool, models: optional(list(model(version))), code: codes, status });
+const detected = (version: CatalogVersion, codes: HostIpcSchema) => object({
   candidates: list(choice('sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm')),
-  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object({ ...listing(imageCatalog, codes), ...(imageCatalog && { complete: flag }) })),
+  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object({ ...listing(version, codes), ...(version >= 2 && { complete: flag }) })),
 });
-const fetched = (imageCatalog: boolean, codes: HostIpcSchema) => object({
-  ...listing(imageCatalog, codes), complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
+const fetched = (version: CatalogVersion, codes: HostIpcSchema) => object({
+  ...listing(version, codes), complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
   listingReceipt: optional(string), detail: optional(string),
 });
 const fetchParams = [object({ ...catalog, savedProviderId: { ...id, optional: true } })];
@@ -148,9 +151,9 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
     params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag }), quotaTarget] },
   { ...local, channel: 'maker:provider:bailian-quota-connection', result: quotaReply,
     params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
-  { ...local, channel: 'maker:provider:detect', result: detected(false, legacyCode), params: [detection] },
-  { ...local, channel: 'maker:provider:detect:v2', result: detected(true, legacyCode), params: [detection] },
-  { ...local, channel: 'maker:provider:detect:v3', result: detected(true, code), params: [detection] },
+  { ...local, channel: 'maker:provider:detect', result: detected(1, legacyCode), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v2', result: detected(2, legacyCode), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v3', result: detected(3, code), params: [detection] },
   { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
   { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
   { ...local, channel: 'maker:provider:import:local-scan', result: scan, params: [] },
@@ -158,9 +161,9 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:models-auto-refresh', result: ok, params: [
     { type: 'string', enum: ['providers-open', 'model-selector-open', 'network-restored'] },
   ] },
-  { ...local, channel: 'maker:provider:models-fetch', result: fetched(false, legacyCode), params: fetchParams },
-  { ...local, channel: 'maker:provider:models-fetch:v2', result: fetched(true, legacyCode), params: fetchParams },
-  { ...local, channel: 'maker:provider:models-fetch:v3', result: fetched(true, code), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch', result: fetched(1, legacyCode), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v2', result: fetched(2, legacyCode), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v3', result: fetched(3, code), params: fetchParams },
   { ...local, channel: 'maker:provider:models-rediscover', result: rediscovered, params: [id] },
   { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
     { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },

@@ -1183,6 +1183,7 @@ describe('independent V2 relay', () => {
           const updated = await ownerSock.waitForFrame(frame => frame.type === 'directory' && (frame.delegations?.length ?? 0) === 0);
           expect(updated.delegations).toEqual([]);
           expect(txSpy).toHaveBeenCalledTimes(1);
+          await txSpy.mock.results[0].value;
           txSpy.mockRestore();
           await vi.waitFor(async () => {
             const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as {
@@ -1209,10 +1210,13 @@ describe('independent V2 relay', () => {
         });
         await ownerApi.request('POST', '/join-requests/' + req.requestId + '/approve', { certificate: memberCert });
         const memberSock = await openRaw(memberId, memberCert, { autoPong: mode !== 'heartbeat-timeout' });
+        const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
         memberSock.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [] }));
         await ownerSock.waitForFrame(
           frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && d.online),
         );
+        await presenceWrite.mock.results[0].value;
+        presenceWrite.mockRestore();
         await vi.waitFor(async () => {
           const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
           expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1533,7 +1537,10 @@ describe('independent V2 relay', () => {
         await published;
         return link;
       };
+      const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
       const firstMember = await connect(memberApi);
+      await presenceWrite.mock.results[0].value;
+      presenceWrite.mockRestore();
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1586,6 +1593,7 @@ describe('independent V2 relay', () => {
       expect((await secondClosed)[0]).toBe(1001);
       await offlineBeforeReconnect;
       await deferredEntered;
+      const deferredWrite = txSpy.mock.results.at(-1)!.value;
 
       clock = timeoutAt + 5_000;
       const reconnectedAt = clock;
@@ -1598,6 +1606,7 @@ describe('independent V2 relay', () => {
         if (m) staleViews.push(m.online);
       });
       continueDeferred();
+      await deferredWrite;
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(reconnectedAt);
@@ -1956,6 +1965,69 @@ describe('independent V2 relay', () => {
     const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(member.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
     await f.restart(); await expect(new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey).directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+  });
+
+  it.each(['expiry', 'shrink'] as const)('drops late WS and UDP executor traffic after %s without losing the other executor', async mode => {
+    let at = Date.now();
+    const f = await fixture({ now: () => at });
+    const previous = await f.join('previous'), healthy = await f.join('healthy');
+    const guest = generateIdentity('guest');
+    const base = createDelegation(f.owner, f.certificate, { kind: 'provider-share', resourceId: 'share', guest,
+      scope: { memberId: 'member', guestSubject: 'guest-subject', memberVersion: 1 } });
+    at = base.issuedAt;
+    const previousUntil = at + (mode === 'expiry' ? 10_000 : 120_000);
+    const grant = (includePrevious: boolean) => {
+      const plain = { ...base, executors: [
+        { certificate: healthy.certificate, generation: 'healthy', expiresAt: base.expiresAt },
+        ...(includePrevious ? [{ certificate: previous.certificate, generation: 'previous', expiresAt: previousUntil }] : []),
+      ] };
+      return { ...plain, signature: signature(f.owner.signingPrivateKey, delegationPayload(plain)) };
+    };
+    const initial = grant(true);
+    await f.client.request('POST', '/grants', { delegation: initial });
+    const old = await previous.client.connect(), good = await healthy.client.connect(), owner = await f.client.connect();
+    const api = new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, initial);
+    const g = await api.connect();
+    f.uplinks.push(old, good, owner, g);
+    const source = 'guest:' + initial.id;
+    const first = nextPacket(old);
+    g.send('previous', Buffer.of(1));
+    expect(await first).toEqual([source, Buffer.of(1)]);
+    const received = nextPacket(old);
+    if (mode === 'expiry') at = previousUntil;
+    else {
+      const changed = once(g, 'directory');
+      await f.client.request('POST', '/grants', { delegation: grant(false), previousSignature: initial.signature });
+      await changed;
+      expect(g.devices.map(view => view.certificate.deviceId)).not.toContain('previous');
+    }
+    at += 1_100;
+    const socket = createSocket('udp4');
+    cleanups.push(() => { socket.close(); });
+    const sendUdp = (id: string, n: number) => socket.send(encodeUdpUp(g.udp!, BigInt(n), udpRelayPeerHash(id), Buffer.of(n)),
+      f.relay.udpAddress!.port, '127.0.0.1');
+    const check = async (forward: () => void, n: number) => {
+      const delivered = nextPacket(good);
+      forward();
+      expect(await Promise.race([delivered, once(g, 'close')])).toEqual([source, Buffer.of(n)]);
+    };
+    await check(() => { sendUdp('previous', 2); sendUdp('healthy', 3); }, 3);
+    await check(() => {
+      for (let i = 0; i < 128; i++) g.send('previous', Buffer.of(4));
+      g.send('healthy', Buffer.of(5));
+    }, 5);
+    owner.send('previous', Buffer.of(6));
+    expect(await received).toEqual(['owner', Buffer.of(6)]);
+    const closed = once(g, 'close');
+    at += 1_900;
+    if (mode === 'expiry') sendUdp('previous', 8);
+    else g.send('previous', Buffer.of(7));
+    expect(await closed).toEqual([1008, 'scope violation', undefined]);
+    const replacement = await api.connect();
+    f.uplinks.push(replacement);
+    const denied = once(replacement, 'close');
+    replacement.send('previous', Buffer.of(9));
+    expect(await denied).toEqual([1008, 'scope violation', undefined]);
   });
 
   it('rejects malformed datagrams before forwarding and limits guests on the WebSocket and the UDP port as well', async () => {

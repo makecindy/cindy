@@ -13,7 +13,7 @@ export default {
   cases: {
     default: { about: 'Missing authored link remains clickable, explains failure, offers a copy menu and requests a fresh lookup after restoration' },
     'html-shortcut': { about: 'Cmd-click opens a restored relative HTML link in the system browser' },
-    markdown: { about: 'Chinese and English heading links open the same workspace Markdown document' },
+    markdown: { about: 'Directory-qualified heading links open the workspace document even with a same-name attachment' },
     remote: { about: 'Missing remote link remains clickable without local filesystem access' },
     untrusted: { about: 'Content without privileged file access stays inert' },
   },
@@ -29,6 +29,8 @@ export default {
         await page.keyboard.press('Escape');
         await preview.waitFor({ state: 'hidden' });
       }
+      await page.getByRole('link', { name: '查看附件', exact: true }).click();
+      await page.getByText('Uploaded guide', { exact: true }).waitFor();
       return;
     }
     if (ui.case === 'html-shortcut') {

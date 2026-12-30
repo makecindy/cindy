@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { AgentNetDialFailures, type AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import { agentNetMediaPeerUnavailable, type MediaSlotFailure } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
@@ -234,6 +235,7 @@ export function useAgentNetSessions(config: SessionConfig): void {
 }
 export function agentNetSession(peer: string): SessionHandle | null { return sessionSocket(peer)?.session?.(peer) ?? null; }
 const peerConnectedAt = new WeakMap<AgentNetAppSocket, Map<string, number>>();
+const peerDialFailures = new WeakMap<AgentNetAppSocket, AgentNetDialFailures>();
 const notifyCoverage = new WeakMap<AgentNetAppSocket, Set<string>>();
 export function agentNetNotifyCoverage(): ReadonlySet<string> | null {
   const covered = current ? notifyCoverage.get(current) ?? null : null;
@@ -419,6 +421,7 @@ let refusedSelection: string | null = null;
 let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
+let untrustedEnrollmentSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
 const agentNetRefusalScope = () => {
   const relay = activeSelfHostedRelay();
@@ -440,7 +443,10 @@ export function onAgentNetIdentityRefusedChange(listener: () => void): () => voi
   return () => { refusalListeners.delete(listener); };
 }
 export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRefusalScope(); }
-export function agentNetIdentityRefusalReason(): string | null { return agentNetIdentityRefused() ? refusedReason : null; }
+export function agentNetIdentityRefusalReason(): string | null {
+  if (agentNetIdentityRefused()) return refusedReason;
+  return untrustedEnrollmentSelection === agentNetRefusalScope() ? 'UNTRUSTED_ENROLLMENT' : null;
+}
 export function agentNetIdentityUnreadable(): boolean {
   return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRefusalScope();
 }
@@ -469,11 +475,13 @@ export function clearAgentNetLocalIdentityRefusal(): void {
   const changed = refusedSelection !== null
     || refusedReason !== null
     || unreadableIdentitySelection !== null
-    || reenrollmentApprovalSelection !== null;
+    || reenrollmentApprovalSelection !== null
+    || untrustedEnrollmentSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
   reenrollmentApprovalSelection = null;
+  untrustedEnrollmentSelection = null;
   if (changed) notifyRefusalChanged();
 }
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
@@ -505,15 +513,8 @@ export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Pro
     return 'skipped';
   }
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
-  const wasChanged = refusedSelection !== null
-    || unreadableIdentitySelection !== null
-    || reenrollmentApprovalSelection !== null;
-  refusedSelection = null;
-  refusedReason = null;
-  unreadableIdentitySelection = null;
-  reenrollmentApprovalSelection = null;
   membership.reset();
-  if (wasChanged) notifyRefusalChanged();
+  clearAgentNetLocalIdentityRefusal();
   return 'rejoined';
 }
 export async function officialAgentNetRemoved(): Promise<boolean> {
@@ -571,11 +572,17 @@ export async function createAgentNetOrLegacySocket<T>(
   identityConflict?: AgentNetIdentityConflictObserver,
 ): Promise<AgentNetAppSocket | T> {
   const scope = agentNetSessionScope();
+  const enrollmentScope = agentNetRefusalScope();
   let encrypted: AgentNetAppSocket | null;
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
     if (scope !== agentNetSessionScope() || isAppSessionBoundaryPending()) throw error;
     let stateChanged = false;
+    if (!activeSelfHostedRelay() && error instanceof Error && error.message === 'UNTRUSTED_ENROLLMENT'
+      && enrollmentScope === agentNetRefusalScope() && untrustedEnrollmentSelection !== enrollmentScope) {
+      untrustedEnrollmentSelection = enrollmentScope;
+      stateChanged = true;
+    }
     if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) {
       stateChanged = markAgentNetIdentityUnreadable() || stateChanged;
     }
@@ -603,9 +610,11 @@ export async function createAgentNetOrLegacySocket<T>(
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
   if (encrypted) {
-    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null)) {
+    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null
+      || untrustedEnrollmentSelection === enrollmentScope)) {
       unreadableIdentitySelection = null;
       reenrollmentApprovalSelection = null;
+      untrustedEnrollmentSelection = null;
       notifyRefusalChanged();
     }
     onTransport?.(true);
@@ -618,6 +627,9 @@ export async function createAgentNetOrLegacySocket<T>(
 }
 export function agentNetShouldUseLegacyPeer(id: string): boolean { return (current ?? previousSocket)?.knowsPeer(id) === false; }
 export function agentNetShouldProbeLegacyPeer(id: string): boolean { return !!current?.knowsPeer(id) && !current.supports(id); }
+export function agentNetDialEvidence(deviceId: string): AgentNetDialEvidence | null {
+  return current ? peerDialFailures.get(current)?.read(deviceId, current) ?? null : null;
+}
 export function agentNetPeerSnapshot(id: string) { return current?.peerSnapshot(id) ?? null; }
 export function agentNetPeerRoutes() {
   return current?.peerRoutes().filter(({ deviceId }) => !isScopedPeer(deviceId) && agentNetDeviceAccepted(deviceId)) ?? [];
@@ -1006,6 +1018,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
   let approver = sharingDelegationApprover(api, assertOwner);
   const connectedAt = new Map<string, number>();
+  const dialFailures = new AgentNetDialFailures((message) => agentNetLog.warn(message));
   const notifyCovered = new Set<string>();
   const checkRemoval = async () => {
     try { await api.directory(AbortSignal.timeout(3000)); }
@@ -1036,7 +1049,11 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
           ? [{ deviceId: device.certificate.deviceId, isSelf: true as const, selfName: device.selfName }] : []);
       });
     } } : {}),
-    onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); },
+    onPathChanged(deviceId, route) {
+      if (route) { connectedAt.set(deviceId, performance.now()); dialFailures.forget(deviceId); }
+      else connectedAt.delete(deviceId);
+    },
+    onPeerDial(deviceId, report) { dialFailures.note(deviceId, report, socket); },
     onDirectory(directory) {
       assertOwner();
       liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
@@ -1066,6 +1083,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
+  peerDialFailures.set(socket, dialFailures);
   notifyCoverage.set(socket, notifyCovered);
   const previous = current;
   current = socket;

@@ -175,6 +175,44 @@ test('runInit acquires shared .lock, releases on 0-module or git HEAD errors, an
   assert.deepEqual(readFileSync(lockedPaths.tocPath), tocBefore);
 });
 
+test('init and shared writers retain existing file permissions under a restrictive umask', { skip: process.platform === 'win32' }, async (t) => {
+  const { cwd } = createGitRepo(t, { modules: ['alpha'] });
+  const paths = resolvePaths(cwd);
+  await runInit({ cwd });
+  const knowledgePath = path.join(paths.modulesDir, 'packages--alpha.md');
+  for (const file of [paths.manifestPath, paths.tocPath, knowledgePath]) chmodSync(file, 0o664);
+
+  const previousUmask = process.umask(0o077);
+  try {
+    await runInit({ cwd });
+    const fm = makeFrontmatter({ id: 'packages--alpha', type: 'module', covers: ['packages/alpha/**'], head: 'abc1234' });
+    writeKnowledgeFile(knowledgePath, fm, '# updated\n');
+    writeToc(paths);
+    for (const file of [paths.manifestPath, paths.tocPath, knowledgePath]) {
+      assert.equal(statSync(file).mode & 0o777, 0o664);
+    }
+    assert.equal(readManifest(paths.manifestPath).entries[0]?.id, 'packages--alpha');
+    assert.equal(readKnowledgeFile(knowledgePath).body, '# updated\n');
+    assert.deepEqual(readdirSync(paths.contextDir).filter((f) => f.startsWith('.pctx-')), []);
+    assert.deepEqual(readdirSync(paths.modulesDir).filter((f) => f.startsWith('.pctx-')), []);
+
+    chmodSync(paths.manifestPath, 0o600);
+    chmodSync(paths.tocPath, 0o600);
+    chmodSync(knowledgePath, 0o600);
+    process.umask(0o022);
+    await runInit({ cwd });
+    assert.equal(statSync(paths.manifestPath).mode & 0o777, 0o600);
+    assert.equal(statSync(paths.tocPath).mode & 0o777, 0o600);
+    writeKnowledgeFile(knowledgePath, fm, '# updated again\n');
+    assert.equal(statSync(knowledgePath).mode & 0o777, 0o600);
+    const newPath = path.join(paths.modulesDir, 'new.md');
+    writeKnowledgeFile(newPath, fm, '# new\n');
+    assert.equal(statSync(newPath).mode & 0o777, 0o644);
+  } finally {
+    process.umask(previousUmask);
+  }
+});
+
 test('knowledge, manifest, and toc writers use short unique wx temp files that resist readonly/symlink .tmp, long module names, multi-process concurrent writes, and clean up on error', async (t) => {
   const { cwd } = createGitRepo(t, { modules: ['alpha'] });
   const paths = resolvePaths(cwd);

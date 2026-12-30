@@ -12,7 +12,14 @@ vi.mock('electron', () => ({
   },
 }));
 
-const { resolveSafe, resolveSessionImageLenient, collectSessionImageUrls } = await import('../imageCacheStore.desktop');
+const {
+  resolveSafe,
+  resolveRootForUrl,
+  parseSessionImageUrl,
+  isReservedImageUrl,
+  resolveSessionImageLenient,
+  collectSessionImageUrls,
+} = await import('../imageCacheStore.desktop');
 
 describe('resolveSafe — reserved hosts', () => {
   it('feishu-media-images host routes to feishu-media/images/', () => {
@@ -196,5 +203,32 @@ describe('resolveSessionImageLenient — ghost attachment grant forms', () => {
 
   it('ignores malformed percent-encoding while collecting session URLs', () => {
     expect(collectSessionImageUrls('see xdt-image://sess-lenient/%E0%A4%A.png')).toEqual([]);
+  });
+
+  it('rejects metadata sidecars, query strings, fragments, ports, and userinfo in resolveSafe and parseSessionImageUrl', () => {
+    for (const invalid of [
+      `xdt-image://${sessionId}/${filename}.xdt-meta.json`,
+      `xdt-image://${sessionId}/${filename}?v=1`,
+      `xdt-image://${sessionId}/${filename}#top`,
+      `xdt-image://user@${sessionId}/${filename}`,
+      `xdt-image://${sessionId}:8080/${filename}`,
+      'xdt-image://feishu-media-images/pic.jpg?v=1',
+      'xdt-image://feishu-media-images/pic.jpg#top',
+      'xdt-image://feishu-media-images/pic.jpg.xdt-meta.json',
+    ]) {
+      expect(() => resolveSafe(invalid)).toThrow();
+      expect(parseSessionImageUrl(invalid)).toBeNull();
+    }
+    expect(parseSessionImageUrl(`xdt-image://${sessionId}/${filename}`)).toEqual({
+      sessionId,
+      filename,
+    });
+    expect(parseSessionImageUrl('xdt-image://feishu-media-images/pic.jpg')).toBeNull();
+    expect(isReservedImageUrl('xdt-image://feishu-media-images/pic.jpg')).toBe(true);
+    expect(isReservedImageUrl(`xdt-image://${sessionId}/${filename}`)).toBe(false);
+    expect(resolveRootForUrl(`xdt-image://${sessionId}/${filename}`)).toBe(cacheRoot);
+    expect(resolveRootForUrl('xdt-image://feishu-media-images/pic.jpg')).toBe(
+      path.join(userDataDir, 'cc-agent', 'feishu-media', 'images'),
+    );
   });
 });

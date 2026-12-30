@@ -836,7 +836,7 @@ async function outboxFixture(t, afterService, options = {}) {
   });
   let runtime = createRuntime();
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
-  const send = findHostIpcEntry('maker:bot-group:send');
+  const send = findHostIpcEntry(options.pluginCard ? 'maker:bot-group:send:v2' : 'maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
   const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
     (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
@@ -844,7 +844,8 @@ async function outboxFixture(t, afterService, options = {}) {
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
-  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: options.pluginCard ? '' : 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.pluginCard ? { pluginCard: options.pluginCard } : {}),
     ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
     ...(options.division ? { division: true } : {}) };
   async function submit(input, enqueueOperationId, createdAt, files = []) {
@@ -891,6 +892,16 @@ async function outboxFixture(t, afterService, options = {}) {
     }),
   };
 }
+
+test('outbox delivers a standalone plugin card through the Host proxy and group service', async t => {
+  const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  const h = await outboxFixture(t, undefined, { pluginCard });
+  assert.equal((await h.send()).ok, true);
+  const posts = h.f.requests.filter(req => req.method === 'POST' && req.body?.operationId === 'outbox-live-message');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.content, [pluginCard]);
+});
 
 test('outbox dispatch uses the real group service and fences the last hop', async t => {
   for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
@@ -1733,6 +1744,45 @@ test('runs an authorized group handoff and retries task card updates after the l
   const retiredProfileReads = f.profileGenerationReads();
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
+});
+
+test('keeps direct turns private between group dispatch and a card thread follow-up', async t => {
+  const f = await fixture(t);
+  const target = await startDetachedReview(t, f);
+  const root = f.messages.find(message => message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === target.id));
+  const summary = () => root.content.map(readBotGroupLiveTaskCard).find(Boolean)?.summary;
+  const replies = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
+  done(target, 'MARKER_GROUP_DISPATCH');
+  await until(() => replies().length === 1 && summary() === 'MARKER_GROUP_DISPATCH', 'the group dispatch');
+  assert.equal(replies()[0].body.threadRootId, root.id);
+  await f.queue().enqueue(target.id, { clientId: 'direct-input', text: 'Independent later instruction' });
+  await until(() => target.sent.length === 2, 'the direct task input');
+  done(target, 'MARKER_DIRECT_PRIVATE');
+  await until(() => f.queue().acceptedInputProvenance(target.id) === null, 'the private turn ending');
+  await f.advance(15_000);
+  assert.equal(summary(), 'MARKER_GROUP_DISPATCH');
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  const question = f.say(f.human, 'Follow up on this review', { threadRootId: root.id });
+  const follow = f.enqueue(question);
+  await f.advance();
+  await until(() => target.sent.length === 3, 'the thread input');
+  done(target, 'MARKER_THREAD_FOLLOWUP');
+  await until(() => follow.status === 'succeeded' && summary() === 'MARKER_THREAD_FOLLOWUP', 'the thread reply');
+  assert.equal(replies().length, 1);
+  assert.equal(follow.source_message_id, question.id);
+  const completions = f.requests.filter(req => req.body?.action === 'complete' && req.route.endsWith('/' + follow.id));
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].body.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP'), true);
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP')).length, 1);
+  await f.restart();
+  await f.advance(60_000);
+  const store = chatServerTaskCards('https://chat.test', f.human.id, () => true);
+  const card = Object.values(store.read()).find(entry => entry.taskId === target.id);
+  assert.equal(card?.lastLine, 'MARKER_THREAD_FOLLOWUP');
+  assert.equal(card.outbox?.length ?? 0, 0);
+  assert.equal(JSON.stringify(card).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(replies().length, 1);
 });
 
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
