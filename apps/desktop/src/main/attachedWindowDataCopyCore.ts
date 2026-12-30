@@ -57,7 +57,6 @@ const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EACCES', 'EPERM']);
 const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [50, 150] as const;
 const CLOUD_GUEST_TRANSIENT_RETRY_DELAYS_MS = [50, 150, 350, 750] as const;
 const DEFAULT_COPY_LOCK_POLL_MS = 50;
-const DEFAULT_COPY_LOCK_TIMEOUT_MS = 30_000;
 const DEFAULT_STALE_LOCK_GRACE_MS = 2_000;
 const ALLOWED_ERROR_CODE_RE = /^[A-Z0-9_]{1,32}$/;
 
@@ -320,20 +319,27 @@ async function withWindowDataCopyLock<T>(
   options: {
     sleep: (ms: number) => Promise<void>;
     pollMs: number;
-    timeoutMs: number;
+    timeoutMs?: number;
     staleLockGraceMs: number;
+    writeLockPid?: (pidPath: string, content: string) => void;
   },
   fn: () => T,
 ): Promise<T> {
   const lockDir = copyLockDirPath(plan);
-  const deadline = Date.now() + options.timeoutMs;
+  const writePid = options.writeLockPid ?? ((pidPath, content) => writeFileSync(pidPath, content, 'utf8'));
+  const deadline = options.timeoutMs === undefined ? null : Date.now() + options.timeoutMs;
   let acquired = false;
   for (;;) {
     try {
       mkdirSync(lockDir, { mode: 0o700 });
       try {
-        writeFileSync(path.join(lockDir, 'pid'), String(process.pid), 'utf8');
-      } catch {
+        writePid(path.join(lockDir, 'pid'), String(process.pid));
+      } catch (pidError) {
+        try {
+          rmSync(lockDir, { recursive: true, force: true });
+        } catch {
+        }
+        throw pidError;
       }
       acquired = true;
       break;
@@ -346,7 +352,7 @@ async function withWindowDataCopyLock<T>(
       if (tryReclaimStaleCopyLock(lockDir, options.staleLockGraceMs)) {
         continue;
       }
-      if (Date.now() >= deadline) {
+      if (deadline !== null && Date.now() >= deadline) {
         const busyError = new Error('window data copy lock timeout') as NodeJS.ErrnoException;
         busyError.code = 'EBUSY';
         throw busyError;
@@ -380,14 +386,16 @@ export async function runAttachedWindowDataStartupCopy(input: {
   lockPollMs?: number;
   lockTimeoutMs?: number;
   staleLockGraceMs?: number;
+  writeLockPid?: (pidPath: string, content: string) => void;
 }): Promise<WindowDataStartupOutcome> {
   const copy = input.copy ?? ((plan) => copyAttachedWindowDataOnce(plan, { platform: input.platform }));
   const sleep = input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const lockOptions = {
     sleep,
     pollMs: input.lockPollMs ?? DEFAULT_COPY_LOCK_POLL_MS,
-    timeoutMs: input.lockTimeoutMs ?? DEFAULT_COPY_LOCK_TIMEOUT_MS,
+    timeoutMs: input.lockTimeoutMs,
     staleLockGraceMs: input.staleLockGraceMs ?? DEFAULT_STALE_LOCK_GRACE_MS,
+    writeLockPid: input.writeLockPid,
   };
   const cloudGuest = input.isCloudGuest();
   const retryDelaysMs = input.retryDelaysMs ?? (cloudGuest ? CLOUD_GUEST_TRANSIENT_RETRY_DELAYS_MS : DEFAULT_TRANSIENT_RETRY_DELAYS_MS);
@@ -417,15 +425,21 @@ export async function runAttachedWindowDataStartupCopy(input: {
       const choice = await input.promptChoice();
       if (choice === 'abort') return 'abort';
       if (choice === 'skip') {
-        await withWindowDataCopyLock(input.plan, lockOptions, () => {
-          const existing = lstatSync(input.plan.root, { bigint: true, throwIfNoEntry: false });
-          if (existing) {
-            if (!existing.isDirectory() || existing.isSymbolicLink()) throw recoveryFailure('DIRECTORY');
-            return;
-          }
-          input.createEmptyTarget();
-        });
-        return 'relaunch';
+        try {
+          await withWindowDataCopyLock(input.plan, lockOptions, () => {
+            const existing = lstatSync(input.plan.root, { bigint: true, throwIfNoEntry: false });
+            if (existing) {
+              if (!existing.isDirectory() || existing.isSymbolicLink()) throw recoveryFailure('DIRECTORY');
+              return;
+            }
+            input.createEmptyTarget();
+          });
+          return 'relaunch';
+        } catch (skipError) {
+          if (skipError instanceof AdmissionError) throw skipError;
+          input.onWarn('attached window data skip failed', skipError);
+          continue;
+        }
       }
       try {
         await withWindowDataCopyLock(input.plan, lockOptions, () => copy(input.plan));

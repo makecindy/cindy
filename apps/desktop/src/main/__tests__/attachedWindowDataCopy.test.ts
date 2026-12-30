@@ -555,6 +555,27 @@ describe('attachedWindowDataCopyCore', () => {
     expect(emptyTargetSpy).not.toHaveBeenCalled();
     expect(readFileSync(path.join(plan.root, 'window-state.json'), 'utf8')).toBe('{"x":77}');
     expect(existsSync(lockDir)).toBe(false);
+
+    rmSync(plan.root, { recursive: true, force: true });
+    const copyCalled = vi.fn();
+    const pidFailOutcome = await runAttachedWindowDataStartupCopy({
+      plan,
+      platform: 'darwin',
+      isCloudGuest: () => false,
+      onWarn: () => {},
+      prepareDialog: async () => () => {},
+      promptChoice: async () => 'abort',
+      createEmptyTarget: () => {},
+      retryDelaysMs: [],
+      writeLockPid: () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); },
+      copy: () => {
+        copyCalled();
+        return { status: 'nothing-to-copy' };
+      },
+    });
+    expect(pidFailOutcome).toBe('abort');
+    expect(copyCalled).not.toHaveBeenCalled();
+    expect(existsSync(lockDir)).toBe(false);
   });
 
   it('publishes cleanly under concurrent startup race and slow-fs without leaving partial targets or temp dirs', async () => {
