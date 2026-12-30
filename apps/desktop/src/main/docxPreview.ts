@@ -19,8 +19,18 @@ import { throwIpcError } from './utils/ipcValidate.js';
 
 const log = createLogger('docx-preview');
 const FORK_ERROR_CODES = new Set(['EACCES', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOMEM', 'EPERM']);
+const SEND_ERROR_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_DISCONNECTED']);
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_TASKS = 4;
+
+function logProcessFailure(stage: 'fork' | 'send', error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const allowed = stage === 'fork' ? FORK_ERROR_CODES : SEND_ERROR_CODES;
+  log.warn('docx preview failed', {
+    stage,
+    code: code && allowed.has(code) ? code : 'UNKNOWN',
+  });
+}
 
 export interface DocxPreviewProcessChildLike {
   postMessage(message: unknown): void;
@@ -127,11 +137,7 @@ export async function parseDocxBufferInWorker(
         child = (options.fork ?? forkDocxPreviewUtilityProcess)();
         activeChildren.add(child);
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
-        log.warn('docx preview failed', {
-          stage: 'fork',
-          code: code && FORK_ERROR_CODES.has(code) ? code : 'UNKNOWN',
-        });
+        logProcessFailure('fork', error);
         fail('INTERNAL', 'failed to start document preview process');
         return;
       }
@@ -174,7 +180,8 @@ export async function parseDocxBufferInWorker(
           id: taskId,
           archive: owned,
         } satisfies DocxPreviewProcessRequest);
-      } catch {
+      } catch (error) {
+        logProcessFailure('send', error);
         fail('INTERNAL', 'document preview process failed');
       }
     });

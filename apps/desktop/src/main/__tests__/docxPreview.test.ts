@@ -331,6 +331,31 @@ describe('readDocxPreview', () => {
     },
   );
 
+  it.each([
+    ['ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_CHANNEL_CLOSED'],
+    ['EPIPE', 'EPIPE'],
+    ['private-detail', 'UNKNOWN'],
+  ])(
+    'logs only a controlled send diagnostic when postMessage fails with %s',
+    async (code, expected) => {
+      warn.mockClear();
+      const child = new FakeChild(false);
+      child.postMessage = () => {
+        throw Object.assign(new Error(`${ABS} private document text`), { code });
+      };
+      const pending = parseDocxBufferInWorker(new Uint8Array(), { fork: () => asChild(child) });
+      await expect(pending).rejects.toMatchObject({
+        code: 'INTERNAL',
+        message: '[INTERNAL] document preview process failed',
+      });
+      expect(child.killCalls).toBe(1);
+      expect(warn.mock.calls).toEqual([['docx preview failed', { stage: 'send', code: expected }]]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('report.docx');
+      expect(logged).not.toContain('private document text');
+    },
+  );
+
   it('preserves ordered clause numbering across paragraphs and nested levels from markdownToDocxBuffer', async () => {
     const buffer = Buffer.from(
       await markdownToDocxBuffer(
