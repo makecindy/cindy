@@ -247,6 +247,26 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(0));
   });
 
+  it('stops voice during transport preparation before downloading', async () => {
+    const voice = voiceEvent();
+    const release = deferred();
+    const read = vi.fn(voice.feishuVoice!.read);
+    const prepare = vi.fn(async () => {
+      await release.promise;
+      return null;
+    });
+    voice.feishuVoice = { ...voice.feishuVoice!, read, prepare };
+    const work = deliver(voice);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    await deliver({ ...voice, feishuVoice: undefined, messageId: 'stop', text: '!stop' });
+    release.resolve();
+    await work;
+    expect(stopActiveTurn).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
   it('cancels a waiting download without a failure notice or transcription', async () => {
     const voice = voiceEvent();
     const started = deferred();

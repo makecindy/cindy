@@ -937,6 +937,7 @@ async function processClaimedMessage(
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
   const voice = !isGroup && msgType === 'audio' ? getScope().host?.transcribeFeishuVoice : undefined;
+  let offlineNotice: Promise<unknown> | undefined;
   let commitUnpairedFlat: (() => boolean) | undefined;
   let abandonUnpairedFlat: (() => void) | undefined;
   let commitTopic: (() => boolean) | undefined;
@@ -996,12 +997,9 @@ async function processClaimedMessage(
     const pendingOfflineNoticeOwner = S().pendingOfflineNoticeOwner;
     S().pendingOfflineNoticeOwner = null;
     if (pendingOfflineNoticeOwner === senderOpenId) {
-      try {
-        await outbound.sendText(senderOpenId, transportMessages.lifecycle.offlineNotice);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.warn(`[feishu/wsClient] offlineNotice send failed (non-fatal): ${msg}`);
-      }
+      offlineNotice = outbound.sendText(senderOpenId, transportMessages.lifecycle.offlineNotice)
+        .catch(() => log.warn('[feishu/wsClient] offlineNotice send failed (non-fatal)'));
+      if (!voice) await offlineNotice;
     }
   }
 
@@ -1056,7 +1054,7 @@ async function processClaimedMessage(
   const resolvedReply =
     msgType === 'merge_forward'
       ? await outbound.resolveReplyMessage(messageId, chatId)
-      : (!isGroup || !incomingThreadId) && parentMessageId
+      : !voice && (!isGroup || !incomingThreadId) && parentMessageId
         ? await outbound.resolveReplyMessage(parentMessageId, chatId)
         : null;
 
@@ -1108,13 +1106,19 @@ async function processClaimedMessage(
     }
   }
 
+  const current = () => isActiveConnection(generation, botAppId) && ownerGuard.check(senderOpenId);
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
     ...(voice ? { feishuVoice: {
       transcribe: voice,
-      current: () => isActiveConnection(generation, botAppId) && ownerGuard.check(senderOpenId),
+      current,
+      prepare: offlineNotice || parentMessageId ? async (signal: AbortSignal) => {
+        if (offlineNotice) await offlineNotice;
+        if (!parentMessageId || signal.aborted || !current()) return null;
+        return outbound.resolveReplyMessage(parentMessageId, chatId);
+      } : undefined,
       read: (signal?: AbortSignal) => downloadFeishuVoice(outbound.getBoundClient(), messageId, rawContent, signal),
     } } : {}),
     ...(!isGroup && data.message?.thread_id && data.message?.root_id

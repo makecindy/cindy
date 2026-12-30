@@ -337,6 +337,11 @@ export function createMessageHandler(
       let stage = 'download';
       let text: string;
       try {
+        if (voice.prepare) {
+          const reply = await voice.prepare(signal);
+          if (!current()) return;
+          if (reply) event = { ...event, replyContext: reply.replyContext, feishuReplyAttachments: reply.attachments };
+        }
         const audio = await voice.read(signal);
         if (!current()) return;
         stage = 'recognition';

@@ -118,6 +118,10 @@ export interface IMUnsupportedEntry {
 export interface IMMessageEvent {
   feishuVoice?: {
     current(): boolean;
+    prepare?(signal: AbortSignal): Promise<{
+      replyContext: NonNullable<IMMessageEvent['replyContext']>;
+      attachments?: AttachmentRef[];
+    } | null>;
     read(signal?: AbortSignal): Promise<Buffer>;
     transcribe(audio: Buffer, signal?: AbortSignal): Promise<string>;
   };

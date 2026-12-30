@@ -17,6 +17,7 @@ const mocks = {
   unbindClient: vi.fn(),
   getBoundClient: vi.fn<() => unknown>(() => null),
   sendText: vi.fn(async () => ({ messageId: 'om_sent' })),
+  resolveReplyMessage: vi.fn(async () => ({ replyContext: { author: 'Alice', text: 'quoted' } })),
   replyText: vi.fn(async () => ({ messageId: 'om_reply' })),
   openThread: vi.fn<() => Promise<{ messageId: string; threadId: string } | null>>(async () => ({
     messageId: 'om_opener',
@@ -69,6 +70,8 @@ vi.doMock('../outbound.js', () => ({
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
+  sendDirectText: mocks.sendText,
+  resolveReplyMessage: mocks.resolveReplyMessage,
   replyText: mocks.replyText,
   openThread: mocks.openThread,
   pushReplyAnchor: mocks.pushReplyAnchor,
@@ -177,16 +180,46 @@ afterAll(() => {
 });
 
 describe('feishu inbound message dedupe', () => {
-  function audio(id: string, sender = OWNER, chat = 'p2p', duration = 5000) {
+  function audio(id: string, sender = OWNER, chat = 'p2p', duration = 5000, parent_id?: string) {
     return mocks.eventHandlers['im.message.receive_v1']({
       sender: { sender_id: { open_id: sender }, sender_type: 'user' },
       message: {
-        message_id: id, chat_id: 'oc_dm', chat_type: chat, message_type: 'audio',
+        message_id: id, chat_id: 'oc_dm', chat_type: chat, message_type: 'audio', parent_id,
         content: JSON.stringify({ file_key: 'file_v3_test', duration }),
         mentions: [{ key: '@_user_1', id: { open_id: BOT } }],
       },
     });
   }
+
+  it('registers voice before a pending offline notice and never emits it again after stop', async () => {
+    const events = collectMessages();
+    await connect();
+    await wsClient.stop();
+    await connect();
+    const notice = Promise.withResolvers<{ messageId: string }>();
+    mocks.sendText.mockClear().mockReturnValueOnce(notice.promise);
+    const first = audio('om_voice');
+    await mocks.eventHandlers['im.message.receive_v1'](p2pMessage('!stop', 'om_stop'));
+    const before = events.map(e => e.messageId);
+    notice.resolve({ messageId: 'om_notice' });
+    await first;
+    await audio('om_voice');
+    expect(mocks.sendText).toHaveBeenCalledTimes(1);
+    expect(before).toEqual(['om_voice', 'om_stop']);
+    expect(events.map(e => e.messageId)).toEqual(before);
+  });
+
+  it('registers quoted voice before looking up its parent and preserves the reply', async () => {
+    const events = collectMessages();
+    await connect();
+    await audio('om_reply_voice', OWNER, 'p2p', 5000, 'om_parent');
+    expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
+    const voice = events[0].feishuVoice!;
+    await expect(voice.prepare!(new AbortController().signal)).resolves.toMatchObject({
+      replyContext: { author: 'Alice', text: 'quoted' },
+    });
+    expect(mocks.resolveReplyMessage).toHaveBeenCalledExactlyOnceWith('om_parent', 'oc_dm');
+  });
 
   it('preserves unsupported audio without a host transcriber', async () => {
     const events = collectMessages();
