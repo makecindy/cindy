@@ -510,6 +510,25 @@ test('Host resolves managed-engine-root.json for claude-code/codex while keeping
   fs.rmSync(path.join(customRoot, '.cindy-managed-engines'));
   assert.deepEqual(binaries.status(), { 'claude-code': false, codex: false, pi: true });
   assert.deepEqual(await binaries.readStatus(), { 'claude-code': false, codex: false, pi: true });
+  assert.throws(() => binaries.launchPath('claude-code'), /custom engine directory/);
+  assert.throws(() => binaries.launchPath('codex'), /custom engine directory/);
+
+  fs.writeFileSync(path.join(customRoot, '.cindy-managed-engines'), '');
+  const bundledRoot = path.join(profile, 'with-bundled');
+  const bundledClaude = path.join(bundledRoot, 'claude-code-bin', `${process.platform}-${process.arch}`, AGENT_BINARY_LAYOUT['claude-code'].binaryName);
+  fs.mkdirSync(path.dirname(bundledClaude), { recursive: true });
+  fs.writeFileSync(bundledClaude, '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+  const mixed = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => bundledRoot,
+    onUnavailable: () => {},
+  });
+  assert.deepEqual(await mixed.resolve(), { 'claude-code': bundledClaude, codex: customCodex, pi: profilePi });
+  fs.rmSync(path.join(customRoot, '.cindy-managed-engines'));
+  assert.deepEqual(mixed.status(), { 'claude-code': true, codex: false, pi: true });
+  assert.deepEqual(await mixed.readStatus(), { 'claude-code': true, codex: false, pi: true });
+  assert.equal(mixed.launchPath('claude-code'), bundledClaude);
+  assert.throws(() => mixed.launchPath('codex'), /custom engine directory/);
 
   const broken = createHostHarnessBinaries({
     userDataDir: () => profile,
@@ -571,6 +590,34 @@ test('Host honors Windows local-claude-code.json and local-codex.json and fails 
   assert.deepEqual(winBinaries.status(), { 'claude-code': true, codex: true, pi: false });
   assert.deepEqual(await winBinaries.readStatus(), { 'claude-code': true, codex: true, pi: false });
   assert.deepEqual(await winBinaries.resolve(), { 'claude-code': winClaude, codex: winCodex, pi: null });
+  assert.equal(winBinaries.launchPath('claude-code'), winClaude);
+  assert.equal(winBinaries.launchPath('codex'), winCodex);
+
+  const altExe = path.join(profile, 'fixture-bin-alt');
+  fs.writeFileSync(altExe, 'other-exe', { mode: 0o755 });
+  const winAlt = 'F:\\Tools\\claude-alt.exe';
+  const mapTargetWithAlt = target => (
+    String(target) === winClaude || String(target) === winCodex ? fakeExe
+      : String(target) === winAlt ? altExe
+        : target
+  );
+  t.mock.method(fs, 'statSync', (target, opts) => origStatSync.call(fs, mapTargetWithAlt(target), opts));
+  t.mock.method(fs, 'accessSync', (target, mode) => origAccessSync.call(fs, mapTargetWithAlt(target), mode));
+  t.mock.method(fs.promises, 'stat', (target, opts) => origStatAsync.call(fs.promises, mapTargetWithAlt(target), opts));
+  t.mock.method(fs.promises, 'access', (target, mode) => origAccessAsync.call(fs.promises, mapTargetWithAlt(target), mode));
+  const altStat = origStatSync.call(fs, altExe, { bigint: true });
+  const altIdentity = [altStat.dev, altStat.ino, altStat.size, altStat.mtimeNs, altStat.ctimeNs].join(':');
+  fs.writeFileSync(
+    path.join(profile, 'local-claude-code.json'),
+    JSON.stringify({ binary: winAlt, identity: altIdentity, version: '99.0.0 (Claude Code)' }),
+  );
+  assert.deepEqual(winBinaries.status(), { 'claude-code': false, codex: true, pi: false });
+  assert.deepEqual(await winBinaries.readStatus(), { 'claude-code': false, codex: true, pi: false });
+  assert.throws(() => winBinaries.launchPath('claude-code'), /local executable changed/);
+  fs.writeFileSync(
+    path.join(profile, 'local-claude-code.json'),
+    JSON.stringify({ binary: winClaude, identity, version: '99.0.0 (Claude Code)' }),
+  );
 
   assert.deepEqual(
     await resolveHarnessBinaryPath('claude-code', { userDataDir: profile, bundledCandidates: [bundled], platform: 'win32' }),
@@ -601,6 +648,8 @@ test('Host honors Windows local-claude-code.json and local-codex.json and fails 
   fs.appendFileSync(fakeExe, '-tampered');
   assert.deepEqual(winBinaries.status(), { 'claude-code': false, codex: false, pi: false });
   assert.deepEqual(await winBinaries.readStatus(), { 'claude-code': false, codex: false, pi: false });
+  assert.throws(() => winBinaries.launchPath('claude-code'), /local executable changed/);
+  assert.throws(() => winBinaries.launchPath('codex'), /local executable changed/);
   assert.deepEqual(
     await resolveHarnessBinaryPath('claude-code', { userDataDir: profile, bundledCandidates: [bundled], platform: 'win32' }),
     { binaryPath: null },

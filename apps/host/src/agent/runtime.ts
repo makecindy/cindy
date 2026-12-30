@@ -150,6 +150,7 @@ export interface HostAgentGraphOptions {
   binaryPath?: string | null;
   codexBinaryPath?: string;
   piBinaryPath?: string;
+  resolveBinaryPath?: (kind: 'claude-code' | 'codex') => string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
   companion?: ReturnType<typeof createHostCompanionStart>;
@@ -795,7 +796,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     auth: withServicePath(withClaudeSkillPreparation(claudeAuth, options.sharedGlobalSkills), options.servicePath),
     runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
       { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
-    binaryPath: options.binaryPath,
+    get binaryPath() {
+      return options.resolveBinaryPath ? options.resolveBinaryPath('claude-code') : options.binaryPath!;
+    },
     logger: LOGGER,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
     getMcpToolApprovalEvidence: undefined,
@@ -868,7 +871,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         nativeRecoveryObserver: options.nativeRecoveryObserver,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
         runtimeConfig: Object.assign(runtimeConfigs.buildCodexRuntimeConfig(), { readNativeMemoryEnabled: nativeMemory('codex') }),
-        binaryPath: codexBinaryPath,
+        get binaryPath() {
+          return options.resolveBinaryPath ? options.resolveBinaryPath('codex') : codexBinaryPath;
+        },
         logger: LOGGER,
         registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
         getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
+import { renameSyncWithRetry } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { unattendedCodec } from '../unattended/vault.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
@@ -220,11 +220,20 @@ export async function createCredentialStore(options) {
     observeSnapshot(recordKey, changed) {
       const file = recordPath(recordKey);
       const backup = `${file}.bak`;
+      const onBackupChange = (curr, prev) => {
+        if (
+          curr.mtimeMs === prev.mtimeMs
+          && curr.ctimeMs === prev.ctimeMs
+          && curr.size === prev.size
+          && curr.nlink === prev.nlink
+        ) return;
+        changed();
+      };
       fs.watchFile(file, { persistent: false, interval: 5000 }, changed);
-      fs.watchFile(backup, { persistent: false, interval: 5000 }, changed);
+      fs.watchFile(backup, { persistent: false, interval: 5000 }, onBackupChange);
       return () => {
         fs.unwatchFile(file, changed);
-        fs.unwatchFile(backup, changed);
+        fs.unwatchFile(backup, onBackupChange);
       };
     },
     async readSnapshot(recordKey) {
@@ -301,10 +310,46 @@ export async function createCredentialStore(options) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
       const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
-      atomicWriteFileSync(file, encrypted, { durable: true, beforeWrite: assertCommit });
-      evictRecord(recordKey, previousPrimary);
-      if (previousBackup !== null) decryptCache.delete(previousBackup);
-      setBounded(keyCiphertexts, recordKey, encrypted);
+      const temp = `${file}.tmp-${randomUUID()}`;
+      fs.writeFileSync(temp, encrypted, { mode: 0o600 });
+      let replaced = false;
+      try {
+        assertCommit?.();
+        const hadPrimary = fs.existsSync(file);
+        if (hadPrimary && fs.existsSync(backup)) {
+          fs.rmSync(backup, { force: true });
+        }
+        try {
+          renameSyncWithRetry(temp, file, false);
+          replaced = true;
+        } catch (error) {
+          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+          if (code !== 'EPERM' && code !== 'EEXIST') throw error;
+          if (fs.existsSync(backup)) {
+            assertCommit?.();
+            fs.rmSync(backup, { force: true });
+          }
+          renameSyncWithRetry(file, backup, false, assertCommit);
+          try {
+            renameSyncWithRetry(temp, file, code === 'EEXIST', assertCommit);
+            replaced = true;
+          } catch (swapError) {
+            try { renameSyncWithRetry(backup, file, false); } catch {}
+            throw swapError;
+          }
+        }
+        if (fs.existsSync(backup)) {
+          assertCommit?.();
+          fs.rmSync(backup, { force: true });
+        }
+      } finally {
+        fs.rmSync(temp, { force: true });
+        if (replaced) {
+          evictRecord(recordKey, previousPrimary);
+          if (previousBackup !== null) decryptCache.delete(previousBackup);
+          setBounded(keyCiphertexts, recordKey, encrypted);
+        }
+      }
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);

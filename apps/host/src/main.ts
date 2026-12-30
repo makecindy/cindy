@@ -2656,6 +2656,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       binaryPath: claudeBinary,
       codexBinaryPath: codexBinary ?? undefined,
       piBinaryPath: piBinary ?? undefined,
+      resolveBinaryPath: kind => harnessBinaries.launchPath(kind),
       piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
       gateway,

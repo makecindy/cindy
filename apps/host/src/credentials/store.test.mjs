@@ -351,6 +351,16 @@ test('reads and snapshots fall back to .enc.bak only on primary ENOENT, writes c
   watchMock.mock.restore();
   unwatchMock.mock.restore();
 
+  fs.renameSync(primaryFile, backupFile);
+  let writeChecks = 0;
+  assert.throws(() => store.write('cindy_auth_session_v1', 'session-hold-before-bak-clean', () => {
+    writeChecks += 1;
+    if (writeChecks === 3) throw new Error('hold_before_bak_delete');
+  }), /hold_before_bak_delete/);
+  assert.equal(fs.existsSync(primaryFile), true);
+  assert.equal(fs.existsSync(backupFile), true);
+  assert.equal(store.read('cindy_auth_session_v1'), 'session-hold-before-bak-clean');
+
   fs.copyFileSync(primaryFile, backupFile);
   let commitChecks = 0;
   assert.throws(() => store.remove('cindy_auth_session_v1', () => {

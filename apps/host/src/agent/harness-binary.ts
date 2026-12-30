@@ -17,6 +17,13 @@ export interface HarnessBinary {
   error?: 'pi_selection_invalid';
 }
 
+type HarnessBinarySource = 'windows-local' | 'bundled' | 'custom-root' | 'managed';
+
+interface ResolvedHarnessBinary extends HarnessBinary {
+  source: HarnessBinarySource;
+  customRootDir?: string;
+}
+
 function isExecutableFile(candidate: string): boolean {
   try {
     fs.accessSync(candidate, fs.constants.X_OK);
@@ -73,34 +80,46 @@ async function isBinaryReadyAsync(
   return false;
 }
 
-export async function resolveHarnessBinaryPath(
+async function resolveHarnessBinaryDetails(
   kind: AgentBinaryKind,
   options: { userDataDir: string; bundledCandidates: readonly string[]; platform?: NodeJS.Platform },
-): Promise<HarnessBinary> {
+): Promise<ResolvedHarnessBinary> {
   const layout = AGENT_BINARY_LAYOUT[kind];
   const platform = options.platform ?? process.platform;
   if (kind === 'pi') {
     const installRoot = path.join(options.userDataDir, layout.installSubdir);
     try {
       const selected = await resolveSelectedPiBinary(installRoot, probeBinaryVersion);
-      if (selected) return { binaryPath: selected };
+      if (selected) return { binaryPath: selected, source: 'managed' };
     } catch {
-      return { binaryPath: null, error: 'pi_selection_invalid' };
+      return { binaryPath: null, error: 'pi_selection_invalid', source: 'managed' };
     }
     const bundled = options.bundledCandidates.find(isExecutableFile);
-    if (bundled) return { binaryPath: bundled };
+    if (bundled) return { binaryPath: bundled, source: 'bundled' };
     const local = await findPreferredLocalBinary(() => installRoot, layout.binaryName, undefined, probeBinaryVersion);
-    return { binaryPath: local?.binaryPath ?? null };
+    return { binaryPath: local?.binaryPath ?? null, source: 'managed' };
   }
   const localWin = resolveWindowsLocalEngine(kind, options.userDataDir, platform);
-  if (localWin.configured) return { binaryPath: localWin.binaryPath };
+  if (localWin.configured) return { binaryPath: localWin.binaryPath, source: 'windows-local' };
   const bundled = options.bundledCandidates.find(isExecutableFile);
-  if (bundled) return { binaryPath: bundled };
+  if (bundled) return { binaryPath: bundled, source: 'bundled' };
   const engineRoot = resolveHostEngineRoot(kind, options.userDataDir, platform);
-  if (!engineRoot.ok) return { binaryPath: null };
+  if (!engineRoot.ok) return { binaryPath: null, source: 'custom-root' };
   const installRoot = path.join(engineRoot.root, layout.installSubdir);
   const local = await findPreferredLocalBinary(() => installRoot, layout.binaryName, undefined, probeBinaryVersion);
-  return { binaryPath: local?.binaryPath ?? null };
+  return {
+    binaryPath: local?.binaryPath ?? null,
+    source: engineRoot.custom ? 'custom-root' : 'managed',
+    ...(engineRoot.custom ? { customRootDir: engineRoot.root } : {}),
+  };
+}
+
+export async function resolveHarnessBinaryPath(
+  kind: AgentBinaryKind,
+  options: { userDataDir: string; bundledCandidates: readonly string[]; platform?: NodeJS.Platform },
+): Promise<HarnessBinary> {
+  const resolved = await resolveHarnessBinaryDetails(kind, options);
+  return resolved.error ? { binaryPath: resolved.binaryPath, error: resolved.error } : { binaryPath: resolved.binaryPath };
 }
 
 export const HOST_HARNESS_KINDS = ['claude-code', 'codex', 'pi'] as const;
@@ -118,6 +137,7 @@ export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string)
 export interface HostHarnessBinaries {
   resolve(): Promise<Record<AgentBinaryKind, string | null>>;
   selectedPath(kind: AgentBinaryKind): string | null;
+  launchPath(kind: 'claude-code' | 'codex'): string;
   status(): Record<AgentBinaryKind, boolean>;
   readStatus(): Promise<Record<AgentBinaryKind, boolean>>;
   isPiSelectionInvalid(): boolean;
@@ -130,40 +150,88 @@ export function createHostHarnessBinaries(ports: {
   platform?: NodeJS.Platform;
 }): HostHarnessBinaries {
   const platform = ports.platform ?? process.platform;
-  let chosen: Record<AgentBinaryKind, HarnessBinary & { customRoot?: boolean }> | null = null;
+  let chosen: Record<AgentBinaryKind, ResolvedHarnessBinary> | null = null;
   let pendingUnchosenStatus: Promise<Record<AgentBinaryKind, boolean>> | null = null;
+  const isChosenReadySync = (kind: AgentBinaryKind, entry: ResolvedHarnessBinary, userDataDir: string): boolean => {
+    const binary = entry.binaryPath;
+    if (binary === null) return false;
+    if (entry.source === 'windows-local') {
+      const localWin = resolveWindowsLocalEngine(kind, userDataDir, platform);
+      return localWin.configured && localWin.binaryPath === binary;
+    }
+    if (!isExecutableFile(binary)) return false;
+    if (entry.source === 'custom-root') {
+      const engineRoot = resolveHostEngineRoot(kind, userDataDir, platform);
+      return engineRoot.ok && engineRoot.custom && engineRoot.root === entry.customRootDir;
+    }
+    return true;
+  };
+  const isChosenReadyAsync = async (kind: AgentBinaryKind, entry: ResolvedHarnessBinary, userDataDir: string): Promise<boolean> => {
+    const binary = entry.binaryPath;
+    if (binary === null) return false;
+    if (entry.source === 'windows-local') {
+      const localWin = await resolveWindowsLocalEngineAsync(kind, userDataDir, platform);
+      return localWin.configured && localWin.binaryPath === binary;
+    }
+    if (!(await isExecutableFileAsync(binary))) return false;
+    if (entry.source === 'custom-root') {
+      const engineRoot = await resolveHostEngineRootAsync(kind, userDataDir, platform);
+      return engineRoot.ok && engineRoot.custom && engineRoot.root === entry.customRootDir;
+    }
+    return true;
+  };
   return {
     selectedPath: kind => chosen?.[kind].binaryPath ?? null,
+    launchPath(kind) {
+      const entry = chosen?.[kind];
+      const binary = entry?.binaryPath ?? null;
+      if (!entry || binary === null) {
+        throw new Error(`${kind} binary is not available`);
+      }
+      const userDataDir = ports.userDataDir();
+      if (entry.source === 'windows-local') {
+        const localWin = resolveWindowsLocalEngine(kind, userDataDir, platform);
+        if (!localWin.configured || localWin.binaryPath !== binary) {
+          throw new Error(`${kind} local executable changed or is no longer valid`);
+        }
+        return binary;
+      }
+      if (entry.source === 'custom-root') {
+        const engineRoot = resolveHostEngineRoot(kind, userDataDir, platform);
+        if (!engineRoot.ok || !engineRoot.custom || engineRoot.root !== entry.customRootDir) {
+          throw new Error(`${kind} custom engine directory is no longer available`);
+        }
+      }
+      if (!isExecutableFile(binary)) {
+        throw new Error(`${kind} binary is not executable`);
+      }
+      return binary;
+    },
     async resolve() {
       const userDataDir = ports.userDataDir();
       const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
-        const resolved = await resolveHarnessBinaryPath(kind, {
+        const resolved = await resolveHarnessBinaryDetails(kind, {
           userDataDir,
           bundledCandidates: [bundledHarnessBinary(kind, ports.harnessRoot())],
           platform,
         });
         if (resolved.error) ports.onUnavailable(kind, resolved.error);
-        const engineRoot = kind === 'pi' ? { ok: true as const, custom: false } : resolveHostEngineRoot(kind, userDataDir, platform);
-        const customRoot = engineRoot.ok && engineRoot.custom && resolved.binaryPath !== null;
-        return [kind, { ...resolved, customRoot }] as const;
+        return [kind, resolved] as const;
       }));
-      chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, HarnessBinary & { customRoot?: boolean }>;
+      chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, ResolvedHarnessBinary>;
       pendingUnchosenStatus = null;
       return Object.fromEntries(entries.map(([kind, binary]) => [kind, binary.binaryPath])) as Record<AgentBinaryKind, string | null>;
     },
     isPiSelectionInvalid: () => chosen?.pi.error === 'pi_selection_invalid',
     status() {
       const current = chosen;
+      const userDataDir = ports.userDataDir();
       return Object.fromEntries(HOST_HARNESS_KINDS.map((kind) => {
-        const userDataDir = ports.userDataDir();
+        if (current) {
+          return [kind, isChosenReadySync(kind, current[kind], userDataDir)];
+        }
         const localWin = resolveWindowsLocalEngine(kind, userDataDir, platform);
         if (localWin.configured) return [kind, localWin.binaryPath !== null];
-        if (current) {
-          const binary = current[kind].binaryPath;
-          if (binary === null || !isExecutableFile(binary)) return [kind, false];
-          if (current[kind].customRoot && !resolveHostEngineRoot(kind, userDataDir, platform).ok) return [kind, false];
-          return [kind, true];
-        }
         const devCandidates = [bundledHarnessBinary(kind, ports.harnessRoot())].map((candidate) => path.resolve(candidate));
         if (devCandidates.some(isExecutableFile)) return [kind, true];
         const engineRoot = resolveHostEngineRoot(kind, userDataDir, platform);
@@ -182,16 +250,10 @@ export function createHostHarnessBinaries(ports: {
         const current = chosen;
         if (current) {
           const userDataDir = ports.userDataDir();
-          const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
-            const localWin = await resolveWindowsLocalEngineAsync(kind, userDataDir, platform);
-            if (localWin.configured) return [kind, localWin.binaryPath !== null] as const;
-            const binary = current[kind].binaryPath;
-            if (binary === null || !(await isExecutableFileAsync(binary))) return [kind, false] as const;
-            if (current[kind].customRoot && !(await resolveHostEngineRootAsync(kind, userDataDir, platform)).ok) {
-              return [kind, false] as const;
-            }
-            return [kind, true] as const;
-          }));
+          const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => [
+            kind,
+            await isChosenReadyAsync(kind, current[kind], userDataDir),
+          ] as const));
           if (chosen === current) {
             return Object.fromEntries(entries) as Record<AgentBinaryKind, boolean>;
           }
