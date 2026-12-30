@@ -683,11 +683,21 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     setLinksBatch: async (params) => {
       const res = await rawDeps.store.setLinksBatch(params);
       if (res.ok) {
-        emitBoardChanged({ kind: 'links_changed', teamId: params.teamId });
-        emitMessageRecordsChanged(
-          [...(res.voidedMessages ?? []), ...(res.reconciledRemovedMessages ?? [])],
-          res,
-        );
+        const txMaxSeq = readOrcaTxMaxChangeSeqByTeam(res)?.[params.teamId];
+        emitBoardChanged({
+          kind: 'links_changed',
+          teamId: params.teamId,
+          ...(typeof txMaxSeq === 'number' && Number.isFinite(txMaxSeq) && txMaxSeq > 0
+            ? { latestSeq: txMaxSeq }
+            : {}),
+        });
+        const mutatedMessages = [
+          ...(res.voidedMessages ?? []),
+          ...(res.reconciledRemovedMessages ?? []),
+        ];
+        if (mutatedMessages.length > 0 || res.hasMessageChanges) {
+          emitMessageRecordsChanged(mutatedMessages, res);
+        }
       }
       return res;
     },
@@ -770,7 +780,14 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     },
     voidPendingForMember: async (params) => {
       const voided = await rawDeps.store.voidPendingForMember(params);
-      emitBoardChanged({ kind: 'links_changed', teamId: params.teamId });
+      const txMaxSeq = readOrcaTxMaxChangeSeqByTeam(voided)?.[params.teamId];
+      emitBoardChanged({
+        kind: 'links_changed',
+        teamId: params.teamId,
+        ...(typeof txMaxSeq === 'number' && Number.isFinite(txMaxSeq) && txMaxSeq > 0
+          ? { latestSeq: txMaxSeq }
+          : {}),
+      });
       emitMessageRecordsChanged(voided, voided);
       return voided;
     },

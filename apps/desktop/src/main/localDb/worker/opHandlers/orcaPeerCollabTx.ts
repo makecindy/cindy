@@ -535,6 +535,7 @@ export type OrcaPeerCollabTxResult =
       boardSnapshot?: OrcaBoardSnapshotPageTxData;
       boardDelta?: OrcaBoardDeltaTxData;
       preconditionsEnforced?: boolean;
+      hasMessageChanges?: boolean;
       txMaxChangeSeqByTeam?: Record<string, number>;
     }
   | {
@@ -1578,6 +1579,7 @@ export function runOrcaPeerCollabTransaction(
       const updatedLinks: OrcaTeamLinkRecord[] = [];
       const voidedMessages: OrcaTeamMessageRecord[] = [];
       const reconciledRemovedMessages: OrcaTeamMessageRecord[] = [];
+      let linksMutated = false;
       for (const { change, pair } of normalizedChanges) {
         const existing = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown> | undefined;
         const desiredStatus: OrcaTeamLinkStatus = change.action === 'connect' ? 'active' : 'disconnected';
@@ -1600,6 +1602,7 @@ export function runOrcaPeerCollabTransaction(
               (id, team_id, member_a_session_id, member_b_session_id, status, decision_source, link_epoch, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
           ).run(change.id, args.teamId, pair[0], pair[1], desiredStatus, args.actor, args.now, args.now);
+          linksMutated = true;
           const inserted = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown>;
           updatedLinks.push(toLinkRecord(inserted));
           continue;
@@ -1613,6 +1616,7 @@ export function runOrcaPeerCollabTransaction(
             db.prepare(
               `UPDATE orca_team_links SET decision_source = ?, updated_at = ? WHERE id = ?`,
             ).run(nextDecisionSource, args.now, String(existing.id));
+            linksMutated = true;
           }
           const refreshed = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown>;
           updatedLinks.push(toLinkRecord(refreshed));
@@ -1623,6 +1627,7 @@ export function runOrcaPeerCollabTransaction(
         db.prepare(
           `UPDATE orca_team_links SET status = ?, decision_source = ?, link_epoch = ?, updated_at = ? WHERE id = ?`,
         ).run(desiredStatus, nextDecisionSource, nextEpoch, args.now, String(existing.id));
+        linksMutated = true;
         const refreshed = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown>;
         updatedLinks.push(toLinkRecord(refreshed));
 
@@ -1652,12 +1657,17 @@ export function runOrcaPeerCollabTransaction(
           }
         }
       }
+      const hadMessageChanges = txMaxChangeSeqByTeam.has(args.teamId);
+      if (linksMutated && !hadMessageChanges) {
+        allocateTeamChangeSeq(args.teamId);
+      }
       return {
         ok: true,
         links: updatedLinks,
         voidedMessages,
         ...(reconciledRemovedMessages.length > 0 ? { reconciledRemovedMessages } : {}),
         ...(hasPreconditions ? { preconditionsEnforced: true } : {}),
+        ...(hadMessageChanges ? { hasMessageChanges: true } : {}),
       };
     });
   }
@@ -2940,7 +2950,7 @@ export function runOrcaPeerCollabTransaction(
       const excluded = new Set(normalizeIdList(args.excludeMessageIds));
       const confirmedQueued = new Set(normalizeIdList(args.confirmedQueuedMessageIds));
       const plainQueuedCache = new Map<string, Set<string>>();
-      db.prepare(
+      const disconnectedLinks = db.prepare(
         `UPDATE orca_team_links
          SET status = 'disconnected', link_epoch = link_epoch + 1, updated_at = ?
          WHERE team_id = ? AND status = 'active' AND (member_a_session_id = ? OR member_b_session_id = ?)`,
@@ -2966,7 +2976,15 @@ export function runOrcaPeerCollabTransaction(
         });
         if (voided) voidedMessages.push(voided);
       }
-      return { ok: true, voidedMessages };
+      const hadMessageChanges = txMaxChangeSeqByTeam.has(args.teamId);
+      if (disconnectedLinks.changes > 0 && !hadMessageChanges) {
+        allocateTeamChangeSeq(args.teamId);
+      }
+      return {
+        ok: true,
+        voidedMessages,
+        ...(hadMessageChanges ? { hasMessageChanges: true } : {}),
+      };
     });
   }
 

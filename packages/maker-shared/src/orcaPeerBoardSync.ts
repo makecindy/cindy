@@ -358,6 +358,58 @@ function sortOrderedIds(messagesById: Record<string, OrcaBoardMessageSummary>): 
     .map((message) => message.id);
 }
 
+function linkPairKey(link: Pick<OrcaBoardLinkView, 'memberASessionId' | 'memberBSessionId'>): string {
+  return link.memberASessionId <= link.memberBSessionId
+    ? `${link.memberASessionId}::${link.memberBSessionId}`
+    : `${link.memberBSessionId}::${link.memberASessionId}`;
+}
+
+function compareLinkFreshness(a: OrcaBoardLinkView, b: OrcaBoardLinkView): number {
+  if (a.linkEpoch !== b.linkEpoch) return a.linkEpoch - b.linkEpoch;
+  if (a.decisionSource !== b.decisionSource) {
+    return a.decisionSource === 'user' ? 1 : -1;
+  }
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt;
+  return 0;
+}
+
+function isIncomingLinksStale(
+  currentLinks: readonly OrcaBoardLinkView[],
+  incomingLinks: readonly OrcaBoardLinkView[],
+): boolean {
+  if (currentLinks.length === 0) return false;
+  const incomingByPair = new Map<string, OrcaBoardLinkView>();
+  for (const link of incomingLinks) {
+    incomingByPair.set(linkPairKey(link), link);
+  }
+  for (const current of currentLinks) {
+    const incoming = incomingByPair.get(linkPairKey(current));
+    if (!incoming) return true;
+    if (compareLinkFreshness(incoming, current) < 0) return true;
+  }
+  return false;
+}
+
+function selectFresherBoardLinks(
+  currentLinks: OrcaBoardLinkView[],
+  incomingLinks: OrcaBoardLinkView[] | null,
+  currentCursor: OrcaBoardSyncCursor | null,
+  incomingCursor: OrcaBoardSyncCursor,
+): OrcaBoardLinkView[] {
+  if (incomingLinks === null) return currentLinks;
+  if (currentCursor && incomingCursor.afterSeq < currentCursor.afterSeq) {
+    return currentLinks;
+  }
+  if (
+    currentCursor
+    && detectCursorMismatch(currentCursor, incomingCursor) === null
+    && isIncomingLinksStale(currentLinks, incomingLinks)
+  ) {
+    return currentLinks;
+  }
+  return [...incomingLinks];
+}
+
 function matchesScope(state: OrcaBoardClientState, cursor: OrcaBoardSyncCursor): boolean {
   if (
     cursor.accountScopeId !== state.accountScopeId
@@ -650,7 +702,7 @@ export function applyBoardDelta(
     messagesById: nextMessagesById,
     pendingOutOfWindowById: nextPendingOutOfWindowById ?? state.pendingOutOfWindowById,
     orderedMessageIds: messagesMutated ? sortOrderedIds(nextMessagesById) : state.orderedMessageIds,
-    links: delta.links !== null ? [...delta.links] : state.links,
+    links: selectFresherBoardLinks(state.links, delta.links, state.cursor, delta.cursor),
     liveQueue: pruneSettledLiveQueue(state.liveQueue, delta.changes),
     hasMoreDelta: delta.hasMore,
     totalAuthorizedCount: delta.totalAuthorizedCount,
@@ -820,6 +872,13 @@ export function applyBoardSnapshot(
     snapshot.cursor,
     messagesById,
   );
+  const nextLinks =
+    options?.loadToken === undefined
+    && !state.loadingSnapshot
+    && state.cursor
+    && detectCursorMismatch(state.cursor, snapshot.cursor) === null
+      ? selectFresherBoardLinks(state.links, snapshot.links, state.cursor, snapshot.cursor)
+      : [...snapshot.links];
   let nextState: OrcaBoardClientState = {
     ...state,
     teamStatus: snapshot.teamStatus,
@@ -827,7 +886,7 @@ export function applyBoardSnapshot(
     messagesById,
     pendingOutOfWindowById: {},
     orderedMessageIds: sortOrderedIds(messagesById),
-    links: [...snapshot.links],
+    links: nextLinks,
     liveQueue: preservedLiveQueue,
     nextBeforeCursor: snapshot.nextBeforeCursor,
     hasMoreHistory: snapshot.hasMore,

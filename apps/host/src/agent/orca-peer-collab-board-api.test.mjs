@@ -2874,3 +2874,110 @@ test('PR 5 Host real stop(keepQueue:false) and remove converge tombstoned peer m
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
 });
+
+test('PR 5 Host board API versions link-only mutations so out-of-order deltas never roll back links', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const env = await openHostBoardEnv({ ownerId: 'host-link-ver-owner' });
+  try {
+    const teamId = 'team-hlv';
+    const leadId = 'lead-hlv';
+    seedTeam(env.rawDb, teamId, leadId, [
+      { workerId: 'whlv-a', sessionId: 'hlv-a', label: 'A' },
+      { workerId: 'whlv-b', sessionId: 'hlv-b', label: 'B' },
+    ]);
+
+    const snap = await env.invoke('maker:orca-peer-collab:get-board-snapshot', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+    }]);
+    assert.equal(snap.ok, true);
+    const load = beginBoardSnapshotLoad(
+      createEmptyOrcaBoardState({
+        accountScopeId: snap.cursor.accountScopeId,
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        channelKind: null,
+      }),
+    );
+    let client = applyBoardSnapshot(load.state, snap, { loadToken: load.loadToken });
+
+    const beforeConnect = await env.invoke('maker:orca-peer-collab:sync-board-delta', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      afterSeq: client.cursor.afterSeq,
+      boardEpoch: client.cursor.boardEpoch,
+      dbInstanceId: client.cursor.dbInstanceId,
+      teamCreatedAt: client.cursor.teamCreatedAt,
+    }]);
+    assert.equal(beforeConnect.ok, true);
+
+    const connectRes = await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'hlv-a', memberBSessionId: 'hlv-b', action: 'connect' }],
+    }]);
+    assert.equal(connectRes.ok, true);
+
+    const afterConnect = await env.invoke('maker:orca-peer-collab:sync-board-delta', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      afterSeq: client.cursor.afterSeq,
+      boardEpoch: client.cursor.boardEpoch,
+      dbInstanceId: client.cursor.dbInstanceId,
+      teamCreatedAt: client.cursor.teamCreatedAt,
+    }]);
+    assert.equal(afterConnect.ok, true);
+    assert.ok(afterConnect.cursor.afterSeq > beforeConnect.cursor.afterSeq);
+
+    client = applyBoardDelta(client, afterConnect);
+    client = applyBoardDelta(client, beforeConnect);
+    assert.equal(client.links.length, 1);
+    assert.equal(client.links[0].status, 'active');
+    assert.equal(client.links[0].linkEpoch, 1);
+
+    const beforeDisconnect = await env.invoke('maker:orca-peer-collab:sync-board-delta', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      afterSeq: client.cursor.afterSeq,
+      boardEpoch: client.cursor.boardEpoch,
+      dbInstanceId: client.cursor.dbInstanceId,
+      teamCreatedAt: client.cursor.teamCreatedAt,
+    }]);
+    assert.equal(beforeDisconnect.ok, true);
+
+    const disconnectRes = await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'hlv-a', memberBSessionId: 'hlv-b', action: 'disconnect' }],
+    }]);
+    assert.equal(disconnectRes.ok, true);
+
+    const afterDisconnect = await env.invoke('maker:orca-peer-collab:sync-board-delta', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      afterSeq: client.cursor.afterSeq,
+      boardEpoch: client.cursor.boardEpoch,
+      dbInstanceId: client.cursor.dbInstanceId,
+      teamCreatedAt: client.cursor.teamCreatedAt,
+    }]);
+    assert.equal(afterDisconnect.ok, true);
+    assert.ok(afterDisconnect.cursor.afterSeq > beforeDisconnect.cursor.afterSeq);
+
+    client = applyBoardDelta(client, afterDisconnect);
+    client = applyBoardDelta(client, beforeDisconnect);
+    assert.equal(client.links.length, 1);
+    assert.equal(client.links[0].status, 'disconnected');
+    assert.equal(client.links[0].linkEpoch, 2);
+  } finally {
+    await env.close();
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});

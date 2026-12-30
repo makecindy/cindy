@@ -5455,6 +5455,204 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
       else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
     }
   });
+
+  it('versions link-only setTeamLinks and archive mutations in board_change_seq so out-of-order deltas never roll back links', async () => {
+    const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+    process.env.CINDY_ORCA_PEER_COLLAB = '1';
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-link-version-'));
+    const dbPath = path.join(root, 'local.db');
+    const settingsDir = path.join(root, 'settings');
+    let h: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+    try {
+      h = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'link-ver-acct' });
+      const teamId = 'team-link-ver';
+      const leadId = 'lead-lv';
+      seedTeam(h.rawDb, teamId, leadId, [
+        { workerId: 'wlv-a', sessionId: 'lv-a', label: 'A' },
+        { workerId: 'wlv-b', sessionId: 'lv-b', label: 'B' },
+        { workerId: 'wlv-c', sessionId: 'lv-c', label: 'C' },
+      ]);
+
+      const initSnap = await h.ipc.getBoardSnapshot({ teamId, callerSessionId: leadId, callerRole: 'lead' });
+      expect(initSnap.ok).toBe(true);
+      if (!initSnap.ok) throw new Error('expected ok snapshot');
+      const load = beginBoardSnapshotLoad(
+        createEmptyOrcaBoardState({
+          accountScopeId: 'link-ver-acct',
+          teamId,
+          callerSessionId: leadId,
+          callerRole: 'lead',
+          channelKind: null,
+        }),
+      );
+      let client = applyBoardSnapshot(load.state, initSnap, { loadToken: load.loadToken });
+      const seq0 = client.cursor!.afterSeq;
+
+      const deltaBeforeConnect = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seq0,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaBeforeConnect.ok).toBe(true);
+      if (!deltaBeforeConnect.ok) throw new Error('expected ok delta');
+
+      const eventsBeforeConnect = h.boardEvents.length;
+      const connectRes = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-b', action: 'connect' }],
+      });
+      expect(connectRes.ok).toBe(true);
+      const connectEvents = h.boardEvents.slice(eventsBeforeConnect);
+      expect(connectEvents.some((ev) => ev.kind === 'links_changed' && (ev.latestSeq ?? 0) > seq0)).toBe(true);
+      expect(connectEvents.some((ev) => ev.kind === 'message_changed')).toBe(false);
+
+      const deltaAfterConnect = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seq0,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaAfterConnect.ok).toBe(true);
+      if (!deltaAfterConnect.ok) throw new Error('expected ok delta');
+      expect(deltaAfterConnect.cursor.afterSeq).toBeGreaterThan(deltaBeforeConnect.cursor.afterSeq);
+
+      client = applyBoardDelta(client, deltaAfterConnect);
+      expect(client.links).toHaveLength(1);
+      expect(client.links[0]).toMatchObject({ status: 'active', decisionSource: 'lead', linkEpoch: 1 });
+      client = applyBoardDelta(client, deltaBeforeConnect);
+      expect(client.links).toHaveLength(1);
+      expect(client.links[0]).toMatchObject({ status: 'active', decisionSource: 'lead', linkEpoch: 1 });
+
+      const seqAfterConnect = client.cursor!.afterSeq;
+      const noopRes = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-b', action: 'connect' }],
+      });
+      expect(noopRes.ok).toBe(true);
+      const deltaAfterNoop = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqAfterConnect,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaAfterNoop.ok).toBe(true);
+      if (!deltaAfterNoop.ok) throw new Error('expected ok delta');
+      expect(deltaAfterNoop.cursor.afterSeq).toBe(seqAfterConnect);
+
+      const upgradeRes = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-b', action: 'connect' }],
+      });
+      expect(upgradeRes.ok).toBe(true);
+      const deltaAfterUpgrade = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqAfterConnect,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaAfterUpgrade.ok).toBe(true);
+      if (!deltaAfterUpgrade.ok) throw new Error('expected ok delta');
+      expect(deltaAfterUpgrade.cursor.afterSeq).toBeGreaterThan(seqAfterConnect);
+      client = applyBoardDelta(client, deltaAfterUpgrade);
+      client = applyBoardDelta(client, deltaAfterNoop);
+      expect(client.links[0]).toMatchObject({ status: 'active', decisionSource: 'user', linkEpoch: 1 });
+
+      const seqBeforeDisconnect = client.cursor!.afterSeq;
+      const deltaBeforeDisconnect = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqBeforeDisconnect,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaBeforeDisconnect.ok).toBe(true);
+      if (!deltaBeforeDisconnect.ok) throw new Error('expected ok delta');
+
+      const disconnectRes = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-b', action: 'disconnect' }],
+      });
+      expect(disconnectRes.ok).toBe(true);
+      const deltaAfterDisconnect = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqBeforeDisconnect,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaAfterDisconnect.ok).toBe(true);
+      if (!deltaAfterDisconnect.ok) throw new Error('expected ok delta');
+      expect(deltaAfterDisconnect.cursor.afterSeq).toBeGreaterThan(seqBeforeDisconnect);
+      client = applyBoardDelta(client, deltaAfterDisconnect);
+      client = applyBoardDelta(client, deltaBeforeDisconnect);
+      expect(client.links[0]).toMatchObject({ status: 'disconnected', decisionSource: 'user', linkEpoch: 2 });
+
+      const connectAc = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-c', action: 'connect' }],
+      });
+      expect(connectAc.ok).toBe(true);
+      const deltaBeforeArchive = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: client.cursor!.afterSeq,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaBeforeArchive.ok).toBe(true);
+      if (!deltaBeforeArchive.ok) throw new Error('expected ok delta');
+      client = applyBoardDelta(client, deltaBeforeArchive);
+
+      await h.hub.handleWorkerArchivedOrRemoved({ teamId, workerSessionId: 'lv-c' });
+      const deltaAfterArchive = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: deltaBeforeArchive.cursor.afterSeq,
+        boardEpoch: client.cursor!.boardEpoch,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaAfterArchive.ok).toBe(true);
+      if (!deltaAfterArchive.ok) throw new Error('expected ok delta');
+      expect(deltaAfterArchive.cursor.afterSeq).toBeGreaterThan(deltaBeforeArchive.cursor.afterSeq);
+      client = applyBoardDelta(client, deltaAfterArchive);
+      client = applyBoardDelta(client, deltaBeforeArchive);
+      const acLink = client.links.find(
+        (l) => l.memberASessionId === 'lv-a' && l.memberBSessionId === 'lv-c',
+      );
+      expect(acLink).toMatchObject({ status: 'disconnected', linkEpoch: 2 });
+    } finally {
+      await h?.dispose(true).catch(() => undefined);
+      fs.rmSync(root, { recursive: true, force: true });
+      if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+      else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+    }
+  });
 });
 
 function insertRowDirect(

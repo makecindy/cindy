@@ -669,4 +669,104 @@ describe('orcaPeerBoardSync client state machine', () => {
     expect(afterAlignedPage2.hasMoreHistory).toBe(false);
     expect(afterAlignedPage2.pendingOutOfWindowById).toEqual({});
   });
+
+  it('prevents out-of-order delta and unsolicited snapshot responses from rolling back cached link-only changes', () => {
+    const baseLink = (overrides: Partial<OrcaBoardSnapshotResponse['links'][number]> = {}) => ({
+      id: 'link-ab',
+      teamId: 'team-1',
+      memberASessionId: 'w-a',
+      memberBSessionId: 'w-b',
+      status: 'active' as const,
+      decisionSource: 'lead' as const,
+      linkEpoch: 1,
+      createdAt: 1000,
+      updatedAt: 1000,
+      ...overrides,
+    });
+
+    const initialLoad = beginBoardSnapshotLoad(createEmptyOrcaBoardState(scope));
+    let state = applyBoardSnapshot(
+      initialLoad.state,
+      makeSnapshot([makeMsg('m1', 5)], { afterSeq: 5 }, { links: [] }),
+      { loadToken: initialLoad.loadToken },
+    );
+
+    const deltaBeforeInsert = makeDelta([], { afterSeq: 5 }, { links: [] });
+    const deltaAfterInsertVersioned = makeDelta([], { afterSeq: 6 }, { links: [baseLink()] });
+    state = applyBoardDelta(state, deltaAfterInsertVersioned);
+    expect(state.cursor?.afterSeq).toBe(6);
+    expect(state.links).toHaveLength(1);
+    expect(state.links[0]?.status).toBe('active');
+    const afterStaleBeforeInsert = applyBoardDelta(state, deltaBeforeInsert);
+    expect(afterStaleBeforeInsert.links).toHaveLength(1);
+    expect(afterStaleBeforeInsert.cursor?.afterSeq).toBe(6);
+
+    const deltaEqualSeqBeforeInsert = makeDelta([], { afterSeq: 6 }, { links: [] });
+    const afterEqualSeqBeforeInsert = applyBoardDelta(state, deltaEqualSeqBeforeInsert);
+    expect(afterEqualSeqBeforeInsert.links).toHaveLength(1);
+    expect(afterEqualSeqBeforeInsert.links[0]?.id).toBe('link-ab');
+
+    const deltaAfterDisconnectSameSeq = makeDelta(
+      [],
+      { afterSeq: 6 },
+      { hasMore: true, links: [baseLink({ status: 'disconnected', linkEpoch: 2, updatedAt: 1100 })] },
+    );
+    const deltaBeforeDisconnectSameSeq = makeDelta(
+      [],
+      { afterSeq: 6 },
+      { hasMore: true, links: [baseLink({ status: 'active', linkEpoch: 1, updatedAt: 1000 })] },
+    );
+    state = applyBoardDelta(state, deltaAfterDisconnectSameSeq);
+    expect(state.links[0]).toMatchObject({ status: 'disconnected', linkEpoch: 2 });
+    const afterStaleDisconnectSameSeq = applyBoardDelta(state, deltaBeforeDisconnectSameSeq);
+    expect(afterStaleDisconnectSameSeq.links[0]).toMatchObject({ status: 'disconnected', linkEpoch: 2 });
+
+    const deltaAfterUserLock = makeDelta(
+      [],
+      { afterSeq: 6 },
+      { links: [baseLink({ status: 'disconnected', decisionSource: 'user', linkEpoch: 2, updatedAt: 1200 })] },
+    );
+    state = applyBoardDelta(state, deltaAfterUserLock);
+    expect(state.links[0]).toMatchObject({ decisionSource: 'user', linkEpoch: 2 });
+    const afterStaleLeadDecision = applyBoardDelta(state, deltaAfterDisconnectSameSeq);
+    expect(afterStaleLeadDecision.links[0]).toMatchObject({ decisionSource: 'user', linkEpoch: 2 });
+
+    const unsolicitedStaleSnapshot = makeSnapshot(
+      [makeMsg('m1', 5)],
+      { afterSeq: 6 },
+      { links: [baseLink({ status: 'active', linkEpoch: 1, updatedAt: 1000 })] },
+    );
+    const afterUnsolicitedStaleSnap = applyBoardSnapshot(state, unsolicitedStaleSnapshot);
+    expect(afterUnsolicitedStaleSnap.links[0]).toMatchObject({
+      status: 'disconnected',
+      decisionSource: 'user',
+      linkEpoch: 2,
+    });
+
+    const deltaForwardReconnectAndNewPair = makeDelta(
+      [],
+      { afterSeq: 7 },
+      {
+        links: [
+          baseLink({ status: 'active', decisionSource: 'user', linkEpoch: 3, updatedAt: 1300 }),
+          baseLink({ id: 'link-cd', memberASessionId: 'w-c', memberBSessionId: 'w-d', linkEpoch: 1, updatedAt: 1300 }),
+        ],
+      },
+    );
+    state = applyBoardDelta(state, deltaForwardReconnectAndNewPair);
+    expect(state.cursor?.afterSeq).toBe(7);
+    expect(state.links).toHaveLength(2);
+    expect(state.links[0]).toMatchObject({ status: 'active', linkEpoch: 3 });
+
+    const reload = beginBoardSnapshotLoad(state);
+    const bufferedStale = makeDelta([], { afterSeq: 7 }, { links: [baseLink({ status: 'disconnected', linkEpoch: 2 })] });
+    const reloadingWithBuffered = applyBoardDelta(reload.state, bufferedStale);
+    const reloaded = applyBoardSnapshot(
+      reloadingWithBuffered,
+      makeSnapshot([makeMsg('m1', 5)], { afterSeq: 7 }, { links: deltaForwardReconnectAndNewPair.links! }),
+      { loadToken: reload.loadToken },
+    );
+    expect(reloaded.links).toHaveLength(2);
+    expect(reloaded.links[0]).toMatchObject({ status: 'active', linkEpoch: 3 });
+  });
 });
