@@ -12,6 +12,8 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     subscribeAll: () => () => {},
+    subscribePendingInteractions: () => () => {},
+    peekPendingInteractions: () => null,
     getRunningSnapshot: () => mocks.running,
     ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
   },
@@ -1787,6 +1789,16 @@ describe('topic replies in the teammate list', () => {
       withTopics(bot({ id: 'writer', name: 'Writer', lastMessageAt: 100 }), topic('t1', 1, 300)),
     ];
     expect(names((await renderSidebar()).container)).toEqual(['Editor', 'Writer', 'Mate 1']);
+  });
+
+  it('lights the usual dot while a topic waits for an answer, without adding anything under the row', async () => {
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 0, 300))];
+    const before = (await renderSidebar()).container.querySelectorAll('button').length;
+    cleanup();
+    mocks.islandActivity = new Map([['t1', { sessionId: 't1', phase: 'needs-interaction' }]]);
+    const { container } = await renderSidebar();
+    expect(container.querySelectorAll('[data-teammate-status="awaiting"]')).toHaveLength(1);
+    expect(container.querySelectorAll('button')).toHaveLength(before);
   });
 
   it('keeps the waiting dot next to the count and a running row still counts', async () => {

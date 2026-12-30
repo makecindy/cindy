@@ -62,6 +62,10 @@ import { XdtHelperToolRegistry } from './lizi_xdtHelperToolRegistry.js';
 import { registerCreateProjectTool, type CreateProjectCallback } from './xdt-helper/create_project.js';
 import { registerMoveSessionTool, type MoveSessionCallback } from './xdt-helper/move_session.js';
 import {
+  registerListWorktreeSparseProfilesTool,
+  type ListWorktreeSparseProfilesCallback,
+} from './xdt-helper/list_worktree_sparse_profiles.js';
+import {
   registerCreateTaskWorktreeTool,
   type CreateTaskWorktreeCallback,
 } from './xdt-helper/create_task_worktree.js';
@@ -247,6 +251,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、收件箱完成（complete_sessions：普通任务归档，置顶或绑定自动化任务记已处理不归档）、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、在桌面窗口打开任务（open_session，支持本机及跨电脑任务）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
     '排队消息控制（update/cancel/steer/move_session_queued_message）、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session：暂停/恢复/重试/压缩）、运行探针与运行设置（get_session_runtime / set_session_runtime，含权限档）支持本机与同账号跨电脑（deviceId::sessionId）；',
     '原生任务包导入（import_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；加密包与未指定目录的项目包交原生向导完成；',
+    '大型 Git 仓库先用 list_worktree_sparse_profiles(repo_dir, device) 查询稀疏检出档位，按目录选择 sparse_profile。',
     '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）与休眠空闲任务托管 worktree 检出目录（hibernate_task_worktree）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
   ].join(''),
   github: [
@@ -262,6 +267,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_subscription_usage、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
+    '新任务使用 worktree 时，可先用 control/list_worktree_sparse_profiles 查询目标仓库，再按需指定 sparse_profile。',
     '用于跨任务发消息，或为独立业务工作流新建用户侧边栏可见的普通任务（只服务当前任务的临时检查、复核或子步骤优先用引擎原生 subagent，多 worker 协同用 cindy_orca）。',
     '发给已有任务前拿不准它在做什么或有没有排队时，先用 history/get_task_digest（有排队时再看 history/list_session_queue）；支持 delivery="queue"（默认，空闲立即执行、忙碌排队，入队回执可读时附带排队位置与其它排队消息）或 delivery="steer"（纠偏、改方向或补充当前依赖的关键信息时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）。',
     '新建普通任务默认在本机；宿主支持跨电脑新建时，可用 device 指定任务和文件所在电脑。',
@@ -590,6 +596,7 @@ export interface XdtHelperMcpDeps {
   authorizeSkillLearning?: AuthorizeSkillLearningCallback;
   createProject?: CreateProjectCallback;
   moveSession?: MoveSessionCallback;
+  listWorktreeSparseProfiles?: ListWorktreeSparseProfilesCallback;
   createTaskWorktree?: CreateTaskWorktreeCallback;
   hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
@@ -805,6 +812,9 @@ function createXdtHelperCore(
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       moveSession: deps.moveSession,
     });
+  }
+  if (deps.listWorktreeSparseProfiles) {
+    registerListWorktreeSparseProfilesTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.listWorktreeSparseProfiles);
   }
   if (deps.createTaskWorktree) {
     registerCreateTaskWorktreeTool(registry, {

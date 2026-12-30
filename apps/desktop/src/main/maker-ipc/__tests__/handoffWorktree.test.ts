@@ -335,6 +335,16 @@ describe('prepareTaskWorktree', () => {
     expect((res as { staleBaseReason?: string }).staleBaseReason).toBe(expected);
   });
 
+  it('rejects a different profile on an existing worktree and passes the requested ID on creation', async () => {
+    const input = { sessionId: 'task-1', caller, sparseProfile: 'docs', baseRef: 'release' };
+    const existing = makeDeps({ getForSession: () => meta() });
+    expect(await prepareTaskWorktree(existing, input)).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(existing.createWorktree).not.toHaveBeenCalled();
+    const deps = makeDeps();
+    await prepareTaskWorktree(deps, input);
+    expect(deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'release', sparseProfile: 'docs' }));
+  });
+
   it('returns the existing binding instead of creating a second worktree', async () => {
     const deps = makeDeps({ getForSession: vi.fn(() => meta({ sessionId: 'task-1' })) });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
