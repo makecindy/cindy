@@ -57,6 +57,7 @@ describe('returning what the user typed when a message for another computer fail
   let disk: string[];
   let failure: string | undefined;
   let calls: Array<{ channel: string; args: unknown[] }>;
+  let blocked: (event: unknown) => void;
 
   const records = () => disk.map((row) => JSON.parse(row) as DesktopRemoteOutboxRecord);
   const enqueued = () => calls.filter((call) => call.channel === 'maker:input:enqueue');
@@ -100,9 +101,9 @@ describe('returning what the user typed when a message for another computer fail
     calls = [];
     failure = MISSING;
   };
-  const start = async () => {
+  const start = async (clearedAt?: string) => {
     makerChatStore.initGlobalListeners();
-    remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [{ id: sessionId } as Session]);
+    remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [{ id: sessionId, clearedAt } as Session]);
     let resumed: Promise<void> | undefined;
     registerDesktopRemoteOutboxHandlers({
       onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend,
@@ -139,6 +140,7 @@ describe('returning what the user typed when a message for another computer fail
       row.sessionId === id && row.clientId === clientId && (!kind || row.kind === kind);
     vi.stubGlobal('electronAPI', {
       logToMain: () => {},
+      ghosts: { onUserMessageBlocked: (listener: (event: unknown) => void) => { blocked = listener; return () => {}; } },
       remoteOutbox: {
         list: async () => records().map((row) => parseDesktopRemoteOutboxRecord(row)),
         upsert: async (row: DesktopRemoteOutboxRecord) => {
@@ -216,6 +218,18 @@ describe('returning what the user typed when a message for another computer fail
     await vi.waitFor(() => expect(typedBlocks()).toEqual(plainTextToTiptapDoc(pasted).content));
   });
 
+  it('returns the corrected text of a message a plugin had blocked', async () => {
+    failure = undefined;
+    await send({ composerSource: source });
+    await vi.waitFor(() => expect(records()).toEqual([]));
+    const { clientId } = enqueued()[0]!.args[1] as { clientId: string };
+    blocked({ sessionId, clientId, text: wire, reason: 'fixture', ghostId: 'demo', ghostName: 'Demo' });
+    failure = MISSING;
+    await makerChatStore.resendBlockedMessage(sessionId, clientId, 'corrected text');
+    await vi.waitFor(() => expect(typedBlocks()).toEqual(plainTextToTiptapDoc('corrected text').content));
+    expect(getDraft(sessionId)?.attachments.map((item) => item.id)).toEqual(['report', 'shot']);
+  });
+
   it('never sends or logs the saved original, on first send, retry or after a restart', async () => {
     const logged = vi.spyOn(console, 'warn');
     await quitBeforeSending();
@@ -269,29 +283,25 @@ describe('returning what the user typed when a message for another computer fail
       expect(records()).toEqual([]);
     });
 
-    it.each([true, false])('is not deleted when the task was cleared meanwhile (original saved: %s)', async (saved) => {
-      failure = '[DEVICE_LINK_NOT_CONNECTED] offline';
-      await send({ composerSource: source });
-      await drain();
-      quit();
-      editDisk((payload, row) => {
+    it.each([
+      ['while Cindy was closed', true], ['while Cindy was closed', false], ['while the task was open', true], ['while the task was open', false],
+    ])('is never deleted unless it was returned, when the task was cleared %s (original saved: %s)', async (when, saved) => {
+      await quitBeforeSending((payload, row) => {
         if (!saved) delete payload.composerSource;
         Object.assign(row, { state: 'confirming', needsDeliveryProof: true, expectedClearBoundaryMs: 1 });
       });
-      remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [
-        { id: sessionId, clearedAt: new Date(5_000).toISOString() } as Session,
-      ]);
-      await start();
-      remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [
-        { id: sessionId, clearedAt: new Date(5_000).toISOString() } as Session,
-      ]);
-      await drain();
-      if (saved) {
-        expectOriginal();
-        expect(records()).toEqual([]);
+      const clearedAt = new Date(5_000).toISOString();
+      if (when === 'while Cindy was closed') {
+        await start(clearedAt);
       } else {
-        await expectKept();
+        await start();
+        expect(pending()).toMatchObject([{ remoteDelivery: { state: 'unconfirmed' } }]);
+        remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [{ id: sessionId, clearedAt } as Session]);
+        await drain();
       }
+      if (!saved) return expectKept();
+      expectOriginal();
+      expect(records()).toEqual([]);
     });
   });
 
