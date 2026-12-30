@@ -35,6 +35,8 @@ async function createCompanionCompactFixture(t: test.TestContext, opts: {
   manualCompactSupported?: boolean;
   seedPriorRebuildWithoutProgress?: boolean;
   checkTurnProvider?: (live: unknown) => Promise<void>;
+  onGetSession?: (callIndex: number) => void;
+  resolveHandoffWindow?: () => Promise<number | null>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-companion-413-'));
   const opened = await openOwnerDatabase({
@@ -160,8 +162,16 @@ async function createCompanionCompactFixture(t: test.TestContext, opts: {
   };
 
   let currentLive: typeof liveSession = liveSession;
+  let getSessionCalls = 0;
   const maker = {
-    getSession: (id: string) => (id === sessionId ? currentLive : undefined),
+    getSession: (id: string) => {
+      if (id === sessionId) {
+        getSessionCalls += 1;
+        opts.onGetSession?.(getSessionCalls);
+        return currentLive;
+      }
+      return undefined;
+    },
     closeSession: async (id: string) => {
       if (id === sessionId) {
         closeCalls += 1;
@@ -219,6 +229,7 @@ async function createCompanionCompactFixture(t: test.TestContext, opts: {
           readCodexThreadStorageReadOnly: async () => undefined,
           classifyCodexHistoryOversized: async () => 'unknown',
         },
+        ...(opts.resolveHandoffWindow ? { resolveHandoffWindow: opts.resolveHandoffWindow } : {}),
         pendingHandoff: handoffs,
         log: quiet,
       }, runtime),
@@ -389,4 +400,55 @@ test('Host compactControl keeps non-companion Pi tasks on normal compact path an
     { code: 'PRECONDITION_FAILED' },
   );
   assert.equal(held.readMessages('context_rebuild').length, 0);
+});
+
+test('Host compactControl aborts fallback rebuild before closeSession or commitRebuild when grant is revoked or profile is held', async (t) => {
+  let grantValidBeforeClose = true;
+  let inRebuild = false;
+  const beforeClose = await createCompanionCompactFixture(t, {
+    compactImpl: async (_instructions, beforeDelivery) => {
+      await beforeDelivery?.();
+      inRebuild = true;
+      throw new Error(`pi compact failed: ${REQUEST_TOO_LARGE_ERROR}`);
+    },
+    onGetSession: () => {
+      if (inRebuild) grantValidBeforeClose = false;
+    },
+  });
+  await assert.rejects(
+    beforeClose.queue.compactControl(
+      beforeClose.sessionId,
+      undefined,
+      async () => {},
+      async () => {},
+      () => {
+        if (!grantValidBeforeClose) {
+          throw Object.assign(new Error('GRANT_LOST_IN_PREPARE_BEFORE_CLOSE'), { code: 'PRECONDITION_FAILED' });
+        }
+      },
+    ),
+    /GRANT_LOST_IN_PREPARE_BEFORE_CLOSE/,
+  );
+  assert.equal(beforeClose.getCloseCalls(), 0);
+  assert.equal(beforeClose.readMessages('context_rebuild').length, 0);
+  assert.equal(await beforeClose.handoffs.peek(beforeClose.sessionId), null);
+  assert.equal(JSON.parse(beforeClose.readMessages('error')[0].content).diagnosticOnly, undefined);
+
+  let holdBeforeCommit: (() => void) | null = null;
+  const beforeCommit = await createCompanionCompactFixture(t, {
+    resolveHandoffWindow: async () => {
+      holdBeforeCommit?.();
+      return 200_000;
+    },
+  });
+  holdBeforeCommit = () => {
+    beforeCommit.queue.holdForDesktop('desktop took profile during window resolution');
+  };
+  await assert.rejects(
+    beforeCommit.queue.compactControl(beforeCommit.sessionId, undefined, async () => {}, async () => {}, () => {}),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(beforeCommit.readMessages('context_rebuild').length, 0);
+  assert.equal(await beforeCommit.handoffs.peek(beforeCommit.sessionId), null);
+  assert.equal(JSON.parse(beforeCommit.readMessages('error')[0].content).diagnosticOnly, undefined);
 });

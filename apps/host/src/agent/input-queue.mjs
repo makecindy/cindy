@@ -1707,17 +1707,26 @@ export function createInputQueue(deps) {
               if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
               if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
             };
+            const assertGuard = async () => {
+              await guarded();
+              assertCommitSync();
+            };
             const companionRecovery = await tryCompactHostOversizedCompanion(id, instructions, {
-              assertCurrent: guarded,
+              assertCurrent: assertGuard,
               assertCommitSync,
               getLiveSession: sessionId => deps.getMaker()?.getSession(sessionId),
               checkLiveProvider: deps.checkTurnProvider,
               drainHistory: () => executor.autoResumeHistory(id).drain(),
-              rebuildSession: onCommitted => rollover?.prepareUnhealthySession(id, undefined, true, onCommitted, undefined, assertCommitSync) ?? Promise.resolve(false),
+              rebuildSession: (onCommitted, guardMutation, guardCommit) =>
+                rollover?.prepareUnhealthySession(id, undefined, true, onCommitted, undefined, {
+                  signal,
+                  beforeMutation: guardMutation,
+                  beforeCommit: guardCommit,
+                }) ?? Promise.resolve(false),
               clearError: sessionId => { if (!closing && !stateFor(sessionId).closed && isCurrent()) coordinator.clearError(sessionId); },
               publishEvent: event => deps.hub?.publish(event),
               readOwnerStamp: deps.readOwnerStamp,
-              beforeMutation: guarded,
+              beforeMutation: assertGuard,
               beforeDelivery: beforeDelivery ? target => deliverTo(target)?.() : undefined,
               log,
             });

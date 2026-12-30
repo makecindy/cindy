@@ -8,6 +8,7 @@ import {
   COMPACT_RECOVERY_FAILED_MARKER,
   COMPACT_STILL_TOO_LARGE_MARKER,
   compactOversizedCompanionSession,
+  tryCompactOversizedCompanionWithPorts,
   type CompanionRequestTooLargeRecoveryDeps,
 } from '../companionRequestTooLargeRecovery';
 
@@ -359,5 +360,62 @@ describe('compactOversizedCompanionSession', () => {
     expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
     expect(h.isErrorCleared()).toBe(false);
     expect(h.sent).toEqual([]);
+  });
+
+  it('enforces assertCurrent at native compact delivery even when beforeDelivery port is omitted', async () => {
+    let ownerCurrent = true;
+    const rebuildSession = vi.fn(async () => true);
+    const markErrorDiagnosticOnly = vi.fn(async () => {});
+    const onCompactRecovered = vi.fn();
+    let receivedDeliveryGuard: (() => Promise<void>) | undefined;
+    const live = {
+      isTurnRunning: () => false,
+      getUsageSnapshot: () => ({ needsRollover: false }),
+      capabilities: { manualCompact: { supported: true } },
+      compactSession: vi.fn(async (_instructions?: string, beforeDelivery?: () => Promise<void>) => {
+        receivedDeliveryGuard = beforeDelivery;
+        ownerCurrent = false;
+        await beforeDelivery?.();
+        return { tokensBefore: 120_000, estimatedTokensAfter: 25_000 };
+      }),
+    };
+    const history: OverflowSourceMessage[] = [
+      {
+        role: 'error',
+        clientId: 'err-413',
+        content: { sdkError: '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}' },
+        createdAt: 200,
+        rowid: 20,
+      },
+    ];
+    await expect(tryCompactOversizedCompanionWithPorts({
+      sessionId: 'companion-session-1',
+      assertCurrent: () => {
+        if (!ownerCurrent) throw new Error('OWNER_CHANGED_AT_DELIVERY');
+      },
+      readSession: async () => ({
+        status: 'active',
+        source: 'bot',
+        botRole: 'canonical',
+        agentKind: 'pi',
+        remoteHostId: null,
+        agentDeviceId: null,
+        providerId: 'xd',
+        contextTokens: 120_000,
+      }),
+      drainPersistQueue: async () => {},
+      listHistory: async () => history,
+      findLatestRebuildMeta: async () => null,
+      findLatestUser: async () => null,
+      getLiveSession: () => live,
+      rebuildSession,
+      markErrorDiagnosticOnly,
+      onCompactRecovered,
+      log: { info: vi.fn(), warn: vi.fn() },
+    })).rejects.toThrow('OWNER_CHANGED_AT_DELIVERY');
+    expect(receivedDeliveryGuard).toBeTypeOf('function');
+    expect(rebuildSession).not.toHaveBeenCalled();
+    expect(markErrorDiagnosticOnly).not.toHaveBeenCalled();
+    expect(onCompactRecovered).not.toHaveBeenCalled();
   });
 });
