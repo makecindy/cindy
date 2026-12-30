@@ -7258,13 +7258,41 @@ async function disableShareAvailability(shareId: string) {
   });
 }
 
+const STARTUP_STDERR_ERROR_CODES = new Set([
+  'EADDRINUSE', 'EACCES', 'EADDRNOTAVAIL', 'EPERM', 'EINVAL', 'EMFILE', 'ENFILE', 'ENOENT',
+  'EISDIR', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST', 'ENOSPC', 'EROFS', 'EBUSY', 'ENAMETOOLONG', 'EIO',
+]);
+let startupStderrErrorAttached = false;
+const ignoreStartupStderrError = () => {};
+function startupStderrErrorCode(error: unknown): string {
+  try {
+    const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : '';
+    return STARTUP_STDERR_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+  } catch { return 'UNKNOWN'; }
+}
+function writeStartupStderr(line: string): void {
+  try {
+    if (!startupStderrErrorAttached) {
+      process.stderr.on('error', ignoreStartupStderrError);
+      startupStderrErrorAttached = true;
+    }
+    process.stderr.write(line);
+  } catch {}
+}
+let listenerStarted = false;
 server.on('error', (error) => {
   console.error(`cindy-host failed to listen: ${error.message}`);
+  if (!listenerStarted) {
+    const code = startupStderrErrorCode(error);
+    const hint = code === 'EADDRINUSE' ? ': port is already in use; stop the process using it or set CINDY_HOST_PORT to another port.' : '';
+    writeStartupStderr(`cindy-host failed to listen on 127.0.0.1:${PORT} (${code})${hint}\n`);
+  }
   process.exitCode = 1;
   stop();
 });
 
 server.listen(PORT, '127.0.0.1', async () => {
+  listenerStarted = true;
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Host listener address is unavailable');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -7276,6 +7304,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId);
   } catch (error) {
     console.error('cindy-host discovery failed:', error instanceof Error ? error.message : String(error));
+    writeStartupStderr(`cindy-host discovery failed (${startupStderrErrorCode(error)})\n`);
     process.exitCode = 1;
     stop();
     return;
