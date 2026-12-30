@@ -7821,7 +7821,7 @@ export const remoteSessionStore = {
 
   setSideChatCount(deviceId: string, parentId: string, count: number): void {
     const parent = sessionById(parentId);
-    if (!parent?.deviceLinkDeviceId || parent.sideChatCount === count
+    if (!parent?.deviceLinkDeviceId
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
     const shard = shards.get(parent.deviceLinkDeviceId);
     if (shard) {
@@ -7832,6 +7832,7 @@ export const remoteSessionStore = {
       }
       epochs.set(parentId, (epochs.get(parentId) ?? 0) + 1);
     }
+    if (parent.sideChatCount === count) return;
     bumpDeviceSessionListMutationEpoch(parent.deviceLinkDeviceId);
     if (deviceId !== parent.deviceLinkDeviceId) bumpDeviceSessionListMutationEpoch(deviceId);
     this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: count });

@@ -675,6 +675,36 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(remoteSessionStore.getHomeSessions().find(row => row.id === lateParent.id)?.sideChatCount).toBe(1);
     });
 
+    it('advances the side chat count epoch on unchanged confirmations so older overlapping reads cannot regress Home', () => {
+      const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 1 });
+      const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
+
+      const olderScope = captureSideChatsCacheScope('dev-1', parent.id);
+      const newerScope = captureSideChatsCacheScope('dev-1', parent.id);
+      const unchangedMutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+      putCachedSideChats(newerScope, 'dev-1', parent.id, {
+        confirmedHostIds: ['a'],
+        count: 1,
+      });
+      expect(total()).toBe(1);
+      expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', unchangedMutationEpoch)).toBe(true);
+
+      putCachedSideChats(olderScope, 'dev-1', parent.id, {
+        confirmedHostIds: ['a', 'b'],
+        count: 2,
+      });
+      expect(total()).toBe(1);
+
+      const freshScope = captureSideChatsCacheScope('dev-1', parent.id);
+      putCachedSideChats(freshScope, 'dev-1', parent.id, {
+        confirmedHostIds: ['a', 'b'],
+        count: 2,
+      });
+      expect(total()).toBe(2);
+    });
+
     it('invalidates pending task-page mutations when installing a changed confirmed side chat total', () => {
       const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
       remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
