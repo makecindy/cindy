@@ -444,7 +444,7 @@ import {
   collectBotMessageTimeGroups,
   findFirstUnreadBotReplyClientId,
 } from '@/features/bots/botConversationTimeline';
-import { NAVIGATION_KEYS, useNavigationKeyListener } from './useNavigationKeyListener';
+import { NAVIGATION_KEYS, shouldHandleNavigationKey, useNavigationKeyListener } from './useNavigationKeyListener';
 export function isScrollNavigationKey(key: string): boolean {
   return NAVIGATION_KEYS.has(key);
 }
@@ -5006,10 +5006,6 @@ export function MessageStream({
         refreshViewportAnchor(true);
         return;
       }
-      if (turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
-        resetSessionScrollToLatest(scrollKey);
-        return;
-      }
       const items = itemsRef.current;
       const container = scrollRef.current;
       const fastBottomOnLeave =
@@ -5223,9 +5219,13 @@ export function MessageStream({
       if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
         return;
       }
+      if (scrollKey && turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
+        resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       saveScrollSnapshot(true);
     };
-  }, [saveScrollSnapshot, sessionId]);
+  }, [saveScrollSnapshot, scrollKey, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5607,6 +5607,11 @@ export function MessageStream({
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
+    const onUserScrollInput = (event: Event) => {
+      if (root.clientWidth === 0) return;
+      if (event instanceof KeyboardEvent && !shouldHandleNavigationKey(event.key, event.target)) return;
+      turnTopAnchoredWhileCollapsedRef.current = false;
+    };
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) return;
       clearChipJumpSuppression();
@@ -5717,6 +5722,9 @@ export function MessageStream({
     const onVisibilityChange = () => {
       if (document.hidden) endScrollbarDrag();
     };
+    root.addEventListener('wheel', onUserScrollInput, { passive: true });
+    root.addEventListener('touchmove', onUserScrollInput, { passive: true });
+    root.addEventListener('keydown', onUserScrollInput);
     root.addEventListener('wheel', onWheel, { passive: true });
     root.addEventListener('touchstart', onTouchStart, { passive: true });
     root.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -5729,6 +5737,9 @@ export function MessageStream({
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      root.removeEventListener('wheel', onUserScrollInput);
+      root.removeEventListener('touchmove', onUserScrollInput);
+      root.removeEventListener('keydown', onUserScrollInput);
       root.removeEventListener('wheel', onWheel);
       root.removeEventListener('touchstart', onTouchStart);
       root.removeEventListener('touchmove', onTouchMove);
@@ -6833,8 +6844,9 @@ export function MessageStream({
       ) {
         const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
         const rect = target?.getBoundingClientRect();
+        const awaitingExpandedMeasure = el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current;
         if (
-          draggingScrollbar || (!turnTopAnchoredWhileCollapsedRef.current && (!rect?.height ||
+          draggingScrollbar || (!awaitingExpandedMeasure && (!rect?.height ||
           viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0))
         ) {
           turnTopAnchoredKeyRef.current = null;

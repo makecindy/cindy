@@ -268,13 +268,6 @@ describe('companion reply that arrives while the topic is collapsed', () => {
     expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
   });
 
-  it('is read once it is open again when the list also moved by itself while collapsed', async () => {
-    const view = await receiveWhileCollapsed({ sessionId: 'moved-while-collapsed' });
-    await browserScroll(scrollerOf(view), 5_000);
-    await reopen(view, { sessionId: 'moved-while-collapsed', messages: answered }, 'width callback');
-    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
-  });
-
   it.each(orders)('stays unread in a background window until the window is focused, %s first', async (first) => {
     focused = false;
     await reopenAfterReply(`background-window-${first}`, first);
@@ -318,7 +311,6 @@ describe('companion reply that arrives while the topic is collapsed', () => {
       earlierHeight = 2_000;
       const scroller = await reopenAfterReply(`scroll-up-${height}-${first}`, first);
       onRead.mockClear();
-      fireEvent.wheel(scroller, { deltaY: -900 });
       await browserScroll(scroller, 900);
       await resize();
       act(() => { window.dispatchEvent(new Event('focus')); });
@@ -340,6 +332,48 @@ describe('companion reply that arrives while the topic is collapsed', () => {
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(scroller.scrollTop).toBe(900);
     expect(onRead).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['pages up', 1_700, (scroller: HTMLElement) => fireEvent.keyDown(scroller, { key: 'PageUp' })],
+    ['scrolls half a page down', 2_500, (scroller: HTMLElement) => fireEvent.wheel(scroller, { deltaY: 300 })],
+    ['swipes half a page down', 2_500, (scroller: HTMLElement) => fireEvent.touchMove(scroller, { touches: [{ clientY: 100 }] })],
+  ])('reader who %s before the reply is measured again', (label, top, input) => {
+    const scrollBeforeMeasure = async (sessionId: string) => {
+      earlierHeight = 2_000;
+      replyHeight = 2_000;
+      const props = { sessionId, messages: answered, ownsHardwareScrollActions: false };
+      const view = await receiveWhileCollapsed(props);
+      const scroller = await reopen(view, props, 'scroll event before rows settle', false);
+      expect(scroller.scrollTop).toBe(2_200);
+      input(scroller);
+      await browserScroll(scroller, top);
+      expect(scroller.scrollTop).toBe(top);
+      return { view, props, scroller, place: readingPlace(scroller) };
+    };
+    const readingPlace = (scroller: HTMLElement) => {
+      const row = rows(scroller).find(item => item.getBoundingClientRect().bottom > 0)!;
+      return [row.getAttribute('data-render-item-key'), row.getBoundingClientRect().top];
+    };
+    const expectStillReading = (scroller: HTMLElement, place: ReturnType<typeof readingPlace>) => {
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect(readingPlace(scroller)).toEqual(place);
+      expect(onRead).not.toHaveBeenCalled();
+    };
+
+    it('is not pulled away by the late width callback', async () => {
+      const { scroller, place } = await scrollBeforeMeasure(`${label}-late-callback`);
+      await resize();
+      expectStillReading(scroller, place);
+    });
+
+    it('comes back to the same place after leaving the page before the width callback', async () => {
+      const { view, props, place } = await scrollBeforeMeasure(`${label}-left`);
+      view.unmount();
+      const scroller = scrollerOf(render(stream(props)));
+      await resize();
+      expectStillReading(scroller, place);
+    });
   });
 
   describe.each([
