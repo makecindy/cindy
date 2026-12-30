@@ -322,6 +322,7 @@ import {
 } from './translator.js';
 import {
   activePiHistoryFromTree,
+  activePiUserEntryIdsFromTree,
   findPiTreeEntry,
   normalizePiSessionTree,
   piRetryBranch,
@@ -6407,6 +6408,41 @@ export class PiAgent extends BaseAgent {
         outputLimited: undefined, contextUsage: undefined };
     };
 
+    const readCompactActiveBranchUserEntryIds = async (): Promise<string[] | null> => {
+      if (ctx.isStreaming) return null;
+      return runExclusivePiRpc(async () => {
+        if (ctx.isStreaming) return null;
+        const commands = await proc.request({ type: 'get_commands' });
+        const catalog = (commands.data as { commands?: { name?: string; source?: string }[] } | undefined)?.commands;
+        const hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(
+          item => item.name === 'cindy-retry-history' && item.source === 'extension',
+        );
+        if (!hasRetryInspector) return null;
+        const nonce = randomBytes(16).toString('hex');
+        const prefix = `cindy:retry-history:${nonce}:`;
+        const payload = encodeURIComponent(JSON.stringify({ nonce, includeUserEntryIds: true }));
+        let entryIds: string[] | undefined;
+        receiveRetryHistory = message => {
+          if (!message.startsWith(prefix) || message.length > prefix.length + 1_048_576) return;
+          try {
+            const data = JSON.parse(message.slice(prefix.length)) as { activeUserEntryIds?: unknown };
+            if (
+              Array.isArray(data?.activeUserEntryIds) &&
+              data.activeUserEntryIds.every((id): id is string => typeof id === 'string' && id.length > 0)
+            ) {
+              entryIds = data.activeUserEntryIds;
+            }
+          } catch { }
+        };
+        try {
+          const result = await proc.request({ type: 'prompt', message: `/cindy-retry-history ${payload}` });
+          return result.success && entryIds !== undefined ? entryIds : null;
+        } finally {
+          receiveRetryHistory = undefined;
+        }
+      });
+    };
+
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
       const entriesResp = await proc.request({ type: 'get_entries' });
       if (!entriesResp.success) return null;
@@ -9035,15 +9071,23 @@ export class PiAgent extends BaseAgent {
         if (tailTurnsToDrop <= 0) return { sdkSessionId };
         if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
 
-        const forkMessages = await proc.request({ type: 'get_fork_messages' });
-        if (!forkMessages.success) {
-          throw new Error(`pi rewind get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        let userEntryIds: string[];
+        const tree = await proc.request({ type: 'get_tree' });
+        if (tree.success) {
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
+        } else {
+          const compactIds = tree.error === PI_RPC_OVERSIZED_FRAME_ERROR
+            ? await readCompactActiveBranchUserEntryIds()
+            : null;
+          if (!compactIds) {
+            throw new Error(`pi rewind get_tree failed: ${tree.error ?? 'unknown'}`);
+          }
+          userEntryIds = compactIds;
         }
-        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
-        const targetIndex = messages.length - tailTurnsToDrop;
-        const entryId = targetIndex >= 0 ? messages[targetIndex]?.entryId : undefined;
+        const targetIndex = userEntryIds.length - tailTurnsToDrop;
+        const entryId = targetIndex >= 0 ? userEntryIds[targetIndex] : undefined;
         if (!entryId) {
-          throw new Error(`pi rewind target unavailable (drop=${tailTurnsToDrop}, userMessages=${messages.length})`);
+          throw new Error(`pi rewind target unavailable (drop=${tailTurnsToDrop}, userMessages=${userEntryIds.length})`);
         }
         beforeDispatch?.();
         const forked = await proc.request({ type: 'fork', entryId });
@@ -9081,14 +9125,13 @@ export class PiAgent extends BaseAgent {
       },
 
       async getActiveBranchUserEntryIds(): Promise<string[]> {
-        const forkMessages = await proc.request({ type: 'get_fork_messages' });
-        if (!forkMessages.success) {
-          throw new Error(`pi get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        const compactIds = await readCompactActiveBranchUserEntryIds();
+        if (compactIds !== null) return compactIds;
+        const tree = await proc.request({ type: 'get_tree' });
+        if (!tree.success) {
+          throw new Error(`pi get_tree failed: ${tree.error ?? 'unknown'}`);
         }
-        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
-        return messages.flatMap((item) =>
-          typeof item?.entryId === 'string' && item.entryId.length > 0 ? [item.entryId] : [],
-        );
+        return activePiUserEntryIdsFromTree(tree.data);
       },
 
       async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -9349,24 +9392,26 @@ export class PiAgent extends BaseAgent {
 
       const tailDrop = normalizeTailTurnsToDrop(opts.tailTurnsToDrop);
       if (tailDrop > 0) {
-        const fm = await proc.request({ type: 'get_fork_messages' });
-        if (!fm.success) {
-          throw new Error(`pi get_fork_messages failed: ${fm.error ?? 'unknown'}`);
-        }
-        const messages = (fm.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
-        const idx = messages.length - tailDrop;
-        const target = idx >= 0 ? messages[idx]?.entryId : undefined;
-        if (target) {
-          const fk = await proc.request({ type: 'fork', entryId: target });
-          if (!fk.success) throw new Error(`pi fork(entryId) failed: ${fk.error ?? 'unknown'}`);
+        let userEntryIds: string[];
+        const tree = await proc.request({ type: 'get_tree' });
+        if (tree.success) {
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
         } else {
-          log.warn('pi fork: tailTurnsToDrop out of range, falling back to full clone', {
-            tailTurnsToDrop: tailDrop,
-            userMessageCount: messages.length,
-          });
-          const cl = await proc.request({ type: 'clone' });
-          if (!cl.success) throw new Error(`pi clone failed: ${cl.error ?? 'unknown'}`);
+          const scanned = tree.error === PI_RPC_OVERSIZED_FRAME_ERROR
+            ? await scanPiSessionJsonl(opts.sourceSdkSessionId).catch(() => null)
+            : null;
+          if (!scanned?.activeBranchUserEntryIds) {
+            throw new Error(`pi get_tree failed: ${tree.error ?? 'unknown'}`);
+          }
+          userEntryIds = scanned.activeBranchUserEntryIds;
         }
+        const idx = userEntryIds.length - tailDrop;
+        const target = idx >= 0 ? userEntryIds[idx] : undefined;
+        if (!target) {
+          throw new Error(`pi fork target unavailable (drop=${tailDrop}, userMessages=${userEntryIds.length})`);
+        }
+        const fk = await proc.request({ type: 'fork', entryId: target });
+        if (!fk.success) throw new Error(`pi fork(entryId) failed: ${fk.error ?? 'unknown'}`);
       } else {
         const cl = await proc.request({ type: 'clone' });
         if (!cl.success) throw new Error(`pi clone failed: ${cl.error ?? 'unknown'}`);

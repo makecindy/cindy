@@ -6801,10 +6801,19 @@ export default async function cindyBridge(piApi: any) {
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
-      const { nonce, entryId } = JSON.parse(decodeURIComponent(args.trim()));
+      const { nonce, entryId, includeUserEntryIds } = JSON.parse(decodeURIComponent(args.trim()));
       if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
       const manager = ctx.sessionManager;
       const leafId = manager.getLeafId();
+      if (includeUserEntryIds === true && entryId === undefined) {
+        const activeUserEntryIds = manager.getBranch().flatMap((entry: any) =>
+          entry?.type === 'message' && entry.message?.role === 'user' && typeof entry.id === 'string' && entry.id.length > 0
+            ? [entry.id]
+            : [],
+        );
+        ctx.ui.notify('cindy:retry-history:' + nonce + ':' + JSON.stringify({ leafId, activeUserEntryIds }), 'info');
+        return;
+      }
       let result;
       try {
         const branch = entryId === undefined ? null

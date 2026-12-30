@@ -1525,7 +1525,7 @@ async function forkSessionAtMessage(
         return await maker.forkSdkSession(agentKind, localForkOptions);
       } catch (error) {
         if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
-            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
+            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:|pi get_tree failed:|pi fork target unavailable )/.test(error.message)))
           options.setSideChatRetryable?.(true);
         if (!isCodex) throw error;
         await assertTaskActionCurrent();

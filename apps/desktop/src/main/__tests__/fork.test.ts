@@ -407,6 +407,20 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it.each([
+    'pi get_tree failed: RPC response exceeded 16 MiB and was discarded.',
+    'pi fork target unavailable (drop=3, userMessages=2)',
+  ])('retries the same mobile child after a pre-write Pi fork failure (%s)', async (message) => {
+    await withForkReceiptDb(async db => {
+      const childId = randomUUID();
+      forkSdkSessionMock.mockRejectedValueOnce(new Error(message));
+      await expect(createSideChat('src-session', childId)).rejects.toThrow(message);
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('keeps a child reserved when a native clone may already exist', async () => {
     await withForkReceiptDb(async () => {
       const childId = randomUUID();

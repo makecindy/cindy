@@ -3357,7 +3357,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const probed = new WeakSet<PiRpcProcess>();
       const request = PiRpcProcess.prototype.request;
       const forkProbe = () => vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
-        if (!probed.has(this) && ['clone', 'fork', 'get_fork_messages'].includes(String(command.type))) {
+        if (!probed.has(this) && ['clone', 'fork', 'get_tree', 'get_fork_messages'].includes(String(command.type))) {
           probed.add(this);
           const listed = await request.call(this, { type: 'get_commands' });
           expect(listed.success).toBe(true);
@@ -3495,6 +3495,214 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await handle?.close();
         await resumed?.close();
         rmSync(workingDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    'rewinds and forks along the active branch after retries, image-only turns, compaction, and rejects out-of-range forks',
+    { timeout: 120_000 },
+    async () => {
+      const agent = new PiAgent(buildDeps());
+      const pngPath = path.join(agentHome, 'active-branch-image-only.png');
+      writeFileSync(
+        pngPath,
+        Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
+      );
+      const markers = ['ALPHA_TURN_1', 'BETA_TURN_2', 'GAMMA_TURN_3', 'DELTA_TURN_4'];
+      const seenMarkers = (text: string) => markers.filter((marker) => text.includes(marker));
+      const runScenario = async (mode: 'normal' | 'retry-once' | 'retry-twice' | 'image-only' | 'auto-retry') => {
+        const workingDir = mkdtempSync(path.join(tmpdir(), `pi-active-branch-${mode}-`));
+        let handle: AgentSessionHandle | null = null;
+        const createdFiles: string[] = [];
+        try {
+          handle = await agent.startSession({
+            sessionId: `active-branch-${mode}`,
+            workingDir,
+            model: 'pi-test-model',
+            permissionMode: 'bypassPermissions',
+          });
+          const sendTurn = async (
+            content: string | Array<{ type: 'image'; path: string; mimeType: string }>,
+            sendOpts: { retryTranscriptUserEntryId?: string; onTranscriptUserEntry?: (id: string) => void } = {},
+          ) => {
+            const done = (async () => {
+              for await (const event of handle!.events()) {
+                if (event.type === 'done') return (event.data as { status?: string }).status;
+              }
+              return undefined;
+            })();
+            await handle!.send({ type: 'user', content }, sendOpts);
+            return done;
+          };
+
+          expect(await sendTurn('ALPHA_TURN_1')).toBe('completed');
+          expect(await sendTurn('BETA_TURN_2')).toBe('completed');
+
+          const thirdContent = mode === 'image-only'
+            ? [{ type: 'image' as const, path: pngPath, mimeType: 'image/png' }]
+            : 'GAMMA_TURN_3';
+          if (mode === 'auto-retry') {
+            scriptedResponses.push(
+              { status: 502, message: 'temporary upstream error' },
+              anthropicStreamBody('recovered-auto-retry'),
+            );
+            expect(await sendTurn(thirdContent)).toBe('completed');
+            scriptedResponses.length = 0;
+          } else {
+            const failures = mode === 'retry-twice' ? 2 : mode === 'retry-once' ? 1 : 0;
+            let lastEntryId: string | undefined;
+            for (let remaining = failures; remaining >= 0; remaining -= 1) {
+              if (remaining > 0) {
+                scriptedResponses.push(
+                  ...Array.from({ length: 5 }, () => ({
+                    status: 400,
+                    type: 'invalid_request_error',
+                    message: 'invalid parameter',
+                  })),
+                );
+              }
+              const retryFrom = lastEntryId;
+              lastEntryId = undefined;
+              const status = await sendTurn(thirdContent, {
+                onTranscriptUserEntry: (id) => { lastEntryId = id; },
+                ...(retryFrom ? { retryTranscriptUserEntryId: retryFrom } : {}),
+              });
+              scriptedResponses.length = 0;
+              expect(status).toBe(remaining > 0 ? 'failed' : 'completed');
+              await vi.waitFor(() => expect(lastEntryId).toBeTruthy());
+            }
+          }
+
+          expect(await handle.getActiveBranchUserEntryIds?.()).toHaveLength(3);
+
+          await expect(
+            agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 4,
+            }),
+          ).rejects.toThrow(/pi fork target unavailable \(drop=4, userMessages=3\)/);
+
+          const forked = await agent.forkSdkSession({
+            sourceSdkSessionId: handle.id,
+            upToMessageId: undefined,
+            workingDir,
+            tailTurnsToDrop: 2,
+          });
+          createdFiles.push(forked.newSdkSessionId);
+          expect(seenMarkers(readFileSync(forked.newSdkSessionId, 'utf8'))).toEqual(['ALPHA_TURN_1']);
+
+          if (mode === 'retry-once') {
+            expect(await sendTurn('DELTA_TURN_4')).toBe('completed');
+            expect(await handle.getActiveBranchUserEntryIds?.()).toHaveLength(4);
+
+            const forkAfterRetried = await agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 1,
+            });
+            createdFiles.push(forkAfterRetried.newSdkSessionId);
+            expect(seenMarkers(readFileSync(forkAfterRetried.newSdkSessionId, 'utf8'))).toEqual([
+              'ALPHA_TURN_1',
+              'BETA_TURN_2',
+              'GAMMA_TURN_3',
+            ]);
+
+            const forkAtRetried = await agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 2,
+            });
+            createdFiles.push(forkAtRetried.newSdkSessionId);
+            expect(seenMarkers(readFileSync(forkAtRetried.newSdkSessionId, 'utf8'))).toEqual([
+              'ALPHA_TURN_1',
+              'BETA_TURN_2',
+            ]);
+
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1 });
+            const afterDropFourStart = seenRequests.length;
+            expect(await sendTurn('PROBE_AFTER_RETRY')).toBe('completed');
+            const afterDropFourBody = seenRequests.slice(afterDropFourStart).map((req) => req.body).join('');
+            expect(seenMarkers(afterDropFourBody)).toEqual(['ALPHA_TURN_1', 'BETA_TURN_2', 'GAMMA_TURN_3']);
+
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 3 });
+          } else {
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 2 });
+          }
+
+          const probeStart = seenRequests.length;
+          expect(await sendTurn('FOLLOWUP_PROBE')).toBe('completed');
+          const probeBody = seenRequests.slice(probeStart).map((req) => req.body).join('');
+          expect(seenMarkers(probeBody)).toEqual(['ALPHA_TURN_1']);
+        } finally {
+          scriptedResponses.length = 0;
+          await handle?.close();
+          for (const file of createdFiles) rmSync(file, { force: true });
+          rmSync(workingDir, { recursive: true, force: true });
+        }
+      };
+
+      for (const mode of ['normal', 'retry-once', 'retry-twice', 'image-only', 'auto-retry'] as const) {
+        await runScenario(mode);
+      }
+
+      const compactDir = mkdtempSync(path.join(tmpdir(), 'pi-active-branch-compact-'));
+      let compactHandle: AgentSessionHandle | null = null;
+      let compactForkFile: string | undefined;
+      try {
+        compactHandle = await agent.startSession({
+          sessionId: 'active-branch-compact',
+          workingDir: compactDir,
+          model: 'pi-test-model',
+          permissionMode: 'bypassPermissions',
+        });
+        const sendCompactTurn = async (text: string) => {
+          const done = (async () => {
+            for await (const event of compactHandle!.events()) {
+              if (event.type === 'done') return (event.data as { status?: string }).status;
+            }
+            return undefined;
+          })();
+          await compactHandle!.send({ type: 'user', content: text });
+          return done;
+        };
+        expect(await sendCompactTurn('ALPHA_TURN_1 ' + 'padding '.repeat(12_000))).toBe('completed');
+        expect(await sendCompactTurn('BETA_TURN_2 ' + 'padding '.repeat(12_000))).toBe('completed');
+        expect(await sendCompactTurn('GAMMA_TURN_3 ' + 'padding '.repeat(12_000))).toBe('completed');
+        scriptedResponses.push(anthropicStreamBody('COMPACT_SUMMARY_MARKER'));
+        const compacted = await compactHandle.compactSession?.();
+        scriptedResponses.length = 0;
+        expect(compacted?.noop).not.toBe(true);
+        expect(await sendCompactTurn('DELTA_TURN_4')).toBe('completed');
+        expect(await compactHandle.getActiveBranchUserEntryIds?.()).toHaveLength(4);
+
+        const forkAfterCompact = await agent.forkSdkSession({
+          sourceSdkSessionId: compactHandle.id,
+          upToMessageId: undefined,
+          workingDir: compactDir,
+          tailTurnsToDrop: 1,
+        });
+        compactForkFile = forkAfterCompact.newSdkSessionId;
+        expect(seenMarkers(readFileSync(compactForkFile, 'utf8'))).toEqual([
+          'ALPHA_TURN_1',
+          'BETA_TURN_2',
+          'GAMMA_TURN_3',
+        ]);
+
+        await compactHandle.commitRewindFiles?.('', '', { tailTurnsToDrop: 3 });
+        const afterCompactRewindStart = seenRequests.length;
+        expect(await sendCompactTurn('POST_COMPACT_REWIND_PROBE')).toBe('completed');
+        const afterCompactRewindBody = seenRequests.slice(afterCompactRewindStart).map((req) => req.body).join('');
+        expect(seenMarkers(afterCompactRewindBody)).toEqual(['ALPHA_TURN_1']);
+      } finally {
+        scriptedResponses.length = 0;
+        await compactHandle?.close();
+        if (compactForkFile) rmSync(compactForkFile, { force: true });
+        rmSync(compactDir, { recursive: true, force: true });
       }
     },
   );

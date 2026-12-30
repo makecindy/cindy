@@ -315,6 +315,21 @@ export function piContextTokensFromTree(
   return contextTokens;
 }
 
+export function activePiUserEntryIdsFromTree(
+  data: unknown,
+  snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
+): string[] {
+  const entries = rawNodeMap(data);
+  const ids: string[] = [];
+  for (const entryId of snapshot.activePathIds) {
+    const entry = entries.get(entryId);
+    if (!entry || entry.type !== 'message') continue;
+    const message = recordOf(entry.message);
+    if (message?.role === 'user') ids.push(entryId);
+  }
+  return ids;
+}
+
 export function activePiHistoryFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
