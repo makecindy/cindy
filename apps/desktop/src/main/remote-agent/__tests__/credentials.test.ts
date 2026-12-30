@@ -319,7 +319,11 @@ describe('long development commands', () => {
     const roots = ['/repo'];
     expect(isShareCredentialCommand("cat <<EOF > a.md\nit's\nEOF\ncat .env # '", roots)).toBe(true);
     expect(isShareCredentialCommand("cat <<EOF > a.md\n$(cat .env)\nEOF", roots)).toBe(true);
-    expect(isShareCredentialCommand("cat <<'EOF' > a.md\n$(cat .env)\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok", roots)).toBe(false);
+    expect(isShareCredentialCommand('echo "$((1 << 2))"', roots)).toBe(false);
+    expect(isShareCredentialCommand('echo "$[1 << 2]"', roots)).toBe(false);
+    expect(isShareCredentialCommand("{\ncat <<'EOF'\ncat .env\nEOF\n} | sh", roots)).toBe(true);
+    expect(isShareCredentialCommand("bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"", roots)).toBe(true);
     expect(isShareCredentialCommand("cat <<EOF > a.md\nunterminated", roots)).toBe(true);
   });
 });

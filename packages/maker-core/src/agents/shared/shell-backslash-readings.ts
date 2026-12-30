@@ -1,7 +1,7 @@
 import {
   consumeHeredocLines,
   findMatchingCommandSubClose,
-  heredocPipelineConsumesDataOnly,
+  findMatchingLegacyArithmeticClose,
   parseHeredocOperator,
   rewriteUnquotedHeredocSubstitutions,
   type HeredocSpec,
@@ -10,6 +10,7 @@ import {
 const KEEPS_ESCAPE = /[\s'"`$\\;|&<>(){}[\]*?~#!^]/;
 const WORD_BOUNDARY = /[\s;|&<>()]/;
 const DRIVE_PATH = /(?<![A-Za-z0-9_])[A-Za-z]:(?=[\\/])/y;
+const MAX_HEREDOC_BACKSLASH_DEPTH = 6;
 
 function quotedSpanEnd(command: string, open: number, escapes: boolean): number {
   const quote = command[open];
@@ -20,14 +21,19 @@ function quotedSpanEnd(command: string, open: number, escapes: boolean): number 
   return Math.min(index + 1, command.length);
 }
 
-function posixReading(command: string, drivePaths: boolean): string {
+function posixReading(
+  command: string,
+  drivePaths: boolean,
+  heredocs: boolean,
+  depth = 0,
+): string {
+  const handleHeredocs = heredocs && depth < MAX_HEREDOC_BACKSLASH_DEPTH && command.includes('<<');
   let out = '';
   let index = 0;
   let wordStart = true;
   let inDrivePath = false;
   let arithmeticDepth = 0;
-  let lineStartInOut = 0;
-  const pendingHeredocs: Array<HeredocSpec & { lineOffset: number }> = [];
+  const pendingHeredocs: HeredocSpec[] = [];
   while (index < command.length) {
     const char = command[index]!;
     const next = command[index + 1];
@@ -56,13 +62,16 @@ function posixReading(command: string, drivePaths: boolean): string {
       end = index + 2;
     } else if (char === '$' && next === "'") {
       end = quotedSpanEnd(command, index + 1, true);
-    } else if (char === '$' && next === '(' && command[index + 2] === '(') {
+    } else if (handleHeredocs && char === '$' && next === '(' && command[index + 2] === '(') {
       const close = findMatchingCommandSubClose(command, index + 1);
       end = close > index + 1 ? close + 1 : index + 3;
-    } else if (wordStart && char === '(' && next === '(') {
+    } else if (handleHeredocs && char === '$' && next === '[') {
+      const close = findMatchingLegacyArithmeticClose(command, index + 1);
+      end = close > index + 1 ? close + 1 : index + 2;
+    } else if (handleHeredocs && wordStart && char === '(' && next === '(') {
       arithmeticDepth += 1;
       end = index + 2;
-    } else if (arithmeticDepth > 0 && char === ')' && next === ')') {
+    } else if (handleHeredocs && arithmeticDepth > 0 && char === ')' && next === ')') {
       arithmeticDepth -= 1;
       out += '))';
       index += 2;
@@ -72,54 +81,45 @@ function posixReading(command: string, drivePaths: boolean): string {
     } else if (char === '#' && wordStart) {
       const newline = command.indexOf('\n', index);
       end = newline < 0 ? command.length : newline;
-    } else if (char === '<' && next === '<' && command[index + 2] === '<') {
+    } else if (handleHeredocs && char === '<' && next === '<' && command[index + 2] === '<') {
       let runEnd = index + 3;
       while (command[runEnd] === '<') runEnd += 1;
       end = runEnd;
-    } else if (arithmeticDepth === 0 && char === '<' && next === '<' && command[index + 2] !== '<') {
+    } else if (handleHeredocs && arithmeticDepth === 0 && char === '<' && next === '<' && command[index + 2] !== '<') {
       const spec = parseHeredocOperator(command, index);
       if (spec) {
-        pendingHeredocs.push({ ...spec, lineOffset: out.length - lineStartInOut });
+        pendingHeredocs.push(spec);
         end = spec.endIndex + 1;
       }
-    } else if (char === '\n' && pendingHeredocs.length > 0) {
-      const precedingOuter = out.slice(0, lineStartInOut);
-      const headerLine = out.slice(lineStartInOut);
+    } else if (handleHeredocs && char === '\n' && pendingHeredocs.length > 0) {
       out += '\n';
       let bodyCursor = index + 1;
       for (const hd of pendingHeredocs) {
         if (hd.unresolved) {
-          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths)).join('\n');
+          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths, false)).join('\n');
           bodyCursor = command.length;
           break;
         }
         const consumed = consumeHeredocLines(command, bodyCursor, hd.delimiter, hd.stripTabs, hd.quoted);
         if (!consumed.terminated) {
-          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths)).join('\n');
+          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths, false)).join('\n');
           bodyCursor = command.length;
           break;
         }
-        if (!heredocPipelineConsumesDataOnly(headerLine, hd.lineOffset, precedingOuter)) {
-          out += posixReading(consumed.body, drivePaths);
-          out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
-        } else if (!hd.quoted) {
-          out += rewriteUnquotedHeredocSubstitutions(consumed.body, (sub) => posixReading(sub, drivePaths));
-          out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
-        } else {
-          out += command.slice(bodyCursor, consumed.nextIndex + 1);
-        }
+        const body = hd.quoted
+          ? posixReading(consumed.body, drivePaths, true, depth + 1)
+          : posixReading(
+            rewriteUnquotedHeredocSubstitutions(consumed.body, (sub) => posixReading(sub, drivePaths, true, depth + 1)),
+            drivePaths,
+            true,
+            depth + 1,
+          );
+        out += body;
+        out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
         bodyCursor = consumed.nextIndex + 1;
       }
       pendingHeredocs.length = 0;
       index = bodyCursor;
-      lineStartInOut = out.length;
-      wordStart = true;
-      inDrivePath = false;
-      continue;
-    } else if (char === '\n') {
-      out += '\n';
-      index = end;
-      lineStartInOut = out.length;
       wordStart = true;
       inDrivePath = false;
       continue;
@@ -143,8 +143,11 @@ function posixReading(command: string, drivePaths: boolean): string {
   return out;
 }
 
-export function posixBackslashReadings(command: string, opts: { drivePaths?: boolean } = {}): string[] {
+export function posixBackslashReadings(
+  command: string,
+  opts: { drivePaths?: boolean; heredocs?: boolean } = {},
+): string[] {
   if (typeof command !== 'string' || !command.includes('\\')) return [command];
-  const reading = posixReading(command, opts.drivePaths === true);
+  const reading = posixReading(command, opts.drivePaths === true, opts.heredocs === true);
   return reading === command ? [command] : [command, reading];
 }

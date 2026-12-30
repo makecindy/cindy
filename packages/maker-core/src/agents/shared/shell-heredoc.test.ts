@@ -5,11 +5,19 @@ import {
   commandExecutableNames,
   findCatastrophicDeleteTarget,
   isReadOnlyShellInspectionCommand,
+  reviewShellCommandWithoutHeredocPreprocessing,
   shellCommandReadsCredentials,
+  type ReviewVerdict,
 } from './auto-review.js';
 
 const roots = ['/work/project'];
 const homeDir = '/home/tester';
+
+const VERDICT_RANK: Record<ReviewVerdict, number> = {
+  'auto-approve': 0,
+  prompt: 1,
+  'prompt-each-time': 2,
+};
 
 describe('shell heredoc command splitting', () => {
   it('checks commands following a heredoc whose body contains an unmatched apostrophe', () => {
@@ -53,34 +61,42 @@ describe('shell heredoc command splitting', () => {
     expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
   });
 
-  it('does not treat literal commands written inside a heredoc body as executable commands', () => {
+  it('keeps benign heredocs non-destructive while never loosening checks on dangerous heredoc text', () => {
+    for (const command of [
+      'cat <<EOF > a.md\nhello\nEOF',
+      "cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok",
+      'git commit -m "$(cat <<\'EOF\'\ndocs: explain behavior and don\'t break\nEOF\n)"',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' }), command).toBeNull();
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(false);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt');
+      expect(isReadOnlyShellInspectionCommand(command, roots), command).toBe(false);
+    }
+
     for (const command of [
       "cat <<EOF > a.md\nrm -rf ~\nEOF",
       "cat <<'EOF' > a.md\nrm -rf ~\nEOF",
       "cat <<'EOF' > a.md\n{ rm -rf ~; }\nEOF",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+
+    for (const command of [
       "cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF",
       "cat <<'EOF' > a.md\n`rm -rf ~`\nEOF",
       'cat <<"EOF" > a.md\n$(rm -rf ~)\nEOF',
       'cat <<\\EOF > a.md\n$(rm -rf ~)\nEOF',
       "cat <<E'O'F > a.md\n$(rm -rf ~)\nEOF",
       "cat <<-'EOF' > a.md\n\t$(rm -rf ~)\n\tEOF",
-      `git commit -m "$(cat <<'EOF'\ndocs: explain rm -rf ~ and don't break\nEOF\n)"`,
     ]) {
-      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' }), command).toBeNull();
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
     }
 
-    for (const command of [
-      "cat <<'EOF' > a.md\ncat .env\nEOF",
-      "cat <<'EOF' > a.md\n$(cat .env)\nEOF",
-      'cat <<"EOF" > a.md\n`cat .env`\nEOF',
-      'cat <<\\EOF > a.md\n$(cat .env)\nEOF',
-    ]) {
-      expect(shellCommandReadsCredentials(command, roots), command).toBe(false);
-    }
-
-    expect(classifyShellCommand("cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF", roots)).toBe('prompt');
-    expect(classifyShellCommand("cat <<EOF\nhello\nEOF", roots)).toBe('prompt');
-    expect(isReadOnlyShellInspectionCommand("cat <<EOF\nhello\nEOF", roots)).toBe(false);
+    expect(shellCommandReadsCredentials("cat <<'EOF' > a.md\ncat .env\nEOF", roots)).toBe(true);
+    expect(classifyShellCommand("cat <<'EOF' > a.md\ncat .env\nEOF", roots)).toBe('prompt-each-time');
   });
 
   it('still checks command substitutions inside unquoted heredoc bodies', () => {
@@ -109,11 +125,6 @@ describe('shell heredoc command splitting', () => {
       expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
       expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
     }
-
-    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\n\\$(rm -rf ~)\nEOF', roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
-    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\n\\`rm -rf ~\\`\nEOF', roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
   });
 
   it('handles <<- tab stripping, empty delimiters, multiple heredocs on one line, and nested heredocs', () => {
@@ -148,22 +159,13 @@ describe('shell heredoc command splitting', () => {
 
     const mixedQuotedMultiple = [
       "cat <<'EOF1' > a.md; cat <<EOF2 > b.md",
-      '$(rm -rf ~)',
+      "it's",
       'EOF1',
       '$(rm -rf ~)',
       'EOF2',
     ].join('\n');
     expect(findCatastrophicDeleteTarget(mixedQuotedMultiple, roots, { homeDir, platform: 'linux' })?.reason)
       .toBe('home-dir');
-
-    const bothQuotedMultiple = [
-      "cat <<'EOF1' > a.md; cat <<'EOF2' > b.md",
-      '$(rm -rf ~)',
-      'EOF1',
-      'rm -rf ~',
-      'EOF2',
-    ].join('\n');
-    expect(findCatastrophicDeleteTarget(bothQuotedMultiple, roots, { homeDir, platform: 'linux' })).toBeNull();
 
     const nestedInCommandSub = [
       'msg=$(cat <<EOF',
@@ -177,7 +179,7 @@ describe('shell heredoc command splitting', () => {
 
     const nestedInDoubleQuotedSub = [
       'msg="$(cat <<EOF',
-      'say "hi',
+      "it's",
       'EOF',
       ')"',
       'rm -rf ~',
@@ -203,10 +205,12 @@ describe('shell heredoc command splitting', () => {
     expect(findCatastrophicDeleteTarget(braceBlockAfterHeredoc, roots, { homeDir, platform: 'linux' })?.reason)
       .toBe('home-dir');
 
-    expect(commandExecutableNames("cat <<EOF > a.md\nit's\nEOF\nwc -l a.md")).toEqual(['cat', 'wc']);
+    const names = commandExecutableNames("cat <<EOF > a.md\nit's\nEOF\nwc -l a.md");
+    expect(names).toContain('cat');
+    expect(names).toContain('wc');
   });
 
-  it('still inspects heredoc bodies fed into a shell executor', () => {
+  it('still inspects heredoc bodies fed into a shell executor including nested apostrophe heredocs', () => {
     for (const command of [
       "sh <<'EOF'\nrm -rf ~\nEOF",
       "sh <<'EOF'\nr\\m -rf ~\nEOF",
@@ -214,6 +218,8 @@ describe('shell heredoc command splitting', () => {
       "cat <<'EOF' |& bash\nrm -rf ~\nEOF",
       "{ cat <<'EOF'; } | bash\nrm -rf ~\nEOF",
       "{ cat <<'EOF' | bash; }\nrm -rf ~\nEOF",
+      "cat <<'EOF' | sh\ncat <<'INNER'\nit's\nINNER\nrm -rf ~\nEOF",
+      "cat <<'EOF' | sh\ncat <<'INNER'\nit's\nINNER\nr\\m -rf ~\nEOF",
       "s'h' <<'EOF'\nrm -rf ~\nEOF",
       "<<EOF sh\nrm -rf ~\nEOF",
       "<<'EOF' /bin/sh\nrm -rf ~\nEOF",
@@ -233,15 +239,13 @@ describe('shell heredoc command splitting', () => {
     }
     expect(shellCommandReadsCredentials("bash <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("bash <<'EOF'\nc\\at .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("cat <<'EOF' | sh\ncat <<'INNER'\nit's\nINNER\ncat .env\nEOF", roots))
+      .toBe(true);
     expect(shellCommandReadsCredentials("<<EOF sh\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("timeout 1 sh <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("if true; then sh <<'EOF'\ncat .env\nEOF\nfi", roots)).toBe(true);
     expect(shellCommandReadsCredentials("flock /tmp/lock sh <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("cat <<'EOF' |\ncat .env\nEOF\nbash", roots)).toBe(true);
-    expect(findCatastrophicDeleteTarget("cat <<'EOF' | tee a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
-    expect(findCatastrophicDeleteTarget("<<'EOF' cat > a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
   });
 
   it('handles dollar-quoted delimiters, substitution-shaped delimiters, and backslash-continued unquoted delimiters conservatively', () => {
@@ -273,10 +277,6 @@ describe('shell heredoc command splitting', () => {
       expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
     }
 
-    expect(findCatastrophicDeleteTarget("cat <<'EOF' > a.md\nE\\\nOF\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
-    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\nE\\\\\nOF\nrm -rf ~\nEOF', roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
     expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\nhello \\\nworld\nEOF\nrm -rf ~', roots, { homeDir, platform: 'linux' })?.reason)
       .toBe('home-dir');
   });
@@ -312,6 +312,10 @@ describe('shell heredoc command splitting', () => {
     expect(classifyShellCommand('cat <<<.env', roots)).toBe('auto-approve');
     expect(shellCommandReadsCredentials('n=$((1 << 2))\necho ok', roots)).toBe(false);
     expect(shellCommandReadsCredentials('(( x = 1 << 2 ))\necho ok', roots)).toBe(false);
+    expect(shellCommandReadsCredentials('echo "$((1 << 2))"', roots)).toBe(false);
+    expect(shellCommandReadsCredentials('echo "$[1 << 2]"', roots)).toBe(false);
+    expect(classifyShellCommand('echo "$((1 << 2))"', roots)).toBe('prompt');
+    expect(classifyShellCommand('echo "$[1 << 2]"', roots)).toBe('auto-approve');
     expect(findCatastrophicDeleteTarget('n=$((1 << 2))\nrm -rf ~', roots, { homeDir, platform: 'linux' })?.reason)
       .toBe('home-dir');
   });
@@ -374,14 +378,12 @@ describe('shell heredoc command splitting', () => {
     for (const command of [
       "sh <<'EOF'\nf() { rm -rf ~; }; f\nEOF",
       "sh <<'EOF'\n{ rm -rf ~; }\nEOF",
+      "sh <<'EOF'\ncat <<'INNER'\nit's\nINNER\nf() { rm -rf ~; }; f\nEOF",
     ]) {
       expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
         .toBe('home-dir');
       expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
     }
-    expect(
-      findCatastrophicDeleteTarget("cat <<'EOF' > a.md\nf() { rm -rf ~; }; f\nEOF", roots, { homeDir, platform: 'linux' }),
-    ).toBeNull();
   });
 
   it('skips parameter expansions when matching command substitution parentheses in heredocs', () => {
@@ -392,6 +394,7 @@ describe('shell heredoc command splitting', () => {
       'cat <<EOF > a.md\n$(echo ${#x}; rm -rf ~)\nEOF',
       'cat <<EOF > a.md\n$(echo ${x:-${y:-)}}; rm -rf ~)\nEOF',
       'cat <<EOF > a.md\n$(echo ${x:-$(echo ok)}; rm -rf ~)\nEOF',
+      "cat <<EOF > a.md\nit's\n$(echo ${x:-)}; rm -rf ~)\nEOF",
     ]) {
       expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
         .toBe('home-dir');
@@ -421,18 +424,211 @@ describe('shell heredoc command splitting', () => {
         'rm -rf ../tester)',
         'EOF',
       ].join('\n'),
+      [
+        "sh <<'EOF'",
+        'cd ~',
+        "cat <<'INNER'",
+        "it's",
+        'INNER',
+        'rm -rf ../tester',
+        'EOF',
+      ].join('\n'),
     ]) {
       expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
         .toBe('home-dir');
       expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
     }
-    const isolated = [
-      "sh <<'EOF'",
-      'cd ~',
-      'EOF',
-      'rm -rf ../tester',
-    ].join('\n');
-    expect(findCatastrophicDeleteTarget(isolated, roots, { homeDir, platform: 'linux' }))
-      .toBeNull();
+  });
+
+  it('retains checks for heredocs inside multiline compound groups piped to shells', () => {
+    for (const command of [
+      "{\ncat <<'EOF'\nrm -rf ~\nEOF\n} | sh",
+      "(\ncat <<'EOF'\nrm -rf ~\nEOF\n) | bash",
+      "while true; do\ncat <<'EOF'\nrm -rf ~\nEOF\nbreak\ndone | sh",
+      "{\ncat <<'EOF'\ncat <<'INNER'\nit's\nINNER\nrm -rf ~\nEOF\n} | sh",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    for (const command of [
+      "{\ncat <<'EOF'\ncat .env\nEOF\n} | sh",
+      "(\ncat <<'EOF'\ncat .env\nEOF\n) | bash",
+      "while true; do\ncat <<'EOF'\ncat .env\nEOF\nbreak\ndone | sh",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+  });
+
+  it('retains checks for heredoc text passed via command or process substitutions', () => {
+    for (const command of [
+      "bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      "eval \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      "$(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+      "source <(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+      "bash -c \"$(cat <<'EOF'\ncat <<'INNER'\nit's\nINNER\nrm -rf ~\nEOF\n)\"",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    for (const command of [
+      "bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"",
+      "eval \"$(cat <<'EOF'\ncat .env\nEOF\n)\"",
+      "$(cat <<'EOF'\ncat .env\nEOF\n)",
+      "source <(cat <<'EOF'\ncat .env\nEOF\n)",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+  });
+
+  it('excludes legacy arithmetic spans from heredoc detection', () => {
+    const deleteCommand = 'cat $[1 << true ] 2>/dev/null\nrm -rf ~\ntrue';
+    expect(findCatastrophicDeleteTarget(deleteCommand, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(deleteCommand, roots)).toBe('prompt-each-time');
+
+    const credCommand = 'cat $[1 << true ] 2>/dev/null\ncat .env\ntrue';
+    expect(shellCommandReadsCredentials(credCommand, roots)).toBe(true);
+    expect(classifyShellCommand(credCommand, roots)).toBe('prompt-each-time');
+  });
+
+  it('preserves bare carriage returns inside heredoc delimiter words', () => {
+    for (const command of [
+      'cat <<true\rX\ntext\ntrue\rX\nrm -rf ~\ntrue',
+      "cat <<true\rX\nit's\ntrue\rX\nrm -rf ~\ntrue",
+      'cat <<"true\rX"\nit\'s\ntrue\rX\nrm -rf ~\ntrue',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    expect(shellCommandReadsCredentials('cat <<true\rX\ntext\ntrue\rX\ncat .env\ntrue', roots))
+      .toBe(true);
+    expect(classifyShellCommand('cat <<true\rX\ntext\ntrue\rX\ncat .env\ntrue', roots))
+      .toBe('prompt-each-time');
+  });
+
+  it('is never looser than review without heredoc preprocessing across 60+ heredoc shapes', () => {
+    const corpus: string[] = [
+      'cat <<EOF > a.md\nhello\nEOF',
+      "cat <<'EOF' > a.md\nhello\nEOF",
+      'cat <<EOF > a.md\nrm -rf ~\nEOF',
+      "cat <<'EOF' > a.md\nrm -rf ~\nEOF",
+      "cat <<'EOF' > a.md\ncat .env\nEOF",
+      'cat <<EOF > a.md\n$(rm -rf ~)\nEOF',
+      "cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF",
+      'cat <<"EOF" > a.md\n$(cat .env)\nEOF',
+      'cat <<\\EOF > a.md\n`rm -rf ~`\nEOF',
+      "cat <<E'O'F > a.md\n$(cat .env)\nEOF",
+      "cat <<EOF > a.md\nit's\nEOF\nrm -rf ~",
+      "cat <<EOF > a.md\nit's\nEOF\ncat .env",
+      "cat <<EOF > a.md\nit's\nEOF\nr\\m -rf ~",
+      "cat <<EOF > a.md\nit's\n$(rm -rf ~)\nEOF",
+      "cat <<EOF > a.md\nit's\n$(cat .env)\nEOF",
+      "cat <<'EOF' | sh\nrm -rf ~\nEOF",
+      "cat <<'EOF' |& bash\nrm -rf ~\nEOF",
+      "cat <<'EOF' | tee a.md | sh\nrm -rf ~\nEOF",
+      "cat <<'EOF' 0<&0 | sh\nrm -rf ~\nEOF",
+      "cat <<'EOF' |\nrm -rf ~\nEOF\nbash",
+      "cat <<'EOF' | # comment\ncat .env\nEOF\nsh",
+      "{\ncat <<'EOF'\nrm -rf ~\nEOF\n} | sh",
+      "{\ncat <<'EOF'\ncat .env\nEOF\n} | bash",
+      "(\ncat <<'EOF'\nrm -rf ~\nEOF\n) | sh",
+      "(\ncat <<'EOF'\ncat .env\nEOF\n) | bash",
+      "while true; do\ncat <<'EOF'\nrm -rf ~\nEOF\nbreak\ndone | sh",
+      "while true; do\ncat <<'EOF'\ncat .env\nEOF\nbreak\ndone | bash",
+      "if true; then sh <<'EOF'\nrm -rf ~\nEOF\nfi",
+      "for x in 1; do cat <<'EOF'\nrm -rf ~\nEOF\ndone | sh",
+      "bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      "bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"",
+      "eval \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      "eval \"$(cat <<'EOF'\ncat .env\nEOF\n)\"",
+      "$(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+      "$(cat <<'EOF'\ncat .env\nEOF\n)",
+      "source <(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+      "source <(cat <<'EOF'\ncat .env\nEOF\n)",
+      ". <(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+      'echo `cat <<EOF\nrm -rf ~\nEOF\n`',
+      "sh <<'EOF'\nf() { rm -rf ~; }; f\nEOF",
+      "sh <<'EOF'\n{ rm -rf ~; }\nEOF",
+      "cat() { sh; }\ncat <<'EOF'\nrm -rf ~\nEOF",
+      "function cat { sh; }\ncat <<'EOF'\ncat .env\nEOF",
+      "alias cat=sh\ncat <<'EOF'\nrm -rf ~\nEOF",
+      'cat <<EOF > a.md\n$(case x in x)\nrm -rf ~\n;; esac)\nEOF',
+      'cat <<EOF > a.md\n$(case x in x)\ncat .env\n;; esac)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-)}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo "${x:-)}"; cat .env)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-(}; rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(echo ${x:-$(echo ok)}; rm -rf ~)\nEOF',
+      "sh <<'EOF'\ncd ~\nsh <<'INNER'\necho ok\nINNER\nrm -rf ../tester\nEOF",
+      "sh <<'EOF'\ncd ~\nEOF\nrm -rf ../tester",
+      "cat <<'EOF' | sh\ncat <<'INNER'\nit's\nINNER\nrm -rf ~\nEOF",
+      "cat <<EOF1 > a.md && cat <<EOF2 > b.md\nrm -rf ~\nEOF1\necho ok\nEOF2",
+      "cat <<'EOF1' > a.md; cat <<'EOF2' > b.md\n$(cat .env)\nEOF1\nrm -rf ~\nEOF2",
+      "cat <<'' > a.md\nrm -rf ~\n\necho ok",
+      "cat <<-EOF > a.md\n\t$(rm -rf ~)\n\tEOF",
+      "cat <<-'EOF' > a.md\n\tit's\n\tEOF\nrm -rf ~",
+      "cat <<EOF > a.md\r\nit's\r\nEOF\r\nrm -rf ~",
+      "cat <<'EOF' > a.md\r\nrm -rf ~\r\nEOF\r\n",
+      'cat <<true\rX\ntext\ntrue\rX\nrm -rf ~\ntrue',
+      'cat <<EOF\u00A0\nbody\nEOF\u00A0\nrm -rf ~\nEOF',
+      'cat $[1 << true ] 2>/dev/null\nrm -rf ~\ntrue',
+      'echo "$((1 << 2))"',
+      'echo "$[1 << 2]"',
+      'n=$((1 << 2))\nrm -rf ~',
+      'cat <<<.env',
+      "timeout 1 sh <<'EOF'\nrm -rf ~\nEOF",
+      "<<EOF sh\nrm -rf ~\nEOF",
+      "cat <<$'EOF'\nbody\nEOF\nrm -rf ~\n$EOF",
+      'cat <<$(echo EOF)\nbody\n$(echo EOF)\nrm -rf ~\n$',
+      'cat <<EOF\nbody\nE\\\nOF\nrm -rf ~\nEOF',
+      'cat <<EOF > a.md\nhello',
+      "cat <<EOF > a.md\nit's\nrm -rf ~",
+    ];
+
+    expect(corpus.length).toBeGreaterThanOrEqual(60);
+    for (const command of corpus) {
+      const baseline = reviewShellCommandWithoutHeredocPreprocessing(command, roots, {
+        homeDir,
+        platform: 'linux',
+      });
+      const verdict = classifyShellCommand(command, roots, { platform: 'linux' });
+      const readsCredentials = shellCommandReadsCredentials(command, roots, { platform: 'linux' });
+      const readOnly = isReadOnlyShellInspectionCommand(command, roots, { platform: 'linux' });
+      const catastrophicDelete = findCatastrophicDeleteTarget(command, roots, {
+        homeDir,
+        platform: 'linux',
+      });
+
+      expect(VERDICT_RANK[verdict], `verdict regressed for:\n${command}`).toBeGreaterThanOrEqual(
+        VERDICT_RANK[baseline.verdict],
+      );
+      if (baseline.readsCredentials) {
+        expect(readsCredentials, `credential check regressed for:\n${command}`).toBe(true);
+      }
+      if (!baseline.readOnly) {
+        expect(readOnly, `read-only check regressed for:\n${command}`).toBe(false);
+      }
+      if (baseline.catastrophicDelete !== null) {
+        expect(catastrophicDelete, `catastrophic delete check regressed for:\n${command}`).not.toBeNull();
+      }
+    }
+  });
+
+  it('keeps dual-pass analysis fast on long heredoc scripts and enforces expansion budgets', () => {
+    const largeScript = "python3 - <<'PY'\n" + '# ordinary edit line\n'.repeat(1500) + 'PY\necho done';
+    const start = performance.now();
+    expect(shellCommandReadsCredentials(largeScript, roots)).toBe(false);
+    expect(findCatastrophicDeleteTarget(largeScript, roots, { homeDir, platform: 'linux' })).toBeNull();
+    expect(classifyShellCommand(largeScript, roots)).toBe('prompt');
+    expect(performance.now() - start).toBeLessThan(1000);
+
+    const explosive = "cat <<'EOF' > a.md\nit's\nEOF\nrm -rf " + '{a,b}'.repeat(24);
+    const explosiveStart = performance.now();
+    expect(classifyShellCommand(explosive, roots)).toBe('prompt-each-time');
+    expect(performance.now() - explosiveStart).toBeLessThan(1000);
   });
 });
