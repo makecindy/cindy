@@ -1414,9 +1414,120 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
       );
       expect(hErr.coordinator.getProjection('lead-eacces').pendingQueue.map((i) => i.clientId)).toContain('ordinary-eacces-1');
 
-      await expect(hErr.ipc.setSettings({ enabled: true })).rejects.toThrow();
+      if (process.platform !== 'win32') {
+        const healedFromEacces = await hErr.ipc.setSettings({ enabled: true });
+        assertIpcSchema('maker:orca-peer-collab:set-settings', healedFromEacces);
+        expect(healedFromEacces.enabled).toBe(true);
+        expect(healedFromEacces.effectiveEnabled).toBe(true);
+        expect(hErr.settingsService.getView().effectiveEnabled).toBe(true);
+        expect(JSON.parse(fs.readFileSync(lockedSettingsFile, 'utf8'))).toEqual({ enabled: true });
+      } else {
+        await expect(hErr.ipc.setSettings({ enabled: true })).rejects.toThrow();
+      }
     } finally {
       restoreLockedSettings();
+    }
+
+    for (const targetEnabled of [true, false] as const) {
+      for (const corruptPayload of ['{"enabled":', '[]', '{"enabled":"yes"}', '{"enabled":true,"disableEpoch":-1}'] as const) {
+        const hCorrupt = createDesktopBoardApiHarness({ accountScopeId: `owner-corrupt-${String(targetEnabled)}`, envValue: () => '1' });
+        disposers.push(() => hCorrupt.dispose());
+        seedTeam(hCorrupt.rawDb, 'team-corrupt', 'lead-corrupt', [
+          { workerId: 'wc1', sessionId: 'sc-a', label: 'A' },
+          { workerId: 'wc2', sessionId: 'sc-b', label: 'B' },
+        ]);
+        const corruptFile = path.join(hCorrupt.settingsDir, 'orca-peer-collab-settings.json');
+        fs.writeFileSync(corruptFile, corruptPayload, 'utf8');
+
+        expect(hCorrupt.settingsService.isEffectiveEnabled()).toBe(false);
+        expect(hCorrupt.settingsService.getDisableEpochState().readStatus).toBe('corrupt');
+        const beforeView = await hCorrupt.ipc.getSettings();
+        assertIpcSchema('maker:orca-peer-collab:get-settings', beforeView);
+        expect(beforeView.effectiveEnabled).toBe(false);
+
+        const repairedView = await hCorrupt.ipc.setSettings({ enabled: targetEnabled });
+        assertIpcSchema('maker:orca-peer-collab:set-settings', repairedView);
+        expect(repairedView.enabled).toBe(targetEnabled);
+        expect(repairedView.effectiveEnabled).toBe(targetEnabled);
+        expect(repairedView.isCustomized).toBe(true);
+
+        const afterView = await hCorrupt.ipc.getSettings();
+        expect(afterView.enabled).toBe(targetEnabled);
+        expect(afterView.effectiveEnabled).toBe(targetEnabled);
+        expect(hCorrupt.settingsService.isEffectiveEnabled()).toBe(targetEnabled);
+        expect(hCorrupt.settingsService.readState().readStatus).toBe('ok');
+
+        const parsedOnDisk = JSON.parse(fs.readFileSync(corruptFile, 'utf8')) as { enabled: boolean; disableEpoch?: number };
+        expect(parsedOnDisk.enabled).toBe(targetEnabled);
+        if (!targetEnabled) {
+          expect(parsedOnDisk.disableEpoch).toBe(1);
+        }
+      }
+    }
+
+    const hCorruptOffGate = createDesktopBoardApiHarness({ accountScopeId: 'owner-corrupt-gate-off', envValue: () => undefined });
+    disposers.push(() => hCorruptOffGate.dispose());
+    const offGateFile = path.join(hCorruptOffGate.settingsDir, 'orca-peer-collab-settings.json');
+    fs.writeFileSync(offGateFile, '{"enabled":', 'utf8');
+    const repairedUnderOff = await hCorruptOffGate.ipc.setSettings({ enabled: true });
+    expect(repairedUnderOff.enabled).toBe(true);
+    expect(repairedUnderOff.effectiveEnabled).toBe(false);
+    expect(JSON.parse(fs.readFileSync(offGateFile, 'utf8'))).toEqual({ enabled: true });
+
+    for (const recoverMode of ['disable', 'enable'] as const) {
+      const hRecover = createDesktopBoardApiHarness({ accountScopeId: `owner-corrupt-queue-${recoverMode}`, envValue: () => '1' });
+      disposers.push(() => hRecover.dispose());
+      seedTeam(hRecover.rawDb, `team-cq-${recoverMode}`, `lead-cq-${recoverMode}`, [
+        { workerId: `wcq-a-${recoverMode}`, sessionId: `scq-a-${recoverMode}`, label: 'A' },
+        { workerId: `wcq-b-${recoverMode}`, sessionId: `scq-b-${recoverMode}`, label: 'B' },
+      ]);
+      await hRecover.ipc.setSettings({ enabled: true });
+      await hRecover.ipc.setTeamLinks({
+        teamId: `team-cq-${recoverMode}`,
+        actor: 'user',
+        changes: [{ memberASessionId: `scq-a-${recoverMode}`, memberBSessionId: `scq-b-${recoverMode}`, action: 'connect' }],
+      });
+      hRecover.busySessions.add(`scq-b-${recoverMode}`);
+      const queuedMsg = await hRecover.hub.sendPeerMessage({
+        senderSessionId: `scq-a-${recoverMode}`,
+        recipientSessionId: `scq-b-${recoverMode}`,
+        requestId: `req-cq-${recoverMode}`,
+        body: `CORRUPT_RECOVER_${recoverMode.toUpperCase()}`,
+      });
+      expect(queuedMsg.ok).toBe(true);
+      if (!queuedMsg.ok) throw new Error('queuedMsg failed');
+      const recoverSettingsFile = path.join(hRecover.settingsDir, 'orca-peer-collab-settings.json');
+      fs.writeFileSync(recoverSettingsFile, '{"enabled":', 'utf8');
+      expect(hRecover.settingsService.isEffectiveEnabled()).toBe(false);
+
+      const toggled = await hRecover.ipc.setSettings({ enabled: recoverMode === 'enable' });
+      expect(toggled.enabled).toBe(recoverMode === 'enable');
+      expect(toggled.effectiveEnabled).toBe(recoverMode === 'enable');
+      expect(hRecover.settingsService.readState().readStatus).toBe('ok');
+
+      if (recoverMode === 'disable') {
+        const statusAfterDisable = (
+          hRecover.rawDb.prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?').get(queuedMsg.message.id) as { delivery_status: string }
+        ).delivery_status;
+        expect(statusAfterDisable).toBe('voided_disconnected');
+      } else {
+        await hRecover.finishTurn(`scq-b-${recoverMode}`);
+        expect(hRecover.sentTurns.filter((t) => t.content.includes('CORRUPT_RECOVER_ENABLE'))).toHaveLength(1);
+      }
+    }
+
+    const hUnwritable = createDesktopBoardApiHarness({ accountScopeId: 'owner-eisdir', envValue: () => '1' });
+    disposers.push(() => hUnwritable.dispose());
+    const dirCollisionPath = path.join(hUnwritable.settingsDir, 'orca-peer-collab-settings.json');
+    fs.mkdirSync(dirCollisionPath, { recursive: true });
+    try {
+      expect(hUnwritable.settingsService.isEffectiveEnabled()).toBe(false);
+      await expect(hUnwritable.ipc.setSettings({ enabled: true })).rejects.toThrow();
+      await expect(hUnwritable.ipc.setSettings({ enabled: false })).rejects.toThrow();
+      const leftoverTmp = fs.readdirSync(hUnwritable.settingsDir).filter((name) => name.endsWith('.tmp'));
+      expect(leftoverTmp).toHaveLength(0);
+    } finally {
+      fs.rmSync(dirCollisionPath, { recursive: true, force: true });
     }
   });
 

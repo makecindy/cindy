@@ -687,15 +687,51 @@ test('PR 5 Host assembly short-circuits env gate, survives EACCES settings on or
       clientId: 'ordinary-under-eacces',
     });
     assert.ok(envOn.inputQueue.orcaCoordinator().getProjection('lead-live').pendingQueue.some((i) => i.clientId === 'ordinary-under-eacces'));
-    await assert.rejects(() => envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]));
-
     if (process.platform === 'win32') {
+      await assert.rejects(() => envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]));
       fs.rmSync(lockedSettingsPath, { recursive: true, force: true });
       fs.writeFileSync(lockedSettingsPath, lockedInitialPayload);
     } else {
-      fs.chmodSync(lockedSettingsPath, 0o600);
+      const healedEacces = await envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]);
+      assert.equal(healedEacces.enabled, true);
+      assert.equal(healedEacces.effectiveEnabled, true);
+      assert.equal(JSON.parse(fs.readFileSync(lockedSettingsPath, 'utf8')).enabled, true);
     }
     lockedSettingsPath = null;
+
+    fs.writeFileSync(path.join(envOn.profileDir, 'orca-peer-collab-settings.json'), '{"enabled":', 'utf8');
+    assert.equal((await envOn.invoke('maker:orca-peer-collab:get-settings')).effectiveEnabled, false);
+    const healedFalse = await envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: false }]);
+    assert.equal(healedFalse.enabled, false);
+    assert.equal(healedFalse.effectiveEnabled, false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(envOn.profileDir, 'orca-peer-collab-settings.json'), 'utf8')), {
+      enabled: false,
+      disableEpoch: 1,
+    });
+
+    fs.writeFileSync(path.join(envOn.profileDir, 'orca-peer-collab-settings.json'), 'not-json', 'utf8');
+    assert.equal((await envOn.invoke('maker:orca-peer-collab:get-settings')).effectiveEnabled, false);
+    const healedTrue = await envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]);
+    assert.equal(healedTrue.enabled, true);
+    assert.equal(healedTrue.effectiveEnabled, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(envOn.profileDir, 'orca-peer-collab-settings.json'), 'utf8')), {
+      enabled: true,
+    });
+
+    const settingsPath = path.join(envOn.profileDir, 'orca-peer-collab-settings.json');
+    const savedValid = fs.readFileSync(settingsPath);
+    fs.rmSync(settingsPath, { force: true });
+    fs.mkdirSync(settingsPath);
+    try {
+      await assert.rejects(() => envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]));
+      assert.deepEqual(
+        fs.readdirSync(envOn.profileDir).filter((name) => name.endsWith('.tmp')),
+        [],
+      );
+    } finally {
+      fs.rmSync(settingsPath, { recursive: true, force: true });
+      fs.writeFileSync(settingsPath, savedValid);
+    }
     await envOn.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]);
     await envOn.invoke('maker:orca-peer-collab:set-team-links', [{
       teamId: 'team-live',

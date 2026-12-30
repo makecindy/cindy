@@ -186,9 +186,8 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         assertWrite?.();
         const hub = deps.getHub();
         if (enabled) {
-          service.readState();
           const epochState = service.getDisableEpochState();
-          if (hub && epochState.envMode === 'on') {
+          if (hub && epochState.envMode === 'on' && epochState.ok) {
             await hub.reconcileMissedDisableOnTakeover({ strict: true });
           }
         }

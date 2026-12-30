@@ -146,6 +146,8 @@ export function readOrcaPeerCollabSettingsStateSafeAtPath(filePath: string): Orc
   }
 }
 
+let atomicTmpSeq = 0;
+
 export function writeOrcaPeerCollabSettingsAtPath(
   filePath: string,
   settings: OrcaPeerCollabSettings,
@@ -157,9 +159,18 @@ export function writeOrcaPeerCollabSettingsAtPath(
     ? { enabled: normalized.enabled, disableEpoch: safeDisableEpoch }
     : { enabled: normalized.enabled };
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  atomicTmpSeq += 1;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicTmpSeq}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+    }
+    throw error;
+  }
   return { settings: normalized, isCustomized: true, disableEpoch: safeDisableEpoch, readStatus: 'ok' };
 }
 
@@ -235,11 +246,17 @@ export function createOrcaPeerCollabSettingsService(options: {
     getDisableEpochState,
     setEnabled(enabled: boolean) {
       const rawEnv = envValue();
-      const previousState = readState();
+      const previousState = readStateSafe();
       const previousEffective = resolveOrcaPeerCollabEffectiveEnabled(previousState, rawEnv);
       const shouldBumpDisableEpoch =
         enabled === false
-        && (previousEffective || !previousState.isCustomized || previousState.settings.enabled !== false);
+        && (
+          previousEffective
+          || !previousState.isCustomized
+          || previousState.settings.enabled !== false
+          || previousState.readStatus === 'corrupt'
+          || previousState.readStatus === 'unreadable'
+        );
       const nextDisableEpoch = shouldBumpDisableEpoch
         ? previousState.disableEpoch + 1
         : previousState.disableEpoch;
