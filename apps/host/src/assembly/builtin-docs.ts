@@ -29,6 +29,7 @@ const DOCS_WRITE_TOOLS = new Set(['make_docx', 'make_pptx', 'make_xlsx', 'render
 const DEFAULT_WRITER_DRAIN_TIMEOUT_MS = 5_000;
 
 export interface HostDocsOutputWriterChildLike extends DocsOutputWriterChildLike {
+  readonly pid?: number;
   kill(signal?: NodeJS.Signals): boolean;
 }
 
@@ -58,6 +59,9 @@ function forkHostDocsOutputWriter(rootDir: string): HostDocsOutputWriterChildLik
     serialization: 'advanced',
   });
   return {
+    get pid() {
+      return child.pid;
+    },
     postMessage(message: unknown) {
       if (child.connected) child.send(message as Parameters<typeof child.send>[0]);
     },
@@ -124,7 +128,9 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
     };
     activeWriters.add(entry);
     child.on('exit', markExited);
-    child.on('error', markExited);
+    child.on('error', () => {
+      if (child.pid === undefined) markExited();
+    });
     if (closed || lifetime.signal.aborted) {
       try {
         child.kill();

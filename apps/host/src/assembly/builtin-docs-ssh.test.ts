@@ -1262,6 +1262,7 @@ test('Host cindy_docs close() waits for spawned writer child exit, blocks post-c
       emitters.push(emitter);
       queueMicrotask(() => emitter.emit('message', { type: 'ready' }));
       return {
+        pid: 12345,
         postMessage(message) {
           if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'write') {
             queueMicrotask(() => emitter.emit('message', { ok: true }));
@@ -1315,6 +1316,11 @@ test('Host cindy_docs close() waits for spawned writer child exit, blocks post-c
   assert.equal(forkCount, 1);
   assert.equal(closeResolved, false);
 
+  emitters[0]!.emit('error', new Error('ipc channel error'));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(closeResolved, false);
+
   emitters[0]!.emit('exit', 0);
   await closeFirst;
   await closeSecond;
@@ -1353,6 +1359,7 @@ test('Host cindy_docs close() force-kills an unresponsive writer child after wri
       const emitter = new EventEmitter();
       queueMicrotask(() => emitter.emit('message', { type: 'ready' }));
       return {
+        pid: 12345,
         postMessage(message) {
           if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'write') {
             queueMicrotask(() => emitter.emit('message', { ok: true }));
