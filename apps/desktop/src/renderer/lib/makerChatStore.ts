@@ -12159,7 +12159,11 @@ function syncActiveTurnsFromMain(): void {
         setState(item.sessionId, (s) => {
           const resolvedKind: SessionChatState['agentKind'] = item.agentKind;
           const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
-          if (!item.isTurnRunning || liveTurnUpdatedDuringSync) {
+          if (
+            !item.isTurnRunning ||
+            liveTurnUpdatedDuringSync ||
+            (s.isStreaming && s.agentStatus.isRunning && s.error === null)
+          ) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
           }
           return {

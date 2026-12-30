@@ -545,3 +545,95 @@ it('syncs active turns when SidebarTabWindowLayout receives an assignment or ret
   await act(async () => { onVisibility?.({ visible: true }); });
   expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
 });
+
+it('re-syncs active turns after initial data owner hydration in SidebarWindowLayout', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarWindowLayout />); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-1', 1); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: false }); });
+    await act(async () => { setDataOwnerGeneration('acct-2', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(3);
+  } finally {
+    setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('re-syncs active turns on data owner hydration only after SidebarTabWindowLayout is assigned', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let assign: ((payload: SidebarTabWindowAssignmentPayload) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => null,
+      onAssigned: (listener: typeof assign) => {
+        assign = listener;
+        return () => {};
+      },
+      onVisibilityChanged: subscribe,
+      onLocaleChanged: subscribe,
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    await act(async () => { setDataOwnerGeneration('acct-spare', 1); });
+    expect(h.syncActiveTurnsFromMain).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration(null, 0);
+    await act(async () => {
+      assign?.({
+        windowId: 'w-assigned',
+        sessionId: null,
+        tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+        context: { workdir: null, remoteHostId: null },
+        handoff: null,
+      });
+    });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-hydrated', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+  } finally {
+    setDataOwnerGeneration(null, 0);
+  }
+});
