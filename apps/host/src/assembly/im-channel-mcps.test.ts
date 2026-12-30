@@ -3,10 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DiscordIM, type DiscordIMOptions, type IMHost } from '@cindy/im';
-import type { LiziMcpProvider, LiziMcpSessionContext } from '@cindy/mcps';
 import {
   beginChannelToolScope,
   beginTelegramReplyMediaScope,
@@ -14,160 +11,19 @@ import {
   type TelegramToolScope,
   type TelegramToolTransport,
 } from '../../../desktop/src/main/im/shared/channelToolScope.js';
+import { beginGroupHistoryAccess } from '../../../desktop/src/main/im/shared/groupHistoryAccess.js';
 import { createImOutboundCallerAuthorizer } from '../../../desktop/src/main/mcp-integrations/imOutboundMcpServer.js';
-import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
-import type { PluginRegistry } from '../../../desktop/src/main/maker-host/plugins/plugin-registry.js';
 import type { ProfileHold } from '../agent/profile-hold.js';
 import { bindHostProfileServices } from '../agent/profile-services.js';
 import {
   createHostImChannelCaller,
   HostImCallerError,
-  type HostImCallerPorts,
-  type HostImInputState,
-  type HostImSessionRow,
 } from './im-channel-caller.js';
 import {
   createHostImChannelMcpProviders,
   type HostWechatImLike,
 } from './im-channel-mcps.js';
-
-function createFakePluginRegistry(disabledIds: ReadonlySet<string> = new Set()): PluginRegistry {
-  return {
-    getPlugins: () => [
-      { id: 'wechat', name: 'Personal WeChat', description: 'Send proactive messages to known personal WeChat contacts' },
-    ],
-    isEnabled: (id: string) => !disabledIds.has(id),
-  } as unknown as PluginRegistry;
-}
-
-interface CallerHarnessOptions {
-  row?: HostImSessionRow | null;
-  workingDir?: string;
-  remoteHostId?: string;
-  vendorOptions?: Record<string, unknown>;
-  authorizePath?: HostImCallerPorts['authorizePath'];
-  disabledPlugins?: ReadonlySet<string>;
-}
-
-function createHarness(options: CallerHarnessOptions = {}) {
-  let hostCurrent = true;
-  let boundaryPending = false;
-  let ownerScope = 'owner-1:gen-1';
-  let hold: ProfileHold | null = null;
-  let holdGen = 1;
-  let dbSnapshot: CurrentDbClientSnapshot | null = {
-    client: {} as DbClient,
-    clientEpoch: 1,
-    userId: 'owner-1',
-  } as unknown as CurrentDbClientSnapshot;
-  let sessionInstanceId = 'inst-1';
-  let inputState: HostImInputState = {
-    boundary: 'b-1',
-    key: 'k-1',
-    ownerInput: true,
-    accountScoped: true,
-    groupInput: false,
-  };
-  let accountScoped = true;
-  let sharedGuest = false;
-  let sharedTaskActive = false;
-  let sessionRow: HostImSessionRow | null = options.row === undefined
-    ? {
-        source: 'desktop',
-        status: 'active',
-        botId: null,
-        botRole: null,
-        botRouteKey: null,
-        botArchivedAt: null,
-        botStatus: null,
-      }
-    : options.row;
-
-  const authorizePathCalls: Array<{ path: string; toolName: string; operation: string }> = [];
-  let authorizePathDecision: { allowed: boolean; isCurrent?: () => boolean; onAuthorize?: () => void | Promise<void> } = { allowed: true };
-
-  const context: LiziMcpSessionContext = {
-    agentKind: 'claude-code',
-    workingDir: options.workingDir ?? os.tmpdir(),
-    sessionId: 'sess-1',
-    sessionInstanceId: 'inst-1',
-    ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
-    ...(options.vendorOptions ? { vendorOptions: options.vendorOptions } : {}),
-  };
-
-  const ports: HostImCallerPorts = {
-    current: () => hostCurrent,
-    profileHold: () => hold,
-    holdGeneration: () => holdGen,
-    getSession: (id) => (id === 'sess-1' ? { instanceId: sessionInstanceId } : undefined),
-    getInputState: () => ({ ...inputState }),
-    isActiveInputAccountScoped: () => accountScoped,
-    isSharedGuestTurnActive: () => sharedGuest,
-    isSessionSharedTaskActive: () => sharedTaskActive,
-    getDb: () => dbSnapshot,
-    getActiveOwnerScopeKey: () => ownerScope,
-    isBoundaryPending: () => boundaryPending,
-    loadSessionRow: async () => sessionRow,
-    authorizePath: options.authorizePath ?? (async (req) => {
-      authorizePathCalls.push({ path: req.path, toolName: req.toolName, operation: req.operation });
-      await authorizePathDecision.onAuthorize?.();
-      return authorizePathDecision.allowed
-        ? { allowed: true, isCurrent: authorizePathDecision.isCurrent }
-        : { allowed: false, reason: 'denied-by-fixture' };
-    }),
-  };
-
-  return {
-    ports,
-    context,
-    authorizePathCalls,
-    setHostCurrent: (v: boolean) => { hostCurrent = v; },
-    setBoundaryPending: (v: boolean) => { boundaryPending = v; },
-    setOwnerScope: (v: string) => { ownerScope = v; },
-    setHold: (v: ProfileHold | null) => { hold = v; if (v) holdGen += 1; },
-    bumpHoldGen: () => { holdGen += 1; },
-    rotateDb: () => {
-      dbSnapshot = { client: {} as DbClient, clientEpoch: 2, userId: 'owner-1' } as unknown as CurrentDbClientSnapshot;
-    },
-    setSessionInstanceId: (v: string) => { sessionInstanceId = v; },
-    setInputState: (patch: Partial<HostImInputState>) => { inputState = { ...inputState, ...patch }; },
-    setAccountScoped: (v: boolean) => { accountScoped = v; },
-    setSharedGuest: (v: boolean) => { sharedGuest = v; },
-    setSharedTaskActive: (v: boolean) => { sharedTaskActive = v; },
-    setSessionRow: (v: HostImSessionRow | null) => { sessionRow = v; },
-    setAuthorizePathDecision: (v: { allowed: boolean; isCurrent?: () => boolean; onAuthorize?: () => void | Promise<void> }) => {
-      authorizePathDecision = v;
-    },
-    pluginRegistry: () => createFakePluginRegistry(options.disabledPlugins),
-  };
-}
-
-async function connectProvider(provider: LiziMcpProvider, ctx: LiziMcpSessionContext) {
-  const sdk = provider.toClaudeSdkConfig(ctx) as { type: 'sdk'; instance: import('@modelcontextprotocol/sdk/server/mcp.js').McpServer };
-  const client = new Client({ name: 'im-channel-test', version: '0.0.0' });
-  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
-  await Promise.all([sdk.instance.connect(serverTx), client.connect(clientTx)]);
-  return {
-    client,
-    listTools: async () => (await client.listTools()).tools.map((tool) => tool.name),
-    callTool: async (name: string, args: Record<string, unknown> = {}) => {
-      const output = await client.callTool({ name, arguments: args });
-      const raw = (output.content as Array<{ type: string; text: string }>)[0]?.text ?? '{}';
-      let body: Record<string, unknown>;
-      try {
-        body = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        body = { raw };
-      }
-      return { isError: output.isError === true, body, raw };
-    },
-    close: async () => {
-      await client.close();
-      await sdk.instance.close();
-    },
-  };
-}
+import { connectProvider, createHarness } from '../test-support/im-channel-mcp-harness.js';
 
 function createFakeTelegramTransport(hooks: {
   beforeCall?: (method: string) => void;
@@ -911,7 +767,7 @@ test('cindy_telegram_bot on Host enforces active scope, guest/owner-only pin/del
   releaseReply();
 });
 
-test('bindHostProfileServices.tools wires live profileHold into imChannels and all 3 MCPs refuse immediately when held', async (t) => {
+test('bindHostProfileServices.tools wires live profileHold into imChannels and every channel MCP refuses immediately when held', async (t) => {
   const discord = await createFakeDiscordIm();
   t.after(async () => {
     resetChannelToolScopeForTests();
@@ -963,11 +819,22 @@ test('bindHostProfileServices.tools wires live profileHold into imChannels and a
   const wxConn = await connectProvider(wxProvider, h.context);
   const dcConn = await connectProvider(dcProvider, h.context);
   const tgConn = await connectProvider(tgProvider, h.context);
+  const feishu = hostTools.providers.find((p) => p.name === 'cindy_feishu_bot')!;
+  const history = hostTools.providers.find((p) => p.name === 'cindy_group_history')!;
+  const fsConn = await connectProvider(feishu, h.context);
+  const pastConn = await connectProvider(history, h.context);
   t.after(async () => {
     await wxConn.close();
     await dcConn.close();
     await tgConn.close();
+    await fsConn.close();
+    await pastConn.close();
   });
+  t.after(beginGroupHistoryAccess({
+    sessionId: 'sess-1', sessionInstanceId: 'inst-1', scope: { access: 'owner', provider: 'telegram-personal:999', lane: null },
+  }));
+  assert.equal((await fsConn.callTool('send_text', { text: 'blocked' })).raw, 'HOST_HOLD');
+  assert.equal((await pastConn.callTool('search', { query: 'blocked' })).body.errorCode, 'PERMISSION_DENIED');
 
   const wxHeld = await wxConn.callTool('call_tool', { name: 'send_message_to_user', args: { text: 'blocked' } });
   assert.equal(wxHeld.isError, true);

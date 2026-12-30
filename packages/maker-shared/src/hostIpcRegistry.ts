@@ -8,6 +8,7 @@ export { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, DEVICE_LINK_SETTINGS_OBSERVAT
 export { LIVE_SCREEN_REPLY_IPC, VIEWER_RELAY_IPC } from './hostIpcEntries/liveScreen.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 export { PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC_ENTRIES } from './hostIpcEntries/providerGroup.js';
+export { ORCA_PEER_BOARD_CHANGED } from './hostIpcEntries/orcaPeerCollab.js';
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';

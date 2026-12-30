@@ -156,8 +156,8 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
     }
   }
   const times = visible.map(row => Date.parse(row.createdAt ?? '')).filter(Number.isFinite);
-  const startedAtMs = times.length ? Math.min(...times) : undefined;
-  const durationMs = startedAtMs === undefined ? undefined : Math.max(...times) - startedAtMs;
+  const startedAtMs = times.length ? times.reduce((a, b) => Math.min(a, b)) : undefined;
+  const durationMs = startedAtMs === undefined ? undefined : times.reduce((a, b) => Math.max(a, b)) - startedAtMs;
   return { segments: segmentTeammateWork(items, item => item.kind !== 'text'), startedAtMs, durationMs, running };
 }
 

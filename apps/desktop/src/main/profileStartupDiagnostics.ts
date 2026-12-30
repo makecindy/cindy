@@ -8,7 +8,8 @@ type StartupCheck = AdmissionCheck | 'service-account' | 'service-registration-s
   'managed-host-package' | 'managed-host-directory' | 'managed-checksum-manifest' |
   'managed-package-files' | 'managed-tree-observer' | 'managed-release-metadata' | 'managed-package-recheck' | 'managed-route' | 'linux-target' |
   'profile-route' | 'packaged-release' | 'adopted-attachment' | 'attached-client-directory' |
-  'client-singleton' | 'direct-service-open' | 'service-registration-changed' | 'beta-recovery' | 'legacy-admission';
+  'client-singleton' | 'direct-service-open' | 'service-registration-changed' | 'beta-recovery' | 'legacy-admission' |
+  'desktop-credential-missing' | 'desktop-credential-refused' | 'desktop-credential-unavailable';
 
 export type StartupDiagnostic = (check: StartupCheck, code?: AdmissionDiagnosticCode) => void;
 
