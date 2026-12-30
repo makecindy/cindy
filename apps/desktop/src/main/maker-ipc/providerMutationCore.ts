@@ -42,6 +42,29 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const log = createLogger('maker-ipc:provider');
 
+const HEADER_READ_WARN_INTERVAL_MS = 30_000;
+const MAX_HEADER_READ_WARN_BUCKETS = 64;
+
+const HEADER_READ_ERRNO_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
+  'CREDENTIAL_STORE_UNAVAILABLE',
+]);
+
+const HEADER_READ_MESSAGE_CODES = new Map<string, string>([
+  ['provider secret owner is unavailable', 'CREDENTIAL_OWNER_UNAVAILABLE'],
+  ['existing provider header credentials are unreadable', 'CREDENTIAL_FILE_UNREADABLE'],
+  ['Provider credential is unreadable', 'CREDENTIAL_FILE_UNREADABLE'],
+  ['provider credential encryption is unavailable', 'CREDENTIAL_ENCRYPTION_UNAVAILABLE'],
+  ['safeStorage is unavailable', 'CREDENTIAL_ENCRYPTION_UNAVAILABLE'],
+]);
+
+function providerHeaderReadDiagnosticCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'UNKNOWN';
+  const { code } = error as NodeJS.ErrnoException;
+  if (typeof code === 'string' && HEADER_READ_ERRNO_CODES.has(code)) return code;
+  return HEADER_READ_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+}
+
 export const VALID_AGENTS: readonly string[] = ['claude-code', 'codex', 'pi'];
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
 export type CatalogRefreshOptions = { migrate?: false };
@@ -63,7 +86,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
   }
   const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'mergeExistingHeaderAgents'))
     return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
@@ -75,11 +98,16 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     refreshAgents.length === 0 || refreshAgents.length > VALID_AGENTS.length ||
     refreshAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
     new Set(refreshAgents).size !== refreshAgents.length)) return null;
+  const mergeHeaderAgents = (input as Record<string, unknown>).mergeExistingHeaderAgents;
+  if (mergeHeaderAgents !== undefined && (creating || !Array.isArray(mergeHeaderAgents) ||
+    mergeHeaderAgents.length === 0 || mergeHeaderAgents.length > VALID_AGENTS.length ||
+    mergeHeaderAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
+    new Set(mergeHeaderAgents).size !== mergeHeaderAgents.length)) return null;
   if (append !== undefined && append !== true) return null;
   if (realtime !== undefined && realtime !== true) return null;
   if (realtime && entries.length !== 1) return null;
   if (policy !== undefined && policy !== 'interrupt') return null;
-  if (append && (source || policy || refreshAgents)) return null;
+  if (append && (source || policy || refreshAgents || mergeHeaderAgents)) return null;
   const withdrawn = (input as Record<string, unknown>).removeWithdrawnModels;
   if (withdrawn !== undefined && (!Array.isArray(withdrawn) || withdrawn.length === 0 || withdrawn.length > 8192
     || withdrawn.some(target => !target || typeof target !== 'object' || Array.isArray(target)
@@ -88,7 +116,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
       || typeof (target as { modelId?: unknown }).modelId !== 'string'
       || !(target as { modelId: string }).modelId))) return null;
   if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
-  if (withdrawn && (append || refreshAgents)) return null;
+  if (withdrawn && (append || refreshAgents || mergeHeaderAgents)) return null;
   const receipts = (input as Record<string, unknown>).listingReceipts;
   if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
     || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
@@ -102,6 +130,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
       .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
     ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
+    ...(mergeHeaderAgents ? { mergeExistingHeaderAgents: [...(mergeHeaderAgents as AgentKind[])] } : {}),
   };
 }
 
@@ -120,6 +149,7 @@ export interface ProviderMutationDeps {
   hasAppliedCodexCustomProviderImageGeneration?(providerId: string): boolean;
   listBusyLocalCodexSessionIds?(): string[];
   stageClearProviderOrder(providerId: string): () => boolean;
+  stageClearRemoteProviderAccess(providerId: string): () => boolean;
   listPresets(): ProviderPreset[];
   getModelCatalog(): Pick<Catalog, 'modelRegistry' | 'presets'> & Partial<Pick<Catalog, 'providers'>>;
   oauthCancel(providerId: string): void;
@@ -137,6 +167,7 @@ export interface ProviderMutationDeps {
     providerId: string,
     agent: AgentKind,
   ): Record<string, string> | null | UnrecoverableProviderCredential;
+  logUnrecoverableHeaderRead?: boolean;
   storeCustomProviderHeaders(
     providerId: string,
     agent: AgentKind,
@@ -562,6 +593,95 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     }
     return restored;
   };
+  const mergeHeadersCaseInsensitive = (
+    base: Readonly<Record<string, string>>,
+    overrides: Readonly<Record<string, string>>,
+  ): Record<string, string> => {
+    const byLower = new Map<string, [string, string]>();
+    for (const [key, value] of Object.entries(base)) {
+      byLower.set(key.toLowerCase(), [key, value]);
+    }
+    for (const [key, value] of Object.entries(overrides)) {
+      byLower.set(key.toLowerCase(), [key, value]);
+    }
+    return Object.fromEntries(byLower.values());
+  };
+  const headerReadWarnBuckets = new Map<string, { lastAt: number; suppressed: number }>();
+  const warnHeaderReadFailure = (
+    stage: 'merge-existing-headers' | 'diff-existing-headers' | 'stage-existing-headers',
+    agent: AgentKind,
+    code: string,
+  ): void => {
+    const bucket = `${stage}:${agent}:${code}`;
+    const now = Date.now();
+    const state = headerReadWarnBuckets.get(bucket);
+    if (state && now >= state.lastAt && now - state.lastAt < HEADER_READ_WARN_INTERVAL_MS) {
+      state.suppressed += 1;
+      return;
+    }
+    for (const [key, entry] of headerReadWarnBuckets) {
+      if (now < entry.lastAt || now - entry.lastAt >= HEADER_READ_WARN_INTERVAL_MS) {
+        headerReadWarnBuckets.delete(key);
+      }
+    }
+    headerReadWarnBuckets.delete(bucket);
+    headerReadWarnBuckets.set(bucket, { lastAt: now, suppressed: 0 });
+    if (headerReadWarnBuckets.size > MAX_HEADER_READ_WARN_BUCKETS) {
+      const oldest = headerReadWarnBuckets.keys().next().value;
+      if (oldest !== undefined) headerReadWarnBuckets.delete(oldest);
+    }
+    log.warn('read existing custom provider headers failed', {
+      operation: 'provider-headers-mutation',
+      stage,
+      agent,
+      code,
+      ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+    });
+  };
+  const readExistingHeadersForMutation = (
+    providerId: string,
+    agent: AgentKind,
+    stage: 'merge-existing-headers' | 'diff-existing-headers' | 'stage-existing-headers',
+  ): Record<string, string> | null | UnrecoverableProviderCredential => {
+    try {
+      return deps.readCustomProviderHeadersForMutation(providerId, agent);
+    } catch (error) {
+      warnHeaderReadFailure(stage, agent, providerHeaderReadDiagnosticCode(error));
+      throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
+    }
+  };
+  const resolveUpdateHeaders = (
+    config: CustomProviderConfig,
+    headers: CustomProviderHeaderSecrets,
+    previous: CustomProviderConfig,
+    mergeAgents?: readonly AgentKind[],
+  ): CustomProviderHeaderSecrets => {
+    if (!mergeAgents?.length) return headers;
+    const usesApiKey = !config.auth || config.auth.method === 'apiKey';
+    const previouslyUsedApiKey = !previous.auth || previous.auth.method === 'apiKey';
+    if (!usesApiKey || !previouslyUsedApiKey) return headers;
+    const mergeSet = new Set<AgentKind>(mergeAgents);
+    const resolved: CustomProviderHeaderSecrets = { ...headers };
+    for (const agent of CUSTOM_PROVIDER_RUNTIME_AGENTS) {
+      const incoming = headers[agent];
+      if (!incoming || !mergeSet.has(agent) || !config.runtimes[agent] || !previous.runtimes[agent]) continue;
+      if (endpointChangedForAgent(config, previous, agent)) continue;
+      const existing = readExistingHeadersForMutation(config.id, agent, 'merge-existing-headers');
+      if (typeof existing === 'symbol') {
+        if (deps.logUnrecoverableHeaderRead) {
+          warnHeaderReadFailure('merge-existing-headers', agent, 'CREDENTIAL_UNRECOVERABLE');
+        }
+        throwIpcError(
+          'INTERNAL',
+          `existing ${agent} provider headers cannot be decrypted; enter new headers to replace them first`,
+        );
+      }
+      if (existing && Object.keys(existing).length > 0) {
+        resolved[agent] = mergeHeadersCaseInsensitive(existing, incoming);
+      }
+    }
+    return resolved;
+  };
   const planProviderHeaderMutations = (
     config: CustomProviderConfig,
     headers: CustomProviderHeaderSecrets,
@@ -613,12 +733,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     mutations: readonly HeaderMutation[],
   ): HeaderMutation[] =>
     mutations.filter((mutation) => {
-      let previous: Record<string, string> | null | UnrecoverableProviderCredential;
-      try {
-        previous = deps.readCustomProviderHeadersForMutation(providerId, mutation.agent);
-      } catch {
-        throwIpcError('INTERNAL', `failed to read existing ${mutation.agent} provider headers`);
-      }
+      const previous = readExistingHeadersForMutation(
+        providerId,
+        mutation.agent,
+        'diff-existing-headers',
+      );
       return typeof previous === 'symbol' || !providerHeadersEqual(previous, mutation.replacement);
     });
   const stageProviderHeaders = (
@@ -631,17 +750,19 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     const deferredUnrecoverableAgents: AgentKind[] = [];
     try {
       for (const { agent, replacement } of mutations) {
-        let previous: Record<string, string> | null | UnrecoverableProviderCredential;
-        try {
-          previous = deps.readCustomProviderHeadersForMutation(providerId, agent);
-        } catch {
-          throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
-        }
+        const previous = readExistingHeadersForMutation(
+          providerId,
+          agent,
+          'stage-existing-headers',
+        );
         const unrecoverable = typeof previous === 'symbol';
         if (unrecoverable && !replacement) {
           if (deferUnrecoverableRemovals) {
             deferredUnrecoverableAgents.push(agent);
             continue;
+          }
+          if (deps.logUnrecoverableHeaderRead) {
+            warnHeaderReadFailure('stage-existing-headers', agent, 'CREDENTIAL_UNRECOVERABLE');
           }
           throwIpcError(
             'INTERNAL',
@@ -891,6 +1012,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           commitRouteMutation,
         );
         try {
+          deps.stageClearRemoteProviderAccess(runtimeCustomProviderId(config.id));
           await store.createCustomProvider(separated.config);
           assertProviderMutationOwner(ownerAtIngress);
           if (options.bindGeminiImages) {
@@ -1020,9 +1142,15 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config.id,
           planProviderKeyMutations(config, keys, 'update', previous),
         );
+        const resolvedHeaders = resolveUpdateHeaders(
+          config,
+          separated.headers,
+          previous,
+          options.mergeExistingHeaderAgents,
+        );
         const headerMutations = effectiveProviderHeaderMutations(
           config.id,
-          planProviderHeaderMutations(config, separated.headers, 'update', previous),
+          planProviderHeaderMutations(config, resolvedHeaders, 'update', previous),
         );
         const listings = new Map<string, ProviderListing>();
         for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
@@ -1031,7 +1159,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         }
         const complete = listings.size > 0 && Object.keys(config.runtimes).every(agent => listings.get(agent)?.complete);
         const freshSourceModels = new Map<AgentKind, Set<string>>();
-        separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
+        separated.config = sanitizeModelSources(separated.config, previous, keys, resolvedHeaders,
           new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1211,6 +1339,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           assertProviderMutationOwner(ownerAtIngress);
           deps.oauthCancel(providerId);
           let restoreOAuthCredentials: (() => boolean) | null = null;
+          let restoreRemoteAccess: (() => boolean) | null = null;
           let restoreDisableOverrides: (() => boolean) | null = null;
           let restorePriceOverrides: (() => boolean) | null = null;
           let restoreOrder: (() => boolean) | null = null;
@@ -1234,6 +1363,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 { deferUnrecoverableRemovals: true },
               );
               try {
+                if (previous) restoreRemoteAccess = deps.stageClearRemoteProviderAccess(runtimeProviderId);
                 restoreDisableOverrides =
                   deps.stageClearProviderDisableOverrides?.(runtimeProviderId) ?? null;
                 restorePriceOverrides =
@@ -1260,7 +1390,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
                 const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
                 const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-                if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
+                const remoteAccessRestored = !restoreRemoteAccess || restoreRemoteAccess();
+                if (!remoteAccessRestored || !oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
                   commitRouteMutation();
                   throwIpcError(
                     'INTERNAL',

@@ -9,6 +9,9 @@ import type { IpcMainInvokeEvent } from 'electron';
 
 import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../skillhub/installLock.js';
+import type { Skill } from '../../skillhub/scanner.js';
+import { setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup } from '../setupLocalSkillPortsCore.js';
 import {
   createSetupMigrationService,
   type PersistedSetupMigrationState,
@@ -31,7 +34,7 @@ const device = (overrides: Partial<SetupDeviceFact> = {}): SetupDeviceFact => ({
   ...overrides,
 });
 
-function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
+function harness(overrides: Partial<SetupMigrationServiceDeps> = {}, apply: Partial<SetupMigrationServiceDeps['apply']> = {}) {
   let owner: string | null = 'owner-a';
   let state: PersistedSetupMigrationState = { lastRun: null, suggestionDismissed: false };
   const remote = vi.fn(async (_deviceId: string, request: SetupSnapshotRequest): Promise<unknown> =>
@@ -85,6 +88,7 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
       setSkillEnabled: vi.fn(),
       findSkill: vi.fn(async () => null),
       pluginSetupMissing: () => null,
+      ...apply,
     },
     readState: () => state,
     writeState: async (next) => {
@@ -121,6 +125,119 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
     state: () => state,
   };
 }
+
+describe('installed skill migration receipts', () => {
+  const key = 'skill:deploy';
+
+  function installedSkill() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-enabled-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const entry: NonNullable<Skill['registryEntry']> = {
+      catalogScope: 'market', origin: 'installed', version: '1.0.0', authorId: 'a', folderHash: 'hash', installedAt: 1, updatedAt: 1,
+    };
+    const skill: Skill = {
+      id: 'deploy', name: 'deploy', registrySkillName: 'deploy', registryEntry: entry, cindyEnabled: false,
+      scope: 'global', kind: 'skill', engine: 'codex', linkedEngines: [], files: [], urlKey: 'deploy',
+      absolutePath: '/s/deploy', discoveredPath: '/s/deploy', mdPath: '/s/deploy/SKILL.md',
+    };
+    const scan = async () => [skill];
+    const lookup = setupSkillLookup(scan, getSkillInstallLockOwner);
+    const installSkill = vi.fn<SetupMigrationServiceDeps['apply']['installSkill']>();
+    const write = vi.fn((enabled: boolean) => { skill.cindyEnabled = enabled; });
+    const changed = vi.fn(() => { expect(getSkillInstallLockOwner(skill.name)).toBeNull(); });
+    const setSkillEnabled = setupSkillEnabledSetter({
+      acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
+      async setEnabled(_path, enabled, canMutate, _paths, publish) {
+        expect(canMutate()).toBe(true);
+        expect(getSkillInstallLockOwner(skill.name)).toBe('market-uninstall');
+        await publish!(() => write(enabled));
+      },
+      changed,
+    });
+    function open(afterLookup?: () => void) {
+      const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
+        filePath: () => path.join(root, 'setup-migration-state.json'),
+        defaults: { lastRun: null, suggestionDismissed: false },
+        normalize: raw => raw as PersistedSetupMigrationState,
+        log: { info: vi.fn(), warn: vi.fn() }, label: 'setup-migration',
+      });
+      const { service, setOwner } = harness({
+        executionRoot: () => root, localSkills: setupLocalSkillState(scan),
+        readState: () => state.read(),
+        updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
+          ({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked },
+        ),
+      }, {
+        installSkill, setSkillEnabled,
+        async findSkill(...args) {
+          const local = await lookup(...args);
+          afterLookup?.();
+          return local;
+        },
+      });
+      return {
+        setOwner,
+        preview: () => service.preview('dev-old', 7),
+        apply: async (planId: string) => (await service.applyWindowRequest(
+          { planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true, () => {},
+        )).results,
+      };
+    }
+    return { open, skill, entry, installSkill, write, changed };
+  }
+
+  it('retries a refused lock only with a fresh plan and reads back the single change after restart', async () => {
+    const { open, entry, installSkill, write, changed } = installedSkill();
+    const other: { release?: (() => void) | null } = {};
+    const first = open(() => { other.release = tryAcquireSkillInstallLock('deploy', 'market-install'); });
+    const plan = await first.preview();
+    try {
+      expect(await first.apply(plan.planId)).toEqual([{ key, outcome: 'failed', code: 'SKILL_BUSY' }]);
+      expect(write).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      other.release?.();
+    }
+    await expect(first.apply(plan.planId)).rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    const retry = open();
+    entry.catalogScope = 'team';
+    const differentSource = await retry.preview();
+    expect(differentSource.skills[0].state).toBe('kept');
+    expect(await retry.apply(differentSource.planId)).toEqual([]);
+    entry.catalogScope = 'market';
+    const revoked = await retry.preview();
+    retry.setOwner('owner-b');
+    await expect(retry.apply(revoked.planId)).rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    expect(write).not.toHaveBeenCalled();
+    retry.setOwner('owner-a');
+    expect(await retry.apply((await retry.preview()).planId)).toEqual([{ key, outcome: 'done' }]);
+    const restarted = open();
+    const readback = await restarted.preview();
+    expect(readback.skills[0].state).toBe('present');
+    expect(await restarted.apply(readback.planId)).toEqual([{ key, outcome: 'skipped' }]);
+    expect(write.mock.calls).toEqual([[true]]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(installSkill).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('does not replay a published change after a local edit (lost reply: %s)', async lost => {
+    const { open, skill, entry, installSkill, write, changed } = installedSkill();
+    if (lost) changed.mockImplementationOnce(() => { throw Object.assign(new Error('Lost reply'), { code: 'SKILL_BUSY' }); });
+    const first = open();
+    expect(await first.apply((await first.preview()).planId)).toEqual([
+      lost ? { key, outcome: 'failed', code: 'SKILL_BUSY' } : { key, outcome: 'done' },
+    ]);
+    expect(skill.cindyEnabled).toBe(true);
+    for (const version of ['2.0.0', '1.0.0']) {
+      entry.version = version;
+      if (version === '1.0.0') skill.cindyEnabled = false;
+      const retry = open();
+      expect(await retry.apply((await retry.preview()).planId)).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    }
+    expect(write.mock.calls).toEqual([[true]]);
+    expect(installSkill).not.toHaveBeenCalled();
+  });
+});
 
 describe('shortcut migration receipts', () => {
   const key = 'settings:appShortcuts';

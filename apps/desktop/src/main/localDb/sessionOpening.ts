@@ -9,7 +9,7 @@ import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.j
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { isPluginEngineKind } from '../../shared/pluginEngines.js';
 
-export type SessionOpenBody = NonNullable<Parameters<typeof sessionCreateToRow>[1]>;
+export type SessionOpenBody = NonNullable<Parameters<typeof sessionCreateToRow>[1]> & { carriedFastMode?: boolean | 'ultrafast' };
 export type OpenedSessionRow = ReturnType<typeof sessionCreateToRow> & { model: string };
 type ModelAdmission = (body: SessionOpenBody, sourceSessionId?: string | null) => Promise<SessionOpenBody>;
 let admitModel: ModelAdmission | null = null;

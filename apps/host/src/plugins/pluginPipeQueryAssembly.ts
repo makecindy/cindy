@@ -6,7 +6,7 @@ import {
   startHostPluginTaskTeam,
 } from './pluginTaskTeamCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
-import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
+import { attachRunPreview, createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
 import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import {
   listHostPluginTaskModels,
@@ -506,18 +506,32 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
   }
 
   async function reconcileRun(
-    client: DbClient, pluginId: string, taskId: string, row: PluginTaskReceipt, check: () => void,
+    client: DbClient,
+    pluginId: string,
+    taskId: string,
+    row: PluginTaskReceipt,
+    check: () => void,
+    allowPreview?: () => boolean,
   ): Promise<PluginTaskRun> {
     const run = readRunPayload(row, pluginId, taskId);
     if (taskRunSettled(run)) return run;
     const binding = deps.execution();
-    const observed = unbind && binding?.tasks ? binding.tasks.queue().observe(taskId) : null;
+    const queue = unbind && binding?.tasks ? binding.tasks.queue() : null;
+    const observed = queue ? queue.observe(taskId) : null;
     const latest = await getTaskReceipt(client, row.id);
     check();
     if (!latest) throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
     const current = readRunPayload(latest, pluginId, taskId);
     if (taskRunSettled(current) || latest.revision !== row.revision) return current;
-    return projectObservedRun(current, deps.execution() === binding && unbind ? observed : null);
+    const projected = projectObservedRun(current, deps.execution() === binding && unbind ? observed : null);
+    if (!allowPreview || projected.status !== 'running' || !projected.execution) return projected;
+    if (!unbind || deps.execution() !== binding || availableExecution() !== binding || !queue?.readLivePreview) return projected;
+    if (!allowPreview()) return projected;
+    check();
+    const live = queue.readLivePreview(taskId);
+    check();
+    if (!unbind || deps.execution() !== binding || availableExecution() !== binding || !allowPreview()) return projected;
+    return attachRunPreview(projected, live);
   }
 
   async function readOwnedRun(
@@ -525,6 +539,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     pluginId: string,
     runId: string,
     check: () => void,
+    allowPreview?: () => boolean,
   ): Promise<PluginTaskRun> {
     const row = await getTaskReceipt(client, runId);
     check();
@@ -532,8 +547,12 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
     }
     await readOwnedTask(client, pluginId, row.targetId, check);
-    const result = await reconcileRun(client, pluginId, row.targetId, row, check);
+    const result = await reconcileRun(client, pluginId, row.targetId, row, check, allowPreview);
     await readOwnedTask(client, pluginId, row.targetId, check);
+    if (result.preview && allowPreview && !allowPreview()) {
+      const { preview: _preview, ...withoutPreview } = result;
+      return withoutPreview;
+    }
     return result;
   }
 
@@ -841,9 +860,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         const { client, check } = captureTaskDb(assertAuthorized);
         return (await readOwnedTask(client, pluginId, taskId, check)).view;
       },
-      async getRun(pluginId, runId, assertAuthorized) {
+      async getRun(pluginId, runId, assertAuthorized, allowPreview) {
         const { client, check } = captureTaskDb(assertAuthorized);
-        return await readOwnedRun(client, pluginId, runId, check);
+        return await readOwnedRun(client, pluginId, runId, check, allowPreview);
       },
       async listRuns(pluginId, taskId, after = '', limit = 50, assertAuthorized) {
         const { client, check } = captureTaskDb(assertAuthorized);
@@ -1082,15 +1101,32 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         return result;
       },
       canSetModel: () => Boolean(deps.taskControls?.()?.runtime),
+      canPluginDefaultModel: () => Boolean(deps.taskControls?.()?.runtime && availableExecution()?.defaultRoute),
+      canRunPreview: () => {
+        const execution = availableExecution();
+        if (!execution?.tasks || !unbind) return false;
+        try { return typeof execution.tasks.queue().readLivePreview === 'function'; }
+        catch { return false; }
+      },
       setModel(pluginId, request, assertWritable) {
         const control = deps.taskControls?.()?.runtime;
         if (!control) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+        const execution = deps.execution();
+        const defaultRoute = execution?.defaultRoute;
+        if (request.route === 'plugin-default' && !defaultRoute) {
+          throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'This task operation is unavailable on this Host');
+        }
+        const admit = execution?.capture();
         const { client, check } = captureTaskDb(() => {
           assertWritable();
-          if (deps.taskControls?.()?.runtime !== control) throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+          admit?.();
+          if (deps.taskControls?.()?.runtime !== control || (execution && deps.execution() !== execution)) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+          }
         });
         const run = preparePluginTaskModelChange({
           pluginId, request, client, check, control, modelRouteSources: deps.modelRouteSources,
+          defaultRoute, getGhost: deps.getGhost,
           readSession: id => readPluginTaskSession(client, id, check),
         });
         return serializeWrite(run);

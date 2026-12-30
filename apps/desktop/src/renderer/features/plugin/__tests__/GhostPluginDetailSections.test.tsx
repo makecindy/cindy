@@ -1325,6 +1325,16 @@ describe('Ghost plugin detail sections', () => {
     expect(configuration.getByTestId('ghost-settings-webview')).toBeTruthy();
   });
 
+  it.each([true, false])('names the computer in the header of an enabled remote plugin (enabled: %s)', enabled => {
+    const ghost = { manifest: { schemaVersion: 2, id: 'jira', name: 'Jira', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+      dir: '', enabled, approval: { state: 'approved', revision: 'rev-1' }, oauthReauthorizationSuggested: {} } as unknown as InstalledGhost;
+    render(<GhostPluginDetailView remote remoteAccountNotice="Reconnect on Study Mac" ghost={ghost} detail={toGhostPluginDetail(ghost)}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByText('Reconnect on Study Mac') !== null).toBe(enabled);
+    expect(screen.queryByText('settings.ghosts.page.oauthReconnectSuggested')).toBeNull();
+  });
+
   it('keeps the detail surface on one centered content grid', () => {
     vi.stubGlobal(
       'ResizeObserver',

@@ -150,7 +150,9 @@ export function useSessionLinkTarget(href: string) {
         if (active()) assertStillHostedHere();
         if (route || !active()) return route;
       }
-      const route = await resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      const route = await resolveSessionRoute(sessionId, localSession ?? remoteSession, {
+        remote: !!deviceId, ...(messageClientId ? { messageClientId } : {}),
+      });
       if (active()) assertStillHostedHere();
       return route;
     };

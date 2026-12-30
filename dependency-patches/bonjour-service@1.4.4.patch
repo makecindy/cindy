@@ -1,0 +1,36 @@
+diff --git a/dist/lib/browser.d.ts b/dist/lib/browser.d.ts
+--- a/dist/lib/browser.d.ts
++++ b/dist/lib/browser.d.ts
+@@ -5,6 +5,7 @@ export interface BrowserConfig {
+     type: string;
+     name?: string;
+     protocol?: 'tcp' | 'udp';
++    passive?: boolean;
+     subtypes?: string[];
+     txt?: KeyValue;
+ }
+diff --git a/dist/lib/browser.js b/dist/lib/browser.js
+--- a/dist/lib/browser.js
++++ b/dist/lib/browser.js
+@@ -38,9 +38,9 @@ class Browser extends events_1.EventEmitter {
+             this.txtQuery = (0, filter_txt_1.default)(opts.txt);
+         if (onup)
+             this.on('up', onup);
+-        this.start();
++        this.start(opts?.passive !== true);
+     }
+-    start() {
++    start(query = true) {
+         if (this.onresponse || this.name === undefined)
+             return;
+         var self = this;
+@@ -74,7 +74,8 @@ class Browser extends events_1.EventEmitter {
+             });
+         };
+         this.mdns.on('response', this.onresponse);
+-        this.update();
++        if (query)
++            this.update();
+     }
+     stop() {
+         if (!this.onresponse)

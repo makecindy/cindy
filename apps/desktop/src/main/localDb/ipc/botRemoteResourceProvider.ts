@@ -17,6 +17,7 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import {
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  resolveBotTopicReadAt,
   updateBotProfile,
 } from './bots.js';
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
@@ -171,7 +172,9 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           )).limit(1);
           if (!link || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Topic unavailable');
           const key = `thread:${threadSessionId}`;
-          markBotReadPositions({ [key]: Math.min(Math.floor(at), Date.now()) });
+          const readAt = await resolveBotTopicReadAt(threadSessionId, at);
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          if (readAt > 0) markBotReadPositions({ [key]: readAt });
           return { effects: [], lastReadAt: readBotReadPosition(key) ?? 0 };
         }
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);

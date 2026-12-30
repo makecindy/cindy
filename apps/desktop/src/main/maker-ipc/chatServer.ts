@@ -2158,6 +2158,23 @@ function createChatServer(
       acceptResponse: () => lifetime !== undefined && deps.ownerLifetime?.() === lifetime && config.isEndpointCurrent(),
     });
   };
+  const uploadAvatarImage = async (image: { type: 'set'; data: Uint8Array; mimeType: string }, check?: () => void, signal?: AbortSignal) => {
+    validateAvatarUpload(image, ({ buffer }) => {
+      const decoded = nativeImage.createFromBuffer(Buffer.from(buffer));
+      return decoded.isEmpty() ? null : decoded.getSize();
+    });
+    if (!current()) throw new Error('OWNER_CHANGED');
+    check?.();
+    const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => {
+      check?.();
+      return net.fetch(input, signal ? { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal } : init);
+    },
+      getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
+    { scene: 'avatar', contentType: image.mimeType, body: image.data });
+    if (!current()) throw new Error('OWNER_CHANGED');
+    if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+    return uploaded.publicUrl;
+  };
   const groupManagement = createChatGroupManagement({
     request: (route, method, body, ...rest) => route === '/conversations' && method === 'POST'
       ? requestGroupCreation(body) : api(route, method, body, ...rest), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
@@ -2830,6 +2847,7 @@ function createChatServer(
     };
     await ensureRegistered();
     const cache = writableHistory(i.groupId);
+    if (cache && !i.before && othersRead.stale(i.groupId, OTHERS_READ_RECHECK_MS)) cache.invalidate(i.groupId, true);
     let bypassQueue = false;
     try {
       let s: Snapshot;
@@ -3594,19 +3612,6 @@ function createChatServer(
         changed(target);
         return {};
       }
-      const uploadAvatarImage = async (image: { type: 'set'; data: Uint8Array; mimeType: string }) => {
-        validateAvatarUpload(image, ({ buffer }) => {
-          const decoded = nativeImage.createFromBuffer(Buffer.from(buffer));
-          return decoded.isEmpty() ? null : decoded.getSize();
-        });
-        if (!current()) throw new Error('OWNER_CHANGED');
-        const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => net.fetch(input, init),
-          getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
-        { scene: 'avatar', contentType: image.mimeType, body: image.data });
-        if (!current()) throw new Error('OWNER_CHANGED');
-        if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
-        return uploaded.publicUrl;
-      };
       if (action.type === 'avatar') {
         if (!supportsMemberAvatar) throw new Error('CHAT_UNAVAILABLE');
         const snapshot = await groupSnapshot(target);
@@ -3903,6 +3908,11 @@ function createChatServer(
     return key === null ? loadSummary() : pendingSummaries.run(`${room.id}:${canWriteRoom(room.id)}:${key}`, loadSummary);
   }
   const agentTools = createChatServerAgentTools({
+    groupAvatar: {
+      upload: uploadAvatarImage,
+      patch: (route, method, body, actor, guard) =>
+        request(route, method, body, actor, false, undefined, undefined, false, guard),
+    },
     async ensureReady() {
       await ensureRegistered();
       await syncPersonalList();

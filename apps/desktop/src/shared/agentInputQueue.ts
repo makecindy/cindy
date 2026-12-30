@@ -230,6 +230,79 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
+export interface OrcaPeerDelivery {
+  peerRole: 'peer';
+  steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
+  reclaimedSteerUuid?: string;
+  steerMessageUuid?: string;
+  steerSessionInstanceId?: string;
+  steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
+}
+
+export function isOrcaPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaPeerDelivery' | 'orcaReportDelivery'> | null | undefined,
+): boolean {
+  return item?.origin?.kind === 'orca'
+    && item.orcaPeerDelivery?.peerRole === 'peer'
+    && !item.orcaReportDelivery;
+}
+
+export function isUncertainPeerSteerItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
+}
+
+export function isUncertainIsolatedQueueItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery' | 'deliveryUncertain'> | null | undefined,
+): boolean {
+  return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
+}
+
+export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const peer = item.orcaPeerDelivery;
+  if (!peer) return item;
+  if (
+    peer.steerState === undefined
+    && peer.steerMessageUuid === undefined
+    && peer.steerSessionInstanceId === undefined
+    && peer.steerTurnGeneration === undefined
+  ) {
+    return item;
+  }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
+  return {
+    ...item,
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
+  };
+}
+
 export interface AgentInputQueuedMessage {
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
@@ -250,6 +323,7 @@ export interface AgentInputQueuedMessage {
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  deliveryUncertain?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;
@@ -259,6 +333,7 @@ export interface AgentInputQueuedMessage {
     steerUnconfirmed?: true;
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
+  orcaPeerDelivery?: OrcaPeerDelivery;
   text: string;
   hostAcceptedAtMs?: number;
   readonly originalSyntheticTrigger?: 'continue' | 'generic';

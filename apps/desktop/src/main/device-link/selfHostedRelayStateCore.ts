@@ -115,6 +115,7 @@ export function projectSelfHostedRelayState(facts: RelayStateFacts): SelfHostedR
       deployedAt: deployment.deployedAt,
       active: relay?.relayId === deployment.relayId,
       upgradeAvailable: Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
+      ...(deployment.complete && deployment.updateIncomplete ? { updateIncomplete: true } : {}),
     })),
     deployJob: runtime.deployJob,
     bundledRelayVersion: bundled,

@@ -281,7 +281,7 @@ describe('questionsLookLikeGoalClarification', () => {
 class FakeSession implements SessionLike {
   readonly id: string;
   readonly agentKind: SessionLike['agentKind'];
-  readonly sends: Array<{ content: string; originKind?: string }> = [];
+  readonly sends: Array<{ content: string; originKind?: string; executionActor?: unknown }> = [];
   private listener: ((event: AgentEvent) => void) | null = null;
   running = false;
   generation = 0;
@@ -297,10 +297,10 @@ class FakeSession implements SessionLike {
 
   async send(
     message: { type: 'user'; content: string } | string,
-    opts?: { origin?: { kind?: string }; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
+    opts?: { origin?: { kind?: string }; executionActor?: unknown; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
   ): Promise<SessionSendResult> {
     const content = typeof message === 'string' ? message : message.content;
-    this.sends.push({ content, originKind: opts?.origin?.kind });
+    this.sends.push({ content, originKind: opts?.origin?.kind, executionActor: opts?.executionActor });
     opts?.onDispatching?.();
     const accepted = opts?.onAccepted?.();
     if (accepted) await accepted;
@@ -2250,7 +2250,7 @@ describe('GoalController', () => {
     }
   });
 
-  it('rejects a committed update when a turn refinement supersedes its objective', async () => {
+  it('preserves a committed objective update when an obsolete turn reports refined_objective during marker persistence', async () => {
     let requestedMarkerCalls = 0;
     let refinedMarkerCalls = 0;
     let releaseRequestedMarker!: () => void;
@@ -2281,11 +2281,15 @@ describe('GoalController', () => {
     expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseRequestedMarker();
 
-    await expect(updatePromise).rejects.toBeInstanceOf(GoalUpdateSupersededError);
-    expect(refinedMarkerCalls).toBe(1);
-    expect(await local.storage.get('s1')).toMatchObject({
-      objective: 'refined by turn',
+    await expect(updatePromise).resolves.toMatchObject({
+      objective: 'requested objective',
       turnsUsed: 1,
+    });
+    expect(refinedMarkerCalls).toBe(0);
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'requested objective',
+      turnsUsed: 1,
+      lastReason: null,
     });
   });
 
@@ -2709,6 +2713,189 @@ describe('GoalController', () => {
     const st = await h.storage.get('s1');
     expect(st?.tokensUsed).toBe(1050);
     expect(st?.status).toBe(type === 'error' ? 'blocked' : 'budgetLimited');
+  });
+
+  it.each(['complete', 'continue', 'blocked', 'waiting'] as const)(
+    'settles an in-flight goal turn as clean continue when the user replaced the objective before %s',
+    async (verdict) => {
+      await startGoal(h, 'first objective');
+      expect(h.session.sends[0].content).toContain('first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+      expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'replacement objective' });
+      expect(h.session.sends).toHaveLength(1);
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 42,
+        verdictJson: `\`\`\`json\n${JSON.stringify({
+          goal_status: verdict,
+          reason: 'stale first-objective note',
+        })}\n\`\`\``,
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(h.updates.at(-1)?.goal).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        lastReason: null,
+      });
+      expect(h.updates.at(-1)?.goal?.waitingSince).toBeNull();
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 42,
+        lastReason: null,
+      });
+      expect(h.session.sends).toHaveLength(2);
+      expect(h.session.sends[1]?.content).toContain('replacement objective');
+      expect(h.session.sends[1]?.content).not.toContain('stale first-objective note');
+
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 18,
+        verdictJson: '```json\n{"goal_status":"complete","reason":"replacement done"}\n```',
+      });
+      await tick();
+      expect(await h.storage.get('s1')).toBeNull();
+      expect(h.completions).toHaveLength(1);
+      expect(h.completions[0].summary).toMatchObject({
+        turnsUsed: 2,
+        tokensUsed: 60,
+        reason: 'replacement done',
+      });
+    },
+  );
+
+  it('does not let an obsolete continue turn refined_objective overwrite a user-replaced objective or leak its reason', async () => {
+    await startGoal(h, 'first objective');
+    expect(h.session.sends[0].content).toContain('first objective');
+    await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+    const updatedMarkersAfterEdit = h.userMessages.filter((m) => m.updated === true).length;
+
+    h.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 30,
+      verdictJson:
+        '```json\n{"goal_status":"continue","reason":"old refinement reason","refined_objective":"first objective refined"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'active',
+      objective: 'replacement objective',
+      turnsUsed: 1,
+      tokensUsed: 30,
+      lastReason: null,
+    });
+    expect(h.userMessages.filter((m) => m.updated === true)).toHaveLength(updatedMarkersAfterEdit);
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.session.sends[1]?.content).toContain('replacement objective');
+    expect(h.session.sends[1]?.content).not.toContain('old refinement reason');
+  });
+
+  it('does not let an obsolete blocked verdict block a user-replaced objective, while blocking on the replacement turn still blocks', async () => {
+    await startGoal(h, 'first objective');
+    await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+
+    h.session.emitGoalTurn({
+      toolUse: false,
+      tokens: 20,
+      verdictJson: '```json\n{"goal_status":"blocked","reason":"missing secret for first objective"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'active',
+      objective: 'replacement objective',
+      turnsUsed: 1,
+      tokensUsed: 20,
+      noProgressStreak: 0,
+      lastReason: null,
+    });
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.session.sends[1]?.content).toContain('replacement objective');
+    expect(h.session.sends[1]?.content).not.toContain('missing secret for first objective');
+
+    h.session.emitGoalTurn({
+      toolUse: false,
+      tokens: 15,
+      verdictJson: '```json\n{"goal_status":"blocked","reason":"missing secret for replacement objective"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'blocked',
+      objective: 'replacement objective',
+      turnsUsed: 2,
+      tokensUsed: 35,
+      lastReason: 'missing secret for replacement objective',
+    });
+    expect(h.session.sends).toHaveLength(2);
+  });
+
+  it.each(['complete', 'blocked'] as const)(
+    'still enforces maxTurns and token budget when an obsolete %s turn finishes after objective replacement',
+    async (verdict) => {
+      await startGoal(h, 'first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective', maxTurns: 1 });
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 42,
+        verdictJson: `\`\`\`json\n${JSON.stringify({ goal_status: verdict, reason: 'old outcome' })}\n\`\`\``,
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'budgetLimited',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 42,
+      });
+      expect(h.session.sends).toHaveLength(1);
+    },
+  );
+
+  it.each(['complete', 'none'] as const)(
+    'does not pause a newly replaced objective on noProgressLimit from an obsolete turn without tools (verdict: %s)',
+    async (verdictMode) => {
+      await startGoal(h, 'first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective', noProgressLimit: 1 });
+      h.session.emitGoalTurn({
+        toolUse: false,
+        tokens: 15,
+        ...(verdictMode === 'complete'
+          ? { verdictJson: '```json\n{"goal_status":"complete","reason":"first done without tools"}\n```' }
+          : {}),
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 15,
+        noProgressStreak: 0,
+        lastReason: null,
+      });
+      expect(h.session.sends).toHaveLength(2);
+      expect(h.session.sends[1]?.content).toContain('replacement objective');
+    },
+  );
+
+  it('keeps clarification-refined first turn completion unaffected when user did not replace objective via updateGoal', async () => {
+    await startGoal(h, '想想');
+    await h.controller.applyClarificationAnswer('s1', { q: '整理工作环境' }, [
+      { options: [{ label: '想想' }, { label: '整理工作环境' }] },
+    ]);
+    h.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 25,
+      verdictJson: '```json\n{"goal_status":"complete","reason":"clarified done"}\n```',
+    });
+    await tick();
+    expect(await h.storage.get('s1')).toBeNull();
+    expect(h.completions).toHaveLength(1);
+    expect(h.completions[0].summary).toMatchObject({ turnsUsed: 1, tokensUsed: 25, reason: 'clarified done' });
   });
 
   it('on complete: persists a completion record, clears the row, emits null, no continuation', async () => {
@@ -3816,6 +4003,66 @@ describe('GoalController', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['limits', 'failed edit', 'open', 'objective', 'pause', 'dispose'])(
+    'handles a quota reset during an idle goal operation: %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const local = makeController({ now: () => Date.now() });
+      try {
+        await local.storage.set(seededGoal({
+          status: 'usageLimited', usageResetAt: 2_000, lastReason: 'usage limit reached',
+        }));
+        await local.controller.resumeActiveGoals();
+        const get = local.storage.get.bind(local.storage);
+        const update = local.storage.update.bind(local.storage);
+        if (scenario === 'open') {
+          vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+            entered.resolve();
+            await gate.promise;
+            return get(id);
+          });
+        } else {
+          vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+            entered.resolve();
+            await gate.promise;
+            if (scenario === 'failed edit') throw new Error('save failed');
+            return update(id, patch);
+          });
+        }
+        const operation = scenario === 'open'
+          ? local.controller.resumeOnOpen('s1')
+          : local.controller.updateGoal('s1', scenario === 'limits' || scenario === 'failed edit'
+            ? { maxTurns: 30, budgetTokens: 500 }
+            : { objective: 'new objective' });
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(local.session.sends).toHaveLength(0);
+        const stop = scenario === 'pause' ? local.controller.pauseGoal('s1')
+          : scenario === 'dispose' ? local.controller.dispose() : undefined;
+        gate.resolve();
+        if (scenario === 'failed edit') await expect(operation).rejects.toThrow('save failed');
+        else await operation;
+        await stop;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const state = await get('s1');
+        if (scenario === 'limits') expect(state).toMatchObject({ maxTurns: 30, budgetTokens: 500 });
+        if (scenario === 'objective') expect(state?.objective).toBe('new objective');
+        expect(state?.status).toBe(scenario === 'pause' ? 'paused' : scenario === 'dispose' ? 'usageLimited' : 'active');
+        expect(local.session.sends).toHaveLength(stop ? 0 : 1);
+        expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(
+          stop || scenario === 'objective' ? 0 : 1,
+        );
+      } finally {
+        gate.resolve();
+        await local.controller.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('restores quota auto-resume when resetAt passes while a busy /goal is being rejected', async () => {
     vi.useFakeTimers();
@@ -5612,6 +5859,45 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([
+    'Policy denied due to quota rule',
+    'Policy denied: rate limit policy triggered',
+    'Policy denied: request timeout or overloaded_error',
+    'Policy cancelled and stopped this guest turn',
+  ])('blocks a goal without pausing or retrying on acp-policy-refusal: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-policy-refusal', message,
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }
@@ -6206,4 +6492,544 @@ it('keeps a busy manual Resume queued when /goal rejects the deferred boundary i
     await local.controller.dispose();
     vi.useRealTimers();
   }
+});
+
+it.each([
+  { maxTurns: null, status: 'active', lastReason: null },
+  { maxTurns: 1, status: 'budgetLimited', lastReason: 'max turns reached (1/1)' },
+])('settles an old refinement against the edited goal and budget ($status)', async ({ maxTurns, status, lastReason }) => {
+  const entered = Promise.withResolvers<void>();
+  const accountLimit = Promise.withResolvers<AccountLimitInfo | null>();
+  const getAccountLimit = vi.fn(async (): Promise<AccountLimitInfo | null> => null);
+  const local = makeController({ getAccountLimit });
+  await startGoal(local, 'old objective');
+  getAccountLimit.mockImplementationOnce(() => {
+    entered.resolve();
+    return accountLimit.promise;
+  });
+  local.session.emitGoalTurn({
+    toolUse: true, tokens: 17,
+    verdictJson: '```json\n{"goal_status":"continue","reason":"old reason","refined_objective":"old refinement"}\n```',
+  });
+  await entered.promise;
+  const edit = local.controller.updateGoal('s1', { objective: 'new objective', maxTurns });
+  void edit.catch(() => {});
+  try {
+    await vi.waitFor(async () => expect((await local.storage.get('s1'))?.objective).toBe('new objective'));
+    accountLimit.resolve(null);
+    await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'new objective', turnsUsed: 1, tokensUsed: 17, status, lastReason,
+    }));
+    await expect(edit).resolves.toMatchObject({ objective: 'new objective' });
+    expect(local.userMessages.filter(message => message.updated).map(message => message.content)).toEqual(['new objective']);
+  } finally {
+    accountLimit.resolve(null);
+    await edit.catch(() => {});
+    await local.controller.dispose();
+  }
+});
+
+it.each(['complete', 'blocked', 'waiting'] as const)(
+  'settles a %s verdict against an edit committed during the first state read',
+  async goalStatus => {
+    const local = makeController();
+    await startGoal(local, 'old objective');
+    const snapshot = await local.storage.get('s1');
+    const readStarted = Promise.withResolvers<void>();
+    const firstRead = Promise.withResolvers<GoalState | null>();
+    vi.spyOn(local.storage, 'get').mockImplementationOnce(() => {
+      readStarted.resolve();
+      return firstRead.promise;
+    });
+    local.session.emitGoalTurn({
+      toolUse: true, tokens: 17,
+      verdictJson: `\`\`\`json\n{"goal_status":"${goalStatus}","reason":"old reason"}\n\`\`\``,
+    });
+    await readStarted.promise;
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect((await local.storage.get('s1'))?.objective).toBe('new objective'));
+      firstRead.resolve(snapshot);
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17, lastReason: null,
+      });
+      expect(local.completions).toEqual([]);
+    } finally {
+      firstRead.resolve(snapshot);
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  },
+);
+
+it('does not commit a panel edit read while the goal is completing', async () => {
+  const completing = Promise.withResolvers<void>();
+  const finishCompletion = Promise.withResolvers<void>();
+  const local = makeController({
+    persistGoalCompletion: () => {
+      completing.resolve();
+      return finishCompletion.promise;
+    },
+  });
+  await startGoal(local, 'old objective');
+  const snapshot = await local.storage.get('s1');
+  const readStarted = Promise.withResolvers<void>();
+  const editRead = Promise.withResolvers<GoalState | null>();
+  vi.spyOn(local.storage, 'get').mockImplementationOnce(() => {
+    readStarted.resolve();
+    return editRead.promise;
+  });
+  const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+  void edit.catch(() => {});
+  await readStarted.promise;
+  local.session.emitGoalTurn({
+    toolUse: true, tokens: 17,
+    verdictJson: '```json\n{"goal_status":"complete","reason":"done"}\n```',
+  });
+  try {
+    await completing.promise;
+    editRead.resolve(snapshot);
+    await tick();
+    finishCompletion.resolve();
+    await expect(edit).resolves.toBeNull();
+    expect(local.userMessages.filter(message => message.updated)).toHaveLength(0);
+  } finally {
+    editRead.resolve(snapshot);
+    finishCompletion.resolve();
+    await edit.catch(() => {});
+    await local.controller.dispose();
+  }
+});
+
+it('keeps a clarification already writing when an old refinement settles', async () => {
+  const local = makeController();
+  await startGoal(local, 'old objective');
+  const writeStarted = Promise.withResolvers<void>();
+  const finishWrite = Promise.withResolvers<void>();
+  const update = local.storage.update.bind(local.storage);
+  vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+    writeStarted.resolve();
+    await finishWrite.promise;
+    return update(id, patch);
+  });
+  const answer = local.controller.applyClarificationAnswer('s1', { q: 'clarified objective' }, [
+    { options: [{ label: 'old objective' }, { label: 'clarified objective' }] },
+  ]);
+  try {
+    await writeStarted.promise;
+    local.session.emitGoalTurn({
+      toolUse: true, tokens: 17,
+      verdictJson: '```json\n{"goal_status":"continue","reason":"continue","refined_objective":"old refinement"}\n```',
+    });
+    await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'old objective', turnsUsed: 1, tokensUsed: 17,
+    }));
+    finishWrite.resolve();
+    await answer;
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'clarified objective', turnsUsed: 1, tokensUsed: 17,
+    });
+    expect(local.userMessages.filter(message => message.updated).map(message => message.content))
+      .toEqual(['clarified objective']);
+  } finally {
+    finishWrite.resolve();
+    await answer;
+    await local.controller.dispose();
+  }
+});
+
+it('drops the stale verdict after a panel edit on a goal that auto-resumed from a rejected busy /goal', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const local = makeController({ now: () => Date.now() });
+  try {
+    await local.storage.set(seededGoal({
+      status: 'usageLimited',
+      usageResetAt: 2_000,
+      lastReason: 'usage limit reached',
+    }));
+    await local.controller.resumeActiveGoals();
+    local.session.running = true;
+    local.session.generation = 1;
+    await expect(local.controller.setGoal({ sessionId: 's1', objective: 'rejected objective' }))
+      .rejects.toThrow('still running');
+    local.session.running = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(local.session.sends).toHaveLength(1);
+    expect(local.session.sends[0]?.content).toContain('old objective');
+
+    await local.controller.updateGoal('s1', { objective: 'replacement objective' });
+    local.session.emitGoalTurn({
+      toolUse: true,
+      verdictJson: '```json\n{"goal_status":"complete","reason":"stale"}\n```',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(local.completions).toHaveLength(0);
+    expect(await local.storage.get('s1')).toMatchObject({
+      status: 'active',
+      objective: 'replacement objective',
+      lastReason: null,
+    });
+    expect(local.session.sends).toHaveLength(2);
+    expect(local.session.sends[1]?.content).toContain('replacement objective');
+  } finally {
+    await local.controller.dispose();
+    vi.useRealTimers();
+  }
+});
+
+describe('Goal settlement with a late objective edit boundary', () => {
+  async function startPendingSettlement() {
+    const entered = Promise.withResolvers<void>();
+    const limit = Promise.withResolvers<AccountLimitInfo | null>();
+    const getAccountLimit = vi.fn(async (): Promise<AccountLimitInfo | null> => null);
+    const local = makeController({ getAccountLimit });
+    await startGoal(local, 'old objective');
+    const writes = vi.spyOn(local.storage, 'update');
+    getAccountLimit.mockImplementationOnce(() => {
+      entered.resolve();
+      return limit.promise;
+    });
+    local.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 17,
+      verdictJson: '```json\n{"goal_status":"continue","reason":"still working"}\n```',
+    });
+    await entered.promise;
+    return { local, limit, writes };
+  }
+
+  it.each([
+    { scenario: 'an intervening ordinary terminal during a saved edit', editObjective: true, ordinaryTerminal: true },
+    { scenario: 'only the Goal terminal during a saved edit', editObjective: true, ordinaryTerminal: false },
+    { scenario: 'an intervening ordinary terminal without an edit', editObjective: false, ordinaryTerminal: true },
+  ])('settles and continues after $scenario', async ({ editObjective, ordinaryTerminal }) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const objective = editObjective ? 'new objective' : 'old objective';
+    const edit = editObjective ? local.controller.updateGoal('s1', { objective }) : undefined;
+    void edit?.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+        objective, turnsUsed: 0, tokensUsed: 0,
+      }));
+      if (ordinaryTerminal) {
+        local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+        await tick();
+        expect(await local.storage.get('s1')).toMatchObject({ objective, turnsUsed: 0, tokensUsed: 0 });
+      }
+
+      limit.resolve(null);
+      await vi.waitFor(async () => expect({
+        state: await local.storage.get('s1'), sent: local.session.sends.length,
+      }).toMatchObject({
+        state: { objective, status: 'active', turnsUsed: 1, tokensUsed: 17 },
+        sent: 2,
+      }));
+      expect(local.session.sends[1]?.content).toContain(objective);
+      if (edit) await expect(edit).resolves.toMatchObject({ objective });
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+    } finally {
+      limit.resolve(null);
+      await edit?.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it.each(['pause', 'clear'] as const)('does not settle a late Goal terminal after %s following an edit', async (action) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({ objective: 'new objective' }));
+      local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+      if (action === 'pause') await local.controller.pauseGoal('s1');
+      else await local.controller.clearGoal('s1');
+
+      limit.resolve(null);
+      await edit.catch(() => {});
+      await tick();
+      if (action === 'pause') {
+        expect(await local.storage.get('s1')).toMatchObject({
+          objective: 'new objective', status: 'paused', turnsUsed: 0, tokensUsed: 0,
+        });
+      } else {
+        expect(await local.storage.get('s1')).toBeNull();
+      }
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(0);
+      expect(local.session.sends).toHaveLength(1);
+    } finally {
+      limit.resolve(null);
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it('keeps the first terminal usage while the objective marker is being saved', async () => {
+    const entered = Promise.withResolvers<void>();
+    const releaseMarker = Promise.withResolvers<void>();
+    const local = makeController({
+      persistUserMessage: async (_sessionId, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          entered.resolve();
+          await releaseMarker.promise;
+        }
+      },
+    });
+    await startGoal(local, 'old objective');
+    const writes = vi.spyOn(local.storage, 'update');
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await entered.promise;
+      local.session.emitGoalTurn({ toolUse: true, tokens: 17 });
+      await tick();
+      local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({ turnsUsed: 0, tokensUsed: 0 });
+
+      releaseMarker.resolve();
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17,
+      });
+      await vi.waitFor(() => expect(local.session.sends).toHaveLength(2));
+      expect(local.session.sends[1]?.content).toContain('new objective');
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+    } finally {
+      releaseMarker.resolve();
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([false, true])('keeps the second edit while waiting for account limits (limited: %s)', async (limited) => {
+    const { local, limit, writes } = await startPendingSettlement();
+    const edits: Promise<unknown>[] = [];
+    try {
+      for (const objective of ['first edit', 'second edit']) {
+        const edit = local.controller.updateGoal('s1', { objective });
+        edits.push(edit);
+        void edit.catch(() => {});
+        await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+          objective, turnsUsed: 0, tokensUsed: 0,
+        }));
+        local.session.emitGoalTurn({ origin: 'user', tokens: 83 });
+        await tick();
+      }
+
+      limit.resolve(limited ? { limited: true, resetAtMs: Date.now() + 500_000 } : null);
+      await Promise.allSettled(edits);
+      await vi.waitFor(async () => expect({
+        state: await local.storage.get('s1'), sent: local.session.sends.length,
+      }).toMatchObject({
+        state: {
+          objective: 'second edit', status: limited ? 'usageLimited' : 'active', turnsUsed: 1, tokensUsed: 17,
+        },
+        sent: limited ? 1 : 2,
+      }));
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+        ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+      ]);
+      await expect(edits.at(-1)).resolves.toMatchObject({ objective: 'second edit' });
+      if (!limited) expect(local.session.sends[1]?.content).toContain('second edit');
+    } finally {
+      limit.resolve(null);
+      await Promise.allSettled(edits);
+      await local.controller.dispose();
+    }
+  });
+});
+
+describe('goal usage that arrives at the end of a turn', () => {
+  const goal = { turnOrigin: { kind: 'goal' }, sessionTurnGeneration: 1 } as const;
+  const piUsage = (tokens: number) => ({
+    inputTokens: tokens - 5, outputTokens: 5, cacheReadTokens: 100, cacheCreationTokens: 0,
+  });
+  const piDone = (tokens: number, status = 'completed') => ({
+    ...goal, type: 'done', source: 'pi',
+    data: { type: 'pi/agent_settled', status, result: '', usage: piUsage(tokens) },
+  }) as AgentEvent;
+  const piError = (tokens: number) => ({
+    ...goal, type: 'error', source: 'pi',
+    data: { isTerminal: true, message: 'request failed', usage: piUsage(tokens) },
+  }) as AgentEvent;
+  const idle = (source: 'pi' | 'codex', tokens: number, generation = 1) => ({
+    type: 'status', source, sessionTurnGeneration: generation,
+    data: { status: 'Done', isRunning: false, tokenUsage: tokens },
+  }) as AgentEvent;
+  const codexDone = (usage?: { promptTokens: number; completionTokens: number }) => ({
+    ...goal, type: 'done', source: 'codex',
+    data: { type: 'codex/event/task_complete', ...(usage ? { usage } : {}) },
+  }) as AgentEvent;
+  const codexError = {
+    ...goal, type: 'error', source: 'codex',
+    data: { isTerminal: true, message: 'request failed' },
+  } as AgentEvent;
+
+  it('stops at the token budget when Pi reports usage after the done event', async () => {
+    const h = makeController();
+    await startGoal(h);
+    await h.controller.updateGoal('s1', { budgetTokens: 17 });
+    h.session.emit(piDone(17));
+    h.session.emit(idle('pi', 17));
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({
+      status: 'budgetLimited', turnsUsed: 1, tokensUsed: 17,
+    }));
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    await h.controller.dispose();
+  });
+
+  it.each([
+    { name: 'a Pi done that has no status after it', events: [piDone(17, 'cancelled')] },
+    { name: 'a Pi error that has no status after it', events: [piError(17)] },
+    { name: 'a Pi retry that ends in error, status and done', events: [piError(17), idle('pi', 17), piDone(17, 'failed')] },
+    { name: 'a cancelled Codex turn whose status follows done', events: [codexDone(), idle('codex', 17)] },
+    { name: 'a failed Codex turn whose done follows the error', events: [codexError, codexDone({ promptTokens: 12, completionTokens: 5 })] },
+    {
+      name: 'a failed Codex turn with a status before its done',
+      events: [codexError, idle('codex', 900), codexDone({ promptTokens: 12, completionTokens: 5 })],
+    },
+    {
+      name: 'a Codex turn that reports done twice',
+      events: [codexDone({ promptTokens: 12, completionTokens: 5 }), codexDone({ promptTokens: 90, completionTokens: 9 })],
+    },
+  ])('counts the usage of $name once', async ({ events }) => {
+    const h = makeController();
+    await startGoal(h);
+    const writes = vi.spyOn(h.storage, 'update');
+    for (const event of events) h.session.emit(event);
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({ turnsUsed: 1, tokensUsed: 17 }));
+    await tick();
+    expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+      ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+    ]);
+    await h.controller.dispose();
+  });
+
+  it('does not take usage from a later turn for a turn that ended without any', async () => {
+    const h = makeController();
+    await startGoal(h);
+    h.session.emit(codexDone());
+    h.session.emit(idle('codex', 83, 2));
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({ turnsUsed: 1, tokensUsed: 0 }));
+    await h.controller.dispose();
+  });
+
+  it('counts only the old turn usage after the objective was replaced', async () => {
+    const entered = Promise.withResolvers<void>();
+    const releaseMarker = Promise.withResolvers<void>();
+    const h = makeController({
+      persistUserMessage: async (_sessionId, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          entered.resolve();
+          await releaseMarker.promise;
+        }
+      },
+    });
+    await startGoal(h, 'old objective');
+    const edit = h.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await entered.promise;
+      h.session.emit(piDone(17));
+      h.session.emit(idle('pi', 17));
+      h.session.emit({
+        ...goal, type: 'text', source: 'pi',
+        data: { text: '```json\n{"goal_status":"complete","reason":"late"}\n```', isFinal: true },
+      } as AgentEvent);
+      h.session.emit(idle('pi', 83, 2));
+      h.session.emit({ ...piDone(83), turnOrigin: { kind: 'user' }, sessionTurnGeneration: 2 } as AgentEvent);
+      releaseMarker.resolve();
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17,
+      });
+      expect(h.completions).toEqual([]);
+    } finally {
+      releaseMarker.resolve();
+      await edit.catch(() => {});
+      await h.controller.dispose();
+    }
+  });
+});
+
+describe('goal usage of a Host silent-stop segment', () => {
+  type Phase = 'segment' | 'settled-segment';
+  const turn = (generation: number) => ({ sessionTurnGeneration: generation, turnScope: 'turn' as const });
+  const piDone = (tokens: number | null, generation = 1) => ({
+    ...turn(generation), type: 'done', source: 'pi', turnOrigin: { kind: 'goal' },
+    data: { type: 'pi/agent_settled', status: 'completed', result: '', silentStop: true,
+      ...(tokens === null ? {} : { usage: { inputTokens: tokens - 5, outputTokens: 5 } }) },
+  }) as AgentEvent;
+  const claudeDone = (generation = 1) => ({
+    ...turn(generation), type: 'done', source: 'claude-code', turnOrigin: { kind: 'goal' },
+    data: { silentStop: true },
+  }) as AgentEvent;
+  const idle = (source: 'pi' | 'claude-code', tokens: number, generation = 1) => ({
+    ...turn(generation), type: 'status', source, data: { status: 'Done', isRunning: false, tokenUsage: tokens },
+  }) as AgentEvent;
+
+  async function run(events: Array<[AgentEvent, Phase?] | 'continue'>) {
+    let generation = 1;
+    let observe: ((event: AgentEvent, phase?: Phase) => void) | undefined;
+    const h = makeController({
+      getDefaults: () => ({ ...DEFAULT_LIMITS, budgetTokens: 25 }),
+      withGoalTurn: (_id, signal, dispatch) => dispatch(h.session, signal, () => {}, () => {}, (_reserved, listener) => {
+        observe = listener;
+        return { session: h.session, get generation() { return generation; }, settled: Promise.resolve() };
+      }),
+    });
+    vi.spyOn(h.session, 'send').mockImplementation(async (message, rawOpts) => {
+      const opts = rawOpts as { onDispatching?: () => void; onTurnReserved?: (value: number) => void } | undefined;
+      h.session.sends.push({ content: typeof message === 'string' ? message : message.content });
+      opts?.onDispatching?.();
+      opts?.onTurnReserved?.(generation);
+      return { accepted: true };
+    });
+    await startGoal(h);
+    const writes = vi.spyOn(h.storage, 'update');
+    for (const step of events) {
+      if (step === 'continue') generation += 1;
+      else observe!(step[0], step[1]);
+    }
+    await vi.waitFor(async () => expect((await h.storage.get('s1'))?.turnsUsed).toBe(1));
+    await tick();
+    const recorded = writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined);
+    const state = await h.storage.get('s1');
+    await h.controller.dispose();
+    return { tokens: state?.tokensUsed, status: state?.status, writes: recorded.length };
+  }
+
+  const settled = (event: AgentEvent): [AgentEvent, Phase] => [event, 'settled-segment'];
+  it.each<{ name: string; tokens: number; events: Array<[AgentEvent, Phase?] | 'continue'> }>([
+    { name: 'Pi: done, status, settled', tokens: 17,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: status, done, settled', tokens: 17,
+      events: [[idle('pi', 17)], [piDone(17), 'segment'], settled(piDone(17))] },
+    { name: 'Pi: done, status twice, settled', tokens: 17,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: status, done, status, settled', tokens: 17,
+      events: [[idle('pi', 17)], [piDone(17), 'segment'], [idle('pi', 17)], settled(piDone(17))] },
+    { name: 'Pi: done without a status', tokens: 17,
+      events: [[piDone(17), 'segment'], settled(piDone(17))] },
+    { name: 'Pi: done without usage, then status', tokens: 17,
+      events: [[piDone(null), 'segment'], [idle('pi', 17)], settled(piDone(null))] },
+    { name: 'Pi: done, status, next segment', tokens: 22,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], 'continue', [idle('pi', 5, 2)], [piDone(5, 2)]] },
+    { name: 'Pi: done, status, next silent stop', tokens: 22,
+      events: [[piDone(17), 'segment'], [idle('pi', 17)], 'continue',
+        [piDone(5, 2), 'segment'], [idle('pi', 5, 2)], settled(piDone(5, 2))] },
+    { name: 'Pi: done without a status, next segment with status only', tokens: 22,
+      events: [[piDone(17), 'segment'], 'continue', [idle('pi', 5, 2)], [piDone(null, 2)]] },
+    { name: 'Claude: status, done, settled', tokens: 17,
+      events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], settled(claudeDone())] },
+    { name: 'Claude: status, done, next segment', tokens: 22,
+      events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], 'continue', [idle('claude-code', 5, 2)], [claudeDone(2)]] },
+  ])('counts $name once', async ({ tokens, events }) => {
+    expect(await run(events)).toEqual({ tokens, status: 'active', writes: 1 });
+  });
 });

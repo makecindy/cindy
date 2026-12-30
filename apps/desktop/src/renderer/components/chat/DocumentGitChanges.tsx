@@ -13,6 +13,11 @@ export interface DocumentGitTarget {
 
 type ChangeResult = FileDiff[] | 'unavailable' | 'error';
 
+export interface DocumentGitOutcome {
+  target: DocumentGitTarget;
+  fresh: boolean;
+}
+
 async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget): Promise<ChangeResult> {
   const { fileBrowser, gitReview } = window.electronAPI;
   const [directory, file] = await Promise.all([
@@ -36,22 +41,35 @@ async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget
   return [unstaged.diff, staged.diff].filter((diff): diff is FileDiff => diff !== null);
 }
 
-export default function DocumentGitChanges({ target }: { target: DocumentGitTarget }) {
+export default function DocumentGitChanges({ target, onSettled }: {
+  target: DocumentGitTarget;
+  onSettled(outcome: DocumentGitOutcome): void;
+}) {
   const { t } = useTranslation();
-  const [result, setResult] = useState<ChangeResult | null>(null);
+  const [snapshot, setSnapshot] = useState<{ target: DocumentGitTarget; result: ChangeResult } | null>(null);
   useEffect(() => {
     let current = true;
-    void readChanges(target).then(
-      value => { if (current) setResult(value); },
-      () => { if (current) setResult('error'); },
-    );
+    const finish = (result: ChangeResult) => {
+      if (current) setSnapshot({ target, result });
+    };
+    void readChanges(target).then(finish, () => finish('error'));
     return () => { current = false; };
   }, [target]);
 
+  useEffect(() => {
+    if (snapshot?.target === target) {
+      onSettled({ target, fresh: Array.isArray(snapshot.result) });
+    }
+  }, [snapshot, target, onSettled]);
+
+  const loading = snapshot?.target !== target;
+  const result = snapshot?.target.sessionId === target.sessionId
+    && snapshot.target.workingDir === target.workingDir && snapshot.target.relPath === target.relPath
+    ? snapshot.result : null;
   if (!Array.isArray(result) || !result.length) {
     return (
       <div role="status" className="flex flex-1 items-center justify-center p-4 text-sm text-[var(--text-secondary)]">
-        {result === null ? t('rightSidebar.review.loadingTitle')
+        {loading ? t('rightSidebar.review.loadingTitle')
           : result === 'error' ? t('rightSidebar.review.errorTitle')
             : result === 'unavailable' ? t('rightSidebar.review.disabled.non-git.title')
               : t('rightSidebar.review.emptyTitle')}
@@ -59,15 +77,22 @@ export default function DocumentGitChanges({ target }: { target: DocumentGitTarg
     );
   }
   return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4 select-text">
-      {result.map(diff => (
-        <section key={diff.source} className="min-w-0">
-          <h3 className="mb-2 text-xs font-medium text-[var(--text-secondary)]">
-            {diff.source === 'unstaged' ? t('rightSidebar.review.source.unstaged') : t('rightSidebar.review.source.staged')}
-          </h3>
-          <PlainUnifiedDiff diff={diff} />
-        </section>
-      ))}
-    </div>
+    <>
+      {loading && (
+        <div role="status" className="shrink-0 px-4 text-sm text-[var(--text-secondary)]">
+          {t('rightSidebar.review.loadingTitle')}
+        </div>
+      )}
+      <div aria-busy={loading} className="min-h-0 flex-1 space-y-5 overflow-auto p-4 select-text">
+        {result.map(diff => (
+          <section key={diff.source} className="min-w-0">
+            <h3 className="mb-2 text-xs font-medium text-[var(--text-secondary)]">
+              {diff.source === 'unstaged' ? t('rightSidebar.review.source.unstaged') : t('rightSidebar.review.source.staged')}
+            </h3>
+            <PlainUnifiedDiff diff={diff} />
+          </section>
+        ))}
+      </div>
+    </>
   );
 }

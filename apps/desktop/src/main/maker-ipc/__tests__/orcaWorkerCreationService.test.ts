@@ -993,7 +993,7 @@ describe('Worker creation rollback after bootstrap', () => {
 
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
-  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
+  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', fastMode: false, permissionMode: 'bypassPermissions' }));
 
   it('uses the selected companion route rather than temporary Worker preferences', async () => {
     const admit = admitted();
@@ -1027,7 +1027,7 @@ describe('plugin engine Worker', () => {
         : undefined,
     }));
     const admit = vi.fn(({ model, effort }: { model: string; effort?: unknown }) => ({
-      model, effort: typeof effort === 'string' ? effort : 'medium', permissionMode: 'auto',
+      model, effort: typeof effort === 'string' ? effort : 'medium', fastMode: false, permissionMode: 'auto',
     }));
     const { deps, service } = createDeps({
       modelGroupStart: { prepare },
@@ -1050,6 +1050,22 @@ describe('plugin engine Worker', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'acp', model: expectedModel, effort: expectedEffort, modelGroupStart: 'team-route-receipt',
     }));
+  });
+
+  it('treats Fast as a preference when a model group chooses the plugin engine', async () => {
+    const admit = vi.fn(({ model }: { model: string; fastMode?: unknown; carriedFastMode?: unknown }) => ({
+      model, effort: 'medium', fastMode: false, permissionMode: 'auto',
+    }));
+    const { service } = createDeps({
+      modelGroupStart: { prepare: vi.fn(async () => ({
+        token: 'receipt', route: { agentKind: 'acp' as const, model: 'plain', providerId: PROVIDER, agentDeviceId: null },
+      })) },
+      admitPluginEngineWorker: admit,
+    });
+    expect(await service.createWorker({ leadSessionId: 'lead-1', role: 'developer', label: 'developer', modelGroup: 'r', fast: true }))
+      .toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'plain' } });
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ carriedFastMode: true }));
+    expect(admit.mock.calls[0]![0].fastMode).toBeUndefined();
   });
 
   it('rejects companion creation when the host cannot bind companion identity', async () => {
@@ -1119,7 +1135,7 @@ describe('plugin engine Worker', () => {
   });
 
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
-    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', permissionMode: 'bypassPermissions' }));
+    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', fastMode: false, permissionMode: 'bypassPermissions' }));
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
     const remoteAgent = await service.createWorker({
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',

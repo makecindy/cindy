@@ -42,12 +42,12 @@ import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
-async function flushUntil(predicate: () => boolean | Promise<boolean>, maxTurns = 200): Promise<void> {
-  for (let turn = 0; turn < maxTurns; turn += 1) {
-    if (await predicate()) return;
+async function flushUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 3_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (performance.now() >= deadline) throw new Error(`Condition not met within ${timeoutMs}ms`);
     await new Promise<void>(resolve => setImmediate(resolve));
   }
-  throw new Error('Condition not met within microtask flush budget');
 }
 
 interface ProbeCall {

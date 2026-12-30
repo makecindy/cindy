@@ -138,8 +138,7 @@ export function buildDiscordAdapterCore(
       if (event.speaker.isOwner === true) return undefined;
       return createDiscordChannelTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode) =>
-      mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeDiscordLaneUserId(event.senderId);
       return lane ? receivedHistoryScope('discord', event.contextId, lane.channelId, lane.threadId) : undefined;

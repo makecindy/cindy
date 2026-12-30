@@ -2,6 +2,7 @@ import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess, resolveOpenableBotGroupProcessOrigin } from './BotGroupProcess';
 import { ArrowUpRight, Bot, FileText } from 'lucide-react';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
+import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useBotProfiles } from './botStore';
@@ -37,6 +38,7 @@ import { discardFailedBotGroupSend, editBotGroupSend, retryBotGroupSend, type Bo
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
+import { GroupPluginCard, useGroupPluginPreview } from './GroupPluginShare';
 import { MarkdownRenderer, type MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
@@ -136,7 +138,7 @@ function ReadTailRow() {
   return <div aria-hidden {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="h-5 shrink-0" />;
 }
 
-function BotGroupMessageText({ authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
+function BotGroupMessageText({ pluginShares, authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
   messageKey?: string;
   sidebarSessionId?: string;
   readableLinks?: boolean;
@@ -144,6 +146,7 @@ function BotGroupMessageText({ authorName, content: source, mentionLabels, membe
   readTail?: boolean;
   sharing: boolean;
   self: boolean;
+  pluginShares?: boolean;
   selfActorId?: string;
   authorKind?: BotGroupAuthorKind; authorName: string; content: string; mentionLabels: readonly string[]; members: readonly BotGroupMemberView[];
   mentions: BotGroupMention;
@@ -153,8 +156,10 @@ function BotGroupMessageText({ authorName, content: source, mentionLabels, membe
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState(false);
-  const { quotes, body: content } = useMemo(() => authorKind === 'user'
+  const { quotes, body } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
+  const preview = useGroupPluginPreview(body, !!pluginShares && (authorKind === 'user' || authorKind === 'bot') && !sharing);
+  const content = preview?.caption ?? body;
   const folded = !sharing && authorKind !== 'bot' && isLongPasteText(content);
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
   const ref = useRef<HTMLDivElement>(null);
@@ -228,6 +233,7 @@ function BotGroupMessageText({ authorName, content: source, mentionLabels, membe
           groupMentionSegments={groupMentionSegments} preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
         </div>
       </SessionQuickSendProvider> : null}
+      {preview && <GroupPluginCard {...preview} />}
       {textPreview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: content }}
         onClose={() => setTextPreview(false)} />}
       {readTail && tailRow ? <ReadTailRow /> : null}
@@ -276,6 +282,7 @@ export function BotGroupUnreadDivider({ ref, thread = false }: { ref?: Ref<HTMLD
 }
 
 export interface BotGroupTimelineItemProps {
+  pluginShares?: boolean;
   firstRow?: boolean;
   presentation?: 'bubble' | 'thread';
   topicMode?: boolean;
@@ -715,6 +722,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
     <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope} sidebarSessionId={props.sidebarSessionId}
+      pluginShares={props.pluginShares && !sharing}
       resolveInlineAttachment={inlineAttachments.resolveInlineAttachment}
       onOpenInlineAttachment={inlineAttachments.openInlineAttachment}
       attachments={<BotGroupMessageAttachments attachments={share.attachments} align="start" onRetryAttachment={retryAttachment} />}
@@ -742,7 +750,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             return;
           }
           if (processOrigin.deviceId) remoteProjectsStore.pinSessionOrigin(processOrigin.deviceId, ref.sessionId);
-          void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : undefined).then((route) => {
+          void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : { messageClientId: ref.clientId }).then((route) => {
             const jumpState = ref.clientId
               ? {
                   searchJump: {
@@ -838,7 +846,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        {hasText ? <BotGroupMessageText pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
         <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" readTail={showAttachmentReadTail} onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
@@ -1132,6 +1140,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {hasText ? (
                         <div className="min-w-0">
                           <BotGroupMessageText
+                            pluginShares={props.pluginShares}
                             self={self} selfActorId={props.selfActorId}
                             sharing={sharing}
                             sidebarSessionId={props.sidebarSessionId}
@@ -1273,7 +1282,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
                     {!share && hasText ? (
                       <div className="min-w-0">
-                        <BotGroupMessageText self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                        <BotGroupMessageText pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                           onRichSend={sendRich} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
                           resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} />
                       </div>
@@ -1343,23 +1352,17 @@ function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { ent
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
-  const [slow, setSlow] = useState(false);
+  const announce = useDelayedFlag(sending, 600);
+  const delayed = useDelayedFlag(sending && !blocked, 30_000);
   const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!sending) {
-      setSlow(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setSlow(true), 600);
-    return () => window.clearTimeout(timer);
-  }, [sending]);
+  const showHint = blocked || delayed;
   return (
     <>
-      {sending && slow ? (
-        <p role="status" className={blocked
-          ? cn('select-none text-12 leading-[1.33] text-[var(--text-secondary-mid)]', align === 'end' && 'text-right') : 'sr-only'}>
-          <span className={blocked ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
-          {blocked ? <span>{t('bots.groupChat.outbox.waitingForFailed')}</span> : null}
+      {sending && announce ? (
+        <p role="status" className={showHint ? cn('max-w-full select-none text-12 leading-[1.33]',
+          blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right') : 'sr-only'}>
+          <span className={showHint ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
+          {showHint ? <span>{blocked ? t('bots.groupChat.outbox.waitingForFailed') : t('bots.groupChat.outbox.awaitingConfirmation')}</span> : null}
         </p>
       ) : null}
       {entry.status === 'failed' ? (

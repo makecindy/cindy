@@ -280,7 +280,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
-  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
+  const copyText = !isStreaming && showActionBar ? richAnswerText(stripGoalVerdictBlock(content)) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}

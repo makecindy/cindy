@@ -3,6 +3,8 @@ import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useRefreshWorktreeForSession, useWorktreeForSession } from '@/contexts/WorktreeContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { insertPromptIntoComposer } from '@/lib/composerActionsBus';
+import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { isRecoveredProjectReservation } from '../../../shared/managedWorktreePaths';
 import { dismissWorktreeRestoreBanner, isWorktreeRestoreBannerDismissed } from '@/lib/worktreeRestoreBannerDismissal';
@@ -70,8 +72,9 @@ function RecoveredProjectNotice({ sessionId, generation, busy, style }: NoticePr
 export function WorktreeCheckoutNotice({
   sessionId,
   busy,
+  canRequestCheckout,
   style,
-}: NoticeProps) {
+}: NoticeProps & { canRequestCheckout?: boolean }) {
   const { t } = useTranslation();
   const worktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   if (!worktree?.pendingCommit || !worktree.branch) return null;
@@ -89,6 +92,24 @@ export function WorktreeCheckoutNotice({
       <Info aria-hidden="true" size={14} className="mt-0.5 shrink-0" />
       <span className="min-w-0 break-words">
         {t('chat.worktreeCheckoutPending', { workspace: worktree.name, branch: worktree.branch })}
+        {canRequestCheckout && (
+          <span className="mt-1 block">
+            {t('chat.worktreeCheckoutRecovery')}{' '}
+            <Button
+              variant="secondary"
+              size="xs"
+              compact
+              className="h-auto min-h-6 max-w-full whitespace-normal text-12"
+              onClick={() => {
+                if (!insertPromptIntoComposer({ targetSessionId: sessionId, text: t('chat.worktreeCheckoutRequest') })) {
+                  toast.warning(t('chat.worktreeCheckoutInsertFailed'));
+                }
+              }}
+            >
+              {t('chat.worktreeCheckoutInsert')}
+            </Button>
+          </span>
+        )}
       </span>
     </div>
   );

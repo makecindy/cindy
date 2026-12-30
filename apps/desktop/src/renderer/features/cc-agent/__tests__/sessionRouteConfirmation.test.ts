@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import { resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode } from '@/lib/pluginEngineSelection';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
@@ -92,6 +93,7 @@ function setupPluginRoute(device: string | null, mode: string) {
     makerApiFor: () => api, makerApiForDevice: () => api, refreshServerSession: vi.fn(),
     makerChatStore: { getAgentSwitchIntent: () => mode === 'cancel' },
     switchablePluginEngines: [], resolvePluginEngineSessionSwitchEffort: () => undefined,
+    pluginEngine: null, resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode,
     runningSessionPluginEngineChoice: null, activeSessionPluginEngineChoice: null,
     log: { warn: vi.fn() },
     t: (key: string, params?: { reason?: string }) => params?.reason ?? key,

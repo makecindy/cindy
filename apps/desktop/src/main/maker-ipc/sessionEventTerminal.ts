@@ -20,6 +20,7 @@ import {
   isSuccessfulCodexDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markTurnTriggersSilenced,
   clearCodexPlanRowsForSession,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
@@ -41,6 +42,7 @@ import {
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
 import {
+  isInterruptedTurnDone,
   isTerminalTurnErrorEvent,
   resolveProductTerminalOutcome,
   resolveWorkerTerminalOutcome,
@@ -157,7 +159,8 @@ export interface FinishSessionTerminalEventDeps {
     ReturnType<typeof createWorkerTurnStartSequencer>,
     'waitForStart'
   >;
-  readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced' | 'settleTurn'> | null;
+  readonly turnNotificationRegistry?: (Pick<TurnNotificationRegistry, 'isSilenced' | 'settleTurn'>
+    & Partial<Pick<TurnNotificationRegistry, 'getActiveRecord'>>) | null;
   readonly onQuietSilentTurnArchive?: (
     sessionId: string,
     policy: QuietTurnArchivePolicy,
@@ -186,6 +189,8 @@ export function finishSessionTerminalEvent(
     isRemoteAuthRetry,
     isGatewayProxyTokenRecovery,
     groupLaneInputClientId,
+    groupLaneInputClientIds,
+    stoppedTurnSettled,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
   const childTaskFailureKind =
@@ -265,6 +270,8 @@ export function finishSessionTerminalEvent(
       message?: unknown;
       sdkError?: unknown;
       reason?: unknown;
+      status?: unknown;
+      replyDelivered?: unknown;
       error?: { message?: unknown };
     } | null;
     const productTerminalOutcome = resolveProductTerminalOutcome(event);
@@ -272,13 +279,19 @@ export function finishSessionTerminalEvent(
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
-    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
+    const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
+    const groupReplyDelivered = workerTerminalDoneData?.status === 'cancelled' && workerTerminalDoneData.replyDelivered === true;
+    const groupOutcome = groupTurnInterrupted || groupReplyDelivered ? 'done' : workerTerminalStatus;
+    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder && !stoppedTurnSettled ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
-      outcome: workerTerminalStatus,
-      resultText: workerTerminalFinalText,
-      resultMessageClientId: turnAssistantPersistId,
-      ...(workerTerminalStatus === 'error' ? {
+      activeInputClientIds: groupLaneInputClientIds,
+      pendingSteerAcceptance: prepared.pendingSteerAcceptance,
+      outcome: groupOutcome,
+      ...(groupTurnInterrupted
+        ? { resultText: '', interrupted: true }
+        : { resultText: workerTerminalFinalText, resultMessageClientId: turnAssistantPersistId }),
+      ...(groupOutcome === 'error' ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
         readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
@@ -395,9 +408,11 @@ export function finishSessionTerminalEvent(
             capture: workerTerminalCapture,
           },
         );
-        if (groupLaneInputClientId) {
+        if (groupLaneInputClientId || groupLaneInputClientIds?.length) {
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
+            activeInputClientIds: groupLaneInputClientIds,
+            pendingSteerAcceptance: prepared.pendingSteerAcceptance,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
@@ -487,11 +502,18 @@ export function finishSessionTerminalEvent(
           }
         }
         if (!holdForResume && deps.turnNotificationRegistry) {
+          const silencedOnPurpose =
+            deps.turnNotificationRegistry.getActiveRecord?.(session.id)?.explicitOverride === 'silent';
           const settled = deps.turnNotificationRegistry.settleTurn(
             session.id,
             isSuccessfulDone ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
+          if (settled.silenced && silencedOnPurpose) {
+            const triggerIds = [groupLaneInputClientId, ...(groupLaneInputClientIds ?? [])]
+              .filter((id): id is string => Boolean(id));
+            if (triggerIds.length) void markTurnTriggersSilenced(session.id, triggerIds);
+          }
           if (settled.silenced && settled.quietArchive && settled.turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             deps.onQuietSilentTurnArchive(

@@ -37,6 +37,38 @@ const textOf = (value, locale) => {
 
 const safeString = (value) => (typeof value === 'string' ? value : '');
 
+export function isCompanionActionReady(fields, values) {
+  if (!Array.isArray(fields)) return true;
+  const source = values && typeof values === 'object' ? values : {};
+  return fields.every((field) => {
+    if (!field || field.required !== true) return true;
+    if (field.kind === 'toggle') return true;
+    return typeof source[field.id] === 'string' && source[field.id].trim().length > 0;
+  });
+}
+
+export function companionActionConfirmation(action) {
+  const label = safeString(action?.label) || safeString(action?.id);
+  const raw = action?.confirmation && typeof action.confirmation === 'object' ? action.confirmation : {};
+  return {
+    title: safeString(raw.title) || label,
+    body: safeString(raw.body) || label,
+    confirmLabel: safeString(raw.confirmLabel) || label,
+  };
+}
+
+export function companionActionDecision(confirmation, confirmationOpen, confirmed = false) {
+  if (confirmation && !confirmed) return confirmationOpen ? 'ignore' : 'confirm';
+  return 'execute';
+}
+
+export function companionActionSnapshotMatches(expected, current) {
+  if (!expected || !current) return false;
+  return expected.panelId === current.panelId && expected.actionId === current.actionId
+    && expected.host === current.host && expected.botId === current.botId && expected.revision === current.revision
+    && JSON.stringify(expected.payload) === JSON.stringify(current.payload);
+}
+
 function normalizeField(field, values, locale) {
   if (!field || typeof field !== 'object' || !safeString(field.id)) return null;
   const kind = ['text', 'multiline', 'toggle', 'select'].includes(String(field.kind)) ? String(field.kind) : 'text';
@@ -64,11 +96,14 @@ function normalizeAction(action, values, locale) {
     : [];
   const confirmRaw = action.confirmation && typeof action.confirmation === 'object' ? action.confirmation : null;
   const confirmation = confirmRaw
-    ? {
-        title: textOf(confirmRaw.title, locale),
-        body: textOf(confirmRaw.body, locale),
-        confirmLabel: textOf(confirmRaw.confirmLabel, locale),
-      }
+    ? companionActionConfirmation({
+        label: textOf(action.label, locale) || String(action.id),
+        confirmation: {
+          title: textOf(confirmRaw.title, locale),
+          body: textOf(confirmRaw.body, locale),
+          confirmLabel: textOf(confirmRaw.confirmLabel, locale),
+        },
+      })
     : null;
   return {
     id: String(action.id),
@@ -371,6 +406,9 @@ export class CompanionDetailsService {
       subtitle: textOf(raw?.display?.subtitle, locale),
       timestamp: Number.isFinite(raw?.display?.timestamp) ? Number(raw.display.timestamp) : 0,
       editActionId: entryBlock?.action?.id || '',
+      editConfirmationTitle: entryBlock?.action?.confirmation?.title || '',
+      editConfirmationBody: entryBlock?.action?.confirmation?.body || '',
+      editConfirmationLabel: entryBlock?.action?.confirmation?.confirmLabel || '',
       deleteActionId: removeBlock?.action?.id || '',
       deleteLabel: removeBlock?.action?.label || '',
       deleteConfirmTitle: removeConfirm?.title || '',

@@ -8,7 +8,7 @@ import {
   type TurnContinuationCancellationReason,
   type TurnContinuationState,
 } from '../base-agent.js';
-import type { UserMessage } from '../../types/common.js';
+import { matchEngineKind, type UserMessage } from '../../types/common.js';
 import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type InteractionResolver } from '../../types/events.js';
 import { SNAPSHOT_TASK_ACTIONS } from './snapshot-checkout-text.js';
 
@@ -47,6 +47,12 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
+  const supportsExternalReadCheckout = matchEngineKind(initial.agentKind, {
+    'claude-code': () => true,
+    codex: () => true,
+    pi: () => false,
+    acp: () => false,
+  });
   const readNote = snapshot.recoveredProject?.root
     ? 'The old worktree was removed. You may read the current files in the project directory ' +
       JSON.stringify(snapshot.recoveredProject.root) + ' using the scoped read tools. Do not change that directory. ' +
@@ -61,6 +67,10 @@ export function withProjectCheckout(
     ? readNote + 'Only the task owner can request an isolated checkout.'
     : readNote + 'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
     'For requested plugin or web queries, try approved project queries first. If unavailable, follow the checkout tool description. Never bypass a denial. ' +
+    (supportsExternalReadCheckout
+      ? 'For a user-requested external read, try project queries first. Only if they cannot perform that read, call cindy_request_worktree with purpose external_read. ' +
+        'After checkout, commands and network access still follow the current permissions. '
+      : '') +
     'After a successful checkout request, end this turn immediately. ' +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;

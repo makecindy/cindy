@@ -1,9 +1,11 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -57,7 +59,7 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
 }
 
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
@@ -79,7 +81,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
-  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
@@ -150,8 +152,12 @@ export function localizeAgentError(
     actionRequired?: unknown;
     pluginEngineName?: string;
     queuedModelUnavailable?: boolean;
+    networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
+  }
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return formatAcpActionRequiredMessage(
       message,
@@ -164,6 +170,8 @@ export function localizeAgentError(
   if (companionGuidance) return companionGuidance;
   if (message.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
   if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
+  const remoteRunKey = remoteRunInterruptionKey(reason, message, providerCtx?.networkRecoveryWait);
+  if (remoteRunKey) return i18n.t(`session.tail.${remoteRunKey}`);
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});

@@ -1,6 +1,7 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
+import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../i18n.desktop';
@@ -4450,6 +4451,64 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
+  it.each(['busy', 'accepted', 'other'] as const)('官方 Hook 切源重发仅在未受理且会话被占用时重新排队 (%s)', async (stage) => {
+    const first = makeManualSession('sess-new');
+    const second = makeManualSession('sess-new');
+    if (stage !== 'accepted') {
+      const accept = first.send.getMockImplementation()!;
+      first.send.mockImplementationOnce(async (msg, opts) => {
+        await accept(msg, opts);
+        return {
+          accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429,
+          diagnostic: 'You have reached your usage limit',
+        };
+      });
+    }
+    second.send.mockRejectedValueOnce(stage === 'other'
+      ? new Error('provider unavailable')
+      : Object.assign(new Error('SESSION_RUNNING: Session sess-new is already running a turn'), { code: 'SESSION_RUNNING' }));
+    fakeMaker.createSession.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', agentKind: 'codex', model: 'model-b', providerId: 'src-b',
+      agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+    } as never);
+    const onProviderAccepted = vi.fn();
+    const run = createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, onProviderAccepted }));
+    if (stage === 'accepted') {
+      await vi.waitFor(() => expect(onProviderAccepted).toHaveBeenCalledOnce());
+      h.eventCbs.get('sess-new')!({
+        type: 'error', data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      });
+    }
+    const outcome = await run;
+    expect(second.send).toHaveBeenCalledOnce();
+    expect(outcome.status).toBe('error');
+    expect(h.createMessage).toHaveBeenCalledOnce();
+    expect(onProviderAccepted).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0);
+    if (stage === 'busy') {
+      expect(outcome.errorReason).toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
+      expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.sessionBusyUndelivered'));
+      const inputId = h.createMessage.mock.calls[0][1]!.clientId;
+      expect(outcome.busyRetryInputId).toBe(inputId);
+      const resumed = makeManualSession('sess-new');
+      fakeMaker.createSession.mockResolvedValueOnce(resumed);
+      const rerun = createMakerHookSessionRunner({ log }).run(baseReq({
+        isNew: false, onProviderAccepted, busyRetryInputId: outcome.busyRetryInputId,
+      }));
+      await vi.waitFor(() => expect(onProviderAccepted).toHaveBeenCalledOnce());
+      h.eventCbs.get('sess-new')!({ type: 'done', data: {} });
+      expect((await rerun).status).toBe('ok');
+      expect(h.createMessage).toHaveBeenCalledOnce();
+    } else {
+      expect(outcome.errorReason).not.toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
+    }
+  });
+
   it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
@@ -4753,6 +4812,36 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     });
     if (matching) await expect(sent).resolves.toBeUndefined();
     else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
+  it.each([
+    ['group', false],
+    ['dm', true],
+  ] as const)('treats an official Feishu async answer as the owner\'s only outside group chats (%s)', async (laneKind, owner) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      let settle!: (decision: import('@cindy/maker-core').InteractionDecision) => void;
+      let routed: import('@cindy/maker-core').InteractionDecision | undefined;
+      installDesktopInteractionHandler(session, () => new Promise(resolve => { settle = resolve; }), undefined, (_id, decision) => { routed = decision; settle(decision); });
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onQuestion = vi.fn(async (_question: InteractionRequest, _controls: import('../../maker-ipc/interactionRouter').QuestionControls) => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'feishu', userText: 'Choose a format' }, laneKind, onQuestion,
+        sendQuestionReply: vi.fn(async () => undefined),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = h.interactionListeners.get('sess-new')!({
+        kind: 'ask_user_question', requestId: 'async-feishu', delivery: 'async', questions: [{ question: 'Any constraints?' }],
+      });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      await run;
+      onQuestion.mock.calls[0][1].answer({ kind: 'ask_user_question', answers: { 'Any constraints?': 'Keep it short' } });
+      await pending;
+      const reply = routed ? Object.getOwnPropertySymbols(routed).map(key => (routed as unknown as Record<symbol, unknown>)[key]).find(Boolean) as { origin?: import('@cindy/maker-core').SendOrigin } | undefined : undefined;
+      expect(reply?.origin).toBeDefined();
+      expect(isOwnerChannelQuestionAnswer(reply?.origin)).toBe(owner);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
@@ -5199,7 +5288,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     h.eventCbs.get('sess-new')!({ type: 'done', data: null });
     const outcome = await p;
     expect(outcome.status).toBe('ok');
-    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
     expect(cancels).toEqual([{ interactionId: 'int-z', reason: '任务已结束，此交互已失效' }]);
   });
 });

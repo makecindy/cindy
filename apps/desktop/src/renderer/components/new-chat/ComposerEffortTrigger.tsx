@@ -176,7 +176,7 @@ export function ComposerEffortTrigger({
             <span aria-hidden="true" className="font-normal text-[var(--model-trigger-meta)]">·</span>
           )}
           {displayLabel}
-          {rawShortcut.kind === 'model' && triggerFastOn && (
+          {rawShortcut.kind !== 'route' && triggerFastOn && (
             <SpeedIcon
               mode={triggerFastOn}
               size={dense ? 12 : 13}

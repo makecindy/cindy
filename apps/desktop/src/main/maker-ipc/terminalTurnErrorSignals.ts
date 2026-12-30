@@ -2,6 +2,24 @@ import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy
 import type { AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
+import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
+
+const recoveryStops = new WeakMap<object, { stop?: ModelGroupRecoveryStop }>();
+
+export function retainRecoveryStop(data: object, deferred: object): void {
+  const recovery = recoveryStops.get(data);
+  if (recovery) recoveryStops.set(deferred, recovery);
+}
+
+export function recordRecoveryStop(data: object, stop: ModelGroupRecoveryStop): void {
+  const recovery = recoveryStops.get(data);
+  if (recovery) recovery.stop = stop;
+  else recoveryStops.set(data, { stop });
+}
+
+export function recoveryStopForError(data: object): ModelGroupRecoveryStop | undefined {
+  return recoveryStops.get(data)?.stop;
+}
 
 export function readTerminalTurnErrorSignals(
   attributedEvent: AgentEvent,
@@ -33,7 +51,7 @@ export function readTerminalTurnErrorSignals(
       : undefined;
   const toolLoop = parseAgentInputToolLoopDetails(errData?.toolLoop);
   const outputLimit = parseOutputLimitDetails(errData?.outputLimit);
-  return {
+  const result = {
     errData,
     message:
       typeof broadcastEvent.data === 'object' &&
@@ -80,4 +98,9 @@ export function readTerminalTurnErrorSignals(
             : {}),
       },
   };
+  if (errData && typeof errData === 'object') {
+    if (!recoveryStops.has(errData)) recoveryStops.set(errData, {});
+    retainRecoveryStop(errData, result.signals);
+  }
+  return result;
 }

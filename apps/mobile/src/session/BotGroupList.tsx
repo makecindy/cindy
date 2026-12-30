@@ -15,10 +15,11 @@ import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { CompanionListRow } from './CompanionListRow';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
+import { useShownSelection } from './pendingOpen';
 
 export const OFFLINE_AVATAR_OPACITY = 0.45;
 
-export function BotGroupListRow({ row, online, active, last = false, pinned = false, statusOverride, trailingAction, onPress, onLongPress, onTogglePin }: {
+export function BotGroupListRow({ row, online, active: selected, last = false, pinned = false, statusOverride, trailingAction, onPress, onLongPress, onTogglePin }: {
   row: HostedRemoteCollectionItem;
   online: boolean;
   active?: boolean;
@@ -31,6 +32,8 @@ export function BotGroupListRow({ row, online, active, last = false, pinned = fa
   onTogglePin?(): void;
 }) {
   const { t, i18n } = useTranslation();
+  const opens = { kind: 'group', id: row.item.ref.id, deviceId: row.host.deviceId } as const;
+  const active = useShownSelection(selected, opens);
   const identityFor = useBotGroupIdentities(row.host.deviceId);
   const { user } = useAuth();
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
@@ -77,6 +80,8 @@ export function BotGroupListRow({ row, online, active, last = false, pinned = fa
     mutedLabel={mutedLabel}
     unreadLabel={t('devices.companions.unread')}
     active={active}
+    selected={selected}
+    opens={opens}
     disabled={!online}
     last={last}
     onPress={onPress}
