@@ -24,32 +24,33 @@ async function powerFailure(home: string, projects: string) {
   const saved = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-disk-'));
   const prototype = await openFilePrototype(saved);
   const { sync } = prototype;
-  const flushedFiles = new Set<number>(), flushedEntries = new Map<number, Set<number>>();
+  const flushedFiles = new Set<bigint>(), flushedEntries = new Map<bigint, Set<bigint>>();
+  const inode = async (file: string) => (await stat(file, { bigint: true })).ino;
   const children = async (dir: string) => Promise.all((await readdir(dir)).map(async name => {
-    const file = path.join(dir, name), info = await stat(file);
+    const file = path.join(dir, name), info = await stat(file, { bigint: true });
     return { file, ino: info.ino, directory: info.isDirectory() };
   }));
   const saveHome = async () => {
     await rm(saved, { recursive: true, force: true });
     await cp(home, saved, { recursive: true });
   };
-  const saveEntries = async (dir: string, ino: number): Promise<void> => {
+  const saveEntries = async (dir: string, ino: bigint): Promise<void> => {
     const items = await children(dir);
-    if ((await stat(dir)).ino === ino) flushedEntries.set(ino, new Set(items.map(item => item.ino)));
+    if (await inode(dir) === ino) flushedEntries.set(ino, new Set(items.map(item => item.ino)));
     else for (const item of items) if (item.directory) await saveEntries(item.file, ino);
   };
   await saveHome();
   const flushed = vi.spyOn(prototype, 'sync').mockImplementation(async function (this: typeof prototype) {
     await sync.call(this);
-    const info = await this.stat();
+    const info = await this.stat({ bigint: true });
     if (info.isFile()) flushedFiles.add(info.ino);
-    else if (info.ino === (await stat(home)).ino) await saveHome();
+    else if (info.ino === await inode(home)) await saveHome();
     else await saveEntries(projects, info.ino);
   });
   onTestFinished(async () => { flushed.mockRestore(); await rm(saved, { recursive: true, force: true }); });
   const journaled = process.platform === 'win32';
   const drop = async (dir: string): Promise<void> => {
-    const kept = flushedEntries.get((await stat(dir)).ino);
+    const kept = flushedEntries.get(await inode(dir));
     for (const { file, ino, directory } of await children(dir)) {
       if (!journaled && !kept?.has(ino)) await rm(file, { recursive: true });
       else if (directory) await drop(file);
