@@ -638,6 +638,7 @@ export interface ChatMessage {
   askUserImages?: RenderImageAttachment[];
   askUserOptions?: Array<{ label: string; description?: string }>;
   askUserPageIndicator?: string;
+  syntheticPendingSnapshot?: boolean;
   isLocalSystemCard?: boolean;
   systemCardType?:
     | 'plugin-model-route'
@@ -7759,6 +7760,7 @@ export function handleStreamEvent(
         questions: AskUserQuestionItem[];
         delivery?: 'async';
         isBlocking?: boolean;
+        fromPendingSnapshot?: boolean;
       };
       const previousAsk = allPendingQuestions(state).find((q) => q.requestId === data.requestId);
       const keepAskIdentity = previousAsk?.requestId === data.requestId &&
@@ -7810,19 +7812,26 @@ export function handleStreamEvent(
                 askUserRequestId: data.requestId,
                 askUserReply: null,
                 askUserQuestions: data.questions,
+                ...(data.fromPendingSnapshot && state.hasMoreMessages ? { syntheticPendingSnapshot: true } : {}),
                 createdAt: new Date().toISOString(),
               },
             ];
 
+      const nextPendingAsk = keepAskProgress
+        ? (previousAsk!.persistId || !event.persistId
+            ? previousAsk!
+            : { ...previousAsk!, persistId: event.persistId })
+        : {
+            requestId: data.requestId,
+            questions: data.questions,
+            delivery: data.delivery,
+            isBlocking: data.isBlocking,
+            persistId: event.persistId,
+          };
+
       return {
         ...finalized,
-        ...upsertPendingQuestion(state, keepAskProgress ? previousAsk! : {
-          requestId: data.requestId,
-          questions: data.questions,
-          delivery: data.delivery,
-          isBlocking: data.isBlocking,
-          persistId: event.persistId,
-        }),
+        ...upsertPendingQuestion(state, nextPendingAsk),
         messages: askMessages,
       };
     }
@@ -9624,8 +9633,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (!isCurrentLiveIngress(ingress)) return;
     const payload = raw as {
       sessionId?: string;
-      request?: { kind: string; requestId: string; [k: string]: unknown };
+      request?: { kind: string; requestId: string; persistId?: string; [k: string]: unknown };
       persistId?: string;
+      fromPendingSnapshot?: boolean;
     } | null;
     if (!payload?.sessionId || !payload.request) return;
     const { sessionId, request } = payload;
@@ -9645,7 +9655,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       return;
     }
     flushPendingTextDelta(sessionId);
-    const persistId = payload.persistId;
+    const persistId =
+      (typeof payload.persistId === 'string' && payload.persistId.trim() ? payload.persistId.trim() : undefined)
+      ?? (typeof request.persistId === 'string' && request.persistId.trim() ? request.persistId.trim() : undefined);
 
     if (
       (ingress.remoteDeviceId || remoteSnapshotDeviceId) &&
@@ -9742,12 +9754,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if (request.kind === 'ask_user_question') {
-      const data: CCAgentAskUserQuestionPayload & { delivery?: 'async'; isBlocking?: boolean } = {
+      const data: CCAgentAskUserQuestionPayload & { delivery?: 'async'; isBlocking?: boolean; fromPendingSnapshot?: boolean } = {
         sessionId,
         requestId: request.requestId,
         questions: request.questions as CCAgentAskUserQuestionPayload['questions'],
         ...(request.delivery === 'async' ? { delivery: 'async' as const } : {}),
         ...(request.isBlocking === false ? { isBlocking: false } : {}),
+        ...(payload.fromPendingSnapshot === true ? { fromPendingSnapshot: true } : {}),
       };
       setState(sessionId, (s) =>
         handleStreamEvent(s, { sessionId, type: 'ask_user_question', data, persistId }),
@@ -12203,6 +12216,7 @@ function reconcilePendingInteractionsDetailed(
             sessionId,
             request: item.request,
             persistId: item.persistId,
+            fromPendingSnapshot: true,
           },
           {
             remoteDeviceId: stickyDeviceAtStart ?? interactionOriginAtStart ?? undefined,

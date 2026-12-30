@@ -1620,7 +1620,7 @@ function CCAgentSessionContent({
   );
   const {
     focusedMessageTarget,
-    requestFocusMessage,
+    locateFocusMessage,
     readingLocation,
     resumeTimeline,
     loadFollowingMessages,
@@ -6989,8 +6989,26 @@ function CCAgentSessionContent({
       requestId: pendingAskUser.requestId,
       questions: pendingAskUser.questions,
       isPending: true,
+      hasUnloadedOlderHistory: hasMoreMessages,
+      allowPendingAnchorTarget: false,
     });
-  }, [pendingAskUser, timelineMessages]);
+  }, [pendingAskUser, timelineMessages, hasMoreMessages]);
+  const handleJumpToPendingAskSource = useCallback(
+    (clientId: string) => {
+      const resolveAskAnchor =
+        pendingAskUser
+        && pendingAskSourceTarget?.resolveAroundAnchor
+        && pendingAskSourceTarget.clientId === clientId
+          ? {
+              persistId: pendingAskUser.persistId,
+              requestId: pendingAskUser.requestId,
+              questions: pendingAskUser.questions,
+            }
+          : undefined;
+      locateFocusMessage(clientId, resolveAskAnchor ? { resolveAskAnchor } : undefined);
+    },
+    [locateFocusMessage, pendingAskSourceTarget, pendingAskUser],
+  );
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
     const visibleIndex = visiblePendingQueue.findIndex((entry) => entry.clientId === message.clientId);
@@ -7494,7 +7512,7 @@ function CCAgentSessionContent({
     getContentWidth: getMessageWidth,
     focusMessageClientId: focusedMessageTarget?.clientId ?? null,
     focusMessageRequestId: focusedMessageTarget?.requestId ?? 0,
-    onJumpToMessage: requestFocusMessage,
+    onJumpToMessage: locateFocusMessage,
     reopenAskClientId: interruptedAwaitingAskClientId,
     pendingQueueClientIds,
     pendingAskUserRequestIds,
@@ -8018,7 +8036,7 @@ function CCAgentSessionContent({
                     pendingQuestions={pendingAskUserQueue}
                     onSelectQuestion={selectAskUserQuestion}
                     sourceContextTarget={pendingAskSourceTarget}
-                    onJumpToMessage={requestFocusMessage}
+                    onJumpToMessage={handleJumpToPendingAskSource}
                     onAnswer={answerUserQuestion}
                     viewerState={askUserViewerState}
                     onViewerStateChange={setAskUserViewerState}
