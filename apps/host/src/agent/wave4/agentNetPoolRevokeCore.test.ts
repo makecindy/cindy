@@ -44,8 +44,8 @@ const RELAY_SHARING_AUTH = createAgentNetSharingAuth(
   async () => IDENTITY_CARD_KEYS.publicKey,
 );
 
-function signIdentityCard(input: { owner: string; deviceId: string; nonce: string; lifetimeSec?: number }): { card: string; expiresAt: string } {
-  const nowSec = Math.floor(Date.now() / 1000);
+function signIdentityCard(input: { owner: string; deviceId: string; nonce: string; lifetimeSec?: number; nowMs?: number }): { card: string; expiresAt: string } {
+  const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
   const expSec = nowSec + (input.lifetimeSec ?? 120);
   const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const header = b64({ alg: 'RS256', typ: 'JWT' });
@@ -167,6 +167,7 @@ function setupFixture(t: TestContext, options: {
   initialCurrentMember?: boolean;
   desktopDeviceId?: string;
   hostDeviceId?: string;
+  relayBase?: string;
 } = {}) {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pool-revoke-')));
   t.after(() => {
@@ -177,12 +178,13 @@ function setupFixture(t: TestContext, options: {
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', OWNER_A, true);
 
+  const relayBase = options.relayBase ?? RELAY_BASE;
   const desktopDeviceId = options.desktopDeviceId ?? DESKTOP_DEVICE_ID;
   const hostDeviceId = options.adoptedDesktopDevice !== false
     ? desktopDeviceId
     : (options.hostDeviceId ?? HOST_DEVICE_ID);
   const root = generateIdentity('network-root');
-  const memberBundle = makeMemberBundle(OWNER_A, hostDeviceId, root);
+  const memberBundle = makeMemberBundle(OWNER_A, hostDeviceId, root, relayBase);
   const decryptLog: string[] = [];
   const codec = makeCodec(decryptLog);
 
@@ -190,7 +192,7 @@ function setupFixture(t: TestContext, options: {
     v: 2,
     kind: 'provider-share',
     resourceId: SHARE_ID,
-    server: RELAY_BASE,
+    server: relayBase,
     networkId: `account:${OWNER_A}`,
     rootPublicKey: root.signingKey,
     hostDeviceId: desktopDeviceId,
@@ -236,6 +238,7 @@ function setupFixture(t: TestContext, options: {
     warnings: [] as Array<{ message: string; details?: Record<string, unknown> }>,
     onMemberResolve: null as ((check: () => void) => Promise<void> | void) | null,
     onIdentityCard: null as ((check: () => void) => Promise<void> | void) | null,
+    identityCardNowMs: null as (() => number) | null,
     onRelayFetch: null as ((url: string, init: RequestInit, beforeDispatch: () => void) => Promise<Response>) | null,
     onLegacyApi: null as ((call: CapturedLegacyApiCall, init: { beforeDispatch?: () => void; authAdmission?: () => boolean }) => Promise<void>) | null,
   };
@@ -299,6 +302,7 @@ function setupFixture(t: TestContext, options: {
         owner: state.owner!,
         deviceId: state.deviceId!,
         nonce: init.body?.nonce ?? '',
+        ...(state.identityCardNowMs ? { nowMs: state.identityCardNowMs() } : {}),
       });
     }
     if (endpoint.startsWith('/api/device-link/provider-shares/availability/')) {
@@ -1057,4 +1061,54 @@ test('corrupted registry or sharing vault fails closed and preserves files inste
     /AGENT_NET_SHARING_VAULT_UNREADABLE|bad cipher/,
   );
   assert.deepEqual(f.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
+});
+
+test('host clock ahead of auth server beyond identity-card lifetime still completes revocation via relay clock-skew recovery', async t => {
+  const skewRelayBase = 'https://relay-skew.test.invalid';
+  const f = setupFixture(t, { relayBase: skewRelayBase });
+  const realNow = Date.now;
+  const skewMs = 5 * 60_000;
+  t.after(() => { Date.now = realNow; });
+  Date.now = () => realNow() + skewMs;
+
+  f.state.identityCardNowMs = () => realNow();
+  f.state.onRelayFetch = async (url, init) => {
+    const headers = new Headers(init.headers);
+    const bodyText = typeof init.body === 'string' ? init.body : '';
+    const savedNow = Date.now;
+    Date.now = realNow;
+    try {
+      const serverDate = new Date(realNow()).toUTCString();
+      const verified = await verifyRelayPoolPublishRequest({
+        url,
+        method: init.method ?? 'POST',
+        headers,
+        bodyText,
+        rootPublicKey: f.root.signingKey,
+        expectedHostDeviceId: DESKTOP_DEVICE_ID,
+        expectedOwner: OWNER_A,
+      });
+      if (!verified.ok) {
+        return Response.json(
+          { error: { code: verified.code } },
+          { status: verified.status, headers: { date: serverDate } },
+        );
+      }
+      f.state.verifiedActors.push(verified.actorDeviceId);
+      return Response.json({ routes: [] }, { status: 200, headers: { date: serverDate } });
+    } finally {
+      Date.now = savedNow;
+    }
+  };
+
+  const settingsStore = createDeviceLinkSettingsStore({
+    getUserDataDir: () => f.profile,
+    preserveUnreadable: false,
+    ...f.revocation.policy,
+  });
+  await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => false);
+  assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, false);
+  assert.deepEqual(f.readRegistry(), { shares: {} });
+  assert.equal(f.state.relayRequests.length, 2);
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
 });

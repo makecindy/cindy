@@ -164,7 +164,7 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
         redactErrorDetails: true,
       });
       check();
-      if (typeof result?.card !== 'string' || !result.card || result.card.length > 8192 || !(Date.parse(result.expiresAt) > Date.now())) {
+      if (typeof result?.card !== 'string' || !result.card || result.card.length > 8192) {
         throw new Error('Invalid sharing identity card');
       }
       return result;
