@@ -192,6 +192,7 @@ export function createHostHelperSessionTools(
   const worktreeInFlight = new Map<string, {
     sparseProfile?: string;
     repoDir?: string;
+    baseRef?: string;
     run: Promise<Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>>>;
   }>();
 
@@ -613,11 +614,11 @@ export function createHostHelperSessionTools(
     createTaskWorktree: ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
       const existing = worktreeInFlight.get(callerSessionId);
       if (existing) {
-        if (existing.sparseProfile !== sparseProfile || (sparseProfile && existing.repoDir !== repoDir)) {
+        if (existing.repoDir !== repoDir || existing.baseRef !== baseRef || existing.sparseProfile !== sparseProfile) {
           return Promise.resolve({
             ok: false as const,
             errorCode: 'WORKTREE_UNAVAILABLE',
-            message: 'Another worktree request is in progress with a different repository or profile.',
+            message: 'Another worktree request is in progress with a different repository, base ref, or sparse profile.',
           });
         }
         return existing.run;
@@ -680,7 +681,7 @@ export function createHostHelperSessionTools(
       }).catch((error): Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>> => ({
         ok: false, errorCode: errorCodeOf(error), message: msgOf(error),
       })).finally(() => worktreeInFlight.delete(callerSessionId));
-      worktreeInFlight.set(callerSessionId, { run, sparseProfile, repoDir });
+      worktreeInFlight.set(callerSessionId, { run, sparseProfile, repoDir, baseRef });
       return run;
     },
 

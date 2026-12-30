@@ -564,10 +564,25 @@ test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooz
   const deletedTag = await call('delete_task_tag', { tag_id: tagId, confirmation_token: deleteTagPreview.confirmation_token });
   assert.equal(deletedTag.ok, true, JSON.stringify(deletedTag));
 
-  const worktree = await call('create_task_worktree', { repo_dir: f.projectA });
+  execFileSync('git', ['branch', 'qa-base'], { cwd: f.projectA, stdio: 'ignore' });
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'advance main'], { cwd: f.projectA, stdio: 'ignore' });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: f.projectB, stdio: 'ignore' });
+  const request = { repo_dir: f.projectA, base_ref: 'main' };
+  const [worktree, duplicate, otherBase, otherRepo] = await Promise.all([
+    call('create_task_worktree', request),
+    call('create_task_worktree', request),
+    call('create_task_worktree', { ...request, base_ref: 'qa-base' }),
+    call('create_task_worktree', { ...request, repo_dir: f.projectB }),
+  ]);
   assert.equal(worktree.ok, true, JSON.stringify(worktree));
   assert.equal(worktree.created, true);
   assert.ok(fs.existsSync(worktree.worktree_path));
+  assert.deepEqual(duplicate, worktree);
+  for (const conflict of [otherBase, otherRepo]) {
+    assert.equal(conflict.ok, false, JSON.stringify(conflict));
+    assert.equal(conflict.errorCode, 'WORKTREE_UNAVAILABLE');
+    assert.equal(conflict.worktree_path, undefined);
+  }
   assert.deepEqual(f.state.worktreeChanges, ['caller-task']);
 
   const deleted = await call('delete_session', { session_id: 'idle-task' });
@@ -604,6 +619,7 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   })).ok, false);
   assert.equal((await guestCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
   assert.equal((await guestCall('delete_session', { session_id: 'idle-task' })).ok, false);
+  assert.equal((await guestCall('create_task_worktree', { repo_dir: f.projectA })).ok, false);
   assert.equal((await guestCall('create_task_tag', { name: 'GuestTag', color: 'blue' })).ok, false);
   assert.equal((await guestCall('list_task_tags', {})).ok, false);
 
