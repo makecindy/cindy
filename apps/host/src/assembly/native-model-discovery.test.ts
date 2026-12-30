@@ -1129,3 +1129,125 @@ test('publicViews coalesces with in-flight Claude probe and post-hold Claude acc
     'post-hold Claude account switch clears prior account shrink baseline',
   );
 });
+
+test('pooled Claude disk cache allows single-account shrink after pool removal and fences hydration across hold generation', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'single@example.test' });
+  const cacheDir = path.join(f.profileDir, 'model-discovery');
+  const cacheFile = path.join(cacheDir, 'anthropic-models.json');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    pooled: true,
+    models: [
+      { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', group: 'anthropic', contextWindow: 1_000_000, efforts: ['high'], defaultEffort: 'high', status: 'active' },
+      { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', group: 'anthropic', contextWindow: 1_000_000, efforts: ['high'], defaultEffort: 'high', status: 'active' },
+    ],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-6'],
+    'offline startup still hydrates pooled cache',
+  );
+
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        options?.onSupportedModels?.([{ value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' }]);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-sonnet-4-6'],
+    'single-account probe replaces stale merged pooled cache instead of keeping removed account models',
+  );
+  const rewritten = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as { pooled?: boolean; models: Array<{ id: string }> };
+  assert.equal(rewritten.pooled, undefined);
+  assert.deepEqual(rewritten.models.map(m => m.id), ['claude-sonnet-4-6']);
+
+  let writeGen = 1;
+  let appliedCount = 0;
+  const fenced = createAnthropicModelDiscovery({
+    cacheFilePath: () => cacheFile,
+    hasConnectedClaudeAccount: () => true,
+    hasConnectedSubscriptionPool: () => false,
+    hasSubscriptionPool: () => false,
+    refreshSubscriptionPoolModels: async () => false,
+    resetDefaultSubscriptionDiscovery: () => {},
+    setSubscriptionPoolProbe: () => {},
+    applyDiscoveredModels: () => { appliedCount += 1; },
+    writeGeneration: () => writeGen,
+  });
+  const pendingLoad = fenced.loadFromDiskCache(writeGen);
+  writeGen += 1;
+  assert.equal(await pendingLoad, false, 'in-flight disk cache read aborted when hold generation advances');
+  assert.equal(appliedCount, 0);
+});
+
+test('primary ChatGPT invalidation preserves healthy extra pool account snapshots in selector', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  const extraDir = path.join(f.profileDir, 'extra-codex-healthy');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-main', 'main@example.test'), id_token: fakeJwt('acct-main', 'main@example.test'), account_id: 'acct-main' },
+  }));
+  fs.writeFileSync(path.join(extraDir, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-healthy', 'healthy@example.test'), id_token: fakeJwt('acct-healthy', 'healthy@example.test'), account_id: 'acct-healthy' },
+  }));
+  const defaultKey = codexAccountDisplayKey('main@example.test', 'acct-main')!;
+  const extraKey = codexAccountDisplayKey('healthy@example.test', 'acct-healthy')!;
+  const extraId = `cindy-${accountOwnerPrefix()}-77777777-7777-7777-7777-777777777777`;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      openai: {
+        legacyCodexDefault: true,
+        strategy: 'round-robin',
+        accounts: [
+          { id: 'default', paused: false, limit: 4, weight: 1 },
+          { id: extraId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'healthy@example.test', accountKey: extraKey } },
+        ],
+      },
+    },
+    bindings: {},
+  }));
+  await saveCodexModelSnapshot('default', defaultKey, {
+    confirmedAt: Date.now(),
+    models: [{ id: 'gpt-5.4-primary-only', name: 'GPT-5.4 Primary', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' }],
+  }, () => true);
+  await saveCodexModelSnapshot(extraId, extraKey, {
+    confirmedAt: Date.now(),
+    models: [{ id: 'gpt-5.4-healthy', name: 'GPT-5.4 Healthy', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' }],
+  }, () => true);
+
+  await f.config.loadCatalog({ disableFetch: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-primary-only', 'gpt-5.4-healthy'],
+  );
+
+  f.config.nativeModelDiscovery.authChanged('openai', false);
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-healthy'],
+    'invalidating primary ChatGPT login removes only default models and keeps healthy pool account models visible',
+  );
+  assert.deepEqual(
+    f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-healthy'],
+  );
+});

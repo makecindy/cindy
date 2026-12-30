@@ -307,6 +307,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
   let modelProbe: AnthropicModelProbe | null = null;
   let probeInflight: { generation: number; promise: Promise<boolean> } | null = null;
   let lastClaudeLoginEmail: string | undefined;
+  let loadedFromPooledCache = false;
 
   function canWriteDisk(): boolean {
     return ports.canWriteDisk ? ports.canWriteDisk() : true;
@@ -376,12 +377,17 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
     };
   }
 
-  async function persistDiskCache(models: CatalogModel[], generation = authGeneration): Promise<void> {
+  async function persistDiskCache(
+    models: CatalogModel[],
+    generation = authGeneration,
+    options?: { pooled?: boolean },
+  ): Promise<void> {
     const expectedWriteGen = writeGen();
     if (!writeCurrent(expectedWriteGen) || !generationCanApply(generation, models)) return;
     const payload = JSON.stringify(
       {
         fetchedAt: new Date().toISOString(),
+        ...(options?.pooled ? { pooled: true } : {}),
         models,
         explicitWindows: Object.fromEntries(explicitWindows),
         explicitEffortModelIds: models.map((model) => model.id).filter((id) => explicitEffortModelIds.has(id)),
@@ -443,12 +449,12 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
     return generationCanApply(generation, models);
   }
 
-  async function loadFromDiskCache(): Promise<boolean> {
-    if (!ports.hasConnectedClaudeAccount()) return false;
+  async function loadFromDiskCache(expectedWriteGen = writeGen()): Promise<boolean> {
+    if (!ports.hasConnectedClaudeAccount() || writeGen() !== expectedWriteGen) return false;
     const generation = authGeneration;
     try {
       const raw: unknown = JSON.parse(await fsp.readFile(ports.cacheFilePath(), 'utf-8'));
-      if (generation !== authGeneration || !ports.hasConnectedClaudeAccount()) return false;
+      if (generation !== authGeneration || writeGen() !== expectedWriteGen || !ports.hasConnectedClaudeAccount()) return false;
       const models = (raw as { models?: unknown } | null)?.models;
       if (!Array.isArray(models) || models.length === 0) return false;
       const windows = (raw as { explicitWindows?: unknown }).explicitWindows;
@@ -529,6 +535,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
           ...(effortBaseline ?? {}),
         };
       });
+      if (generation !== authGeneration || writeGen() !== expectedWriteGen || !ports.hasConnectedClaudeAccount()) return false;
       const applied = await applyModels(
         normalized,
         false,
@@ -536,7 +543,10 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
         restoredExplicitEffortIds,
         restoredExplicitFastModeIds,
       );
-      if (applied) log.info(`anthropic models loaded from disk cache: ${normalized.length}`);
+      if (applied) {
+        loadedFromPooledCache = (raw as { pooled?: unknown }).pooled === true;
+        log.info(`anthropic models loaded from disk cache: ${normalized.length}`);
+      }
       return applied;
     } catch {
       return false;
@@ -562,7 +572,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
     });
     const { models, explicitEffortIds, explicitFastModeIds } =
       mergeCapabilitiesWithPrevious(mappedWithWindows);
-    const shrinkBlocked = options?.allowShrink
+    const shrinkBlocked = options?.allowShrink || (loadedFromPooledCache && !ports.hasSubscriptionPool())
       ? false
       : ports.preserveOnAnyShrink
         ? lastApplied.length > 0 && models.length < lastApplied.length
@@ -595,6 +605,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
       return;
     }
     log.info(`anthropic models captured from SDK init: ${models.length}`);
+    loadedFromPooledCache = false;
     void applyModels(models, true, generation, explicitEffortIds, explicitFastModeIds).catch(
       (err) => {
         log.warn('apply anthropic SDK models failed', { error: String(err) });
@@ -659,6 +670,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
     const generation = authGeneration + 1;
     authGeneration = generation;
     probeInflight = null;
+    loadedFromPooledCache = false;
     explicitWindows.clear();
     explicitEffortModelIds.clear();
     explicitFastModeModelIds.clear();
@@ -717,6 +729,7 @@ export function createAnthropicModelDiscovery(ports: AnthropicModelDiscoveryPort
       lastApplied = [];
       probeInflight = null;
       lastClaudeLoginEmail = undefined;
+      loadedFromPooledCache = false;
       explicitWindows.clear();
       explicitEffortModelIds.clear();
       explicitFastModeModelIds.clear();

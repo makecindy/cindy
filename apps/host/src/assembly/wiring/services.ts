@@ -633,7 +633,7 @@ export function batchOneSources(s: BatchSource, source: {
   const nativeDiscovery = (source.config as {
     nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
       'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped' | 'discoverCodexScoped'>;
-  }).nativeModelDiscovery;
+  } | undefined)?.nativeModelDiscovery;
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
   const profilePorts = s.companionProfilePorts;

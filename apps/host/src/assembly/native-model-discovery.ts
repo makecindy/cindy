@@ -216,7 +216,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     if (mergedMain && mergedMain.length > 0) {
       if (anthropicDiscovery.hasDiscoveredModels()) await anthropicDiscovery.clear(false);
       if (writable()) {
-        const task = anthropicDiscovery.persistDiskCache([...mergedMain]).catch(() => undefined);
+        const task = anthropicDiscovery.persistDiskCache([...mergedMain], undefined, { pooled: true }).catch(() => undefined);
         if (awaitPersist) { await task; await anthropicDiscovery.waitForIdleForTest(); }
       }
       notifyChanged('anthropic');
@@ -232,7 +232,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       if (!hasAnySigningIn('anthropic') && anthropicDiscovery.hasDiscoveredModels()) await anthropicDiscovery.clear(false);
       return;
     }
-    await anthropicDiscovery.loadFromDiskCache();
+    await anthropicDiscovery.loadFromDiskCache(generation);
   }
 
   async function hydrateCodexCache(generation: number, allowShrink = false): Promise<void> {
@@ -555,7 +555,26 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       return;
     }
     if (authenticated && options.liveModelsApplied) { cancel('openai'); return; }
-    if (!authenticated) { if (!isSigningIn('openai', 'default')) clearCodex(); return; }
+    if (!authenticated) {
+      if (isSigningIn('openai', 'default')) return;
+      if (readPool('openai')) {
+        cancel('openai');
+        codexPoolSnapshots.delete('default');
+        codexPoolAuth.delete('default');
+        const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
+        if (mergedMain && mergedMain.length > 0) {
+          applyCodexMainModels([...mergedMain], 'cache', true);
+          if (writable() && resumedGeneration !== undefined) void refresh('openai', { force: false });
+        } else if (ports.subscriptionAccounts?.()?.connected('openai') === true) {
+          if (writable() && resumedGeneration !== undefined) void refresh('openai', { force: false });
+        } else {
+          clearCodex();
+        }
+        return;
+      }
+      clearCodex();
+      return;
+    }
     clearCodex();
     const epoch = codexAuthEpoch;
     if (writable()) {
@@ -584,6 +603,11 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     if (providerId === 'anthropic') {
       if (!pool) {
         if (!hasClaudeAccountConnected(true) && !hasAnySigningIn('anthropic')) { void anthropicDiscovery.clear(writable()).catch(() => undefined); return; }
+        allowNextClaudeShrink = true;
+        if (writable() && resumedGeneration !== undefined && ports.holdGeneration() === gen) {
+          void refresh('anthropic', { force: true });
+        }
+        return;
       } else if (activeIds.size === 0 && !hasAnySigningIn('anthropic')) void anthropicDiscovery.clear(writable()).catch(() => undefined);
       else if (pruned) void publishClaudePool(true, false);
       triggerRefresh();
