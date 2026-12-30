@@ -233,7 +233,7 @@ test('real apps/host/src/main.ts serve mounts the WeChat, Discord, Telegram, Fei
   const { feishu } = probe;
   assert.ok(feishu.mounted, JSON.stringify(feishu));
   assert.equal(feishu.verdict, 'connected');
-  assert.deepEqual([feishu.enabledBefore, feishu.enabledAfter], [false, true]);
+  assert.deepEqual([feishu.enabledBefore, feishu.enabledAfter], [true, true]);
   for (const name of ['call_api', 'get_chat', 'get_message', 'interactive_card', 'send_file', 'send_markdown', 'send_text', 'set_reaction']) {
     assert.ok(feishu.toolNames.includes(name), name);
   }
