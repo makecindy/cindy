@@ -862,6 +862,10 @@ const GENERATED_DEFAULTS = {
     "light": "#FFFFFF",
     "dark": "#FFFFFF"
   },
+  "bot-avatar-unread-pill-bg": {
+    "light": "rgba(48, 48, 54, 0.52)",
+    "dark": "rgba(66, 66, 72, 0.71)"
+  },
   "bot-group-mention-self-bg": {
     "light": "#3463B1",
     "dark": "#3463B1"
@@ -2720,6 +2724,7 @@ registerColor('bot-avatar-pink-bg', GENERATED_DEFAULTS["bot-avatar-pink-bg"], 'B
 registerColor('bot-avatar-graphite-bg', GENERATED_DEFAULTS["bot-avatar-graphite-bg"], 'Bot 头像底色 — graphite 中性档(旧 graphite 数据映射到这里)');
 registerColor('bot-unread-bg', GENERATED_DEFAULTS["bot-unread-bg"], '伙伴列表未读徽标底色 — IM 未读语义(登记例外,theme-invariant;× bot-unread-fg = 4.53:1)');
 registerColor('bot-unread-fg', GENERATED_DEFAULTS["bot-unread-fg"], '伙伴列表未读徽标前景 — 恒白(不能借 accent-pure-cta-fg:那个会在 Dark 翻成黑)');
+registerColor('bot-avatar-unread-pill-bg', GENERATED_DEFAULTS["bot-avatar-unread-pill-bg"], '伙伴头像收起态群未读半透灰底');
 registerColor('bot-group-mention-self-bg', GENERATED_DEFAULTS["bot-group-mention-self-bg"], '伙伴群正文个人提及底色');
 registerColor('bot-group-mention-self-fg', GENERATED_DEFAULTS["bot-group-mention-self-fg"], '伙伴群正文个人提及文字');
 registerColor('bot-group-mention-all-fg', GENERATED_DEFAULTS["bot-group-mention-all-fg"], '伙伴群正文全员提及文字');

@@ -1,8 +1,8 @@
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InvokeScheduler } from '@cindy/device-link';
-import { projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { displayedHistorySnapshot, projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
 import { clearRemoteHistoryViews, countHeldHistoryMessages, countRemoteHistoryHolders, findRemoteHistoryView,
   getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
@@ -98,6 +98,8 @@ describe('history reentry', () => {
 
   it.each([
     ['[UNSUPPORTED_CAPABILITY] private words', 'unsupported_capability'],
+    ['[UNSUPPORTED_CAPABILITY] History view scan budget exceeded: private words', 'scan-budget'],
+    ['[UNSUPPORTED_CAPABILITY] History page would split tool context: private words', 'split-context'],
     ['[CHANNEL_NOT_ALLOWED] private words', 'channel_not_allowed'],
     ['No handler registered for private words', 'not_registered'],
   ])('reports a loaded window discarded on screen once: %s', async (message, action) => {
@@ -116,6 +118,60 @@ describe('history reentry', () => {
       code: 'MOBILE_HISTORY_FALLBACK', meta: { action, previousItemCount: 1 },
     });
     expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|private-task/);
+  });
+
+  describe('a loaded window the computer stops serving', () => {
+    const raw = { id: 'raw', clientId: 'raw', sessionId: 's', role: 'assistant', content: 'plain message',
+      toolUseId: null, agentMeta: null, createdAt: '2026-09-08T00:01:00Z' } as RemoteMessage;
+    const refuse = async (message: string) => {
+      const source = reader();
+      const entry = getRemoteHistoryView('d', 's', source);
+      mount(entry, source);
+      await entry.view.refresh();
+      const loaded = entry.view.getSnapshot().items;
+      source.readHistoryView.mockRejectedValue(new Error(message));
+      await entry.view.refresh();
+      return { entry, source, loaded, shown: () => displayedHistorySnapshot(entry.view.getSnapshot()) };
+    };
+    beforeEach(() => remoteSessionStore.clear());
+    afterEach(() => remoteSessionStore.clear());
+
+    it.each([
+      '[UNSUPPORTED_CAPABILITY] History view scan budget exceeded',
+      '[UNSUPPORTED_CAPABILITY] History page would split tool context',
+      '[CHANNEL_NOT_ALLOWED] History view is unavailable',
+    ])('stays on screen until plain messages arrive: %s', async (message) => {
+      const { entry, loaded, shown } = await refuse(message);
+      expect(shown()).toMatchObject({ ready: true, stale: true, error: null });
+      expect(shown().items).toBe(loaded);
+      remoteSessionStore.hydrateMessagesIfEmpty('s', [raw]);
+      entry.view.setActive(false);
+      entry.view.setActive(true);
+      expect(shown().items).toBe(loaded);
+      remoteSessionStore.setLatestMessageWindow('s', [raw]);
+      expect(shown()).toMatchObject({ ready: false, items: [] });
+      expect(remoteSessionStore.getMessages('s').map(row => row.clientId)).toEqual(['raw']);
+    });
+
+    it('gives way to a full replacement and to a recovered window', async () => {
+      const replaced = await refuse('[UNSUPPORTED_CAPABILITY] budget');
+      remoteSessionStore.setMessages('s', [raw]);
+      expect(replaced.shown()).toMatchObject({ ready: false, items: [] });
+      clearRemoteHistoryViews();
+      const recovered = await refuse('[CHANNEL_NOT_ALLOWED] unavailable');
+      await recovered.entry.view.refresh();
+      expect(recovered.shown().items).toBe(recovered.loaded);
+      recovered.source.readHistoryView.mockResolvedValue(page('fresh answer'));
+      await recovered.entry.view.refresh();
+      expect(recovered.shown()).toBe(recovered.entry.view.getSnapshot());
+      expect(JSON.stringify(recovered.shown().items)).toContain('fresh answer');
+    });
+
+    it('never brings back messages the user deleted', async () => {
+      const { shown } = await refuse('[UNSUPPORTED_CAPABILITY] budget');
+      remoteSessionStore.removeMessages('s', ['a'], 'd');
+      expect(shown()).toMatchObject({ ready: false, items: [] });
+    });
   });
 
   it('stays silent when nothing was loaded, a read fails for now, or the user empties the task', async () => {
