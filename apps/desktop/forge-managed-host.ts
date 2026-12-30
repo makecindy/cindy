@@ -2,7 +2,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CallExpression, Identifier, Node, Program, SourceFile, Symbol as Binding } from 'typescript';
-import { checksumPin, readReleaseFile, verifyHostRelease, type ReleasePin, type ReleaseTarget } from './src/main/releaseHandoverCore';
+import { checksumPin, embeddedHostExclusions, readReleaseFile, verifyHostRelease, type ReleasePin, type ReleaseTarget } from './src/main/releaseHandoverCore';
 
 export type DesktopMainBundle = {
   entry: Buffer;
@@ -59,8 +59,10 @@ export async function stageManagedHost(build: ReturnType<typeof managedHostBuild
       fs.lstatSync(destination, { throwIfNoEntry: false })) throw new Error('Unexpected managed Desktop build');
   await verifyDesktopReleasePin(mainBundle(), pin);
   await verifyHostRelease(fs, root, target, pin);
-  await fs.promises.cp(root, destination, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
-  await verifyHostRelease(fs, destination, target, pin);
+  const excluded = new Set(embeddedHostExclusions(target.platform).map(name => path.join(root, name)));
+  await fs.promises.cp(root, destination, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true,
+    filter: source => !excluded.has(source) });
+  await verifyHostRelease(fs, destination, { ...target, embedded: true }, pin);
 }
 
 function requirePin(value: unknown): asserts value {
