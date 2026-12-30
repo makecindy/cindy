@@ -242,7 +242,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const resetAt = limit ? readTurnUsageResetAt(signals, now) : null;
       const until = resetAt && resetAt > now
         ? resetAt : now + (limit ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
-      router.markCooling(providerId, memberKey, until, decision.cause === 'auth' ? undefined : model);
+      router.markCooling(providerId, memberKey, until, decision.cause === 'auth' ? undefined : model, decision.cause);
     };
   }
 

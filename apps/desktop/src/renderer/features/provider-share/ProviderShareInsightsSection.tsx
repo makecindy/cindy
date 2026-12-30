@@ -188,11 +188,31 @@ function InsightsView({
     new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(
       value,
     );
+  const quota = view?.status.quota === 'ready' ? view.quota : null;
+  const quotaRows = quota && (
+    <>
+      {(quota.accounts.length === 0 || quota.partial) && (
+        <p role="status" className={cn('text-12 leading-[1.5] text-[var(--text-secondary)]', variant === 'groupMember' && 'px-4 pb-3')}>
+          {quota.accounts.length === 0
+            ? t('providerShare.insights.noQuota')
+            : t('providerShare.insights.partialQuota')}
+        </p>
+      )}
+      {quota.accounts.map((account, index) => (
+        <QuotaAccount
+          key={index}
+          bare={variant === 'groupMember'}
+          account={account}
+          title={quota.group ? t('providerShare.insights.account', { number: index + 1 }) : null}
+          stamp={stamp}
+        />
+      ))}
+    </>
+  );
   if (variant === 'groupMember') {
     const note = (text: string) => (
       <p role="status" className="px-4 pb-3 text-12 leading-[1.5] text-[var(--text-tertiary)]">{text}</p>
     );
-    const quota = view?.status.quota === 'ready' ? view.quota : null;
     if (!error && !view) return null;
     return (
       <div data-testid="provider-share-member-quota" className="-mt-1">
@@ -200,17 +220,7 @@ function InsightsView({
           ? note(t(`providerShare.insights.${error ?? 'unavailable'}`))
           : !quota
               ? note(t(`providerShare.insights.${view.capabilities.quota ? 'unavailable' : 'notShared'}`))
-              : quota.accounts.length === 0
-                ? note(t('providerShare.insights.noOwnAccounts'))
-                : quota.accounts.map((account, index) => (
-                    <QuotaAccount
-                      key={index}
-                      bare
-                      account={account}
-                      title={quota.group ? t('providerShare.insights.account', { number: index + 1 }) : null}
-                      stamp={stamp}
-                    />
-                  ))}
+              : quotaRows}
         {view?.capabilities.usage && onOpenUsage && (
           <div className="px-4 pb-3">
             <Button variant="secondary" tone="quiet" size="xs" onClick={onOpenUsage}>
@@ -271,34 +281,18 @@ function InsightsView({
         </p>
       ) : view ? (
         <>
-          {view.status.quota !== 'ready' || !view.quota ? (
+          {!quota ? (
             <p className="mt-3 text-12 text-[var(--text-secondary)]">
               {t(`providerShare.insights.${view.capabilities.quota ? 'unavailable' : 'notShared'}`)}
             </p>
           ) : (
             <div className="mt-3 space-y-3">
-              {view.quota.group && (
+              {quota.group && quota.accounts.length > 0 && (
                 <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
                   {t('providerShare.insights.groupNote')}
                 </p>
               )}
-              {view.quota.accounts.map((account, index) => (
-                <QuotaAccount
-                  key={index}
-                  account={account}
-                  title={
-                    view.quota!.group
-                      ? t('providerShare.insights.account', { number: index + 1 })
-                      : null
-                  }
-                  stamp={stamp}
-                />
-              ))}
-              {view.quota.accounts.length === 0 && (
-                <p className="text-12 text-[var(--text-secondary)]">
-                  {t('providerShare.insights.noOwnAccounts')}
-                </p>
-              )}
+              {quotaRows}
             </div>
           )}
           {view.capabilities.usage ? (

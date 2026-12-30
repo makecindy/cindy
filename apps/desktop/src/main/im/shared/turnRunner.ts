@@ -268,6 +268,7 @@ function askMultiExtras(req: InteractionRequest) {
 
 const PRE_DISPATCH_ACK_CLEANUP_TIMEOUT_MS = 1500;
 class DeferredImQueueClaim extends Error {}
+class ImExecutionPaused extends Error {}
 
 const DISPATCH_RETRY_MS = 500;
 
@@ -368,6 +369,7 @@ interface QueuedSend {
   attachments: IMAttachment[];
   notified: boolean;
   queueMode: 'internal' | 'external';
+  externalAcceptedAt?: number;
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
@@ -537,6 +539,7 @@ export type ImTurnDispatch =
       kind: 'accepted';
       sessionId: string;
       acceptedAt: number;
+      queued?: true;
       terminal: Promise<ImTurnTerminal>;
     }
   | {
@@ -651,6 +654,48 @@ export interface ImTurnRunnerDeps {
   personalGuests?: { queueLimit: number };
 }
 
+const PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
+  'DISCORD_OUTBOX_CAPACITY',
+  'DISCORD_OUTBOX_STORAGE_UNAVAILABLE',
+  'DISCORD_OUTBOX_INVALID',
+  'DISCORD_OUTBOX_STOPPED',
+  'DISCORD_OUTBOX_EXPIRED',
+  'DISCORD_OUTBOX_REVOKED',
+  'DISCORD_REPLY_ANCHOR_CHANGED',
+  'DISCORD_ACCOUNT_CHANGED',
+  'DISCORD_CONNECTION_INVALID',
+  'IM_ACCOUNT_SCOPE_CLOSED',
+  'EACCES',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOENT',
+  'ENOSPC',
+  'EPERM',
+  'EPIPE',
+  'EROFS',
+  'ETIMEDOUT',
+]);
+
+function classifyPreDispatchNoticeDeliveryErrorCode(err: unknown): string {
+  const sanitized = sanitizeSendOutcomeError(err);
+  if (sanitized.errorCode) return sanitized.errorCode;
+  if (err instanceof Error) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(rawCode)) {
+      return rawCode;
+    }
+    if (PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(err.message)) {
+      return err.message;
+    }
+    if (err.name === 'AbortError') return 'ABORTED';
+    if (err.name === 'TimeoutError') return 'TIMEOUT';
+    return 'DELIVERY_ERROR';
+  }
+  return 'NON_ERROR_THROW';
+}
+
 export function createTurnRunner(
   adapter: ImChannelAdapter,
   repo: ImSessionRepo,
@@ -673,25 +718,47 @@ export function createTurnRunner(
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
-  async function sendWithDirectTurn<T extends { accepted: boolean }>(
+  function checkExecutionActive(sessionId: string): void {
+    if (runtime.isExecutionPaused(sessionId)) throw new ImExecutionPaused();
+  }
+
+  async function sendWithDirectTurn(
     item: QueuedSend,
     session: MakerSession,
-    send: (prepare: () => Promise<void>) => Promise<T>,
+    message: UserMessage,
+    options: NonNullable<Parameters<MakerSession['send']>[1]>,
     failOnWriterLock?: boolean,
-  ): Promise<T> {
+  ) {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
     try {
-      const dispatch = () => send(async () => {
-        const claim = item.claim;
-        prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
-          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
-      });
-      const result = await (item.companionGroup || channel === 'dingtalk'
+      const dispatch = async () => {
+        checkExecutionActive(item.rowId);
+        const sendResult = await session.send(message, {
+          ...options,
+          beforeProviderStart: async () => {
+            await options.beforeProviderStart?.();
+            checkExecutionActive(item.rowId);
+            const claim = item.claim;
+            prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
+              claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
+            checkExecutionActive(item.rowId);
+          },
+          onDispatching: () => {
+            checkExecutionActive(item.rowId);
+            options.onDispatching?.();
+          },
+        });
+        accepted = sendResult.accepted;
+        const outcome = toDesktopSessionDispatchOutcome(sendResult, {
+          source: `${channel}-runner`,
+          context: buildSendContext(item.rowId),
+        });
+        return { sendResult, outcome };
+      };
+      return await (item.companionGroup || channel === 'dingtalk'
         ? withImPermissionAttempt(session, dispatch)
         : dispatch());
-      accepted = result.accepted;
-      return result;
     } finally {
       if (!accepted && prepared.abandon) {
         try { await prepared.abandon(item.claim?.phase === 'dispatched'); }
@@ -1506,7 +1573,7 @@ export function createTurnRunner(
     const ackReactionIdPromise: Promise<string | null> | null =
       args.ackReactionIdPromise !== undefined
         ? args.ackReactionIdPromise
-        : userMessageId
+        : userMessageId && !runtime.isExecutionPaused(row.id)
           ? ackProcessing(userMessageId)
           : null;
 
@@ -1681,7 +1748,7 @@ export function createTurnRunner(
       ((operation: () => Promise<void>): void => {
         void operation();
       });
-    const titleFromText = args.protectedContent !== true;
+    const titleFromText = args.protectedContent !== true && !runtime.isExecutionPaused(row.id);
     if (target.botOwned?.lane === 'channel' && (target.created || row.sdkSessionId == null) && titleFromText) {
       const initial = adapter.sessions.defaultTitle(userId);
       const label = imChannelDisplayName(adapter.messageSourceIm?.() ?? channel) ?? channel;
@@ -1801,7 +1868,8 @@ export function createTurnRunner(
       state.sendQueue.length > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
-      state.makerSession.isTurnRunning()
+      state.makerSession.isTurnRunning() ||
+      runtime.isExecutionPaused(row.id)
     ) {
       if (args.queueMode === 'external') {
         try {
@@ -1829,6 +1897,9 @@ export function createTurnRunner(
     }
 
     const dispatch = await dispatchQueuedSend(state, userId, item, preWire.finish);
+    if (dispatch.kind === 'busy' && dispatch.reason === 'queued_internally' && item.externalAcceptedAt !== undefined) {
+      return { kind: 'accepted', sessionId: row.id, acceptedAt: item.externalAcceptedAt, queued: true, terminal: turn.terminalPromise };
+    }
     if (dispatch.kind !== 'accepted') return dispatch;
     return {
       kind: 'accepted',
@@ -1850,7 +1921,8 @@ export function createTurnRunner(
       || scope?.channel !== 'imessage' || scope.im !== incoming.im || scope.chatId !== incoming.chatId
       || scope.botId !== incoming.botId || scope.requesterIsOwner !== incoming.requesterIsOwner
       || !session.capabilities.sameTurnSteer.supported) return null;
-    const current = () => isInputCurrent() && sessionStates.get(item.rowId) === state && state.makerSession === session
+    const current = () => isInputCurrent() && !runtime.isExecutionPaused(item.rowId)
+      && sessionStates.get(item.rowId) === state && state.makerSession === session
       && !state.disposalIntent && state.queue[0] === active && !active.done && !active.stopRequested
       && !active.notificationReply && active.scopeKey === item.turn.scopeKey && active.userId === item.turn.userId
       && active.imInputGeneration === session.getTurnGeneration() && session.isTurnRunning()
@@ -1869,6 +1941,9 @@ export function createTurnRunner(
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
           item.checkNew?.();
+          if (!current()) throw new Error('[NO_ACTIVE_TURN]');
+        },
+        onProviderDispatch: () => {
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
       });
@@ -1925,6 +2000,7 @@ export function createTurnRunner(
     const rowId = item.rowId;
     const prePersisted =
       item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+    if (item.externalAcceptedAt !== undefined && prePersisted) return prePersisted;
     const persisted = item.protectedContent
       ? null
       : await persistUserMessage({
@@ -2150,9 +2226,13 @@ export function createTurnRunner(
       providerGroupExhausted?: boolean;
       allowBotFallback: boolean;
       turnPolicyUnsupported?: true;
-    }): Promise<boolean> => {
+    }): Promise<
+      | { status: 'switched' }
+      | { status: 'not-switched' }
+      | { status: 'rebuild-failed'; error: unknown }
+    > => {
       if (!deps.tryModelGroupOverloadFallback || item.turn.stopRequested || state.disposalIntent
-        || sessionStates.get(rowId) !== state) return false;
+        || sessionStates.get(rowId) !== state) return { status: 'not-switched' };
       releaseAgentSwitchLock();
       releaseAgentSwitchLock = (): void => {};
       const hasImages =
@@ -2178,10 +2258,13 @@ export function createTurnRunner(
             sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
         });
       } catch (fallbackErr) {
+        if (isImAccountScopeClosedError(fallbackErr)) {
+          return { status: 'rebuild-failed', error: fallbackErr };
+        }
         log.warn(
           `[${channel}/turn] startup Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
         );
-        return false;
+        return { status: 'not-switched' };
       } finally {
         expectedSessionCloses.delete(rowId);
       }
@@ -2191,7 +2274,7 @@ export function createTurnRunner(
         item.turn.stopRequested ||
         state.disposalIntent
       ) {
-        return false;
+        return { status: 'not-switched' };
       }
       item.turn.overloadRetryCount += 1;
       item.turn.sameSourceOverloadRetryCount = 0;
@@ -2203,8 +2286,15 @@ export function createTurnRunner(
       ));
       const idx = state.queue.indexOf(item.turn);
       if (idx >= 0) state.queue.splice(idx, 1);
-      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-      return true;
+      try {
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+      } catch (rebuildErr) {
+        if (describeUnusableRuntime(getMaker().getSession(rowId)) !== null) {
+          state.runtimeClosedDuringRetry = true;
+        }
+        return { status: 'rebuild-failed', error: rebuildErr };
+      }
+      return { status: 'switched' };
     };
     const permissionWait = new AbortController();
     item.turn.permissionWait = permissionWait;
@@ -2469,7 +2559,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -2610,8 +2700,9 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
+          checkExecutionActive(rowId);
           await item.beforeProviderStart?.();
-          await prepare();
+          if (item.queueMode === 'external' && channel === 'wechat') item.externalAcceptedAt ??= Date.now();
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
@@ -2627,6 +2718,7 @@ export function createTurnRunner(
           if (persisted) {
             getModelGroupStartBridge()?.dispatched(rowId, persisted.clientId);
             item.prePersistedUserMessage = { sessionId: rowId, clientId: persisted.clientId };
+            if (item.queueMode === 'external') item.externalAcceptedAt ??= Date.now();
             if (item.channelToolScope) item.channelToolScope.inputClientId = persisted.clientId;
             await beginTurnChangeSetAtDispatch(state.makerSession, persisted.clientId);
             turnChangeSetStarted = true;
@@ -2635,7 +2727,7 @@ export function createTurnRunner(
             liveUnpersistedMakerSessions.add(state.makerSession);
           }
         },
-      }));
+      });
       if (sendResult.accepted) {
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
@@ -2646,21 +2738,21 @@ export function createTurnRunner(
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       const tryStartupFallback = async (
         startupErrData: unknown,
         startupReason?: string | null,
-      ): Promise<boolean> => {
+      ): Promise<
+        | { status: 'switched' }
+        | { status: 'not-switched' }
+        | { status: 'rebuild-failed'; error: unknown }
+      > => {
         if (
           !deps.tryModelGroupOverloadFallback ||
           item.turn.stopRequested ||
           state.disposalIntent ||
           !isChannelFallbackCandidateError(startupErrData, startupReason)
         ) {
-          return false;
+          return { status: 'not-switched' };
         }
         const [modelGroupAutoSwitch, botFallback] = await Promise.all([
           deps.canUseModelGroupOverloadFallback
@@ -2682,7 +2774,7 @@ export function createTurnRunner(
           botFallback,
           fromStartupFailure: true,
         });
-        if (decision.action !== 'switch-model-group') return false;
+        if (decision.action !== 'switch-model-group') return { status: 'not-switched' };
         if (!item.turn.preWireSourceSwitchNotice) {
           showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
         }
@@ -2696,8 +2788,13 @@ export function createTurnRunner(
           message: typeof rejected?.diagnostic === 'string' ? rejected.diagnostic : outcome.reason,
           ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
         };
-        if (await tryStartupFallback(startupErrorData, outcome.reason)) {
+        const startupSwitch = await tryStartupFallback(startupErrorData, outcome.reason);
+        if (startupSwitch.status === 'switched') {
           return await dispatchQueuedSend(state, userId, item);
+        }
+        if (startupSwitch.status === 'rebuild-failed') {
+          failureSource = 'session.prepare';
+          throw startupSwitch.error;
         }
         if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
@@ -2727,198 +2824,242 @@ export function createTurnRunner(
       }
       await commitAcceptedRoute(item);
       return { kind: 'accepted', acceptedAt: acceptedAt || Date.now() };
-    } catch (err) {
+    } catch (initialErr) {
       if (turnChangeSetStarted) clearPendingTurnChangeSets(rowId);
-      if (item.claim?.phase === 'settled') {
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        return { kind: 'rejected', reason: 'SESSION_CLOSED' };
-      }
-      if (isImAccountScopeClosedError(err)) {
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        endOutboundTurnFor(item.turn);
-        throw err;
-      }
-      if ((state.disposalIntent || item.turn.stopRequested) && item.turn.terminalKind === 'aborted') {
-        if (err instanceof SessionCreationCleanupPendingError) {
-          log.warn('session cleanup pending after cancelled dispatch', {
-            source: 'session-cleanup',
-            sessionId: hashLogSessionId(rowId),
-            reason: 'SESSION_CLEANUP_PENDING',
-            error: sanitizeSendOutcomeError(err),
-          });
+      let catchErr: unknown = initialErr;
+      let catchSource = failureSource;
+      while (true) {
+        if (item.claim?.phase === 'settled') {
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
+          return { kind: 'rejected', reason: 'SESSION_CLOSED' };
         }
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        await completeTurnCallbackAfterAck(item.turn);
-        settleTurnTerminal(item.turn);
-        if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
-        return { kind: 'rejected', reason: 'aborted' };
-      }
-      const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
-      if (turnPolicyFailureReason) {
-        const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
-        if (unsupportedEngine && !item.turn.hadOutput && !item.turn.stopRequested && !state.disposalIntent
-          && item.turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
-          && await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false)
-          && await switchBeforeDispatch({
-            cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
-          })) {
-          return await dispatchQueuedSend(state, userId, item);
+        if (isImAccountScopeClosedError(catchErr)) {
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
+          endOutboundTurnFor(item.turn);
+          throw catchErr;
         }
-        await handleSendPreDispatchFailure(state, userId, {
-          turn: item.turn,
-          source: `${channel}-runner`,
-          reason: turnPolicyFailureReason,
-          recordFailure: unsupportedEngine && item.turn.queueMode === 'internal'
-            && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
-          context: buildSendContext(rowId),
-          onEarlyReject: item.onEarlyReject,
-        });
-        return { kind: 'rejected', reason: turnPolicyFailureReason };
-      }
-      const normalized = normalizeSendError(err, failureSource);
-      if (err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
-        const deferredByMaintenance = err instanceof DeferredImQueueClaim;
-        releaseTurnInteractionRoute(item.turn, deferredByMaintenance ? 'maintenance_claim_expired' : 'session_running_race');
-        const i = state.queue.indexOf(item.turn);
-        if (i >= 0) state.queue.splice(i, 1);
-        if (state.detachDrainPromise) {
-          settleClaim(item, 'session_detaching', ui.agent.sendInternalError('session_detaching'));
+        if ((state.disposalIntent || item.turn.stopRequested) && item.turn.terminalKind === 'aborted') {
+          if (catchErr instanceof SessionCreationCleanupPendingError) {
+            log.warn('session cleanup pending after cancelled dispatch', {
+              source: 'session-cleanup',
+              sessionId: hashLogSessionId(rowId),
+              reason: 'SESSION_CLEANUP_PENDING',
+              error: sanitizeSendOutcomeError(catchErr),
+            });
+          }
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
           await completeTurnCallbackAfterAck(item.turn);
-          if (
-            item.turn.queueMode === 'internal' &&
-            output.kind === 'chunked-text' &&
-            item.turn.chunkedReplyBegun
-          ) {
-            try {
-              await output.commitFinal({
-                userId,
-                text: ui.agent.sendInternalError('session_detaching'),
-                terminal: 'error',
-                threadTs: item.turn.scopeKey,
-                errorCode: 'session_detaching',
-              });
-            } catch {
+          settleTurnTerminal(item.turn);
+          if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
+          return { kind: 'rejected', reason: 'aborted' };
+        }
+        const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(catchErr, item, state);
+        if (turnPolicyFailureReason) {
+          const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
+          if (unsupportedEngine && !item.turn.hadOutput && !item.turn.stopRequested && !state.disposalIntent
+            && item.turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
+            && await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false)) {
+            const policySwitch = await switchBeforeDispatch({
+              cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
+            });
+            if (policySwitch.status === 'switched') {
+              return await dispatchQueuedSend(state, userId, item);
+            }
+            if (policySwitch.status === 'rebuild-failed') {
+              catchErr = policySwitch.error;
+              catchSource = 'session.prepare';
+              continue;
             }
           }
-          finishDeferredDetachIfIdle(state);
-          return { kind: 'busy', reason: 'session_detaching' };
+          await handleSendPreDispatchFailure(state, userId, {
+            turn: item.turn,
+            source: `${channel}-runner`,
+            reason: turnPolicyFailureReason,
+            recordFailure: unsupportedEngine && item.turn.queueMode === 'internal'
+              && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
+            context: buildSendContext(rowId),
+            onEarlyReject: item.onEarlyReject,
+          });
+          return { kind: 'rejected', reason: turnPolicyFailureReason };
         }
-        if (item.queueMode === 'external') {
-          await completeTurnCallbackAfterAck(item.turn);
-          return { kind: 'busy', reason: 'session_running' };
-        }
-        if (runtime.claimQueuedInput) {
-          item.queuedFor ??= { session: state.makerSession, account: captureImAccountGeneration() };
-        }
-        claimedInputs.delete(item);
-        state.sendQueue.unshift(item);
-        log.info(
-          `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
-        );
-        await notifyQueuedPosition(userId, item, 1);
-        armDispatchRetry(state, userId);
-        return { kind: 'busy', reason: 'queued_internally' };
-      }
-      const canRecoverSendException =
-        !item.turn.stopRequested &&
-        !state.disposalIntent &&
-        (
-          (failureSource === 'session.send' && isChannelFallbackCandidateError(err)) ||
-          (failureSource === 'session.prepare' && isPreDispatchFallbackCandidateError(err))
-        );
-      if (canRecoverSendException) {
-        const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
-          deps.canUseModelGroupOverloadFallback
-            ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
-            : Promise.resolve(false),
-          deps.canUseBotRuntimeFallback
-            ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
-            : Promise.resolve(false),
-          failureSource === 'session.prepare' &&
-            item.turn.overloadRetryCount === 0 &&
-            deps.canSwitchAccount &&
-            deps.prepareUnhealthySession &&
-            isPreDispatchAccountSwitchError(err)
-            ? deps.canSwitchAccount(rowId).catch(() => false)
-            : Promise.resolve(false),
-        ]);
-        if (
-          failureSource === 'session.prepare' &&
-          !modelGroupAutoSwitch &&
-          canSwitchAccount &&
-          deps.prepareUnhealthySession &&
-          item.turn.overloadRetryCount === 0
-        ) {
-          releaseAgentSwitchLock();
-          releaseAgentSwitchLock = (): void => {};
-          let accountSwitched = false;
-          try {
-            accountSwitched = Boolean(await deps.prepareUnhealthySession(rowId));
-          } catch (accountErr) {
-            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
-            log.warn(
-              `[${channel}/turn] warm preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
-            );
-          }
-          if (
-            accountSwitched &&
-            sessionStates.get(rowId) === state &&
-            !item.turn.stopRequested &&
-            !state.disposalIntent
-          ) {
-            item.turn.overloadRetryCount += 1;
-            item.turn.sameSourceOverloadRetryCount = 0;
-            releaseTurnInteractionRoute(item.turn, 'overload_retry');
+        const normalized = normalizeSendError(catchErr, catchSource);
+        if (catchErr instanceof ImExecutionPaused || catchErr instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
+          const reason = catchErr instanceof ImExecutionPaused ? 'execution_paused'
+            : catchErr instanceof DeferredImQueueClaim ? 'maintenance_claim_expired' : 'session_running_race';
+          releaseTurnInteractionRoute(item.turn, reason);
+          if (catchErr instanceof ImExecutionPaused) {
+            clearActivityTicker(item.turn);
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
-            const idx = state.queue.indexOf(item.turn);
-            if (idx >= 0) state.queue.splice(idx, 1);
-            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-            return await dispatchQueuedSend(state, userId, item);
+            endOutboundTurnFor(item.turn);
+          }
+          const i = state.queue.indexOf(item.turn);
+          if (i >= 0) state.queue.splice(i, 1);
+          if (state.detachDrainPromise) {
+            settleClaim(item, 'session_detaching', ui.agent.sendInternalError('session_detaching'));
+            await completeTurnCallbackAfterAck(item.turn);
+            if (
+              item.turn.queueMode === 'internal' &&
+              output.kind === 'chunked-text' &&
+              item.turn.chunkedReplyBegun
+            ) {
+              try {
+                await output.commitFinal({
+                  userId,
+                  text: ui.agent.sendInternalError('session_detaching'),
+                  terminal: 'error',
+                  threadTs: item.turn.scopeKey,
+                  errorCode: 'session_detaching',
+                });
+              } catch {
+              }
+            }
+            finishDeferredDetachIfIdle(state);
+            if (item.externalAcceptedAt !== undefined) return { kind: 'rejected', reason: 'aborted' };
+            return { kind: 'busy', reason: 'session_detaching' };
+          }
+          if (item.queueMode === 'external' && item.externalAcceptedAt === undefined) {
+            await completeTurnCallbackAfterAck(item.turn);
+            return { kind: 'busy', reason: 'session_running' };
+          }
+          if (runtime.claimQueuedInput) {
+            item.queuedFor ??= { session: state.makerSession, account: captureImAccountGeneration() };
+          }
+          claimedInputs.delete(item);
+          state.sendQueue.unshift(item);
+          log.info(
+            `${reason} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
+          );
+          if (item.queueMode === 'internal') await notifyQueuedPosition(userId, item, 1);
+          armDispatchRetry(state, userId);
+          return { kind: 'busy', reason: 'queued_internally' };
+        }
+        const canRecoverSendException =
+          !item.turn.stopRequested &&
+          !state.disposalIntent &&
+          (
+            (catchSource === 'session.send' && isChannelFallbackCandidateError(catchErr)) ||
+            (catchSource === 'session.prepare' && isPreDispatchFallbackCandidateError(catchErr))
+          );
+        if (canRecoverSendException) {
+          const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
+            deps.canUseModelGroupOverloadFallback
+              ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+              : Promise.resolve(false),
+            deps.canUseBotRuntimeFallback
+              ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+              : Promise.resolve(false),
+            catchSource === 'session.prepare' &&
+              item.turn.overloadRetryCount === 0 &&
+              deps.canSwitchAccount &&
+              deps.prepareUnhealthySession &&
+              isPreDispatchAccountSwitchError(catchErr)
+              ? deps.canSwitchAccount(rowId).catch(() => false)
+              : Promise.resolve(false),
+          ]);
+          if (
+            catchSource === 'session.prepare' &&
+            !modelGroupAutoSwitch &&
+            canSwitchAccount &&
+            deps.prepareUnhealthySession &&
+            item.turn.overloadRetryCount === 0
+          ) {
+            releaseAgentSwitchLock();
+            releaseAgentSwitchLock = (): void => {};
+            let accountSwitched = false;
+            try {
+              accountSwitched = Boolean(await deps.prepareUnhealthySession(rowId));
+            } catch (accountErr) {
+              if (isImAccountScopeClosedError(accountErr)) {
+                catchErr = accountErr;
+                catchSource = 'session.prepare';
+                continue;
+              }
+              log.warn(
+                `[${channel}/turn] warm preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
+              );
+            }
+            if (
+              accountSwitched &&
+              sessionStates.get(rowId) === state &&
+              !item.turn.stopRequested &&
+              !state.disposalIntent
+            ) {
+              item.turn.overloadRetryCount += 1;
+              item.turn.sameSourceOverloadRetryCount = 0;
+              releaseTurnInteractionRoute(item.turn, 'overload_retry');
+              item.turn.releaseHeadlessSetupTurn?.();
+              item.turn.releaseHeadlessSetupTurn = null;
+              const idx = state.queue.indexOf(item.turn);
+              if (idx >= 0) state.queue.splice(idx, 1);
+              try {
+                await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+              } catch (rebuildErr) {
+                if (describeUnusableRuntime(getMaker().getSession(rowId)) !== null) {
+                  state.runtimeClosedDuringRetry = true;
+                }
+                catchErr = rebuildErr;
+                catchSource = 'session.prepare';
+                continue;
+              }
+              return await dispatchQueuedSend(state, userId, item);
+            }
+          }
+          const decision = deps.tryModelGroupOverloadFallback
+            ? decideChannelFallbackRecovery({
+                errorData: catchErr,
+                sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+                totalAttempt: item.turn.overloadRetryCount,
+                hasOutput: false,
+                hadInTurnOverloadRetry: false,
+                canSwitchAccount: false,
+                modelGroupAutoSwitch,
+                botFallback,
+                fromStartupFailure: true,
+              })
+            : { action: 'stop' as const };
+          if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
+            if (!item.turn.preWireSourceSwitchNotice) {
+              showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, catchErr));
+            }
+            const fallbackSwitch = await switchBeforeDispatch(decision);
+            if (fallbackSwitch.status === 'switched') {
+              return await dispatchQueuedSend(state, userId, item);
+            }
+            if (fallbackSwitch.status === 'rebuild-failed') {
+              catchErr = fallbackSwitch.error;
+              catchSource = 'session.prepare';
+              continue;
+            }
           }
         }
-        const decision = deps.tryModelGroupOverloadFallback
-          ? decideChannelFallbackRecovery({
-              errorData: err,
-              sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
-              totalAttempt: item.turn.overloadRetryCount,
-              hasOutput: false,
-              hadInTurnOverloadRetry: false,
-              canSwitchAccount: false,
-              modelGroupAutoSwitch,
-              botFallback,
-              fromStartupFailure: true,
-            })
-          : { action: 'stop' as const };
-        if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
-          if (!item.turn.preWireSourceSwitchNotice) {
-            showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
-          }
-          if (await switchBeforeDispatch(decision)) {
-            return await dispatchQueuedSend(state, userId, item);
-          }
-        }
+        const rejectionEngine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+          ? await readLocalSignInEngineAsync(state)
+          : readLocalSignInEngineForSession(state);
+        const rejection = formatPreDispatchRejection(catchErr, normalized, rejectionEngine);
+        await handleSendPreDispatchFailure(state, userId, {
+          turn: item.turn,
+          source: normalized.source,
+          reason: rejection.reason,
+          context: buildSendContext(rowId),
+          error: normalized.error,
+          rawError: catchErr,
+          recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
+            && rejection.reason !== 'TURN_DISPATCH_UNCONFIRMED' && !sessionUnavailable(rejection.reason),
+          ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
+          onEarlyReject: item.onEarlyReject,
+        });
+        return { kind: 'rejected', reason: rejection.reason };
       }
-      const rejectionEngine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
-        ? await readLocalSignInEngineAsync(state)
-        : readLocalSignInEngineForSession(state);
-      const rejection = formatPreDispatchRejection(err, normalized, rejectionEngine);
-      await handleSendPreDispatchFailure(state, userId, {
-        turn: item.turn,
-        source: normalized.source,
-        reason: rejection.reason,
-        context: buildSendContext(rowId),
-        error: normalized.error,
-        rawError: err,
-        recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
-          && rejection.reason !== 'TURN_DISPATCH_UNCONFIRMED' && !sessionUnavailable(rejection.reason),
-        ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
-        onEarlyReject: item.onEarlyReject,
-      });
-      return { kind: 'rejected', reason: rejection.reason };
     } finally {
       if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
@@ -3228,7 +3369,7 @@ export function createTurnRunner(
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
     if (state.queue.length > 0) return;
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
-    if (state.makerSession.isTurnRunning()) {
+    if (state.makerSession.isTurnRunning() || runtime.isExecutionPaused(state.makerSession.id)) {
       armDispatchRetry(state, userId);
       return;
     }
@@ -3263,10 +3404,29 @@ export function createTurnRunner(
       };
     }
     state.sendQueue.shift();
-    void dispatchQueuedSend(state, userId, next).catch((err) => {
+    const rejectExternal = (reason: string) => {
+      if (next.queueMode !== 'external' || !next.turn.resolveTerminal) return;
+      next.turn.terminalKind = 'error';
+      next.turn.terminalErrorCode = reason;
+      settleTurnTerminal(next.turn);
+    };
+    void dispatchQueuedSend(state, userId, next).then(result => {
+      if (result.kind !== 'accepted' && result.reason !== 'queued_internally') rejectExternal(result.reason);
+    }).catch(async (err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
+      const reason = normalizeSendError(err, 'session.send').reason;
+      if (claimedInputs.has(next)) settleClaim(next, reason);
+      rejectExternal(reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
+      if (isImAccountScopeClosedError(err)) return;
+      const index = state.queue.indexOf(next.turn);
+      if (index >= 0) state.queue.splice(index, 1);
+      next.turn.done = true;
+      clearActivityTicker(next.turn);
+      await completeTurnCallbackAfterAck(next.turn);
+      if (!finishDeferredDetachIfIdle(state) && sessionStates.get(next.rowId) === state && !state.disposalIntent) {
+        maybeDispatchNextQueued(state, userId);
+      }
     });
   }
 
@@ -3394,6 +3554,7 @@ export function createTurnRunner(
     turn: TurnState,
     finalView: string,
     options?: StreamingFinalizeOptions,
+    behavior?: { rethrow?: boolean },
   ): Promise<void> {
     const handle = turn.streamingHandle;
     if (!handle) return;
@@ -3410,6 +3571,7 @@ export function createTurnRunner(
         turn.terminalKind = 'error';
         turn.terminalErrorCode = 'terminal_output_commit_failed';
       }
+      if (behavior?.rethrow) throw err;
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -4871,6 +5033,14 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
+    failure.turn.done = true;
+    clearActivityTicker(failure.turn);
+    if (!failure.turn.streamingHandle && failure.turn.streamingHandlePromise) {
+      try {
+        await failure.turn.streamingHandlePromise;
+      } catch {
+      }
+    }
     const engine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
       ? await readLocalSignInEngineAsync(state)
       : readLocalSignInEngineForSession(state);
@@ -4880,8 +5050,20 @@ export function createTurnRunner(
         failure.rawError, failure.turn.recordTopicError, engine,
       );
     }
-    if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
+    if (claimed && failure.turn.queueMode === 'external') {
+      if (!settleClaim(item, failure.reason)) return;
+      await completeTurnCallbackAfterAck(failure.turn);
+    } else if (!claimed) {
+      await completeTurnCallbackAfterAck(failure.turn);
+    }
     if (failure.turn.queueMode === 'internal') {
+      let deliveryStage:
+        | 'prepare_notice'
+        | 'early_reject'
+        | 'chunked_commit_final'
+        | 'rich_card_commit_final'
+        | 'stream_finalize'
+        | 'send_text' = 'prepare_notice';
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
         const [, unsupportedKind = '', rejectedMode = ''] = failure.reason.split(':');
@@ -4910,6 +5092,7 @@ export function createTurnRunner(
           if (!settleClaim(item, failure.reason, message, Boolean(failure.recordFailure && failure.turn.recordTopicError))) return;
           await completeTurnCallbackAfterAck(failure.turn);
         }
+        deliveryStage = 'early_reject';
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
@@ -4917,6 +5100,7 @@ export function createTurnRunner(
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
+            deliveryStage = 'chunked_commit_final';
             await output.commitFinal({
               userId,
               text: message,
@@ -4924,45 +5108,130 @@ export function createTurnRunner(
               threadTs: failure.turn.scopeKey,
               errorCode: failure.reason,
             });
+          } else if (output.kind === 'rich-card' && output.commitFinal && failure.turn.streamingHandle && failure.turn.userMessageId) {
+            deliveryStage = 'rich_card_commit_final';
+            failure.turn.streamingHandle.close();
+            await output.commitFinal({
+              userId,
+              text: message,
+              terminal: 'error',
+              errorCode: failure.reason,
+              inputMessageId: failure.turn.userMessageId,
+              progressMessageId: failure.turn.streamingHandle.messageId,
+              mediaAbsPaths: failure.turn.mediaAbsPaths,
+              allowedFileRoots: failure.turn.allowedFileRoots,
+              threadTs: failure.turn.scopeKey,
+            });
+          } else if (failure.turn.streamingHandle) {
+            deliveryStage = 'stream_finalize';
+            await finalizeTurnStream(failure.turn, message, undefined, { rethrow: true });
           } else {
+            deliveryStage = 'send_text';
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
-        const fixAgentKind = state.makerSession.agentKind;
-        if (
-          policyUnsupported &&
-          unsupportedKind === 'mode' &&
-          fixAgentKind !== 'acp' &&
-          adapter.ui.cards.permissionModeFix &&
-          output.kind === 'rich-card' &&
-          userId.startsWith('g/')
-        ) {
-          try {
-            const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
-            let sessionTitle = '';
-            try {
-              sessionTitle = (await readSessionTitle(state.makerSession.id)) ?? '';
-            } catch {
-            }
-            const fixSpec = cards.buildPermissionModeFixCard({
-              sessionId: state.makerSession.id,
-              agentKind: fixAgentKind,
-              sessionTitle: sessionTitle || state.makerSession.id.slice(-8),
-            });
-            await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
-            log.info(
-              `permissionModeFix card sent to owner DM for session=...${state.makerSession.id.slice(-8)}`,
-            );
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
-          }
-        }
-      } catch {
+        await sendPermissionModeFixCardIfApplicable(
+          state.makerSession.id,
+          state.makerSession.agentKind,
+          userId,
+          policyUnsupported,
+          unsupportedKind,
+        );
+      } catch (deliveryErr) {
+        log.warn('pre-dispatch failure notice delivery failed', {
+          operation: 'im.pre_dispatch_failure_notice',
+          stage: deliveryStage,
+          diagnosticCode: classifyPreDispatchNoticeDeliveryErrorCode(deliveryErr),
+          channel,
+          sessionId: hashLogSessionId(state.makerSession.id),
+          failureReason: failure.reason,
+        });
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;
     maybeDispatchNextQueued(state, userId);
+  }
+
+  async function sendPermissionModeFixCardIfApplicable(
+    sessionId: string,
+    fixAgentKind: MakerSession['agentKind'],
+    userId: string,
+    policyUnsupported: boolean,
+    unsupportedKind: string,
+  ): Promise<void> {
+    if (
+      !policyUnsupported ||
+      unsupportedKind !== 'mode' ||
+      fixAgentKind === 'acp' ||
+      !adapter.ui.cards.permissionModeFix ||
+      output.kind !== 'rich-card' ||
+      !userId.startsWith('g/')
+    ) {
+      return;
+    }
+    try {
+      const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
+      let sessionTitle = '';
+      try {
+        sessionTitle = (await readSessionTitle(sessionId)) ?? '';
+      } catch {
+      }
+      const fixSpec = cards.buildPermissionModeFixCard({
+        sessionId,
+        agentKind: fixAgentKind,
+        sessionTitle: sessionTitle || sessionId.slice(-8),
+      });
+      await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
+      log.info(
+        `permissionModeFix card sent to owner DM for session=...${sessionId.slice(-8)}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
+    }
+  }
+
+  async function finishOverloadTurnPolicyFailure(
+    state: SessionState,
+    userId: string,
+    turn: TurnState,
+    item: QueuedSend,
+    reason: string,
+    isStillCurrent: () => boolean,
+  ): Promise<void> {
+    const [, unsupportedKind = '', rejectedMode = ''] = reason.split(':');
+    const unsupportedEngine = unsupportedKind === 'agent';
+    const sessionId = state.makerSession.id;
+    const fixAgentKind = state.makerSession.agentKind;
+    const fixUserId = turn.userId;
+    const movedNotice = taskMoveImNotice(sessionId);
+    const unsupportedCopy = unsupportedEngine
+      ? adapter.ui.error?.agentUnsupported
+      : adapter.ui.error?.permissionModeUnsupported;
+    const message = movedNotice ?? (unsupportedCopy
+      ? (typeof unsupportedCopy === 'function' ? unsupportedCopy(rejectedMode) : unsupportedCopy)
+      : dispatchFailureNotice(reason));
+    turn.overloadRetryPending = true;
+    if (
+      turn.queueMode === 'internal'
+      && !item.protectedContent
+      && !turn.stopRequested
+      && !state.disposalIntent
+    ) {
+      if (unsupportedEngine) {
+        await recordDispatchError(sessionId, `${channel}-runner`, reason, undefined, turn.recordTopicError);
+      } else if (turn.recordTopicError) {
+        turn.recordTopicError(message);
+      }
+    }
+    if (!isStillCurrent() || state.disposalIntent) return;
+    await handleTurnErrorAsync(state, userId, { message: reason }, {
+      displayMessage: message,
+      terminalErrorCode: reason,
+    });
+    if (!state.disposalIntent) {
+      await sendPermissionModeFixCardIfApplicable(sessionId, fixAgentKind, fixUserId, true, unsupportedKind);
+    }
   }
 
   function buildSendContext(sessionId: string): string {
@@ -5452,7 +5721,7 @@ export function createTurnRunner(
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
     turn.overloadRetryCount += 1;
-    showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
+    if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
       log.warn(
         `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
@@ -5507,9 +5776,15 @@ export function createTurnRunner(
       fallbackReason?: string;
       allowBotFallback?: boolean;
       turnPolicyUnsupported?: true;
+      turnPolicyFailureReason?: string;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
+      resumed?: {
+        handoff?: string;
+        sourceSwitch?: { from: string; to: string };
+        continuationClientId?: string;
+      };
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -5526,11 +5801,21 @@ export function createTurnRunner(
       await handleTurnErrorAsync(state, userId, errData);
       return;
     }
+    const defer = (next: typeof plan) => {
+      turn.overloadRetryPending = true;
+      turn.overloadRetryTimer = setTimeout(() => {
+        turn.overloadRetryTimer = null;
+        void executeOverloadRetryAsync(state, userId, turn, errData, generation, next);
+      }, DISPATCH_RETRY_MS);
+      turn.overloadRetryTimer.unref?.();
+    };
+    if (runtime.isExecutionPaused(rowId)) return defer(plan);
     let releaseAgentSwitchLock = (): void => {};
     let retryTurnChangeSetStarted = false;
+    let retryHandoff = plan.resumed?.handoff;
+    let sourceSwitch = plan.resumed?.sourceSwitch;
+    let continuationClientId = plan.resumed?.continuationClientId;
     try {
-      let retryHandoff: string | undefined;
-      let sourceSwitch: { from: string; to: string } | undefined;
       const useContinuationPrompt = !plan.excludeCurrentModel && (turn.hadOutput || turn.forceContinuationOnRetry);
       if (plan.mode === 'switch-model-group') {
         const hasImages =
@@ -5569,13 +5854,19 @@ export function createTurnRunner(
           log.warn(
             `[${channel}/turn] Smart Routing overload switch did not switch (session=...${rowId.slice(-8)}, outcome=${fallbackResult.outcome})`,
           );
+          if (plan.turnPolicyFailureReason) {
+            await finishOverloadTurnPolicyFailure(
+              state, userId, turn, item, plan.turnPolicyFailureReason, isStillCurrent,
+            );
+            return;
+          }
           turn.overloadRetryPending = false;
           await handleTurnErrorAsync(state, userId, errData);
           return;
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
+        if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
           plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
         ));
         if (deps.acquirePendingAgentSwitch) {
@@ -5668,7 +5959,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -5795,13 +6086,12 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
-          await prepare();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
           const replyTargetClientId = item.prePersistedUserMessage?.clientId;
           if (useContinuationPrompt) {
-            const persisted = await persistUserMessage({
+            const persisted = continuationClientId ? { clientId: continuationClientId } : await persistUserMessage({
               sessionId: rowId,
               text: CONTINUE_AFTER_ERROR_PROMPT,
               autoResume: true,
@@ -5821,7 +6111,8 @@ export function createTurnRunner(
                   }
                 : {}),
             });
-            const inputClientId = replyTargetClientId ?? persisted?.clientId;
+            continuationClientId = persisted?.clientId;
+            const inputClientId = replyTargetClientId ?? continuationClientId;
             if (item.channelToolScope && inputClientId) {
               item.channelToolScope.inputClientId = inputClientId;
             }
@@ -5836,17 +6127,13 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      }), plan.mode === 'retry-same-source' || undefined);
+      }, plan.mode === 'retry-same-source' || undefined);
       if (sendResult.accepted) {
         retryAutoReviewSend.markSeededIfAccepted?.();
       }
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       if (!outcome.dispatched) {
         if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
         const rejected = !sendResult.accepted ? sendResult : null;
@@ -5867,6 +6154,16 @@ export function createTurnRunner(
       }
     } catch (err) {
       if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+      if (err instanceof ImExecutionPaused && isStillCurrent() && !state.disposalIntent) {
+        releaseTurnInteractionRoute(turn, 'execution_paused');
+        turn.releaseHeadlessSetupTurn?.();
+        turn.releaseHeadlessSetupTurn = null;
+        return defer({
+          mode: 'retry-same-source', maxAttempts: plan.maxAttempts, cause: plan.cause,
+          excludeCurrentModel: plan.excludeCurrentModel,
+          resumed: { handoff: retryHandoff, sourceSwitch, continuationClientId },
+        });
+      }
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -5905,6 +6202,7 @@ export function createTurnRunner(
               cause: 'unavailable',
               allowBotFallback: false,
               turnPolicyUnsupported: true,
+              turnPolicyFailureReason,
             });
             return;
           }
@@ -5914,8 +6212,9 @@ export function createTurnRunner(
           if (!isStillCurrent() || state.disposalIntent) return;
         }
         if (isStillCurrent() && !state.disposalIntent) {
-          turn.overloadRetryPending = false;
-          await handleTurnErrorAsync(state, userId, errData);
+          await finishOverloadTurnPolicyFailure(
+            state, userId, turn, item, turnPolicyFailureReason, isStillCurrent,
+          );
         }
         return;
       }
@@ -6072,6 +6371,7 @@ export function createTurnRunner(
     state: SessionState,
     userId: string,
     errData: unknown,
+    options?: { displayMessage?: string; terminalErrorCode?: string },
   ): Promise<void> {
     const turn = state.queue.shift();
     if (!turn) return;
@@ -6096,7 +6396,7 @@ export function createTurnRunner(
     if (turn) clearActivityTicker(turn);
     if (turn) {
       turn.terminalKind = 'error';
-      turn.terminalErrorCode = 'agent_turn_error';
+      turn.terminalErrorCode = options?.terminalErrorCode ?? 'agent_turn_error';
     }
     if (turn) completeTurnCallback(turn);
     if (turn) clearRunningIndicators(turn.presenter.activity);
@@ -6111,7 +6411,7 @@ export function createTurnRunner(
       ? await readLocalSignInEngineAsync(state, failedSession)
       : readLocalSignInEngineForSession(state, failedSession);
     const actionRequired = isActionRequired ? actionRequiredNotice(errData, engine) : null;
-    const msg = actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
@@ -6533,6 +6833,13 @@ export function createTurnRunner(
     return done;
   }
 
+  function cancelQueuedInput(item: QueuedSend): void {
+    if (item.claim?.phase === 'claimed') settleClaim(item, 'aborted', ui.agent.stopDone(0));
+    item.turn.terminalKind = 'aborted';
+    settleTurnTerminal(item.turn);
+    void completeTurnCallbackAfterAck(item.turn);
+  }
+
   function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
@@ -6543,6 +6850,10 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      if (item.queueMode === 'external' || item.claim?.phase === 'claimed') {
+        cancelQueuedInput(item);
+        continue;
+      }
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -6749,10 +7060,7 @@ export function createTurnRunner(
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
       const removed = state.sendQueue.filter((item) => matches(item.turn));
       state.sendQueue = state.sendQueue.filter((item) => !matches(item.turn));
-      for (const item of removed) {
-        item.turn.terminalKind = 'aborted';
-        void completeTurnCallbackAfterAck(item.turn);
-      }
+      for (const item of removed) cancelQueuedInput(item);
       const active = state.queue[0];
       if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;

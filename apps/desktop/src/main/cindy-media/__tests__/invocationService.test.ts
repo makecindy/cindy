@@ -56,6 +56,8 @@ const mocks = vi.hoisted(() => ({
   resolveBlob: vi.fn(),
   resolveLegacyImage: vi.fn(),
   resolveLegacyVideo: vi.fn(),
+  authorizeLocalPath: vi.fn(async () => true),
+  verifyContainedFile: vi.fn(async () => true),
   db: {
     owner: 'media-user-0',
     drizzle: { owner: 'media-user-0' },
@@ -169,6 +171,7 @@ vi.mock('../sharedImageCatalog.js', () => ({
   invokeSharedImageSource: mocks.remoteInvoke,
 }));
 vi.mock('../blobStore.desktop.js', () => ({
+  getBlobsRoot: () => '/mock-user-data/cindy-media/blobs',
   readFile: mocks.readBlob,
   parseBlobUrl: (url: string) => {
     const match = /^cindy-media:\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/.exec(url);
@@ -178,8 +181,27 @@ vi.mock('../blobStore.desktop.js', () => ({
   supportedMime: (mime: string) =>
     ['image/png', 'video/mp4', 'audio/mpeg'].includes(mime),
 }));
-vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: mocks.resolveLegacyImage }));
-vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: mocks.resolveLegacyVideo }));
+vi.mock('../../imageCacheStore.desktop.js', () => ({
+  resolveSafe: mocks.resolveLegacyImage,
+  parseSessionImageUrl: (url: string) => {
+    const match = /^xdt-image:\/\/([^/?#]+)\/([^/?#]+)$/.exec(url);
+    if (!match || match[1] === 'feishu-media-images') return null;
+    return { sessionId: match[1], filename: match[2] };
+  },
+  isReservedImageUrl: (url: string) => url.startsWith('xdt-image://feishu-media-images/'),
+  resolveRootForUrl: (url: string) =>
+    url.startsWith('xdt-image://feishu-media-images/')
+      ? '/mock-user-data/cc-agent/feishu-media/images'
+      : '/mock-user-data/cc-agent/images',
+}));
+vi.mock('../../videoCacheStore.js', () => ({
+  resolveSafe: mocks.resolveLegacyVideo,
+  getVideosDir: () => '/mock-user-data/cc-agent/lizi-art-media/videos',
+}));
+vi.mock('../localPathAccessCore.js', () => ({
+  authorizeLocalMediaPath: mocks.authorizeLocalPath,
+  verifyContainedRegularFile: mocks.verifyContainedFile,
+}));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: mocks.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
@@ -464,6 +486,8 @@ describe('Cindy Core media invocation state and security boundary', () => {
       absPath: process.execPath,
       mimeType: 'video/mp4',
     });
+    mocks.authorizeLocalPath.mockReset().mockResolvedValue(true);
+    mocks.verifyContainedFile.mockReset().mockResolvedValue(true);
     mocks.recover.mockClear();
     mocks.prune.mockClear();
   });
@@ -1974,6 +1998,69 @@ describe('Cindy Core media invocation state and security boundary', () => {
     await expect(
       callCindyMedia({ action: 'resolve_local_path', url: 'xdt-audio://local/?path=/tmp/a.mp3' }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+
+    mocks.resolveLegacyImage.mockReturnValueOnce({
+      absPath: '/mock-user-data/cc-agent/images/session-1/logo.svg',
+      mimeType: 'application/octet-stream',
+    });
+    await expect(
+      callCindyMedia({ action: 'resolve_local_path', url: 'xdt-image://session-1/logo.svg' }),
+    ).resolves.toEqual({
+      ok: true,
+      url: 'xdt-image://session-1/logo.svg',
+      local_path: '/mock-user-data/cc-agent/images/session-1/logo.svg',
+      mime_type: 'image/svg+xml',
+    });
+
+    mocks.resolveLegacyImage.mockReturnValueOnce({
+      absPath: '/mock-user-data/cc-agent/images/session-1/spec.pdf',
+      mimeType: 'application/octet-stream',
+    });
+    await expect(
+      callCindyMedia({ action: 'resolve_local_path', url: 'xdt-image://session-1/spec.pdf' }),
+    ).resolves.toEqual({
+      ok: true,
+      url: 'xdt-image://session-1/spec.pdf',
+      local_path: '/mock-user-data/cc-agent/images/session-1/spec.pdf',
+      mime_type: 'application/pdf',
+    });
+
+    mocks.verifyContainedFile.mockClear();
+    mocks.authorizeLocalPath.mockResolvedValueOnce(false);
+    await expect(
+      callCindyMedia({ action: 'resolve_local_path', url: 'xdt-image://session-1/logo.svg' }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' });
+    expect(mocks.verifyContainedFile).not.toHaveBeenCalled();
+
+    mocks.verifyContainedFile.mockResolvedValueOnce(false);
+    await expect(
+      callCindyMedia({ action: 'resolve_local_path', url: 'xdt-image://session-1/logo.svg' }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' });
+
+    mocks.authorizeLocalPath.mockClear();
+    await expect(
+      invokeMedia(
+        { action: 'resolve_local_path', url: 'xdt-image://session-1/logo.svg' },
+        { assertActive: () => undefined, confirm: mocks.confirm, approvals: new Set<string>() },
+        'session-1',
+        undefined,
+        undefined,
+        { restrictedToSessionId: 'session-1' },
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.authorizeLocalPath).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'session-image',
+        urlSessionId: 'session-1',
+        restrictedToSessionId: 'session-1',
+      }),
+      mocks.db,
+    );
+
+    mocks.currentUserId = '';
+    await expect(
+      callCindyMedia({ action: 'resolve_local_path', url: 'xdt-image://session-1/logo.svg' }),
+    ).resolves.toMatchObject({ ok: false });
   });
 
   it('按 modelId 取 Guide、覆盖 body.model，并以一次性 invocation 完成同步结果入仓', async () => {
