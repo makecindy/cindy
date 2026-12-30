@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   owner: {} as object | null,
   secrets: new Map<string, string>(),
   token: null as string | null,
+  failRead: false,
   failWrite: false,
   log: { warn: vi.fn(), info: vi.fn() },
 }));
@@ -29,7 +30,10 @@ vi.mock('../../plugin-oauth/identityStore.js', () => ({
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => state.token,
   customMcpOAuthStorage: (digest: string) => ({
-    read: () => state.secrets.get(digest) ?? '',
+    read: () => {
+      if (state.failRead) throw new Error('safeStorage decryption failed');
+      return state.secrets.get(digest) ?? '';
+    },
     write: (value: string) => {
       if (state.failWrite) throw new Error('MCP_OAUTH_STORAGE_FAILED');
       if (value) state.secrets.set(digest, value);
@@ -48,6 +52,7 @@ afterEach(() => {
   setMcpOAuthReloginListener(undefined);
   state.owner = {};
   state.secrets.clear();
+  state.failRead = false;
   state.failWrite = false;
 });
 
@@ -212,4 +217,33 @@ it('preserves grants across ordinary header edits and respects static authorizat
   expect(desktopMcpOAuth(tenant)?.state()).toBe('connected');
   expect(desktopMcpOAuth({ ...config, headers: { AuThOrIzAtIoN: 'custom' } })).toBeUndefined();
   forgetMcpOAuth(config.id);
+});
+
+it('tolerates unreadable stored OAuth grants during rename and header repair edits while keeping explicit disconnect errors', () => {
+  const config = { id: 'repair_me', name: 'Repair Me', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  const initial = desktopMcpOAuth(config)!;
+  initial.write(JSON.stringify(grant('https://example.test')));
+  const storedCountBefore = state.secrets.size;
+  state.owner = {};
+  state.failRead = true;
+
+  expect(() => forgetMcpOAuth(config.id, { ...config, name: 'Renamed', headersUnreadable: true })).not.toThrow();
+  expect(state.secrets.size).toBe(storedCountBefore);
+
+  expect(() =>
+    forgetMcpOAuth(config.id, { ...config, headers: { Authorization: 'Bearer invalid-repaired-token' } }),
+  ).not.toThrow();
+  expect(desktopMcpOAuth({ ...config, headers: { Authorization: 'Bearer invalid-repaired-token' } })).toBeUndefined();
+
+  const repairedNonAuth = { ...config, headers: { 'X-Tenant': 'repaired' } };
+  expect(() => forgetMcpOAuth(config.id, repairedNonAuth)).not.toThrow();
+  const repairedOAuth = desktopMcpOAuth(repairedNonAuth)!;
+  expect(repairedOAuth.state()).toBe('needs_relogin');
+  expect(repairedOAuth.read()).toBe('');
+
+  state.failWrite = true;
+  expect(() => forgetMcpOAuth(config.id)).toThrow('MCP_OAUTH_STORAGE_FAILED');
+  state.failWrite = false;
+  expect(() => forgetMcpOAuth(config.id)).not.toThrow();
+  expect(state.secrets.size).toBe(0);
 });

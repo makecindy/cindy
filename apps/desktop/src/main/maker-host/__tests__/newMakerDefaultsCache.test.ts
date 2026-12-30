@@ -106,7 +106,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     });
   });
 
-  it('mirrors only local custom model groups across all vendors in getRemoteNewMakerDefaults', () => {
+  it('mirrors local custom and expanded model groups across all vendors in getRemoteNewMakerDefaults', () => {
     seed({
       lastByVendor: {},
       fastModeByModel: {},
@@ -116,10 +116,19 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
     expect(getRemoteNewMakerDefaultsByVendor().pi.selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
 
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedModelGroup: { type: 'route', id: 'src:anthropic:opus' },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'src:anthropic:opus' });
+    expect(getRemoteNewMakerDefaultsByVendor().codex.selectedModelGroup).toEqual({ type: 'route', id: 'src:anthropic:opus' });
+
     for (const excluded of [
-      { type: 'route' as const, id: 'src:anthropic:opus' },
       { type: 'route' as const, id: 'auto:anthropic' },
       { type: 'route' as const, id: 'route-fast', deviceId: 'studio-mac' },
+      { type: 'route' as const, id: 'src:anthropic:opus', deviceId: 'studio-mac' },
     ]) {
       seed({
         lastByVendor: {},

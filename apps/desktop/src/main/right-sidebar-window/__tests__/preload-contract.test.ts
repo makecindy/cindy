@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MAKER_PUSH } from '../../maker-ipc/channels';
 import {
@@ -23,10 +23,19 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: vi.fn() },
 }));
 
-it('delivers the original member notification generation to the detached sidebar', async () => {
+beforeAll(async () => {
   const previous = process.argv;
-  process.argv = [...previous, '--cindy-host-client-mode'];
+  process.argv = [...previous, '--cindy-host-client-mode', '--cindy-share-base-url=https://share.example.test/site'];
   try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+});
+
+it('recognizes group share links in a detached topic without synchronous endpoint IPC', () => {
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.clientEndpoints.shareBaseUrl).toBe('https://share.example.test/site');
+  expect(bridge.sendSync).not.toHaveBeenCalledWith('client-endpoints:get-sync');
+});
+
+it('delivers the original member notification generation to the detached sidebar', () => {
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
   const receive = vi.fn();
   const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
@@ -145,6 +154,18 @@ it('exposes codex runtime route and scoped maker auth bridges in the detached si
   expect(progressCb).toHaveBeenCalledExactlyOnceWith({ agentKind: 'codex', phase: 'login-pending' });
   offProgress();
   expect(bridge.removeListener).toHaveBeenCalledWith(progressChannel, deliverProgress);
+});
+
+it('lists active maker sessions in detached sidebar windows without forwarding extra args', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listActive).toBeTypeOf('function');
+  const rows = [{ sessionId: 'child-1', agentKind: 'claude-code', workDir: '/tmp', capabilities: {}, isTurnRunning: true }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listActive()).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:list-active');
+  bridge.invoke.mockRejectedValueOnce(new Error('list active failed'));
+  await expect(api.maker.listActive()).rejects.toThrow('list active failed');
 });
 
 it('reads indexed thread pages through the detached sidebar preload', async () => {
@@ -516,7 +537,7 @@ describe('sidebar nested namespace contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
-      'onBotGroupChanged', 'chatServer', 'send', 'input',
+      'onBotGroupChanged', 'chatServer', 'send', 'listActive', 'input',
     ]));
     expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
