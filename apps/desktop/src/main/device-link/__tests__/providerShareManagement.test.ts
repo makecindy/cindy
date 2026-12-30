@@ -27,7 +27,10 @@ const saveDialog = vi.hoisted(() => vi.fn());
 const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: windowRouting.focusMain,
+  openMainWindowVoiceSettings: vi.fn(),
+}));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -81,6 +84,7 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',

@@ -33,6 +33,7 @@ export interface DeliveredTurnInput {
   readonly sourceKind: DeliveredTurnInputSourceKind;
   readonly senderSessionId?: string;
   readonly senderLabel?: string;
+  readonly retrySourceClientId?: string;
   readonly mergedClientIds?: readonly string[];
   readonly orcaPeer?: DeliveredTurnInputPeerMeta;
 }
@@ -105,6 +106,9 @@ export function classifyDeliveredTurnInputSource(
   if (isOrcaPeerDeliveryItem(item)) return 'orca-peer';
   if (item.orcaReportDelivery) return 'orca-worker-report';
   if (item.origin?.kind === 'orca') {
+    if (item.origin.followUpEvent === true) {
+      return 'other';
+    }
     if (item.origin.autoBridge || isPersistedWorkerOrcaRecord(item.persistedContent)) {
       return 'orca-worker-report';
     }
@@ -159,15 +163,47 @@ export function classifyDeliveredTurnInput(
         ...(peer.teamMessageId !== undefined ? { teamMessageId: peer.teamMessageId } : {}),
       }
     : undefined;
+  const retrySourceClientId =
+    (typeof item.retrySourceClientId === 'string' && item.retrySourceClientId.trim().length > 0
+      ? item.retrySourceClientId.trim()
+      : undefined)
+    ?? (typeof item.supersedesUserClientId === 'string' && item.supersedesUserClientId.trim().length > 0
+      ? item.supersedesUserClientId.trim()
+      : undefined);
   return {
     clientId: item.clientId,
     delivery,
     sourceKind,
     ...(senderSessionId ? { senderSessionId } : {}),
     ...(senderLabel ? { senderLabel } : {}),
+    ...(retrySourceClientId ? { retrySourceClientId } : {}),
     ...(mergedClientIds?.length ? { mergedClientIds } : {}),
     ...(orcaPeer ? { orcaPeer } : {}),
   };
+}
+
+export function resolveCanonicalLeadAssignmentId(entry: DeliveredTurnInput): string {
+  return entry.orcaPeer?.assignmentId ?? entry.retrySourceClientId ?? entry.clientId;
+}
+
+export function resolveEnteredLeadAssignmentIds(
+  inputs: readonly DeliveredTurnInput[],
+  resumedLeadIds?: ReadonlySet<string>,
+): string[] {
+  const entered = new Set<string>();
+  for (const entry of inputs) {
+    if (entry.sourceKind !== 'orca-lead' || entry.delivery !== 'turn') continue;
+    entered.add(resolveCanonicalLeadAssignmentId(entry));
+  }
+  for (const entry of inputs) {
+    if (entry.sourceKind !== 'orca-lead' || entry.delivery !== 'steer') continue;
+    if (entry.orcaPeer?.assignmentId) {
+      entered.add(entry.orcaPeer.assignmentId);
+    } else if (entered.size === 0 && (resumedLeadIds?.size ?? 0) === 0) {
+      entered.add(resolveCanonicalLeadAssignmentId(entry));
+    }
+  }
+  return [...entered];
 }
 
 export function isLeadAuthoredOrcaQueueItem(
@@ -205,6 +241,8 @@ export function validatePeerQueueMerge(
   if (!caller) return { ok: false, reason: 'SENDER_MISMATCH' };
 
   let baselineExpectsReply: boolean | undefined;
+  let hasBaselineAssignment = false;
+  let baselineAssignmentId = '';
   let baselineEpoch: number | undefined;
   let hasBaselineEpoch = false;
   for (const item of targets) {
@@ -217,6 +255,13 @@ export function validatePeerQueueMerge(
       return { ok: false, reason: 'SENDER_MISMATCH' };
     }
     const peer = item.orcaPeerDelivery!;
+    const itemAssignmentId = peer.assignmentId !== undefined ? peer.assignmentId.trim() : '';
+    if (!hasBaselineAssignment) {
+      hasBaselineAssignment = true;
+      baselineAssignmentId = itemAssignmentId;
+    } else if (baselineAssignmentId !== itemAssignmentId) {
+      return { ok: false, reason: 'INDEPENDENT_ASSIGNMENT' };
+    }
     if (
       peer.messageKind === 'reply'
       || peer.messageKind === 'correction'
@@ -225,9 +270,6 @@ export function validatePeerQueueMerge(
       || Boolean(peer.correctsMessageId)
     ) {
       return { ok: false, reason: 'SPECIAL_MESSAGE_KIND' };
-    }
-    if (peer.assignmentId !== undefined && peer.assignmentId.trim().length > 0) {
-      return { ok: false, reason: 'INDEPENDENT_ASSIGNMENT' };
     }
     const expectsReply = peer.expectsReply ?? (peer.messageKind !== 'notice');
     if (baselineExpectsReply === undefined) {
