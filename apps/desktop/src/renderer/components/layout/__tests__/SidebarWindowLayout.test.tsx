@@ -54,7 +54,7 @@ import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared
 
 afterEach(cleanup);
 
-it.each([false, true])('restores the detached selection before opening a named view and discards a hidden request (hide=%s)', async hide => {
+it.each(['show', 'hide', 'unmount'])('restores before opening a named view and discards stale commands on %s', async action => {
   const subscribe = () => () => {};
   const context = { sessionId: 'host', available: true, workdir: null, remoteHostId: null };
   const pending = Promise.withResolvers<typeof context>();
@@ -78,6 +78,13 @@ it.each([false, true])('restores the detached selection before opening a named v
   const view = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board' } as const;
   await act(async () => { h.visibility?.({ visible: true }); command(view); });
   expect(execute).not.toHaveBeenCalled();
+  if (action === 'unmount') {
+    cleanup();
+    await act(async () => { pending.resolve(context); command(view); });
+    expect(execute).not.toHaveBeenCalled();
+    return;
+  }
+  const hide = action === 'hide';
   if (hide) await act(async () => { h.visibility?.({ visible: false }); });
   await act(async () => { pending.resolve(context); });
   if (hide) await act(async () => { h.visibility?.({ visible: true }); });

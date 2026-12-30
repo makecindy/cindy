@@ -65,7 +65,7 @@ export function SidebarWindowLayout() {
   const [visibleRevision, setVisibleRevision] = useState<number | null>(null);
   const windowVisible = visibleRevision !== null;
   const restoredRevision = useRef<number | null>(null);
-  const pendingViews = useRef<Extract<RsbWindowCommand, { type: 'open-plugin-view' }>[]>([]);
+  const pendingViews = useRef<Array<() => void>>([]);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
   const contextRevisionRef = useRef(0);
@@ -192,9 +192,7 @@ export function SidebarWindowLayout() {
     setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
     restoredRevision.current = visibleRevision;
     if (visibleRevision === null) return;
-    for (const command of pendingViews.current.splice(0)) {
-      void executeSidebarCommand(command).catch((err) => log.warn('sidebar command failed', err));
-    }
+    for (const run of pendingViews.current.splice(0)) run();
   }, [interactiveSessionId, visibleRevision]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
@@ -212,19 +210,25 @@ export function SidebarWindowLayout() {
 
   useEffect(() => {
     let mounted = true;
-    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+    const runCommand = (cmd: RsbWindowCommand) => {
+      if (!mounted) return;
       const visibilityRevision = visibilityRevisionRef.current;
-      if (cmd.type === 'open-plugin-view' && restoredRevision.current !== visibilityRevision) {
-        pendingViews.current.push(cmd);
-        return;
-      }
       void executeSidebarCommand(cmd, undefined, (targetSessionId) =>
         mounted && visibilityRevisionRef.current === visibilityRevision &&
         contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId)
         .catch((err) => log.warn('sidebar command failed', err));
+    };
+    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+      if (!mounted) return;
+      if (cmd.type === 'open-plugin-view' && restoredRevision.current !== visibilityRevisionRef.current) {
+        pendingViews.current.push(() => runCommand(cmd));
+        return;
+      }
+      runCommand(cmd);
     });
     return () => {
       mounted = false;
+      pendingViews.current = [];
       off();
     };
   }, []);
