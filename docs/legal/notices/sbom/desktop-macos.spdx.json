@@ -5,7 +5,7 @@
   "name": "cindy-desktop-macos",
   "documentNamespace": "https://cindy.app/spdx/desktop-macos/d8ef59529904165e9a5ec065cf038bd49aabaf13b26ccb420e27b15732ddb47e",
   "creationInfo": {
-    "created": "2026-12-29T10:41:26Z",
+    "created": "2026-12-30T04:35:39Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]

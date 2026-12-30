@@ -104,7 +104,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
-import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews, subscribeRemoteHistoryViewPage } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -217,6 +217,7 @@ interface SessionMessageSyncMarker {
 }
 
 export interface SetLatestMessageWindowOptions {
+  deviceId?: string;
   authority?: SessionMessageAuthority;
   moreBeyondWindow?: boolean;
 }
@@ -357,13 +358,45 @@ const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
 const knownEmptyPendingInteractions = new Set<string>();
-const inFlightInteractionResolves = new Set<string>();
+const inFlightInteractionResolves = new Map<string, { question?: PendingInteraction; resolved?: true; deviceId?: string }>();
 const confirmedInteractionDismissals = new Set<string>();
+
+interface InteractionBatchWatch {
+  sessionId: string;
+  deviceId?: string;
+  valid: boolean;
+}
+const activeInteractionBatches = new Map<string, Set<InteractionBatchWatch>>();
+
+function invalidateInteractionBatchWatches(sessionId: string): void {
+  const watches = activeInteractionBatches.get(sessionId);
+  if (!watches) return;
+  for (const watch of watches) watch.valid = false;
+  activeInteractionBatches.delete(sessionId);
+}
+
+function invalidateInteractionBatchWatchesForDevices(deviceIds: ReadonlySet<string>): void {
+  for (const [sessionId, watches] of [...activeInteractionBatches]) {
+    for (const watch of watches) {
+      if (watch.deviceId && deviceIds.has(watch.deviceId)) {
+        invalidateInteractionBatchWatches(sessionId);
+        break;
+      }
+    }
+  }
+}
+
+function invalidateAllInteractionBatchWatches(): void {
+  for (const watches of activeInteractionBatches.values()) {
+    for (const watch of watches) watch.valid = false;
+  }
+  activeInteractionBatches.clear();
+}
 
 type OptimisticInteractionMessageRollback =
   | { existed: true; previous: RemoteMessage }
   | { existed: false; clientId: string };
-const optimisticInteractionMessageRollbacks = new Map<string, OptimisticInteractionMessageRollback>();
+const optimisticInteractionMessageRollbacks = new Map<string, OptimisticInteractionMessageRollback & { sessionId: string; preview: object; pending?: RemoteMessage; answeredRemotely?: true }>();
 const OPTIMISTIC_ASK_CLIENT_ID_PREFIX = 'optimistic-ask:';
 const OPTIMISTIC_PLAN_CLIENT_ID_PREFIX = 'optimistic-plan:';
 
@@ -459,6 +492,7 @@ function preserveInFlightOptimisticInteraction(
   existing: RemoteMessage | undefined,
   incoming: RemoteMessage,
   extraRows?: readonly RemoteMessage[],
+  deviceId?: string,
 ): RemoteMessage {
   if (!existing || existing.role !== incoming.role) return incoming;
   if (existing.role !== 'ask_user' && existing.role !== 'plan_review') return incoming;
@@ -470,6 +504,10 @@ function preserveInFlightOptimisticInteraction(
     && isPendingInteractionContent(incoming.content)
     && !isPendingInteractionContent(existing.content)
   ) {
+    const rollback = optimisticInteractionMessageRollbacks.get(key);
+    if (rollback && rollback.preview === existing.content && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)) {
+      rollback.pending = incoming;
+    }
     return {
       ...existing,
       id: incoming.id,
@@ -567,6 +605,27 @@ function findInteractionMessageIndex(
   return list.findIndex((m) => readMessageInteractionRequestId(m) === requestId);
 }
 
+function reconcileProtectedQuestionsFromMessages(
+  sessionId: string,
+  rows: readonly RemoteMessage[],
+  deviceId?: string,
+): boolean {
+  if (!sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)) return false;
+  const retained = protectedQuestions.get(sessionId);
+  if (!retained?.length || rows.length === 0) return false;
+  let changed = false;
+  for (const item of [...retained]) {
+    const requestId = item.request.requestId;
+    if (typeof requestId !== 'string' || !requestId) continue;
+    const match = rows[findInteractionMessageIndex(rows, requestId, item.persistId)];
+    if (!match || match.role !== 'ask_user' || isSyntheticInteractionMessage(match) || !isRecord(match.content)) continue;
+    if (readString(match.content, 'status') !== 'answered') continue;
+    remoteSessionStore.confirmProtectedQuestion(sessionId, requestId);
+    changed = true;
+  }
+  return changed;
+}
+
 function applyInteractionResolutionToMessages(
   sessionId: string,
   requestId: string,
@@ -614,6 +673,10 @@ function applyInteractionResolutionToMessages(
 
   const decision = params.decision;
   if (!decision || decision.inProgress === true) return false;
+  if (
+    params.optimistic && existing?.role === 'ask_user' && !isSyntheticInteractionMessage(existing)
+    && isRecord(existing.content) && readString(existing.content, 'status') === 'answered'
+  ) return false;
   const nextContent = buildResolvedInteractionContent(
     kind,
     requestId,
@@ -630,10 +693,14 @@ function applyInteractionResolutionToMessages(
       || existing?.agentMeta?.optimisticAsyncAnswer === true
     );
   const rollbackKey = interactionResolveKey(sessionId, requestId);
+  if (!params.optimistic && kind === 'ask_user_question' && nextContent.status === 'answered') {
+    const rollback = optimisticInteractionMessageRollbacks.get(rollbackKey);
+    if (rollback) rollback.answeredRemotely = true;
+  }
 
   if (existing) {
     if (params.recordRollback && !optimisticInteractionMessageRollbacks.has(rollbackKey)) {
-      optimisticInteractionMessageRollbacks.set(rollbackKey, { existed: true, previous: existing });
+      optimisticInteractionMessageRollbacks.set(rollbackKey, { existed: true, previous: existing, sessionId, preview: nextContent });
     }
     const nextMeta: Record<string, unknown> = {
       ...(existing.agentMeta ?? {}),
@@ -662,7 +729,7 @@ function applyInteractionResolutionToMessages(
   }, 0);
   const createdAt = new Date(Math.max(acceptedAt, latestMs > 0 ? latestMs + 1 : acceptedAt)).toISOString();
   if (params.recordRollback && !optimisticInteractionMessageRollbacks.has(rollbackKey)) {
-    optimisticInteractionMessageRollbacks.set(rollbackKey, { existed: false, clientId });
+    optimisticInteractionMessageRollbacks.set(rollbackKey, { existed: false, clientId, sessionId, preview: nextContent });
   }
   const inserted: RemoteMessage = {
     id: clientId,
@@ -682,6 +749,26 @@ function applyInteractionResolutionToMessages(
   applyMessageWriteRetention(sessionId);
   bumpMessageVersion(sessionId);
   return true;
+}
+
+interface AcceptedInteractionResolution {
+  deviceId: string;
+  item: PendingInteraction;
+  decision: Record<string, unknown>;
+}
+
+function applyAcceptedInteractionResolution(
+  sessionId: string,
+  requestId: string,
+  accepted: AcceptedInteractionResolution,
+): 'stale' | 'applied' | 'unchanged' {
+  if (!sessionStateReadAllowed(sessionId, accepted.deviceId, sessionInteractionSources)) return 'stale';
+  return applyInteractionResolutionToMessages(sessionId, requestId, {
+    item: accepted.item,
+    decision: accepted.decision,
+  })
+    ? 'applied'
+    : 'unchanged';
 }
 
 function rollbackOptimisticInteractionMessage(sessionId: string, requestId: string): boolean {
@@ -732,6 +819,8 @@ function isInteractionResolveSuppressed(sessionId: string, item: PendingInteract
   const requestId = item.request.requestId;
   if (typeof requestId !== 'string' || requestId.length === 0) return false;
   const key = interactionResolveKey(sessionId, requestId);
+  const flight = inFlightInteractionResolves.get(key);
+  if (flight?.question && item.request.kind === 'ask_user_question') flight.question = pickFresherInteraction(item, flight.question);
   if (inFlightInteractionResolves.has(key) || confirmedInteractionDismissals.has(key)) return true;
   const floor = interactionRevisionFloors.get(key);
   if (floor === undefined) return false;
@@ -1587,6 +1676,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
+    clearInteractionDismissals(sessionId);
   } else {
     suppressedSessionActivity.delete(sessionId);
     sessionActivityIncomingEpochs.delete(sessionId);
@@ -1715,9 +1805,41 @@ function removeSessionRuntimeState(sessionId: string): void {
   for (const key of interactionRevisionFloors.keys()) {
     if (key.startsWith(sessionPrefix)) interactionRevisionFloors.delete(key);
   }
-  for (const key of [...confirmedInteractionDismissals]) {
-    if (key.startsWith(sessionPrefix)) confirmedInteractionDismissals.delete(key);
-  }
+  clearInteractionDismissals(sessionId);
+}
+
+function discardInteractionResolve(key: string): boolean {
+  const changed = revertUnconfirmedPreview(key);
+  inFlightInteractionResolves.delete(key);
+  return changed;
+}
+
+function revertUnconfirmedPreview(key: string, closedQuestionId?: string): boolean {
+  const flight = inFlightInteractionResolves.get(key);
+  const entry = optimisticInteractionMessageRollbacks.get(key);
+  optimisticInteractionMessageRollbacks.delete(key);
+  if (!flight || flight.resolved || !entry || entry.answeredRemotely) return false;
+  const rows = messages.get(entry.sessionId);
+  const index = rows?.findIndex(row => row.content === entry.preview) ?? -1;
+  if (!rows || index < 0) return false;
+  const previous = entry.pending ?? (entry.existed ? entry.previous : undefined);
+  const next = rows.slice();
+  if (previous) {
+    const content = closedQuestionId && isPendingInteractionContent(previous.content)
+      ? buildResolvedInteractionContent('ask_user_question', closedQuestionId, undefined, { dismissed: true }, previous.content)
+      : previous.content;
+    next[index] = { ...previous, content, cacheReceipt: nextHistoryCacheReceipt() };
+  } else next.splice(index, 1);
+  messages.set(entry.sessionId, next);
+  bumpMessageVersion(entry.sessionId);
+  return true;
+}
+
+function clearInteractionDismissals(sessionId: string): void {
+  invalidateInteractionBatchWatches(sessionId);
+  const sessionPrefix = interactionResolveKey(sessionId, '');
+  for (const key of inFlightInteractionResolves.keys()) if (key.startsWith(sessionPrefix)) discardInteractionResolve(key);
+  for (const key of confirmedInteractionDismissals) if (key.startsWith(sessionPrefix)) confirmedInteractionDismissals.delete(key);
   for (const key of optimisticInteractionMessageRollbacks.keys()) {
     if (key.startsWith(sessionPrefix)) optimisticInteractionMessageRollbacks.delete(key);
   }
@@ -4291,6 +4413,11 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
+  invalidateInteractionBatchWatchesForDevices(idSet);
+  for (const [key, flight] of inFlightInteractionResolves) {
+    if (!flight.question || !flight.deviceId || !idSet.has(flight.deviceId)) continue;
+    changed = discardInteractionResolve(key) || changed;
+  }
   for (const deviceId of idSet) {
     const shard = shards.get(deviceId);
     if (shard?.pages) {
@@ -4346,6 +4473,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   lastCompletionTokens.delete(sessionId);
+  clearInteractionDismissals(sessionId);
   pendingInteractionReads.delete(sessionId);
   prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
@@ -5582,6 +5710,7 @@ export const remoteSessionStore = {
           existingMatch,
           preferCompleteMessage(existingMatch, item),
           list,
+          options.deviceId,
         ),
       );
       if (item.role === 'assistant') {
@@ -5600,6 +5729,7 @@ export const remoteSessionStore = {
       sessionId,
       normalizeMessages(clearPairedOptimisticAsyncAnswers([...byKey.values()])),
     );
+    const protectedReconciled = reconcileProtectedQuestionsFromMessages(sessionId, latestWindow, options.deviceId);
     coverLatestPage(sessionId, latestOldestCreatedAt, latestNewestCreatedAt, joinedCoverage);
     if (remoteMessageListsEqual(existing, next)) {
       const liveRowsReanchoredAfterMerge = reanchorAfterMerge
@@ -5614,7 +5744,7 @@ export const remoteSessionStore = {
           },
         );
       if (liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) bumpMessageVersion(sessionId);
-      if (textFlushed || liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) emit();
+      if (textFlushed || protectedReconciled || liveRowsReanchoredBeforeMerge || liveRowsReanchoredAfterMerge) emit();
       return true;
     }
     messages.set(sessionId, next);
@@ -6040,8 +6170,15 @@ export const remoteSessionStore = {
       .filter((item) => !isInteractionResolveSuppressed(sessionId, item))
       .map((item) => {
         const requestId = item.request.requestId;
+        const normalized =
+          typeof item.persistId === 'string' && item.persistId.trim()
+            ? item
+            : (() => {
+                const fromReq = readString(item.request, 'persistId');
+                return fromReq ? { ...item, persistId: fromReq } : item;
+              })();
         return pickFresherInteraction(
-          item,
+          normalized,
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
@@ -6395,13 +6532,34 @@ export const remoteSessionStore = {
     emit();
   },
 
+  beginInteractionBatchSource(sessionId: string, deviceId?: string): { isCurrent(): boolean; close(): void } {
+    const watch: InteractionBatchWatch = { sessionId, deviceId, valid: true };
+    const existing = activeInteractionBatches.get(sessionId);
+    if (existing) existing.add(watch);
+    else activeInteractionBatches.set(sessionId, new Set([watch]));
+    return {
+      isCurrent: () => watch.valid && this.isInteractionSourceCurrent(sessionId, deviceId),
+      close: () => {
+        watch.valid = false;
+        const watches = activeInteractionBatches.get(sessionId);
+        if (!watches) return;
+        watches.delete(watch);
+        if (watches.size === 0) activeInteractionBatches.delete(sessionId);
+      },
+    };
+  },
+
   beginOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
     optimistic?: { item: PendingInteraction; decision: Record<string, unknown> },
-  ): void {
-    if (!requestId) return;
-    inFlightInteractionResolves.add(interactionResolveKey(sessionId, requestId));
+  ): () => boolean {
+    if (!requestId) return () => false;
+    const key = interactionResolveKey(sessionId, requestId);
+    const item = optimistic?.item ?? pendingInteractions.get(sessionId)?.find(i => i.request.requestId === requestId);
+    const deviceId = sessionInteractionSources.get(sessionId) ?? sessionDeviceIndex.get(sessionId);
+    const flight = { deviceId, question: item?.request.kind === 'ask_user_question' ? item : undefined };
+    inFlightInteractionResolves.set(key, flight);
     const messageChanged = optimistic
       ? applyInteractionResolutionToMessages(sessionId, requestId, {
           item: optimistic.item,
@@ -6415,6 +6573,7 @@ export const remoteSessionStore = {
     );
     this.dismissInteraction(sessionId, requestId);
     if (messageChanged && !hadPending) emit();
+    return () => inFlightInteractionResolves.get(key) === flight && this.isInteractionSourceCurrent(sessionId, deviceId);
   },
 
   applyOptimisticInteractionResolution(
@@ -6432,18 +6591,31 @@ export const remoteSessionStore = {
   settleOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
-    outcome: { kind: 'confirmed' } | { kind: 'restore'; item: PendingInteraction },
+    outcome:
+      | { kind: 'confirmed'; accepted?: AcceptedInteractionResolution }
+      | { kind: 'restore'; item: PendingInteraction },
   ): void {
     const key = interactionResolveKey(sessionId, requestId);
+    const flight = inFlightInteractionResolves.get(key);
+    const rollback = optimisticInteractionMessageRollbacks.get(key);
     inFlightInteractionResolves.delete(key);
-    if (outcome.kind === 'restore') {
+    if (outcome.kind === 'restore' && !flight?.resolved && !rollback?.answeredRemotely) {
       const rolledBack = rollbackOptimisticInteractionMessage(sessionId, requestId);
       const before = pendingInteractions.get(sessionId);
-      this.applyInteractionRequest(sessionId, outcome.item);
+      this.applyInteractionRequest(sessionId, flight?.question ?? outcome.item);
       if (rolledBack && pendingInteractions.get(sessionId) === before) emit();
     } else {
       optimisticInteractionMessageRollbacks.delete(key);
       confirmedInteractionDismissals.add(key);
+      if (
+        outcome.kind === 'confirmed'
+        && outcome.accepted
+        && !flight?.resolved
+        && !rollback?.answeredRemotely
+        && applyAcceptedInteractionResolution(sessionId, requestId, outcome.accepted) === 'applied'
+      ) {
+        emit();
+      }
     }
   },
 
@@ -6742,7 +6914,7 @@ export const remoteSessionStore = {
       if (sessionId && request && acceptSessionStateSource(sessionId, deviceId, sessionInteractionSources)) {
         this.applyInteractionRequest(sessionId, {
           request: request as PendingInteraction['request'],
-          persistId: readString(payload, 'persistId') ?? undefined,
+          persistId: readString(payload, 'persistId') ?? readString(request, 'persistId') ?? undefined,
         });
       }
       return;
@@ -6777,6 +6949,14 @@ export const remoteSessionStore = {
           }
         }
         if (payload.reason === 'resolved' || payload.reason === 'superseded' || payload.reason === 'session_closed') {
+          const key = interactionResolveKey(sessionId, requestId);
+          const flight = inFlightInteractionResolves.get(key);
+          if (flight?.question) {
+            if (payload.reason === 'session_closed' || payload.reason === 'superseded') {
+              messageChanged = revertUnconfirmedPreview(key, requestId) || messageChanged;
+            }
+            flight.resolved = true;
+          }
           this.confirmProtectedQuestion(sessionId, requestId);
           clearAskUserDraft(requestId);
         }
@@ -7429,6 +7609,7 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.clear();
     knownEmptyPendingInteractions.clear();
     inFlightInteractionResolves.clear();
+    invalidateAllInteractionBatchWatches();
     confirmedInteractionDismissals.clear();
     optimisticInteractionMessageRollbacks.clear();
     interactionRevisionFloors.clear();
@@ -7755,8 +7936,16 @@ export const remoteSessionStore = {
     emit();
   },
 
-  confirmProtectedQuestion(sessionId: string, requestId: string): void {
-    if (!protectedQuestions.get(sessionId)?.some((q) => q.request.requestId === requestId)) return;
+  confirmProtectedQuestion(
+    sessionId: string,
+    requestId: string,
+    accepted?: { deviceId: string; decision: Record<string, unknown> },
+  ): void {
+    const item = protectedQuestions.get(sessionId)?.find((q) => q.request.requestId === requestId);
+    if (!item) return;
+    if (accepted && applyAcceptedInteractionResolution(sessionId, requestId, { ...accepted, item }) === 'stale') {
+      return;
+    }
     this.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
     clearAskUserDraft(requestId);
     this.dismissInteraction(sessionId, requestId);
@@ -7768,7 +7957,20 @@ export const remoteSessionStore = {
       && ((pendingInteractions.get(sessionId)?.length ?? 0) > 0 || knownEmptyPendingInteractions.has(sessionId));
   },
 
-  getVisiblePendingInteractions(sessionId: string): PendingInteraction[] {
+  isInteractionSourceCurrent(sessionId: string, deviceId?: string): boolean {
+    return sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources);
+  },
+
+  findBulkDismissTarget(sessionId: string, deviceId: string, original: PendingInteraction): PendingInteraction | undefined {
+    const visible = this.getVisiblePendingInteractions(sessionId, deviceId);
+    const current = visible.find(item => item.request.requestId === original.request.requestId);
+    if (!current || current === original) return current;
+    if (original.retainedDraft || current.retainedDraft || current.persistId !== original.persistId) return undefined;
+    return canonicalJson(current.request) === canonicalJson(original.request) ? current : undefined;
+  },
+
+  getVisiblePendingInteractions(sessionId: string, deviceId?: string): PendingInteraction[] {
+    if (!this.isInteractionSourceCurrent(sessionId, deviceId)) return emptyPendingInteractions;
     const raw = this.getPendingInteractions(sessionId);
     const retained = protectedQuestions.get(sessionId);
     if (!retained) return raw;
@@ -8928,6 +9130,12 @@ setSessionStartingSink({
   mark: (sessionId, clientId) => remoteSessionStore.markSessionStarting(sessionId, clientId),
   clear: (sessionId, clientId) => remoteSessionStore.clearSessionStarting(sessionId, clientId),
 });
+
+if (typeof subscribeRemoteHistoryViewPage === 'function') {
+  subscribeRemoteHistoryViewPage((deviceId, sessionId, rows) => {
+    reconcileProtectedQuestionsFromMessages(sessionId, rows, deviceId);
+  });
+}
 
 export function useSessionRunning(sessionId: string): boolean {
   const subscribe = useCallback(
