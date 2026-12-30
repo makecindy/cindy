@@ -329,6 +329,10 @@
       "value": "Aucun ordinateur disponible"
     },
     {
+      "name": "ai_generated",
+      "value": "Contenu généré par IA"
+    },
+    {
       "name": "no_tasks",
       "value": "Aucune tâche"
     },

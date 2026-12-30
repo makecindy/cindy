@@ -329,6 +329,10 @@
       "value": "無可用之機"
     },
     {
+      "name": "ai_generated",
+      "value": "內容由AI生成"
+    },
+    {
       "name": "no_tasks",
       "value": "尚無差事之錄"
     },

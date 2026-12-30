@@ -2,6 +2,16 @@
 
 2026-11-26，CN，Mate 90 Pro 模拟器，API 26 / OpenHarmony-7.0.0.105。正式 Desktop 版本为 0.1.148，连接使用官方 Device Link。内测可继续；签名真机、两账号及发行通路见 [M4 发行准备](m4-readiness.md)。
 
+## 2026-12-28 · 会话壁纸与分享图片
+
+HarmonyOS 7.0 手机模拟器（API 26），编译 SDK 26.0.0.105。使用独立预览包和虚构会话，未连接真实账号。预览包与未签名 Release HAP 的会话页面源码、资源索引及清单一致。
+
+1. 选用带横线的纸张壁纸，打开同时包含真人、AI 伙伴和本人发言的群聊，再进入话题。选用极光壁纸，在深色模式检查群聊，在浅色模式检查伙伴私聊。昵称旁及本人气泡外应连续显示壁纸。本人气泡、任务卡片和 AI 角标保留各自底色。
+2. 在每个会话内用 `hdc -t "$HARMONY_TARGET" shell uitest dumpLayout -p /data/local/tmp/room.json` 获取布局，使用 `hdc -t "$HARMONY_TARGET" file recv /data/local/tmp/room.json room.json` 取回。运行 `node apps/harmony/tools/verify-room-wallpaper.mjs room.json` 检查消息外层及内容容器。仅使用测试数据，布局文件不入仓。
+3. 分享伙伴连续回复的第二条、普通伙伴回复、真人消息和本人消息到系统分享面板。检查生成的 PNG，背景不透明、不带壁纸，只有伙伴回复包含昵称和一次「内容由AI生成」。关闭分享面板，不发送。
+
+旧版 `cb7c34240e` 的浅色和深色群聊、话题、伙伴私聊均检出不透明外层。修复后这四组和无壁纸群聊、深色连续发言共 22 条消息通过检查，原有消息和角标位置不变。四张导出图的全部像素均不透明。
+
 ## 2026-12-25 · 设置与项目免打扰
 
 基于 `b162f5ad8f` 的本次鸿蒙改动，DevEco Studio 26.0.0.865，SDK 26.0.0.105。常规未签名调试包 `com.xd.cindycn` 0.1.0 的 SHA-256 为 `c752edcdb61e81df0ee3d17bd047f4f615613a63cfc00b1f2e3178f782866d9c`，随包资源校验通过。改动随新 HAP 交付。

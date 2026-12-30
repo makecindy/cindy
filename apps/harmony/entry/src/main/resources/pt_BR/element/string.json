@@ -329,6 +329,10 @@
       "value": "Não há computadores disponíveis"
     },
     {
+      "name": "ai_generated",
+      "value": "Conteúdo gerado por IA"
+    },
+    {
       "name": "no_tasks",
       "value": "Nenhuma tarefa ainda"
     },

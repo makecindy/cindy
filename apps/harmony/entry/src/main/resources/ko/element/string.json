@@ -329,6 +329,10 @@
       "value": "사용 가능한 컴퓨터가 없습니다"
     },
     {
+      "name": "ai_generated",
+      "value": "AI가 생성한 콘텐츠"
+    },
+    {
       "name": "no_tasks",
       "value": "아직 작업 기록이 없습니다"
     },

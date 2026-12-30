@@ -329,6 +329,10 @@
       "value": "Kein Computer verfügbar"
     },
     {
+      "name": "ai_generated",
+      "value": "KI-generierter Inhalt"
+    },
+    {
       "name": "no_tasks",
       "value": "Noch keine Aufgaben"
     },
