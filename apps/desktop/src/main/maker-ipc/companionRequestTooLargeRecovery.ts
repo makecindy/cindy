@@ -99,7 +99,6 @@ async function isRebuildRejectionWithoutProgress({
 
 const liveProviderCheckFailures = new WeakSet<object>();
 
-/** True when the error or any error on its `cause` chain is a request-too-large rejection (wrapped 413s stay classified). */
 function isTooLargeInErrorChain(err: unknown): boolean {
   let current: unknown = err;
   for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
@@ -373,7 +372,6 @@ export async function tryCompactOversizedCompanionWithPorts(
         try {
           await ports.checkLiveProvider(live);
         } catch (err) {
-          // A provider rejection is not a native-compaction failure: surface it instead of rebuilding.
           const failure = err instanceof Error ? err : new Error(errorTextOf(err));
           liveProviderCheckFailures.add(failure);
           throw failure;
