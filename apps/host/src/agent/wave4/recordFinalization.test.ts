@@ -125,11 +125,35 @@ async function fixture(context: TestContext) {
     const db = new DatabaseSync(file, { readOnly: true });
     try { return read(db); } finally { db.close(); }
   }
-  return { root, ownerId, hub, ports, profile, accountDirectory, raw, client, state, events, effects, attach, replies, cold, controller, release: gate.release,
+  return { root, ownerId, hub, ports, profile, accountDirectory, raw, client, state, events, effects, capture, attach, replies, cold, controller, release: gate.release,
     hold() { state.held = true; state.generation++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'other' }),
     reinstall: () => setCurrentDbClient(client, ownerId) };
 }
+
+test('a throwing terminal commit callback is logged and does not fail archive or skip delivery', async t => {
+  const f = await fixture(t);
+  const binding = f.capture(key, {
+    document: {}, origin: 'document', signal: f.controller.signal, sharedTask: false,
+    registerReplyCheck() {}, assertAuthorized() {},
+  });
+  let calls = 0;
+  const options = {
+    routeLockHeld: false,
+    beforeWrite() {},
+    terminalCommitted() { calls += 1; throw new Error('terminal callback exploded'); },
+  };
+  await binding.records.patch('s', { status: 'archived', title: 'renamed' }, options);
+  assert.equal(calls, 1);
+  assert.deepEqual({ ...f.cold(db => db.prepare("SELECT status,title FROM sessions WHERE id='s'").get()) },
+    { status: 'archived', title: 'renamed' });
+  assert.deepEqual(f.effects.filter(kind => kind === 'status' || kind === 'finish'), ['status', 'finish']);
+  f.effects.length = 0;
+  await binding.records.patch('plain', { status: 'archived' }, options);
+  assert.equal(calls, 2);
+  assert.equal(f.cold(db => db.prepare("SELECT status FROM sessions WHERE id='plain'").get()?.status), 'archived');
+  assert.deepEqual(f.effects.filter(kind => kind === 'status' || kind === 'finish'), ['status', 'finish']);
+});
 
 test('a rejected terminal write rolls back the title and leaves the original creation and worktree alone', async t => {
   const f = await fixture(t);
@@ -182,6 +206,39 @@ test('a committed linked archive survives hold and two fresh windows settle it o
   assert.deepEqual({ ...state() }, { status: 'archived', side_chat_close_pending: 0, orca_role: null });
   assert.deepEqual(f.effects, ['linked']);
   assert.equal(f.cold(db => db.prepare("SELECT count(*) AS n FROM transitions WHERE id='plain'").get()?.n), 1);
+});
+
+test('a linked archive retried after post-commit cleanup failure notifies only once', async t => {
+  const f = await fixture(t);
+  f.raw.exec("UPDATE sessions SET source='side-chat',side_chat_promoted=1,parent_session_id='s',orca_role='lead' WHERE id='plain'");
+  const attempts: string[] = [];
+  let failCleanup = true;
+  f.ports.linkedCleanup = () => async () => {
+    attempts.push('cleanup');
+    if (failCleanup) {
+      failCleanup = false;
+      throw new Error('linked cleanup failed');
+    }
+  };
+  const binding = f.capture(key, {
+    document: {}, origin: 'document', signal: f.controller.signal, sharedTask: false,
+    registerReplyCheck() {}, assertAuthorized() {},
+  });
+  let committed = 0;
+  const options = {
+    routeLockHeld: false,
+    beforeWrite() {},
+    terminalCommitted() { committed += 1; },
+  };
+  const archive = { status: 'archived' as const, archiveSideChatParentId: 's' };
+  const row = () => f.cold(db => ({ ...db.prepare("SELECT status,side_chat_close_pending,orca_role FROM sessions WHERE id='plain'").get() }));
+  await assert.rejects(binding.records.patch('plain', archive, options), /linked cleanup failed/);
+  assert.equal(committed, 1);
+  assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 1, orca_role: 'lead' });
+  await binding.records.patch('plain', archive, options);
+  assert.equal(committed, 1);
+  assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 0, orca_role: null });
+  assert.deepEqual(attempts, ['cleanup', 'cleanup']);
 });
 
 test('a hold before admission leaves the session unchanged and loss after commit refuses delivery', async t => {

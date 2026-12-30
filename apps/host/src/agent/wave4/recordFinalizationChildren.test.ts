@@ -15,6 +15,9 @@ import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupC
 import { configureSqliteVecExtPath } from '../../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { cleanupIdleWorktrees } from '../../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import {
+  readWorktreeDependencyStatus, scheduleWorktreeDependencyPrep,
+} from '../../../../desktop/src/main/worktree/dependencyPrepCore.js';
 import { newRecycleRecord, readRecycleRecord, readRecycleRecordById, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { withRetainedWorktreeLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
 import type { WorktreeMeta } from '../../../../desktop/src/main/worktree/types.js';
@@ -147,6 +150,26 @@ async function setupFixture(context: TestContext) {
     async drainHistories() {},
     async clearAttention() {},
     async softDelete(_id, check) { check(); },
+  };
+
+  const reclaimHooks: Array<(sessionId: string) => void> = [];
+  const captureRecordRecycle = worktrees.captureRecordRecycle.bind(worktrees);
+  worktrees.captureRecordRecycle = (sources, request, channel) => {
+    const recycler = captureRecordRecycle(sources, request, channel);
+    return {
+      ...recycler,
+      prepare(sessionId, resources, guard, recheck) {
+        const checkout = recycler.prepare(sessionId, resources, guard, recheck);
+        if (!checkout) return checkout;
+        return {
+          ...checkout,
+          async reclaim() {
+            for (const hook of reclaimHooks) hook(sessionId);
+            return checkout.reclaim();
+          },
+        };
+      },
+    };
   };
 
   const open = createRecordFinalization(sources);
@@ -294,6 +317,7 @@ async function setupFixture(context: TestContext) {
     sources,
     events,
     assertClosableHooks,
+    reclaimHooks,
     authorizeHooks,
     attachChannel,
     attachPatch,
@@ -952,6 +976,300 @@ describe('archiveOnRemoval preserveFiles and missing checkout recycle handling',
     );
     assert.equal(fs.existsSync(wtDir), true);
     assert.equal(cleanup.removedCount, 0);
+  });
+
+  test('a pending dependency preparation blocks reclaim until it exits', async t => {
+    const f = await setupFixture(t);
+    const { wtDir, meta } = await f.createGitWorktreeTask('blocked-reclaim', 'repo-blocked-reclaim');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    let prepExited = false;
+    scheduleWorktreeDependencyPrep(meta, async signal => {
+      signals.push(signal);
+      entered.resolve();
+      await release.promise;
+      prepExited = true;
+    });
+    await entered.promise;
+    const reclaims: Array<{ prepExited: boolean; directoryExists: boolean }> = [];
+    f.reclaimHooks.push(id => {
+      if (id === 'blocked-reclaim') reclaims.push({ prepExited, directoryExists: fs.existsSync(wtDir) });
+    });
+    const pending = f.attachPatch()('blocked-reclaim', { status: 'archived' });
+    let settled = false;
+    const settlement = pending.then(
+      () => ({ ok: true as const }),
+      error => ({ ok: false as const, error }),
+    );
+    void settlement.then(() => { settled = true; });
+    let failure: unknown;
+    try {
+      for (let attempt = 0; attempt < 250 && !signals[0]?.aborted; attempt += 1) {
+        await new Promise<void>(resolve => {
+          // real-wait: wait for the archive commit callback to abort the held preparation
+          setTimeout(resolve, 20);
+        });
+      }
+      assert.equal(signals[0]?.aborted, true);
+      await new Promise<void>(resolve => {
+        // real-wait: give a wrongly ordered reclaim a chance to enter before releasing preparation
+        setTimeout(resolve, 50);
+      });
+      assert.equal(settled, false);
+      assert.deepEqual(reclaims, []);
+      assert.equal(fs.existsSync(wtDir), true);
+    } catch (error) {
+      failure = error;
+    } finally {
+      release.resolve();
+    }
+    const result = await settlement;
+    if (failure) throw failure;
+    if (!result.ok) {
+      throw new Error(`archive failed: ${result.error instanceof Error ? result.error.message : String(result.error)}`);
+    }
+    assert.equal(f.readStatus('blocked-reclaim'), 'archived');
+    assert.equal((await readWorktreeDependencyStatus('blocked-reclaim')).state, 'none');
+    assert.equal(reclaims.length, 1);
+    assert.equal(reclaims[0].prepExited, true);
+    assert.equal(fs.existsSync(wtDir), false);
+  });
+
+  for (const mode of ['linked-online', 'linked-offline', 'ordinary-online', 'ordinary-offline'] as const) {
+    test(`archive cancels dependency preparation before cleanup and reclaim (${mode})`, async t => {
+      const f = await setupFixture(t);
+      f.insertParent('p');
+      const id = 'side';
+      const { wtDir, meta } = await f.createGitWorktreeTask(id, `repo-${mode}`);
+      const linked = mode.startsWith('linked');
+      if (linked) f.raw.prepare("UPDATE sessions SET source='side-chat', side_chat_promoted=1, parent_session_id='p' WHERE id=?").run(id);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let signal!: AbortSignal;
+      let prepExited = false;
+      scheduleWorktreeDependencyPrep(meta, async heldSignal => {
+        signal = heldSignal;
+        entered.resolve();
+        await release.promise;
+        prepExited = true;
+      });
+      await entered.promise;
+      const offlineDir = `${wtDir}-offline`;
+      if (mode.endsWith('offline')) fs.renameSync(wtDir, offlineDir);
+      const reclaims: Array<{ prepExited: boolean; directoryExists: boolean }> = [];
+      f.reclaimHooks.push(sessionId => {
+        if (sessionId === id) reclaims.push({ prepExited, directoryExists: fs.existsSync(wtDir) });
+      });
+      const atClose: boolean[] = [];
+      f.sources.closeRuntime = async () => { atClose.push(signal.aborted); };
+      const pending = f.attachPatch()(id, linked
+        ? { status: 'archived', archiveSideChatParentId: 'p' }
+        : { status: 'archived' });
+      let settled = false;
+      const settlement = pending.then(
+        () => ({ ok: true as const }),
+        error => ({ ok: false as const, error }),
+      );
+      void settlement.then(() => { settled = true; });
+      let failure: unknown;
+      try {
+        for (let attempt = 0; attempt < 250 && !signal.aborted; attempt += 1) {
+          await new Promise<void>(resolve => {
+            // real-wait: wait for the terminal commit callback to abort the held preparation
+            setTimeout(resolve, 20);
+          });
+        }
+        assert.equal(signal.aborted, true, 'archive must cancel pending dependency preparation');
+        await new Promise<void>(resolve => {
+          // real-wait: give a wrongly ordered reclaim a chance to enter before releasing preparation
+          setTimeout(resolve, 50);
+        });
+        assert.equal(settled, false, 'archive must wait for preparation to exit');
+        assert.deepEqual(reclaims, []);
+        assert.equal(fs.existsSync(wtDir), !mode.endsWith('offline'));
+      } catch (error) {
+        failure = error;
+      } finally {
+        release.resolve();
+      }
+      const result = await settlement;
+      if (failure) throw failure;
+      if (!result.ok) {
+        throw new Error(`archive failed: ${result.error instanceof Error ? result.error.message : String(result.error)}`);
+      }
+      assert.equal(f.readStatus(id), 'archived');
+      assert.equal((await readWorktreeDependencyStatus(id)).state, 'none');
+      if (linked) assert.deepEqual(atClose, [true]);
+      if (mode.endsWith('online')) {
+        assert.equal(reclaims.length, 1);
+        assert.equal(reclaims[0].prepExited, true);
+        assert.equal(fs.existsSync(wtDir), false);
+      } else {
+        assert.equal(reclaims.length, 0);
+        fs.renameSync(offlineDir, wtDir);
+      }
+    });
+  }
+
+  test('cancels preparation even when a post-commit cleanup step fails', async t => {
+    const f = await setupFixture(t);
+    const { wtDir, meta } = await f.createGitWorktreeTask('post-commit-fail', 'repo-post-commit-fail');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    scheduleWorktreeDependencyPrep(meta, async signal => {
+      signals.push(signal);
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const original = f.sources.shared.withSessionDeletion;
+    f.sources.shared.withSessionDeletion = async () => { throw new Error('post-commit cleanup failed'); };
+    try {
+      await assert.rejects(f.attachPatch()('post-commit-fail', { status: 'archived' }));
+      assert.equal(signals[0]?.aborted, true);
+      assert.equal(f.readStatus('post-commit-fail'), 'archived');
+      assert.equal((await readWorktreeDependencyStatus('post-commit-fail')).state, 'none');
+      assert.equal(fs.existsSync(wtDir), true);
+    } finally {
+      f.sources.shared.withSessionDeletion = original;
+      release.resolve();
+    }
+  });
+
+  test('archiving an offline worktree still stops pending dependency preparation', async t => {
+    const f = await setupFixture(t);
+    const { wtDir, meta } = await f.createGitWorktreeTask('offline-prep', 'repo-offline-prep');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    scheduleWorktreeDependencyPrep(meta, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    fs.renameSync(wtDir, wtDir + '-hidden');
+    const pending = f.attachPatch()('offline-prep', { status: 'archived' });
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await readWorktreeDependencyStatus('offline-prep')).state === 'none') break;
+      await new Promise<void>(resolve => {
+        // real-wait: wait for the terminal commit callback to forget the preparation record
+        setTimeout(resolve, 20);
+      });
+    }
+    assert.equal((await readWorktreeDependencyStatus('offline-prep')).state, 'none');
+    assert.equal(settled, false);
+    release.resolve();
+    await pending;
+    assert.equal(f.readStatus('offline-prep'), 'archived');
+    fs.renameSync(wtDir + '-hidden', wtDir);
+  });
+
+  test('stops dependency preparation only for tasks deleted by the committed transaction', async t => {
+    const f = await setupFixture(t);
+    f.insertParent('parent-prep');
+    f.insertParent('other-parent');
+    const { meta: cancelMeta } = await f.createGitWorktreeTask('child-cancel', 'repo-child-cancel');
+    const { meta: promotedMeta } = await f.createGitWorktreeTask('child-promoted', 'repo-child-promoted');
+    const { meta: reparentedMeta } = await f.createGitWorktreeTask('child-reparented', 'repo-child-reparented');
+    for (const id of ['child-cancel', 'child-promoted', 'child-reparented']) {
+      f.raw.prepare("UPDATE sessions SET source='side-chat', parent_session_id='parent-prep', side_chat_promoted=0 WHERE id=?").run(id);
+    }
+    const entered = Promise.withResolvers<void>();
+    const releaseCancel = Promise.withResolvers<void>();
+    const releaseOthers = Promise.withResolvers<void>();
+    const signals = new Map<string, AbortSignal>();
+    for (const [id, meta] of [['child-cancel', cancelMeta], ['child-promoted', promotedMeta], ['child-reparented', reparentedMeta]] as const) {
+      scheduleWorktreeDependencyPrep(meta, async signal => {
+        signals.set(id, signal);
+        if (signals.size === 3) entered.resolve();
+        await (id === 'child-cancel' ? releaseCancel.promise : releaseOthers.promise);
+      });
+    }
+    await entered.promise;
+    let reparented = false;
+    f.assertClosableHooks.push(async id => {
+      if (id === 'child-promoted' && !reparented) {
+        reparented = true;
+        f.raw.prepare('UPDATE sessions SET side_chat_promoted=1 WHERE id=?').run('child-promoted');
+        f.raw.prepare("UPDATE sessions SET parent_session_id='other-parent' WHERE id=?").run('child-reparented');
+      }
+    });
+    const pending = f.attachPatch()('parent-prep', { status: 'deleted' });
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await readWorktreeDependencyStatus('child-cancel')).state === 'none') break;
+      await new Promise<void>(resolve => {
+        // real-wait: wait for the parent deletion commit to cancel the deleted child preparation
+        setTimeout(resolve, 20);
+      });
+    }
+    assert.equal((await readWorktreeDependencyStatus('child-cancel')).state, 'none');
+    assert.equal(settled, false);
+    assert.equal(signals.get('child-promoted')?.aborted, false);
+    assert.equal(signals.get('child-reparented')?.aborted, false);
+    assert.notEqual((await readWorktreeDependencyStatus('child-promoted')).state, 'none');
+    assert.notEqual((await readWorktreeDependencyStatus('child-reparented')).state, 'none');
+    releaseCancel.resolve();
+    await pending;
+    assert.equal(f.readStatus('parent-prep'), 'deleted');
+    assert.equal(f.readStatus('child-cancel'), 'deleted');
+    assert.equal(f.readStatus('child-promoted'), 'active');
+    assert.equal(f.readStatus('child-reparented'), 'active');
+    releaseOthers.resolve();
+    for (const id of ['child-promoted', 'child-reparented']) {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if ((await readWorktreeDependencyStatus(id)).state === 'none') break;
+        await new Promise<void>(resolve => {
+          // real-wait: wait for the non-deleted child preparation to finish its check
+          setTimeout(resolve, 20);
+        });
+      }
+      assert.equal((await readWorktreeDependencyStatus(id)).state, 'none');
+    }
+  });
+
+  test('a failed attempt on one binding does not cancel preparation when the retry keeps files', async t => {
+    const f = await setupFixture(t);
+    const { repo, meta } = await f.createGitWorktreeTask('retry-keep', 'repo-retry-keep');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    scheduleWorktreeDependencyPrep(meta, async signal => {
+      signals.push(signal);
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    let failOnce = true;
+    f.assertClosableHooks.push(async id => {
+      if (id === 'retry-keep' && failOnce) {
+        failOnce = false;
+        throw new Error('stop before commit');
+      }
+    });
+    const archive = f.attachChannel(PROJECT_ARCHIVE_CHANNEL);
+    const request = {
+      directory: repo, operation: 'apply' as const, action: 'archiveOnRemoval' as const, sessionId: 'retry-keep',
+    };
+    await assert.rejects(archive(request), /stop before commit/);
+    assert.equal(signals[0].aborted, false);
+    assert.equal(await archive(request), 'updated');
+    assert.equal(f.readStatus('retry-keep'), 'archived');
+    assert.equal(signals[0].aborted, false);
+    assert.notEqual((await readWorktreeDependencyStatus('retry-keep')).state, 'none');
+    release.resolve();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await readWorktreeDependencyStatus('retry-keep')).state === 'none') break;
+      await new Promise<void>(resolve => {
+        // real-wait: wait for the kept task preparation to finish its check
+        setTimeout(resolve, 20);
+      });
+    }
+    assert.equal((await readWorktreeDependencyStatus('retry-keep')).state, 'none');
   });
 
   test('preserves normal archive without preserveFiles and delete when worktree directory is unavailable without writing a kept record', async t => {

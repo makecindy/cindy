@@ -38,6 +38,11 @@ type Status = 'archived' | 'active' | 'deleted' | undefined;
 type Updated = ReturnType<typeof sessionToCamel>;
 type Children = SessionsSetTerminalStatusResult['deletedSideChats'];
 type Recycle = (id: string, resources: readonly string[], disposition?: true | 'keep', guard?: Check) => Promise<void>;
+
+function notifyTerminalCommitted(callback: ((children: Children) => void) | undefined, children: Children): void {
+  if (!callback) return;
+  try { callback(children); } catch (error) { log.warn('terminal commit callback failed', error); }
+}
 const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 type SharedTaskClosurePreparation = {
@@ -218,6 +223,7 @@ export async function setTerminalSessionStatus(
   } = {},
   guard?: () => void,
   metadata?: ReturnType<typeof sessionPatchToRow>,
+  onCommitted?: (deletedSideChats: Children) => void,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
     const args: SessionsSetTerminalStatusArgs = { sessionId, status,
@@ -229,21 +235,26 @@ export async function setTerminalSessionStatus(
       ...(unusedOnly ? { unusedOnly: true as const } : {}) };
     if (metadata && guard) {
       if (!dbClient.withMemberDatabase) throwIpcError('PRECONDITION_FAILED', 'Atomic session metadata writer unavailable');
-      return dbClient.withMemberDatabase(handle => handle.transaction(() => {
-        const check = () => {
-          guard();
-          const fence = memberWriter.getStore();
-          if (fence) assertMemberFence(handle, fence);
-        };
-        check();
-        const result = executeTransaction(handle, { name: 'sessions.setTerminalStatus', args }, check) as SessionsSetTerminalStatusResult;
-        drizzle(handle).update(sessions).set(metadata).where(eq(sessions.id, sessionId)).run();
-        check();
-        return result.deletedSideChats;
-      }).immediate());
+      return dbClient.withMemberDatabase(handle => {
+        const deleted = handle.transaction(() => {
+          const check = () => {
+            guard();
+            const fence = memberWriter.getStore();
+            if (fence) assertMemberFence(handle, fence);
+          };
+          check();
+          const result = executeTransaction(handle, { name: 'sessions.setTerminalStatus', args }, check) as SessionsSetTerminalStatusResult;
+          drizzle(handle).update(sessions).set(metadata).where(eq(sessions.id, sessionId)).run();
+          check();
+          return result.deletedSideChats;
+        }).immediate();
+        notifyTerminalCommitted(onCommitted, deleted);
+        return deleted;
+      });
     }
     const result = guard ? await dbClient.tx('sessions.setTerminalStatus', args, undefined, guard)
       : await dbClient.tx('sessions.setTerminalStatus', args);
+    notifyTerminalCommitted(onCommitted, result.deletedSideChats);
     return result.deletedSideChats;
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -373,7 +384,11 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
   async function archiveLinkedSideChatInDb(
     sessionId: string,
     parentId: string,
-    options: { signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check; retainedWorktree?: RetainedWorktree },
+    options: {
+      signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check; retainedWorktree?: RetainedWorktree;
+      terminalCommitted?(id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+        deletedSideChats: ReadonlyArray<{ sessionId: string }>): void;
+    },
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const cleanup = effects.linkedCleanup();
     if (!cleanup) throwIpcError('UNSUPPORTED_CAPABILITY', 'Linked follow-up archive is unavailable');
@@ -436,7 +451,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       }
       return patchSessionMetaInDb(sessionId, { status: 'archived', pinnedAt: null }, {
         routeLockHeld: true, beforeWrite: assertCurrent, delivery: options.delivery,
-        retainedWorktree: options.retainedWorktree,
+        retainedWorktree: options.retainedWorktree, terminalCommitted: options.terminalCommitted,
         linkedArchive: { parentId, finish },
       });
     });
@@ -470,6 +485,8 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       preserveFiles?: boolean;
       retainedWorktree?: RetainedWorktree;
       linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
+      terminalCommitted?(id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+        deletedSideChats: ReadonlyArray<{ sessionId: string }>): void;
     } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
@@ -595,7 +612,8 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
               deleteTarget,
               sideChatCloseParentId: options.linkedArchive?.parentId,
             }, guardedTerminal || options.beforeWrite ? assertPatchCurrent : undefined,
-            guardedTerminal && Object.keys(metadata).length ? metadata : undefined);
+            guardedTerminal && Object.keys(metadata).length ? metadata : undefined,
+            children => options.terminalCommitted?.(sessionId, patch.status as 'archived' | 'deleted', !!options.preserveFiles, children));
             if (guardedTerminal) {
               options.delivery!();
               let writable = true;

@@ -48,6 +48,8 @@ export interface AccountRecordPorts {
     routeLockHeld: boolean; beforeWrite: Check; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard;
     preserveFiles?: boolean;
     retainedWorktree?: { path?: string; extraPaths?: readonly string[]; verify(): Promise<void> };
+    terminalCommitted?(id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+      deletedSideChats: ReadonlyArray<{ sessionId: string }>): void;
   }): Promise<unknown>;
   projectMembers(request: ProjectArchiveRequest, remote: boolean): Promise<(ProjectArchiveMember & ProjectArchiveGuard)[]>;
   busy(id: string): boolean;

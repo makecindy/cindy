@@ -12,6 +12,7 @@ import {
 } from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { recyclePolicy } from '../../../../desktop/src/main/worktree/recyclePolicy.js';
 import { resolveRetainedWorktreeKey, worktreeResourceId } from '../../../../desktop/src/main/worktree/resourceLock.js';
+import { cancelWorktreeDependencyPrep } from '../../../../desktop/src/main/worktree/dependencyPrepCore.js';
 import { getForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -29,6 +30,7 @@ type Channel = Parameters<typeof captureRecordRecycle>[3];
 type Request = Parameters<ReturnType<typeof createSessionRecordExecutionRuntime>>[1];
 type Checkout = NonNullable<ReturnType<ReturnType<typeof captureRecordRecycle>['prepare']>>;
 type RetainedEntry = { path: string; verify(): Promise<() => Promise<void>> };
+type PrepIdentity = { path: string; ownerId: string; generation: string };
 const log = createLogger('host-record-finalization');
 
 function normalizedAbsoluteKey(value: string): string {
@@ -59,19 +61,27 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
     const recycler = sources.worktrees.captureRecordRecycle(sources, request, channel);
     const checkouts = new Map<string, { resources: string[]; checkout: Checkout | null }>();
     const requested = new Set<string>();
+    const prepStops = new Map<string, Promise<void>>();
     function write() {
       binding.caller.assertAuthorized(channel);
       if (sources.current()?.holdGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Record writer changed');
       lease.assertCurrent();
     }
-    async function prepare(id: string, check: Check, preserveFiles = false, childOfParent?: string): Promise<RetainedEntry | undefined> {
+    async function prepare(id: string, check: Check, preserveFiles = false, childOfParent?: string,
+      identities?: Map<string, PrepIdentity>): Promise<RetainedEntry | undefined> {
       check();
       await sources.shared.assertClosable?.(id, check);
       check();
       const resources = await readSessionWorktreeResources(db.drizzle, id);
       check();
       const checkout = recycler.prepare(id, resources, check);
-      const retained = !checkout && getForRead(id);
+      const registration = getForRead(id);
+      const registrationOwner = registration?.ownerStamp?.dataOwnerId;
+      if (identities && registration && registration.path && registration.generation &&
+          registrationOwner === ownerId && !registration.pendingSessionTransfer) {
+        identities.set(id, { path: registration.path, ownerId: registrationOwner, generation: registration.generation });
+      }
+      const retained = !checkout ? registration : null;
       checkouts.set(id, { resources, checkout });
       if (!retained) return;
       const inspect = async () => {
@@ -164,6 +174,27 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       check();
       log.warn('committed task worktree needs reconciliation', { sessionId: id });
     }
+    function stopDependencyPrep(id: string, identity: PrepIdentity) {
+      try {
+        const done = cancelWorktreeDependencyPrep(identity.path, { ownerId: identity.ownerId, generation: identity.generation });
+        if (!done) return;
+        const previous = prepStops.get(id);
+        const combined = previous ? Promise.all([previous, done]).then(() => {}) : done;
+        prepStops.set(id, combined);
+        void combined.catch(error => log.warn('failed to stop worktree dependency preparation', { sessionId: id, error }));
+      } catch (error) {
+        log.warn('failed to stop worktree dependency preparation', { sessionId: id, error });
+      }
+    }
+    async function waitForPrepStop(id: string, check: Check) {
+      const done = prepStops.get(id);
+      if (!done) return;
+      prepStops.delete(id);
+      try { await done; } catch (error) {
+        log.warn('worktree dependency preparation did not stop cleanly', { sessionId: id, error });
+      }
+      check();
+    }
     const recycle: SessionRecordLifecycle['recycle'] = async (id, resources, disposition, check) => {
       check();
       try {
@@ -201,6 +232,7 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       }
       await compactSessionToolResults({ client: db, sessionId: id, drainWrites: sources.drainHistories, assertCurrent: check });
       check();
+      await waitForPrepStop(id, check);
       const checkout = checkouts.get(id)?.checkout;
       if (checkout && requested.delete(id)) {
         try { if (!await checkout.reclaim()) recycleFailed(id, check); }
@@ -253,13 +285,14 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       return withSendToSessionLock(id, async () => {
         const check = () => { write(); options.beforeWrite(); };
         check();
-        const parentRetained = await prepare(id, check, Boolean(options.preserveFiles));
+        const identities = new Map<string, PrepIdentity>();
+        const parentRetained = await prepare(id, check, Boolean(options.preserveFiles), undefined, identities);
         const childRetained: RetainedEntry[] = [];
         if (changes.status === 'deleted') {
           const children = await db.drizzle.select({ id: sessions.id }).from(sessions)
             .where(and(eq(sessions.parentSessionId, id), eq(sessions.source, 'side-chat'), eq(sessions.sideChatPromoted, false)));
           for (const child of children) {
-            const entry = await prepare(child.id, check, false, id);
+            const entry = await prepare(child.id, check, false, id, identities);
             if (entry) childRetained.push(entry);
           }
         }
@@ -274,7 +307,18 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
           },
         } : undefined;
         check();
-        return patch(id, changes, { ...options, routeLockHeld: true, retainedWorktree });
+        const terminalCommitted = (_id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+          deletedSideChats: ReadonlyArray<{ sessionId: string }>) => {
+          if (status !== 'archived' && status !== 'deleted') return;
+          const targets: string[] = [];
+          if (!preserveFiles) targets.push(id);
+          for (const child of deletedSideChats) targets.push(child.sessionId);
+          for (const targetId of new Set(targets)) {
+            const identity = identities.get(targetId);
+            if (identity) stopDependencyPrep(targetId, identity);
+          }
+        };
+        return patch(id, changes, { ...options, routeLockHeld: true, retainedWorktree, terminalCommitted });
       });
     };
     return binding;

@@ -12,6 +12,7 @@ src/agent/wave4/o2bSharedTasksWiring.test.ts
 src/agent/wave4/plugin43/deviceAnswer.test.ts
 src/agent/wave4/productionOwnerPorts.test.ts
 src/agent/wave4/recordFinalization.test.ts
+src/agent/wave4/recordFinalizationChildren.test.ts
 src/agent/wave4/recordRecycle.test.ts
 src/agent/wave4/roomGrantSource.test.ts
 src/agent/wave4/runtimeOwners.test.ts
