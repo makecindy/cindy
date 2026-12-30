@@ -4,7 +4,14 @@ export interface PeerRecoveryResult {
   retry: boolean;
 }
 
+export interface PeerRecoveryRound {
+  isCurrent(): boolean;
+  hasEarlier(): boolean;
+  waitForEarlier(): Promise<boolean>;
+}
+
 export interface PeerRecoverySchedulerOptions {
+  leadAfterCancel?: boolean;
   maxConcurrent?: number;
   unrefRetryTimers?: boolean;
   retryBaseMs?: number;
@@ -22,6 +29,8 @@ interface PeerRecoveryEntry {
   phase: PeerRecoveryPhase;
   generation: number;
   running: boolean;
+  round: ActiveRound | null;
+  readonly unsettled: Set<ActiveRound>;
   rerun: boolean;
   retryAttempt: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
@@ -69,8 +78,48 @@ export class PeerRecoveryOpenIntentRegistry {
   }
 }
 
+class ActiveRound implements PeerRecoveryRound {
+  private readonly earlier: Set<ActiveRound>;
+  private readonly settled = new Set<() => void>();
+  private current = true;
+  private joined = false;
+
+  constructor(earlier: Iterable<ActiveRound>) {
+    this.earlier = new Set(earlier);
+  }
+
+  isCurrent = (): boolean => this.current;
+
+  hasEarlier = (): boolean => this.earlier.size > 0;
+
+  waitForEarlier = async (): Promise<boolean> => {
+    if (!this.current || !this.hasEarlier()) return this.current;
+    await new Promise<void>((resolve) => { this.settled.add(resolve); });
+    return this.current && !this.joined;
+  };
+
+  join(): void {
+    this.joined = true;
+  }
+
+  cancel(): void {
+    this.current = false;
+    this.release();
+  }
+
+  settleEarlier(round: ActiveRound): void {
+    if (this.earlier.delete(round) && this.earlier.size === 0) this.release();
+  }
+
+  private release(): void {
+    for (const resolve of this.settled) resolve();
+    this.settled.clear();
+  }
+}
+
 export class PeerRecoveryScheduler {
-  private readonly runPeer: (deviceId: string) => Promise<PeerRecoveryResult>;
+  private readonly runPeer: (deviceId: string, round: PeerRecoveryRound) => Promise<PeerRecoveryResult>;
+  private readonly leadAfterCancel: boolean;
   private readonly onError?: PeerRecoverySchedulerOptions['onError'];
   private readonly maxConcurrent: number;
   private readonly unrefRetryTimers: boolean;
@@ -104,11 +153,12 @@ export class PeerRecoveryScheduler {
   }
 
   constructor(
-    run: (deviceId: string) => Promise<PeerRecoveryResult>,
+    run: (deviceId: string, round: PeerRecoveryRound) => Promise<PeerRecoveryResult>,
     options: PeerRecoverySchedulerOptions = {},
   ) {
     this.runPeer = run;
     this.onError = options.onError;
+    this.leadAfterCancel = options.leadAfterCancel ?? false;
     this.unrefRetryTimers = options.unrefRetryTimers ?? false;
     this.maxConcurrent = normalizePositiveInteger(
       options.maxConcurrent,
@@ -133,6 +183,7 @@ export class PeerRecoveryScheduler {
     }
     if (entry.running) {
       entry.rerun = true;
+      entry.round?.join();
       this.publishActiveDeviceIds();
       return;
     }
@@ -158,6 +209,11 @@ export class PeerRecoveryScheduler {
       if (index >= 0) this.queue.splice(index, 1);
     }
     entry.phase = 'idle';
+    entry.round?.cancel();
+    if (this.leadAfterCancel) {
+      entry.round = null;
+      entry.running = false;
+    }
     this.publishActiveDeviceIds();
   }
 
@@ -179,7 +235,7 @@ export class PeerRecoveryScheduler {
   clear(): void {
     this.cancelAll(true);
     for (const [deviceId, entry] of this.entries) {
-      if (!entry.running) this.entries.delete(deviceId);
+      if (entry.unsettled.size === 0) this.entries.delete(deviceId);
     }
   }
 
@@ -205,6 +261,8 @@ export class PeerRecoveryScheduler {
         phase: 'idle',
         generation: 0,
         running: false,
+        round: null,
+        unsettled: new Set(),
         rerun: false,
         retryAttempt: 0,
         retryTimer: null,
@@ -225,8 +283,12 @@ export class PeerRecoveryScheduler {
 
   private drain(): void {
     if (this.paused) return;
-    while (this.active < this.maxConcurrent && this.queue.length > 0) {
-      const deviceId = this.queue.shift()!;
+    for (;;) {
+      const index = this.queue.findIndex((id) => (
+        this.active < this.maxConcurrent || Boolean(this.entries.get(id)?.unsettled.size)
+      ));
+      if (index < 0) return;
+      const [deviceId] = this.queue.splice(index, 1) as [string];
       this.queued.delete(deviceId);
       const entry = this.entries.get(deviceId);
       if (!entry || entry.phase !== 'queued' || entry.running) continue;
@@ -239,27 +301,30 @@ export class PeerRecoveryScheduler {
     entry.phase = 'running';
     entry.running = true;
     entry.rerun = false;
-    this.active += 1;
+    const round = new ActiveRound(entry.unsettled);
+    if (entry.unsettled.size === 0) this.active += 1;
+    entry.unsettled.add(round);
+    entry.round = round;
 
     let run: Promise<PeerRecoveryResult>;
     try {
-      run = this.runPeer(deviceId);
+      run = this.runPeer(deviceId, round);
     } catch (error) {
       try {
         this.onError?.(deviceId, error);
       } catch {
       }
-      this.finish(deviceId, entry, generation, { retry: true });
+      this.finish(deviceId, entry, round, generation, { retry: true });
       return;
     }
     void run.then(
-      (result) => this.finish(deviceId, entry, generation, result),
+      (result) => this.finish(deviceId, entry, round, generation, result),
       (error: unknown) => {
         try {
           this.onError?.(deviceId, error);
         } catch {
         }
-        this.finish(deviceId, entry, generation, { retry: true });
+        this.finish(deviceId, entry, round, generation, { retry: true });
       },
     );
   }
@@ -267,6 +332,7 @@ export class PeerRecoveryScheduler {
   private finish(
     deviceId: string,
     entry: PeerRecoveryEntry,
+    round: ActiveRound,
     generation: number,
     result: PeerRecoveryResult,
   ): void {
@@ -291,11 +357,16 @@ export class PeerRecoveryScheduler {
         }
       }
     }
-    entry.running = false;
-    this.active -= 1;
-    if (entry.rerun) {
-      entry.rerun = false;
-      this.enqueue(deviceId, entry);
+    entry.unsettled.delete(round);
+    if (entry.unsettled.size === 0) this.active -= 1;
+    for (const later of entry.unsettled) later.settleEarlier(round);
+    if (entry.round === round) {
+      entry.round = null;
+      entry.running = false;
+      if (entry.rerun) {
+        entry.rerun = false;
+        this.enqueue(deviceId, entry);
+      }
     }
     this.drain();
     this.publishActiveDeviceIds();

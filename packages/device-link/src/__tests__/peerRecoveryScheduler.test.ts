@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   PeerRecoveryOpenIntentRegistry,
   PeerRecoveryScheduler,
+  type PeerRecoveryRound,
 } from '../peerRecoveryScheduler.js';
 
 function deferred<T>() {
@@ -218,5 +219,130 @@ describe('PeerRecoveryScheduler', () => {
     await flush();
 
     expect(calls).toEqual(['a', 'b', 'a']);
+  });
+});
+
+describe('PeerRecoveryScheduler leading after a cancelled round', () => {
+  type Run = { deviceId: string; round: PeerRecoveryRound; finish(retry?: boolean): Promise<void> };
+  function lead(options: ConstructorParameters<typeof PeerRecoveryScheduler>[1] = {}) {
+    const runs: Run[] = [];
+    const scheduler = new PeerRecoveryScheduler((deviceId, round) => {
+      const result = deferred<{ retry: boolean }>();
+      runs.push({ deviceId, round, finish: async (retry = false) => { result.resolve({ retry }); await flush(); } });
+      return result.promise;
+    }, { leadAfterCancel: true, ...options });
+    return { runs, scheduler };
+  }
+  const track = (round: PeerRecoveryRound) => {
+    const settled = vi.fn();
+    void round.waitForEarlier().then(settled);
+    return settled;
+  };
+
+  it('starts the next round at once and holds its reads until the cancelled one settles', async () => {
+    const { runs, scheduler } = lead();
+    scheduler.request('a');
+    expect(await runs[0].round.waitForEarlier()).toBe(true);
+    scheduler.cancel('a');
+    expect(runs[0].round.isCurrent()).toBe(false);
+    scheduler.request('a');
+    expect(runs).toHaveLength(2);
+    expect(runs[1].round.hasEarlier()).toBe(true);
+    const waited = track(runs[1].round);
+    await flush();
+    expect(waited).not.toHaveBeenCalled();
+    await runs[0].finish();
+    expect(waited).toHaveBeenCalledExactlyOnceWith(true);
+    expect(scheduler.getSnapshot('a').phase).toBe('running');
+    await runs[1].finish();
+    expect(scheduler.getSnapshot('a').phase).toBe('idle');
+  });
+
+  it('keeps the original waiting behaviour unless a caller opts in', async () => {
+    const { runs, scheduler } = lead({ leadAfterCancel: undefined });
+    scheduler.request('a');
+    scheduler.pause();
+    scheduler.resume();
+    scheduler.request('a');
+    await flush();
+    expect(runs).toHaveLength(1);
+    await runs[0].finish();
+    expect(runs).toHaveLength(2);
+    expect(runs[1].round.hasEarlier()).toBe(false);
+    expect(await runs[1].round.waitForEarlier()).toBe(true);
+  });
+
+  it('hands the reads to one trailing round when another request joins the wait', async () => {
+    const { runs, scheduler } = lead();
+    scheduler.request('a');
+    scheduler.cancel('a');
+    scheduler.request('a');
+    const waited = track(runs[1].round);
+    scheduler.request('a');
+    scheduler.request('a');
+    await runs[0].finish();
+    expect(waited).toHaveBeenCalledExactlyOnceWith(false);
+    await runs[1].finish();
+    expect(runs).toHaveLength(3);
+    expect(await runs[2].round.waitForEarlier()).toBe(true);
+    await runs[2].finish();
+    expect(runs).toHaveLength(3);
+  });
+
+  it('releases every superseded wait at once and lets only the newest round read', async () => {
+    const { runs, scheduler } = lead();
+    scheduler.request('a');
+    const waits = [];
+    for (let trip = 0; trip < 4; trip += 1) {
+      scheduler.pause();
+      scheduler.resume();
+      scheduler.request('a');
+      waits.push(track(runs.at(-1)!.round));
+    }
+    await flush();
+    expect(waits.map((waited) => waited.mock.calls)).toEqual([[[false]], [[false]], [[false]], []]);
+    for (const run of runs.slice(1, 4)) await run.finish(true);
+    expect(waits[3]).not.toHaveBeenCalled();
+    await runs[0].finish(true);
+    expect(waits[3]).toHaveBeenCalledExactlyOnceWith(true);
+    expect(runs).toHaveLength(5);
+    expect(scheduler.getSnapshot('a')).toMatchObject({ phase: 'running', retryAttempt: 0 });
+  });
+
+  it('counts one slot per peer however many rounds are unsettled', async () => {
+    const { runs, scheduler } = lead({ maxConcurrent: 2 });
+    scheduler.requestMany(['a', 'b', 'c']);
+    expect(runs.map((run) => run.deviceId)).toEqual(['a', 'b']);
+    scheduler.cancel('a');
+    scheduler.request('a');
+    expect(runs.map((run) => run.deviceId)).toEqual(['a', 'b', 'a']);
+    await runs[2].finish();
+    expect(runs).toHaveLength(3);
+    await runs[0].finish();
+    expect(runs.map((run) => run.deviceId)).toEqual(['a', 'b', 'a', 'c']);
+    scheduler.request('d');
+    expect(runs).toHaveLength(4);
+    await runs[1].finish();
+    expect(runs.at(-1)!.deviceId).toBe('d');
+  });
+
+  it('does not revive a cancelled retry and keeps cancelling when a state subscriber throws', async () => {
+    vi.useFakeTimers();
+    const { runs, scheduler } = lead();
+    try {
+      scheduler.subscribe(() => { throw new Error('subscriber failed'); });
+      scheduler.requestMany(['a', 'b']);
+      scheduler.pause();
+      expect(runs.map((run) => run.round.isCurrent())).toEqual([false, false]);
+      await runs[0].finish(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runs).toHaveLength(2);
+      scheduler.resume();
+      scheduler.requestMany(['a', 'b']);
+      expect(runs.slice(2).map((run) => [run.deviceId, run.round.hasEarlier()])).toEqual([['a', false], ['b', true]]);
+    } finally {
+      scheduler.clear();
+      vi.useRealTimers();
+    }
   });
 });

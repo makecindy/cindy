@@ -101,6 +101,7 @@ import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
 import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessionStore';
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
+import { clearSessionScheduleIndexCache, loadSharedSessionScheduleIndex, noteScheduleEventInIndexCache } from '../session/scheduleIndex';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 import { useDeviceProviders } from '../device-link/useDeviceProviders';
@@ -4821,5 +4822,232 @@ describe('Provider Agent-Net peer redial window', () => {
         resetDeviceResponsivenessTracking();
       });
     }
+  });
+});
+
+describe('recovery while the reads of an earlier round are still unanswered', () => {
+  const task = 'session:lead-task';
+  const contentChannels = ['local-db:messages:list', 'maker:get-pending-interactions', 'maker:input:get-projection', 'maker:goal:get-status'];
+  const aliases = 'sidebar-settings:get-project-aliases';
+  type Held = { channel: string; resolve(): void; reject(code: string): void };
+  let client: (typeof transport.clients)[number];
+  let holding: boolean;
+  let held: Held[];
+
+  const trips = {
+    background: async () => {
+      await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+      await act(async () => { networkEvents.state = 'active'; networkEvents.app('active'); });
+    },
+    reconnect: async () => {
+      await act(async () => { client.status = 'connecting'; client.statusChanged('connecting'); });
+      await act(async () => { client.status = 'online'; client.statusChanged('online'); });
+    },
+  };
+  const settle = () => act(async () => { for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); });
+  const sent = (...channels: string[]) => client.invoke.mock.calls
+    .filter(([deviceId, payload]) => deviceId === 'host' && channels.includes(payload.channel)).map(([, payload]) => payload.channel);
+  const subscribed = () => context.getSubscriptionIdentity!('host', ['sessions', task]) !== null;
+  const answer = async (requests = held.splice(0)) => {
+    await act(async () => { for (const request of requests) request.resolve(); });
+    await settle();
+  };
+  const stall = async (trip: keyof typeof trips) => {
+    holding = true;
+    await trips[trip]();
+    await settle();
+    expect(held.map(request => request.channel)).toEqual(expect.arrayContaining(contentChannels));
+    client.invoke.mockClear();
+    client.openLink.mockClear();
+  };
+
+  beforeEach(async () => {
+    revokedDevicesStore.clearAll();
+    resetDeviceResponsivenessTracking();
+    client = transport.clients.at(-1)!;
+    holding = false;
+    held = [];
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_deviceId, payload, _timeout, options) => {
+      options?.preSend?.();
+      const result = { ok: true as const, result: payload.channel === 'maker:goal:get-status' ? null : [] };
+      if (!holding || payload.channel.startsWith('device-link:')) return result;
+      return new Promise((resolve, reject) => {
+        held.push({ channel: payload.channel, resolve: () => resolve(result),
+          reject: code => reject(new DeviceLinkError(code as DeviceLinkError['code'], code)) });
+      });
+    });
+    await act(async () => { client.statusChanged('online'); });
+    await act(async () => { await context.openLink('host'); await context.subscribe('home', 'host', ['sessions']); await context.subscribe('task', 'host', [task]); });
+    await settle();
+  });
+  afterEach(async () => {
+    holding = false;
+    await answer();
+    await act(async () => { revokedDevicesStore.clearAll(); resetDeviceResponsivenessTracking(); });
+  });
+
+  it.each(['background', 'reconnect'] as const)('restores live updates after a %s trip and reads once the earlier reads settle', async trip => {
+    await stall(trip);
+    await trips[trip]();
+    await settle();
+    expect(subscribed()).toBe(true);
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+    expect(sent(...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+  });
+
+  it('keeps the project name read behind the earlier reads and hands it to the trailing round', async () => {
+    await stall('reconnect');
+    await trips.reconnect();
+    await settle();
+    expect(subscribed()).toBe(true);
+    expect(sent(aliases)).toEqual([]);
+    await act(async () => { client.peerReset({ deviceId: 'host' } as Parameters<typeof client.peerReset>[0]); });
+    await settle();
+    expect(sent(aliases, ...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(sent(aliases)).toEqual([aliases]);
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+    expect(subscribed()).toBe(true);
+  });
+
+  it('releases a waiting automation index read only after the earlier reads settle', async () => {
+    const invoke = vi.fn(async () => ({ schedules: [], runs: [] }));
+    const automations = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as Parameters<typeof createMobileMakerTransport>[0]['invoke'] });
+    const load = () => loadSharedSessionScheduleIndex('host', automations, () => true, { coalesceEvents: true });
+    await stall('reconnect');
+    try {
+      await load();
+      const before = invoke.mock.calls.length;
+      noteScheduleEventInIndexCache('host', { invalidate: true, sessionId: null, scheduleListChanged: true });
+      const waiting = load();
+      await trips.reconnect();
+      await settle();
+      expect(subscribed()).toBe(true);
+      expect(invoke).toHaveBeenCalledTimes(before);
+      holding = false;
+      await answer();
+      await waiting;
+      expect(invoke.mock.calls.length).toBeGreaterThan(before);
+    } finally { clearSessionScheduleIndexCache(); }
+  });
+
+  it.each(['background', 'reconnect'] as const)('does not pile up reads across rapid %s trips', async trip => {
+    await stall(trip);
+    for (let count = 0; count < 5; count += 1) {
+      await trips[trip]();
+      await settle();
+      expect(subscribed()).toBe(true);
+    }
+    expect(sent('device-link:subscribe')).toHaveLength(5);
+    expect(sent(...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+  });
+
+  it('sends nothing more once the user closes the link while a round waits', async () => {
+    await stall('background');
+    await trips.background();
+    await settle();
+    client.isOutboundExplicitlyClosed.mockImplementation(deviceId => deviceId === 'host');
+    await act(async () => { context.closeLink('host'); });
+    client.invoke.mockClear();
+    client.openLink.mockClear();
+    holding = false;
+    await answer();
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sent('device-link:subscribe', aliases, ...contentChannels)).toEqual([]);
+  });
+
+  it('does not probe a closed unresponsive peer after the wait', async () => {
+    await stall('background');
+    await act(async () => {
+      for (let count = 0; count < 3; count += 1) settleDeviceSend('host', acquireDeviceSendSlot('host'), 'timeout');
+    });
+    expect(unresponsiveDevicesStore.has('host')).toBe(true);
+    await trips.background();
+    await settle();
+    client.isOutboundExplicitlyClosed.mockImplementation(deviceId => deviceId === 'host');
+    client.invoke.mockClear();
+    client.openLink.mockClear();
+    await act(async () => { for (const request of held.splice(0)) request.reject('INVOKE_TIMEOUT'); });
+    await settle();
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(client.invoke).not.toHaveBeenCalled();
+  });
+
+  it('revokes access at once when an earlier read is refused, even though the new subscription succeeded', async () => {
+    await stall('background');
+    await trips.background();
+    await settle();
+    expect(subscribed()).toBe(true);
+    client.invoke.mockClear();
+    await act(async () => { held.shift()!.reject('ACCESS_REVOKED'); });
+    expect(revokedDevicesStore.has('host')).toBe(true);
+    holding = false;
+    await answer();
+    expect(revokedDevicesStore.has('host')).toBe(true);
+    expect(sent(aliases, ...contentChannels)).toEqual([]);
+  });
+
+  it('does not resend the leading subscription after an earlier read revokes access', async () => {
+    await stall('background');
+    const reply = client.invoke.getMockImplementation()!;
+    let expire!: () => void;
+    client.invoke.mockImplementation((deviceId, payload, timeout, options) => payload.channel === 'device-link:subscribe'
+      ? new Promise((_resolve, reject) => { options?.preSend?.(); expire = () => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')); })
+      : reply(deviceId, payload, timeout, options));
+    await trips.background();
+    await settle();
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+    await act(async () => { held.shift()!.reject('ACCESS_REVOKED'); });
+    expect(revokedDevicesStore.has('host')).toBe(true);
+    await act(async () => { expire(); });
+    await settle();
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+    expect(subscribed()).toBe(false);
+  });
+
+  it('ignores a late remote-disabled answer from the superseded round', async () => {
+    await stall('background');
+    await trips.background();
+    await settle();
+    holding = false;
+    await act(async () => { for (const request of held.splice(0)) request.reject('REMOTE_DISABLED'); });
+    await settle();
+    expect(context.getPresenceAvailability('host')).not.toBe(false);
+    expect(subscribed()).toBe(true);
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+  });
+
+  it('refreshes a visible history view only after the earlier page settles', async () => {
+    const pages: { resolve(page: HistoryViewPage<RemoteMessage>): void }[] = [];
+    const page = (id: string): HistoryViewPage<RemoteMessage> => ({ version: HISTORY_VIEW_VERSION, nextCursor: null, hasMore: false,
+      items: [{ type: 'messages', key: id, messages: [{ id, clientId: id, sessionId: 'lead-task', role: 'user', content: id, createdAt: new Date(1).toISOString() } as RemoteMessage] }] });
+    const reader = { readHistoryView: vi.fn(() => new Promise<HistoryViewPage<RemoteMessage>>(resolve => { pages.push({ resolve }); })),
+      readWorkDetails: vi.fn(), setHistoryExpanded: vi.fn() };
+    const entry = getRemoteHistoryView('host', 'lead-task', reader);
+    const unmount = mountRemoteHistoryView(entry, reader, true);
+    try {
+      await trips.background();
+      await settle();
+      expect(pages).toHaveLength(1);
+      await trips.background();
+      await settle();
+      expect(subscribed()).toBe(true);
+      expect(pages).toHaveLength(1);
+      await act(async () => { pages[0].resolve(page('before')); });
+      await settle();
+      expect(pages).toHaveLength(2);
+      await act(async () => { pages[1].resolve(page('after')); });
+      await settle();
+      expect(entry.view.getSnapshot().items).toEqual(page('after').items);
+    } finally { unmount(); }
   });
 });
