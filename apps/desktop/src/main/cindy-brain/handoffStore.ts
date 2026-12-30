@@ -121,7 +121,7 @@ export class GhostHandoffStore {
       const valid = meta?.version === 1 && meta.id === id && typeof meta.name === 'string' &&
         typeof meta.file === 'string' && meta.file === handoffDiskName(meta.file) &&
         typeof meta.mimeType === 'string' && Number.isSafeInteger(meta.size) && meta.size >= 0 &&
-        /^[a-f0-9]{64}$/.test(meta.sha256) && Number.isFinite(meta.createdAt) &&
+        typeof meta.sha256 === 'string' && /^[a-f0-9]{64}$/.test(meta.sha256) && Number.isFinite(meta.createdAt) &&
         Number.isFinite(meta.lastUsedAt) && meta.expiresAt === meta.lastUsedAt + GHOST_HANDOFF_TTL_MS;
       return valid ? meta : null;
     } catch (error) {
@@ -203,7 +203,19 @@ export class GhostHandoffStore {
   }
 
   async assertQuota(instance: string, incoming: readonly number[], dir = this.instanceDir(instance)): Promise<void> {
-    const files = await this.listDir(dir, undefined, true);
+    let files: GhostHandoffFile[];
+    try {
+      files = await this.listDir(dir, undefined, true);
+    } catch (error) {
+      const errno = error as NodeJS.ErrnoException | null;
+      const code = typeof errno?.code === 'string' ? errno.code : undefined;
+      const hasFsCode = code !== undefined && (code === 'UNKNOWN' || /^E[A-Z0-9]+$/.test(code));
+      if (hasFsCode || typeof errno?.syscall === 'string' || typeof errno?.path === 'string') {
+        const wrapped = new Error('handoff storage unreadable', { cause: error });
+        throw hasFsCode ? Object.assign(wrapped, { code }) : wrapped;
+      }
+      throw error;
+    }
     const bytes = files.reduce((sum, file) => sum + file.size, 0) + incoming.reduce((sum, size) => sum + size, 0);
     const quota = this.deps.quota ?? { files: GHOST_HANDOFF_QUOTA_FILES, bytes: GHOST_HANDOFF_QUOTA_BYTES };
     if (files.length + incoming.length > quota.files || bytes > quota.bytes) {

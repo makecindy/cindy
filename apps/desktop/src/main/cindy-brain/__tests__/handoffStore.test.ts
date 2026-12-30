@@ -386,6 +386,99 @@ describe('GhostHandoffStore', () => {
       expect(fs.existsSync(f.dir)).toBe(false);
     });
 
+    it.each([
+      ['sha256', { toString: null }],
+      ['sha256', { toString: null, valueOf: null }],
+      ['version', { valueOf: null }],
+      ['id', { toString: null }],
+      ['name', { toString: null }],
+      ['file', { toString: null }],
+      ['mimeType', { toString: null }],
+      ['size', { valueOf: null }],
+      ['createdAt', { valueOf: null }],
+      ['lastUsedAt', { valueOf: null }],
+      ['expiresAt', { valueOf: null }],
+    ] as const)('removes an entry whose metadata %s is a malformed object and imports again', async (field, malformed) => {
+      const f = await single();
+      const parsed = JSON.parse(fs.readFileSync(f.metadata, 'utf8')) as Record<string, unknown>;
+      parsed[field] = malformed;
+      fs.writeFileSync(f.metadata, JSON.stringify(parsed));
+      expect(await f.next()).toHaveLength(1);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    it.each(['EACCES', 'EIO', 'UNKNOWN'])('rejects quota scan and import with a path-free controlled error on %s', async (code) => {
+      const f = await single();
+      const rawError = Object.assign(new Error(`${code}: unreadable path '${f.metadata}'`), {
+        code,
+        path: f.metadata,
+      });
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw rawError;
+        return open(file, ...options);
+      });
+
+      const caughtQuota = await f.s.assertQuota('art', [1]).catch((err: unknown) => err);
+      expect(caughtQuota).toBeInstanceOf(Error);
+      expect(caughtQuota).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtQuota as Error).message).toBe('handoff storage unreadable');
+      expect((caughtQuota as Error).message).not.toContain(f.metadata);
+      expect((caughtQuota as Error).message).not.toContain(f.dir);
+      expect((caughtQuota as Error).message).not.toContain(path.dirname(f.dir));
+      expect((caughtQuota as NodeJS.ErrnoException).code).toBe(code);
+      expect((caughtQuota as Error & { cause?: unknown }).cause).toBe(rawError);
+
+      const caughtImport = await f.next().catch((err: unknown) => err);
+      expect(caughtImport).toBeInstanceOf(Error);
+      expect(caughtImport).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtImport as Error).message).toBe('handoff storage unreadable');
+      expect((caughtImport as Error).message).not.toContain(f.metadata);
+      expect((caughtImport as Error).message).not.toContain(f.dir);
+      expect((caughtImport as NodeJS.ErrnoException).code).toBe(code);
+      expect((caughtImport as Error & { cause?: unknown }).cause).toBe(rawError);
+      expect(fs.existsSync(f.dir)).toBe(true);
+    });
+
+    it.each([
+      ['syscall-only', (metaPath: string) => Object.assign(new Error(`open failed on '${metaPath}'`), { syscall: 'open' })],
+      ['path-only', (metaPath: string) => Object.assign(new Error(`failed on '${metaPath}'`), { path: metaPath })],
+    ] as const)('rejects quota scan and import with a path-free controlled error on %s fs errors', async (_label, makeError) => {
+      const f = await single();
+      const rawError = makeError(f.metadata);
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw rawError;
+        return open(file, ...options);
+      });
+
+      const caughtQuota = await f.s.assertQuota('art', [1]).catch((err: unknown) => err);
+      expect(caughtQuota).toBeInstanceOf(Error);
+      expect(caughtQuota).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtQuota as Error).message).toBe('handoff storage unreadable');
+      expect((caughtQuota as Error).message).not.toContain(f.metadata);
+      expect((caughtQuota as Error).message).not.toContain(f.dir);
+      expect((caughtQuota as NodeJS.ErrnoException).code).toBeUndefined();
+      expect((caughtQuota as Error & { cause?: unknown }).cause).toBe(rawError);
+
+      const caughtImport = await f.next().catch((err: unknown) => err);
+      expect(caughtImport).toBeInstanceOf(Error);
+      expect(caughtImport).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtImport as Error).message).toBe('handoff storage unreadable');
+      expect((caughtImport as Error).message).not.toContain(f.metadata);
+      expect((caughtImport as Error).message).not.toContain(f.dir);
+      expect((caughtImport as NodeJS.ErrnoException).code).toBeUndefined();
+      expect((caughtImport as Error & { cause?: unknown }).cause).toBe(rawError);
+      expect(fs.existsSync(f.dir)).toBe(true);
+    });
+
+    it('rethrows non-filesystem errors from assertQuota without wrapping', async () => {
+      const f = await single();
+      const authError = new Error('authorization changed');
+      vi.spyOn(fsAsync, 'readdir').mockRejectedValueOnce(authError);
+      await expect(f.s.assertQuota('art', [1])).rejects.toBe(authError);
+    });
+
     it.each(['EIO', 'EBUSY', 'EACCES', 'EPERM', 'EMFILE'])('keeps the entry when checking the metadata type fails with %s', async (code) => {
       const f = await single();
       const lstat = fsAsync.lstat.bind(fsAsync);
