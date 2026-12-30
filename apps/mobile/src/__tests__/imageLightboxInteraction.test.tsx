@@ -1637,15 +1637,15 @@ describe("dragging the image away", () => {
     return state.fail;
   };
   const move = (translationY: number) => fire(drag(), "onUpdate", { translationY });
-  const release = (velocityY: number) => {
-    fire(drag(), "onEnd", { translationY: 0, velocityY });
+  const release = (translationY: number, velocityY: number) => {
+    fire(drag(), "onEnd", { translationY, velocityY });
     fire(drag(), "onFinalize", {}, true);
   };
-  const pull = (translationY: number, velocityY: number) => {
+  const pull = (translationY: number, velocityY: number, releasedY = translationY) => {
     touch();
     fire(drag(), "onStart");
     move(translationY);
-    release(velocityY);
+    release(releasedY, velocityY);
   };
   const backdrop = () => runtime.backdrop!.current.opacity;
   const flight = () => runtime.values.find((v) => v.animation?.velocity !== undefined)?.animation;
@@ -1676,6 +1676,22 @@ describe("dragging the image away", () => {
     expect(opacity).toBeLessThan(1);
   });
 
+  it("counts the distance up to where the finger lifted", () => {
+    mount();
+    pull(100, 300, 130);
+    expect(flight()?.target).toBe(1000);
+    finishAnimations();
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("none");
+  });
+
+  it("adds a second drag to where the first one was caught", () => {
+    mount();
+    pull(110, 0);
+    advanceAnimationsHalfway();
+    pull(70, 0);
+    expect(flight()?.target).toBe(1000);
+  });
+
   it("springs back with the speed of the hand, and can be caught on the way", () => {
     const { props } = mount();
     pull(100, 400);
@@ -1688,7 +1704,7 @@ describe("dragging the image away", () => {
     expect(transform().y).toBe(50);
     move(30);
     expect(transform().y).toBe(80);
-    release(0);
+    release(30, 0);
     finishAnimations();
     expect(transform().y).toBe(0);
     expect(props.onClose).not.toHaveBeenCalled();

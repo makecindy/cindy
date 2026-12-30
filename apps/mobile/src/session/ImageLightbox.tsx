@@ -1747,7 +1747,8 @@ const LightboxPage = memo(function LightboxPage({
         dismissY.value = next;
       })
       .onEnd((event) => {
-        if (!shouldDismissLightbox(dragY.value, event.velocityY, scale.value)) {
+        const releasedY = dragStartY.value + event.translationY;
+        if (!shouldDismissLightbox(releasedY, event.velocityY, scale.value)) {
           settleDismiss(event.velocityY);
           return;
         }
@@ -1761,7 +1762,7 @@ const LightboxPage = memo(function LightboxPage({
           if (finished) runOnJS(onRequestClose)();
         });
         dragY.value = withSpring(
-          lightboxDismissTarget(dragY.value, event.velocityY, height, displayedH.value),
+          lightboxDismissTarget(releasedY, event.velocityY, height, displayedH.value),
           { ...LIGHTBOX_SETTLE_SPRING, velocity: event.velocityY },
         );
       })
