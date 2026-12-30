@@ -1781,6 +1781,103 @@ describe('logical field plans', () => {
       },
     );
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'ignores button-only embedded web areas when splitting offscreen forms and picking main-page submits (%s)',
+      (iframeUrl) => {
+        for (const foreignButton of ['确认', '确定', '提交', '登录', '发送', 'Confirm', 'Submit']) {
+          const resetWithOffscreenPwd = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+            node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+            node('0.3.1', 'AXButton', { title: foreignButton, depth: 3, frame: [100, 220, 140, 36] }),
+            node('0.4', 'AXTextField', { title: '新密码', secure: true, frame: [100, 2000, 300, 30] }),
+            node('0.5', 'AXButton', { title: '登录', frame: [100, 2060, 140, 36] }),
+          ]));
+          expect(resetWithOffscreenPwd.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码', '新密码']);
+          expect(resetWithOffscreenPwd.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+        }
+
+        const enOffscreenPwd = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: 'Verification code', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: 'Confirm', depth: 3, frame: [100, 220, 140, 36] }),
+          node('0.4', 'AXTextField', { title: 'New password', secure: true, frame: [100, 2000, 300, 30] }),
+          node('0.5', 'AXButton', { title: 'Sign in', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(enOffscreenPwd.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['Email', 'Verification code', 'New password']);
+        expect(enOffscreenPwd.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+
+        const visibleWithMainLogin = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: '确认', depth: 3, frame: [100, 220, 140, 36] }),
+          node('0.4', 'AXButton', { title: '发送验证码', frame: [100, 300, 140, 36] }),
+          node('0.5', 'AXButton', { title: '登录', frame: [100, 350, 140, 36] }),
+        ]));
+        expect(visibleWithMainLogin.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const standaloneButtonIframe = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: '确认', depth: 3, frame: [100, 220, 140, 36] }),
+        ]));
+        expect(standaloneButtonIframe.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['确认']);
+      },
+    );
+
+    it('resets same-page OTP context before a following multiline editor after a post-OTP submit', () => {
+      const codeEditorAfterVerify = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Verify', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextArea', { title: 'Code', frame: [100, 220, 300, 80] }),
+        node('0.4', 'AXButton', { title: 'Send code', frame: [100, 320, 140, 36] }),
+        node('0.5', 'AXButton', { title: 'Continue editing', frame: [100, 370, 180, 36] }),
+      ]));
+      expect(codeEditorAfterVerify.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+      expect(applyFieldPlan(codeEditorAfterVerify, [
+        { label: 'Verification code', contentType: 'one-time-code', targets: [{ label: 'Verification code' }] },
+        { label: 'Code', contentType: 'text', targets: [{ label: 'Code' }] },
+      ])).toBe(true);
+      expect(codeEditorAfterVerify.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send code']);
+
+      const messageEditorAfterVerify = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: 'Verify', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextArea', { title: 'Message', frame: [100, 220, 300, 80] }),
+        node('0.4', 'AXButton', { title: 'Send', frame: [100, 320, 140, 36] }),
+        node('0.5', 'AXButton', { title: 'Continue editing', frame: [100, 370, 180, 36] }),
+      ]));
+      expect(messageEditorAfterVerify.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
+
+      const zhEditorAfterVerify = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '验证', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextArea', { title: '留言', frame: [100, 220, 300, 80] }),
+        node('0.4', 'AXButton', { title: '发送', frame: [100, 320, 140, 36] }),
+        node('0.5', 'AXButton', { title: '继续编辑', frame: [100, 370, 180, 36] }),
+      ]));
+      expect(zhEditorAfterVerify.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送']);
+
+      const singleLineNameAfterNext = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '下一步', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXTextField', { title: '姓名', frame: [100, 220, 300, 30] }),
+        node('0.4', 'AXButton', { title: '发送', frame: [100, 270, 140, 36] }),
+      ]));
+      expect(singleLineNameAfterNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

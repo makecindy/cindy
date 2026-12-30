@@ -379,7 +379,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
   if (nestedAreas.length) {
     for (const [controlId, ref] of refs) {
       const area = documents.find((candidate) => isWithin(ref, candidate.ref));
-      controlAreas.set(controlId, area?.ref ?? '');
+      controlAreas.set(controlId, area && area !== topWeb ? area.ref : '');
     }
   }
 
@@ -595,7 +595,7 @@ function primaryActionIndex(
     const control = controls[i];
     const form = formOf(control);
     if (isOwnerField(control) && !away.has(control.id)) {
-      if (form.sawPostOtpSubmit && isContactField(control)) {
+      if (form.sawPostOtpSubmit && (isContactField(control) || control.multiline)) {
         form.fields.length = 0;
         form.sawPostOtpSubmit = false;
       }
@@ -616,26 +616,37 @@ function primaryActionIndex(
   };
   const lastAreaHasCode = lastField >= 0 && areaHasCode(controls[lastField]);
   const hasCodeFor = (control: ScreenControl) => lastAreaHasCode || areaHasCode(control);
+  const lastInput = controls.reduce((last, control, i) =>
+    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  const fieldAreas = controlAreas?.size
+    ? new Set(controls.filter((control) => isOwnerField(control) && !away.has(control.id)).map((control) => areaOf(control, controlAreas)))
+    : undefined;
+  const isButtonOnlyFrame = (control: ScreenControl) => {
+    const area = areaOf(control, controlAreas);
+    return !!area && !!fieldAreas?.size && !fieldAreas.has(area);
+  };
+  const pick = (match: (control: ScreenControl, i: number) => boolean) => {
+    const own = controls.findIndex((control, i) => match(control, i) && !isButtonOnlyFrame(control));
+    return own >= 0 ? own : controls.findIndex(match);
+  };
   if (lastField >= 0) {
-    const exact = controls.findIndex((control, i) =>
+    const exact = pick((control, i) =>
       i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
     if (exact >= 0) return exact;
-    const submit = controls.findIndex((control, i) =>
+    const submit = pick((control, i) =>
       i > lastField && i < end && isFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
     if (submit >= 0) return submit;
   }
-  const lastInput = controls.reduce((last, control, i) =>
-    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
     isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
-  const exactNext = controls.findIndex((control, i) =>
+  const exactNext = pick((control, i) =>
     i > lastInput && i < end && isCandidate(control) &&
     PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
     (lastAreaHasCode || /[\u4e00-\u9fff]/.test(control.label)));
   if (exactNext >= 0) return exactNext;
-  const fallback = controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
+  const fallback = pick((control, i) => i > lastInput && i < end && isCandidate(control));
   if (fallback >= 0) return fallback;
-  return controls.findIndex((control, i) =>
+  return pick((control, i) =>
     i > lastField && i < end && hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
 }
 
@@ -646,6 +657,7 @@ function fieldsOutOfView(
 ): Set<string> {
   const fields = controls.filter(isOwnerField);
   if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
+  const fieldAreas = controlAreas?.size ? new Set(fields.map((field) => areaOf(field, controlAreas))) : undefined;
   const away = new Set<string>();
   let run: typeof fields = [];
   const finish = () => {
@@ -655,7 +667,11 @@ function fieldsOutOfView(
   for (let i = 0; i < controls.length; i++) {
     const control = controls[i];
     if (isOwnerField(control)) run.push(control);
-    else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, run, undefined, controlAreas)) finish();
+    else if (
+      isFormEndAction(control) &&
+      (!fieldAreas || !areaOf(control, controlAreas) || fieldAreas.has(areaOf(control, controlAreas))) &&
+      !isInlineOtpSend(controls, i, run, undefined, controlAreas)
+    ) finish();
   }
   finish();
   return away;
