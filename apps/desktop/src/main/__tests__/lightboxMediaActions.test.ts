@@ -1,6 +1,8 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
-import { registerLightboxMediaIpc } from '../lightboxMediaIpc';
+import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from '../lightboxMediaIpc';
 import { markAppContentWindow } from '../windowFocusClassifier';
 import * as path from 'node:path';
 import { buildRemoteMediaUrl } from '../../shared/remoteMediaUrl';
@@ -322,6 +324,144 @@ describe('saveAs', () => {
         makeDeps({ copyFile: vi.fn(async () => Promise.reject(new Error('disk full'))) }),
       ).saveAs({ url: 'xdt-image://s/i.png' }),
     ).rejects.toThrow(/\[INTERNAL\] disk full/);
+  });
+
+  it('copies from the opened handle after verifying dev/ino identity and rejects swapped or symlinked sources', async () => {
+    const file = path.resolve('/tmp/report.html');
+    const copyTo = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const matchingDeps = makeDeps({
+      statSource: vi.fn(async (p) => {
+        if (p === file) return { dev: 7n, ino: 42n, isFile: () => true };
+        const err = new Error('missing') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+        copyTo,
+        close,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(matchingDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).resolves.toEqual({ canceled: false, savedPath: '/downloads/out.png' });
+    expect(copyTo).toHaveBeenCalledWith('/downloads/out.png');
+    expect(close).toHaveBeenCalledOnce();
+    expect(matchingDeps.copyFile).not.toHaveBeenCalled();
+
+    const swappedCopy = vi.fn(async () => {});
+    const swappedClose = vi.fn(async () => {});
+    const swappedDeps = makeDeps({
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 99n, isFile: () => true })),
+        copyTo: swappedCopy,
+        close: swappedClose,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(swappedDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+    expect(swappedCopy).not.toHaveBeenCalled();
+    expect(swappedClose).toHaveBeenCalledOnce();
+
+    const eloopDeps = makeDeps({
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => {
+        const err = new Error('symlink loop') as NodeJS.ErrnoException;
+        err.code = 'ELOOP';
+        throw err;
+      }),
+    });
+    await expect(
+      createLightboxMediaHandlers(eloopDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+  });
+
+  it('treats saving over the same file as a no-op without truncating or copying', async () => {
+    const file = path.resolve('/downloads/report.html');
+    const copyTo = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const sameInodeDeps = makeDeps({
+      showSaveDialog: vi.fn(async () => ({ canceled: false, filePath: file })),
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+        copyTo,
+        close,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(sameInodeDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).resolves.toEqual({ canceled: false, savedPath: file });
+    expect(copyTo).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('disables percent-decoding fallback when exactPath is set', async () => {
+    const encodedNamePath = path.resolve('/tmp/report%20final.pdf');
+    const decodedSiblingPath = path.resolve('/tmp/report final.pdf');
+    const deps = makeDeps({
+      fileExists: (candidate) => path.resolve(candidate) === decodedSiblingPath,
+    });
+    await expect(
+      createLightboxMediaHandlers(deps).saveAs({ url: localFileUrl(encodedNamePath), exactPath: true }),
+    ).rejects.toThrow(/\[NOT_FOUND\]/);
+    expect(deps.showSaveDialog).not.toHaveBeenCalled();
+    expect(deps.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves restrictive source permissions when copying via openNoFollowLocalSaveSource', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-save-perm-'));
+    try {
+      const src = path.join(dir, 'private.html');
+      const freshDst = path.join(dir, 'copied-new.html');
+      const existingDst = path.join(dir, 'copied-existing.html');
+      await fs.writeFile(src, 'secret-html', { mode: 0o600 });
+      await fs.writeFile(existingDst, 'old-public', { mode: 0o644 });
+      if (process.platform !== 'win32') {
+        await fs.chmod(src, 0o600);
+        await fs.chmod(existingDst, 0o644);
+      } else {
+        await fs.writeFile(`${src}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
+      }
+
+      const opened = await openNoFollowLocalSaveSource(src);
+      try {
+        await opened.copyTo(freshDst);
+        await opened.copyTo(existingDst);
+      } finally {
+        await opened.close();
+      }
+
+      expect(await fs.readFile(freshDst, 'utf8')).toBe('secret-html');
+      expect(await fs.readFile(existingDst, 'utf8')).toBe('secret-html');
+      if (process.platform !== 'win32') {
+        const freshStat = await fs.stat(freshDst, { bigint: true });
+        const existingStat = await fs.stat(existingDst, { bigint: true });
+        expect(Number(freshStat.mode & 0o777n)).toBe(0o600);
+        expect(Number(existingStat.mode & 0o777n)).toBe(0o600);
+      } else {
+        expect(await fs.readFile(`${freshDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
+        expect(await fs.readFile(`${existingDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
+
+        const hugeZoneSrc = path.join(dir, 'huge-zone.html');
+        const hugeZoneDst = path.join(dir, 'huge-zone-copy.html');
+        await fs.writeFile(hugeZoneSrc, 'body');
+        await fs.writeFile(`${hugeZoneSrc}:Zone.Identifier`, Buffer.alloc(70 * 1024, 0x41));
+        const hugeOpened = await openNoFollowLocalSaveSource(hugeZoneSrc);
+        try {
+          await hugeOpened.copyTo(hugeZoneDst);
+        } finally {
+          await hugeOpened.close();
+        }
+        expect(await fs.readFile(hugeZoneDst, 'utf8')).toBe('body');
+        await expect(fs.readFile(`${hugeZoneDst}:Zone.Identifier`)).rejects.toThrow();
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

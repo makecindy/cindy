@@ -24,6 +24,7 @@ export type InspectedCindyFile = { type: 'plugin' } | {
 };
 
 export interface CindyFileOpenPorts {
+  includePluginSelection?: boolean;
   claimPendingInstall(senderId: number, id: string): { filePath: string; selection: SelectedLocalFile } | null;
   readOwnerScope(): string | null;
   installTheme(inspected: Extract<InspectedCindyFile, { type: 'theme' }>, assertCurrent: () => void): Promise<string[]>;
@@ -60,9 +61,15 @@ export async function openCindyFile(
   };
   try {
     assertCurrent();
-    const inspected = await inspectCindyFile(filePath, selection, assertCurrent);
+    let packageSha256: string | undefined;
+    const inspected = await inspectCindyFile(filePath, selection, assertCurrent,
+      ports.includePluginSelection ? digest => { packageSha256 = digest; } : undefined);
     assertCurrent();
-    if (inspected.type === 'plugin') return { type: 'plugin' };
+    if (inspected.type === 'plugin') {
+      if (!ports.includePluginSelection) return { type: 'plugin' };
+      if (!packageSha256) throw new CindyFileError('invalid');
+      return { type: 'plugin', selection: { filePath, packageSha256 } };
+    }
     const names = await ports.installTheme(inspected, assertCurrent);
     const deliver = () => {
       checkDocument();

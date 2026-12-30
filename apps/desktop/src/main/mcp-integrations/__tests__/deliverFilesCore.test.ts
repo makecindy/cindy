@@ -1,3 +1,4 @@
+import { mkdirSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +74,101 @@ describe('deliverFiles', () => {
     expect(authorize).not.toHaveBeenCalled();
   });
 
+  it('reports all missing and empty files by position, then delivers the repaired batch in order', async () => {
+    const files = ['说明.md', '预算.xlsx', '海报.png', '附件.pdf', '清单.txt'].map(name => ({ path: name }));
+    const write = (name: string, data: string) => fs.writeFile(path.join(workingDir, name), data);
+    await write('说明.md', 'ok');
+    await write('海报.png', '');
+    await write('清单.txt', 'ok');
+    const result = await deliverFiles(files, context());
+    expect(result).toEqual({
+      ok: false, errorCode: 'DELIVERY_FAILED',
+      message: '本批未交付。第 2、4 个文件未找到。第 3 个文件为空。请核对后整批重试。',
+    });
+    for (const name of ['预算.xlsx', '海报.png', '附件.pdf']) await write(name, 'ok');
+    expect(await deliverFiles(files, context())).toMatchObject({
+      ok: true, xdt_delivered_files: files.map(file => deliveryReference(path.join(workingDir, file.path), 2)),
+    });
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('finds later failures after an empty file without opening subsequent files', async () => {
+    await fs.writeFile(path.join(workingDir, 'empty'), '');
+    await fs.writeFile(path.join(workingDir, 'valid'), 'ok');
+    const open = vi.spyOn(fs, 'open');
+    try {
+      const files = ['empty', 'valid', 'absent', 'empty'].map(name => ({ path: name }));
+      expect(await deliverFiles(files, context())).toEqual({
+        ok: false, errorCode: 'DELIVERY_FAILED',
+        message: '本批未交付。第 3 个文件未找到。第 1、4 个文件为空。请核对后整批重试。',
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('preserves the first error for a single fault or when diagnosis would cross a file boundary', async () => {
+    const missing = { path: 'missing' };
+    const first = await deliverFiles([missing], context());
+    expect(first).toMatchObject({ ok: false, message: expect.stringContaining('第 1 个文件') });
+    await fs.writeFile(path.join(workingDir, 'valid'), 'ok');
+    await fs.writeFile(path.join(workingDir, 'empty'), '');
+    await fs.link(path.join(workingDir, 'valid'), path.join(workingDir, 'hardlink'));
+    await fs.mkdir(path.join(workingDir, 'folder'));
+    expect(await deliverFiles([missing, { path: 'valid' }], context())).toEqual(first);
+    for (const name of ['.env', '../outside', 'folder/out', 'folder', 'hardlink', path.join(root, 'private')]) {
+      expect(await deliverFiles([missing, { path: 'empty' }, { path: name }], context())).toEqual(first);
+    }
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('discards batch diagnostics when the session expires during inspection', async () => {
+    const stat = vi.spyOn(fs, 'lstat');
+    const last = path.join(workingDir, 'second');
+    try {
+      const result = await deliverFiles([{ path: 'first' }, { path: 'second' }], {
+        ...context(), isCurrent: () => !stat.mock.calls.some(([name]) => name === last),
+      });
+      expect(result).toEqual({ ok: false, errorCode: 'DELIVERY_FAILED', message: '任务或权限已改变，请重试。' });
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it('discards positions if the working directory is replaced during diagnosis', async () => {
+    const first = { path: 'first' };
+    const fallback = await deliverFiles([first], context());
+    const stat = vi.spyOn(fs, 'lstat');
+    let swapped = false;
+    try {
+      const result = await deliverFiles([first, { path: 'second' }], {
+        ...context(),
+        isCurrent: () => {
+          if (!swapped && stat.mock.calls.some(([name]) => name === path.join(workingDir, first.path))) {
+            renameSync(workingDir, path.join(root, 'previous'));
+            mkdirSync(workingDir);
+            swapped = true;
+          }
+          return true;
+        },
+      });
+      expect(swapped).toBe(true);
+      expect(result).toEqual(fallback);
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it('keeps the first SSH failure without probing any remaining paths', async () => {
+    const statRemote = vi.fn(async () => ({ type: 'file', size: 0 }));
+    const result = await deliverFiles([{ path: 'one' }, { path: 'two' }], {
+      ...context(), workingDir: '/remote', sessionId: 'session', remoteHostId: 'host', statRemote,
+    });
+    expect(result).toEqual({ ok: false, errorCode: 'DELIVERY_FAILED', message: '第 1 个文件为空或大小无效。' });
+    expect(statRemote).toHaveBeenCalledTimes(1);
+  });
+
   it('checks the canonical outside path and rechecks earlier grants after subsequent approvals', async () => {
     const first = path.join(root, 'first.pdf');
     await fs.writeFile(first, 'a');
@@ -87,6 +183,55 @@ describe('deliverFiles', () => {
       return { allowed: true, isCurrent: () => current };
     } });
     expect(result.ok).toBe(false);
+  });
+
+  it.each(['removed', 'rewritten', 'replaced', 'linked'])('rejects a file %s while the next approval is pending', async change => {
+    const first = path.join(workingDir, 'invite.md');
+    const second = path.join(root, 'poster.md');
+    await fs.writeFile(first, 'Thu');
+    await fs.writeFile(second, 'Tue');
+    const frozen = new Date('2025-01-01T00:00:00Z');
+    await fs.utimes(first, frozen, frozen);
+    const approve = vi.fn(async () => {
+      if (change === 'removed') await fs.unlink(first);
+      if (change === 'rewritten') await fs.writeFile(first, 'Tue');
+      if (change === 'replaced') {
+        const swap = path.join(workingDir, 'new.md');
+        await fs.writeFile(swap, 'Tue');
+        await fs.utimes(swap, frozen, frozen);
+        await fs.rename(swap, first);
+      }
+      if (change === 'linked') await fs.link(first, path.join(root, 'shared.md'));
+      return { allowed: true as const };
+    });
+    const files = [{ path: 'invite.md' }, { path: '../poster.md' }];
+    const outcome = await deliverFiles(files, { ...context(), authorize: approve });
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'DELIVERY_FAILED', message: expect.stringContaining('第 1 个文件') });
+    expect(outcome).not.toHaveProperty('xdt_delivered_files');
+  });
+
+  it('keeps an unchanged batch in order without prompting twice and respects a revoked grant', async () => {
+    const first = path.join(root, 'one.md');
+    const second = path.join(root, 'two.md');
+    await fs.writeFile(first, 'one');
+    await fs.writeFile(second, 'two');
+    const files = [{ path: '../one.md' }, { path: '../two.md' }];
+    for (const revoke of [false, true]) {
+      let valid = true;
+      const approve = vi.fn(async (target: string) => {
+        if (target === second && revoke) valid = false;
+        return { allowed: true as const, isCurrent: () => valid };
+      });
+      const outcome = await deliverFiles(files, { ...context(), authorize: approve });
+      expect(approve.mock.calls).toEqual([[first], [second]]);
+      if (revoke) {
+        expect(outcome.ok).toBe(false);
+        expect(outcome).not.toHaveProperty('xdt_delivered_files');
+      } else {
+        expect(outcome).toMatchObject({ ok: true, xdt_delivered_files: [deliveryReference(first, 3), deliveryReference(second, 3)] });
+      }
+    }
   });
 
   it('accepts large SSH references but rejects invalid file sizes', async () => {

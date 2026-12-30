@@ -366,7 +366,7 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  it.each(['close', 'stop', 'execution-pause', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
+  it.each(['close', 'stop', 'execution-pause', 'accepted-here', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
     if (action === 'stop' || action === 'execution-pause') {
@@ -379,20 +379,26 @@ describe('ask_user 与 done 的时序', () => {
     } else {
       onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
     }
-    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: action === 'accepted-here' });
     if (action === 'accepted-elsewhere' || action === 'unknown') {
       vi.mocked(aroundClientId).mockResolvedValueOnce([{
         clientId: 'persist-async-1', role: 'ask_user', content: {
           requestId: 'async-1', status: action === 'unknown' ? 'pending' : 'answered',
+          answers: { 'Original?': 'Other window answer' },
         },
       }] as never);
     }
-    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' }, { onOutcome });
     if (action === 'unknown') {
       await vi.waitFor(() => expect(aroundClientId).toHaveBeenCalled());
       expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     } else {
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull());
+    }
+    if (action !== 'close') {
+      const expected = action === 'accepted-elsewhere' ? 'ended' : action === 'unknown' ? 'unconfirmed' : 'accepted';
+      await vi.waitFor(() => expect(onOutcome.mock.calls).toEqual([[expected]]));
     }
     expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' || action === 'execution-pause' ? 1 : 0);
     expect(window.electronAPI.maker.input.resume).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);

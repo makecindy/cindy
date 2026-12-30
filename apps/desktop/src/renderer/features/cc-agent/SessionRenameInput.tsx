@@ -36,6 +36,8 @@ interface SessionRenameInputProps {
   containerClassName?: string;
   activeForeground?: boolean;
   commitOnOutsideInteraction?: boolean;
+  allowAiRename?: boolean;
+  maxLength?: number;
 }
 
 export function SessionRenameInput({
@@ -48,6 +50,8 @@ export function SessionRenameInput({
   containerClassName,
   activeForeground = false,
   commitOnOutsideInteraction = true,
+  allowAiRename = true,
+  maxLength,
 }: SessionRenameInputProps) {
   const { t } = useTranslation(['common', 'aiRename']);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -126,6 +130,7 @@ export function SessionRenameInput({
       <input
         ref={inputRef}
         value={value}
+        maxLength={maxLength}
         onChange={(e) => onValueChange(e.target.value)}
         onFocus={() => {
           if (applyingInitialFocusRef.current) return;
@@ -159,7 +164,8 @@ export function SessionRenameInput({
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
         className={cn(
-          'w-full min-w-0 rounded-full border bg-transparent px-1.5 pr-7 outline-none',
+          'w-full min-w-0 rounded-full border bg-transparent px-1.5 outline-none',
+          allowAiRename && 'pr-7',
           activeForeground
             ? 'border-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_28%,transparent)]'
             : 'border-[var(--border-default)]',
@@ -168,35 +174,37 @@ export function SessionRenameInput({
           activeForeground && 'text-sidebar-item-active-foreground',
         )}
       />
-      <button
-        type="button"
-        aria-label={t('ccAgent.rename.aiRename')}
-        title={t('ccAgent.rename.aiRename')}
-        aria-disabled={generating}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onPointerDown={(e) => {
-          setKeyboardFocusVisible(false);
-          e.stopPropagation();
-        }}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          void handleAiRename();
-        }}
-        className={cn(
-          'absolute right-[3px] flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
-          'transition-colors',
-          activeForeground
-            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
-            : 'text-[var(--cmd-palette-item-meta)] hover:bg-titlebar-button-hover hover:text-foreground',
-          'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-        )}
-      >
-        {generating ? <Spinner size={13} /> : <Sparkles size={13} />}
-      </button>
+      {allowAiRename && (
+        <button
+          type="button"
+          aria-label={t('ccAgent.rename.aiRename')}
+          title={t('ccAgent.rename.aiRename')}
+          aria-disabled={generating}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onPointerDown={(e) => {
+            setKeyboardFocusVisible(false);
+            e.stopPropagation();
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleAiRename();
+          }}
+          className={cn(
+            'absolute right-[3px] flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
+            'transition-colors',
+            activeForeground
+              ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
+              : 'text-[var(--cmd-palette-item-meta)] hover:bg-titlebar-button-hover hover:text-foreground',
+            'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+          )}
+        >
+          {generating ? <Spinner size={13} /> : <Sparkles size={13} />}
+        </button>
+      )}
     </div>
   );
 }
