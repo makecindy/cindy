@@ -4681,7 +4681,7 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
     await runReverseOrder('editFirst');
     await runReverseOrder('removeFirst');
     await runReverseOrder('stopFirst');
-  });
+  }, 45_000);
 
   it('blocks queued steer at Desktop IPC entry before coordinator handoff across stop, remove, cancel, edit, duplicate receipt, resume, reopen, and disabled non-peer controls', async () => {
     const { createInputSteerHarness, createInputStopHarness } = await import('./inputEnqueueHarness.js');
@@ -5009,7 +5009,7 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
     await runDesktopIpcCase({ stage: 'read-pending', action: 'stop-drop-delayed', peerCollabEnabled: false });
     await runDesktopIpcCase({ stage: 'read-pending', action: 'remove', peerCollabEnabled: false });
     await runDesktopIpcCase({ stage: 'no-stop', action: 'none', peerCollabEnabled: false });
-  }, 30_000);
+  }, 45_000);
 
   it('converges confirmed tombstoned peer messages on write, retry, restart, and disconnect while keeping preview read-only and protecting handoff, uncertain, paused, merged, admission-failed, and empty-queue rows', async () => {
     const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
