@@ -4,6 +4,7 @@ import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-ev
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
+import { noteMetadataScopeChange } from '../metadataScopeChange';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
 
 beforeEach(() => vi.useFakeTimers());
@@ -325,6 +326,53 @@ describe('device-link IPC diagnostics', () => {
         expect.objectContaining({ channel: 'maker:remote-resources:list', kind: 'teammates', reason: 'INVALID_PARAMS', code: 'SERVICE_ERROR' }),
       ]);
       expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/private/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it('gives every uncoded local failure a closed-set reason without adding events or exporting its text', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const emit = vi.fn();
+      const diagnostics = createDeviceLinkIpcDiagnostics(emit);
+      const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+      const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+      const fenced = new Error('Metadata scope changed');
+      noteMetadataScopeChange(fenced, 'SOURCE');
+      const thrown: Array<[unknown, Record<string, string>]> = [
+        [fenced, { reason: 'METADATA_SCOPE_CHANGED', code: 'SOURCE' }],
+        [new Error('Metadata scope changed'), { reason: 'METADATA_SCOPE_CHANGED', code: 'UNKNOWN' }],
+        [Object.assign(new Error('private-host expired'), { code: 'MODEL_VISIBILITY_NOT_READY' }), { reason: 'MODEL_VISIBILITY_NOT_READY' }],
+        [new Error('[REMOTE_AGENT_UNAVAILABLE] private-host'), { reason: 'REMOTE_AGENT_UNAVAILABLE' }],
+        [new Error('[DEVICE_LINK_CONTROL_DISABLED] private-host'), { reason: 'DEVICE_LINK_CONTROL_DISABLED' }],
+        [new Error('[DEVICE_LINK_STANDBY] private-host'), { reason: 'DEVICE_LINK_STANDBY' }],
+        [Object.assign(new Error('private-host'), { code: 'PERMISSION_DENIED' }), { reason: 'PERMISSION_DENIED' }],
+        [new Error('FILE_PEER_CANCELLED'), { reason: 'FILE_PEER_CANCELLED' }],
+        [new Error('REMOTE_DAEMON_OUTBOUND_FAILED'), { reason: 'REMOTE_DAEMON_OUTBOUND_FAILED' }],
+        [new DOMException('private-host', 'AbortError'), { reason: 'ABORTED' }],
+        [new TypeError('private-host is not a function'), { reason: 'UNCLASSIFIED' }],
+        [Object.assign(new Error('[PRIVATE_HOST] x'), { code: 'PRIVATE_HOST' }), { reason: 'UNCLASSIFIED' }],
+        ['private-host', { reason: 'UNCLASSIFIED' }],
+      ];
+      const base = { service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main' };
+      for (const [windowId, [error, expected]] of thrown.entries()) {
+        const observed = diagnostics.forWindow(deps, windowId);
+        invoke.mockRejectedValue(error);
+        for (let count = 0; count < 2; count++) {
+          await expect(observed.invoke('private-peer', 'maker:get-capabilities', [])).rejects.toBe(error);
+        }
+        expect(recorder).toHaveBeenCalledTimes(windowId + 1);
+        expect(recorder.mock.calls[windowId]?.[0]).toMatchObject({ code: 'SYNC_FAILED' });
+        expect(recorder.mock.calls[windowId]?.[0].meta).toEqual({ ...base, ...expected });
+      }
+      invoke.mockResolvedValue({ ok: false, error: { code: 'MODEL_VISIBILITY_NOT_READY' as 'IPC_ERROR', message: 'private-host' } });
+      await diagnostics.forWindow(deps, 99).invoke('private-peer', 'maker:get-capabilities', []);
+      expect(recorder.mock.lastCall?.[0].meta).toEqual({ ...base, reason: 'MODEL_VISIBILITY_NOT_READY' });
+      expect(new Set(emit.mock.calls.map(([, fields]) => fields.code))).toEqual(new Set(['UNKNOWN']));
+      diagnostics.flush();
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
     } finally {
       setStructuredDiagnosticRecorder(null);
     }

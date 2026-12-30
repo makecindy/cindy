@@ -45,6 +45,7 @@ import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataCon
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
   providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
+import { metadataScopeChangeOf } from '../metadataScopeChange.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -97,6 +98,28 @@ describe('source refresh during metadata admission', () => {
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['SOURCE', () => {}],
+    ['OWNER', () => { identity.owner = 'owner-b:1'; }],
+    ['ENDPOINT', () => { identity.endpoint = 'https://b.invalid'; }],
+    ['SESSION_BOUNDARY', () => { identity.pending = true; }],
+    ['TARGET_FENCE', () => invalidate('A')],
+    ['ALL_TARGETS', () => invalidate()],
+    ['LOCAL_PRECONDITION', (deny: () => void) => deny()],
+  ] as const)('labels every fenced read with %s even when the debug line is rate limited', async (change, apply) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      identity.owner = 'owner-a:1'; identity.endpoint = 'https://a.invalid'; identity.pending = false;
+      let allowed = true;
+      const error = await read('A', 'maker:get-capabilities', [], async () => {
+        handleProviderMetadataSourcePush(push());
+        apply(() => { allowed = false; });
+        return catalog();
+      }, () => allowed).catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ message: 'Metadata scope changed' });
+      expect(metadataScopeChangeOf(error)).toBe(change);
+    }
   });
 });
 
