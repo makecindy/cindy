@@ -9904,6 +9904,158 @@ test('a local group outside the home filter opens, and a reply survives leaving 
   assert.deepEqual(app.state.liveHosts, ['mac-b']);
 });
 
+test('a local group unlocks the composer after a definitive computer rejection and stays locked on uncertain failures', async t => {
+  const longText = '字'.repeat(8001);
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    sent.push(request.input);
+    if (Array.from(request.input.text).length > 8000) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INVALID_PARAMS' } };
+    }
+    return { ok: true, result: {} };
+  });
+
+  await assert.rejects(app.sendRoom(longText, [], [], ''), { code: 'INVALID_PARAMS' });
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending?.signature, undefined);
+  assert.equal(app.state.cloudPending?.text, longText);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.equal(app.state.cloudPending, undefined);
+
+  await app.sendRoom('改短后的消息', [], [], '');
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].clientId, sent[1].clientId);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('a local group retry rejected by the computer clears pending state while keeping editable text, attachments, and mentions', async t => {
+  const attachment = { id: 'att-1', name: 'bad.bin' };
+  const tracked = [{ botId: 'writer', label: 'Writer', start: 0 }];
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  let mode = 'timeout';
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') {
+      const page = localGroupPage(request.ref, [{ botId: 'writer', name: 'Writer' }]);
+      page.result.blocks[0].data.supportsAttachments = true;
+      return page;
+    }
+    sent.push(request.input);
+    if (mode === 'timeout') return hostFailure('INVOKE_TIMEOUT');
+    if (mode === 'reject') return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INVALID_ATTACHMENT' } };
+    return { ok: true, result: {} };
+  });
+
+  app.saveRoomDraft(key, '', { text: '@Writer check file', tracked, mentionIds: [], files: [attachment], quoteId: '' });
+  await assert.rejects(app.sendRoom('@Writer check file', ['writer'], [attachment], ''), { code: 'INVOKE_TIMEOUT' });
+  assert.ok(app.state.cloudPending?.signature);
+  await assert.rejects(app.sendRoom('other text', [], [], ''), /重试/);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.ok(app.state.cloudPending?.signature);
+  assert.deepEqual(app.state.cloudPending?.tracked, tracked);
+
+  mode = 'reject';
+  await assert.rejects(app.sendRoom('@Writer check file', ['writer'], [attachment], ''), { code: 'INVALID_PARAMS' });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].clientId, sent[1].clientId);
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending?.signature, undefined);
+  assert.equal(app.state.cloudPending?.text, '@Writer check file');
+  assert.deepEqual(app.state.cloudPending?.files, [attachment]);
+  assert.deepEqual(app.state.cloudPending?.tracked, tracked);
+
+  mode = 'ok';
+  await app.sendRoom('@Writer check without file', ['writer'], [], '');
+  assert.equal(sent.length, 3);
+  assert.notEqual(sent[1].clientId, sent[2].clientId);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('a local group distinguishes definitive host refusals from uncertain IPC and transport errors', async t => {
+  const cases = [
+    ['wrapped-not-found', { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] NOT_FOUND' } }, 'NOT_FOUND', true],
+    ['wrapped-permission', { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' } }, 'PERMISSION_DENIED', true],
+    ['wrapped-unsupported', { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] unavailable' } }, 'UNSUPPORTED_CAPABILITY', true],
+    ['wrapped-precondition', { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] stale' } }, 'PRECONDITION_FAILED', true],
+    ['wrapped-plan-open', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] PLAN_OPEN' } }, 'INVALID_PARAMS', true],
+    ['direct-invalid', { ok: false, error: { code: 'INVALID_PARAMS', message: 'INVALID_PARAMS' } }, 'INVALID_PARAMS', true],
+    ['payload-too-large', { ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'too large' } }, 'PAYLOAD_TOO_LARGE', true],
+    ['wrapped-invalid-internal', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INTERNAL' } }, 'INVALID_PARAMS', false],
+    ['wrapped-invalid-timeout', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] REQUEST_TIMEOUT' } }, 'INVALID_PARAMS', false],
+    ['wrapped-invalid-unknown', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] unexpected write error' } }, 'INVALID_PARAMS', false],
+    ['wrapped-internal', { ok: false, error: { code: 'IPC_ERROR', message: '[INTERNAL] remote resource provider failed' } }, 'IPC_ERROR', false],
+    ['peer-reset', hostFailure('PEER_RESET'), 'PEER_RESET', false],
+  ];
+  for (const [name, reply, expectedCode, definitive] of cases) {
+    const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+    const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) =>
+      action === 'get' ? localGroupPage(request.ref) : reply);
+    await assert.rejects(app.sendRoom('hello', [], [], ''), { code: expectedCode }, name);
+    assert.equal(Boolean(app.state.cloudPending?.signature), !definitive, name);
+    assert.equal(Boolean(await app.cache.read(pendingKey)), !definitive, name);
+    app.closeCloudCompanion();
+    await app.openCompanion(key);
+    assert.equal(Boolean(app.state.cloudPending?.signature), !definitive, name);
+  }
+});
+
+test('a local group keeps the pending clientId locked when [INVALID_PARAMS] wraps INTERNAL', async t => {
+  const sent = [];
+  const pendingKey = ['u1', 'mac-a', 'local', 'group-send:'];
+  let attempt = 0;
+  const { app, key } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    sent.push(request.input);
+    attempt++;
+    if (attempt === 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] INTERNAL' } };
+    return { ok: true, result: {} };
+  });
+
+  await assert.rejects(app.sendRoom('keep id', [], [], ''), { code: 'INVALID_PARAMS' });
+  assert.ok(app.state.cloudPending?.signature);
+  assert.equal((await app.cache.read(pendingKey))?.body?.clientId, sent[0].clientId);
+  await assert.rejects(app.sendRoom('different text', [], [], ''), /重试/);
+
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.ok(app.state.cloudPending?.signature);
+
+  await app.sendRoom('keep id', [], [], '');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].clientId, sent[1].clientId);
+  assert.equal(await app.cache.read(pendingKey), null);
+  assert.equal(app.state.cloudPending, undefined);
+});
+
+test('requestHost decodes bracketed NOT_SUPPORTED and MODEL_SELECTION_UNAVAILABLE codes with trailing detail', async t => {
+  const cases = [
+    ['NOT_SUPPORTED', 'feature disabled on host'],
+    ['MODEL_SELECTION_UNAVAILABLE', 'model unavailable for engine'],
+  ];
+  for (const [expectedCode, expectedDetail] of cases) {
+    const { app } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) =>
+      action === 'get' ? localGroupPage(request.ref) : { ok: true, result: {} });
+    const client = {
+      invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: `[${expectedCode}] ${expectedDetail}` } }),
+    };
+    await assert.rejects(
+      app.requestHost(client, 'mac-a', 'maker:create-session', [], () => {}),
+      error => {
+        assert.equal(error.code, expectedCode);
+        assert.equal(error.remoteDetail, expectedDetail);
+        return true;
+      },
+      expectedCode,
+    );
+  }
+});
+
 test('group settings: managing a group outside the home filter targets its own computer without changing the filter', async t => {
   const writes = [];
   let name = 'Mac A Group';
