@@ -7,10 +7,12 @@ import {
   ChevronRight,
   CircleCheck,
   CircleHelp,
+  FileCheck,
   Flag,
   ListOrdered,
   PauseCircle,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   X,
   XCircle,
@@ -20,6 +22,7 @@ import { useTranslation } from 'react-i18next';
 import type {
   OrcaBoardCallerRole,
   OrcaBoardChannelKind,
+  OrcaBoardMessageSummary,
   OrcaBoardPendingReviewItem,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import { Button } from '@/components/ui/button';
@@ -30,13 +33,20 @@ import {
   buildBezierConnector,
   buildPeerBoardMembers,
   buildPeerBoardTimelineItems,
+  classifyCorrectionBoardStatus,
   computePeerBoardFlowLayout,
   computePeerBoardMapLayout,
   computePeerBoardRecipientQueue,
+  getOpenPendingReviews,
   isInvalidatedBoardStatus,
+  isUndeliveredTone,
+  resolveAmbientReviewPairs,
+  resolveReviewPairsForItem,
   SYSTEM_REVIEW_SENDER_ID,
   type PeerBoardMemberInfo,
+  type PeerBoardPoint,
   type PeerBoardReceiptPresentation,
+  type PeerBoardReviewPair,
   type PeerBoardStreamFilter,
   type PeerBoardTimelineItem,
 } from './orcaPeerBoardModel';
@@ -68,6 +78,19 @@ export interface OrcaPeerBoardViewProps {
 
 type BoardViewMode = 'map' | 'center';
 type SidebarPanelMode = 'flow' | 'trace';
+type ActorRoleState = 'idle' | 'sender' | 'receiver' | 'recorded' | 'alerted' | 'unknown' | 'undelivered';
+
+interface CanvasBellBadge {
+  key: string;
+  sessionId: string;
+  itemId: string;
+  reportMessageId: string;
+  correctionMessageId: string;
+  role: 'lead' | 'reporter';
+  receipt: PeerBoardReceiptPresentation;
+  ambient: boolean;
+  active: boolean;
+}
 
 function formatBoardClock(epochMs: number): string {
   if (!Number.isFinite(epochMs) || epochMs <= 0) return '--:--:--';
@@ -76,6 +99,82 @@ function formatBoardClock(epochMs: number): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
+}
+
+function truncateBezierConnector(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  ratio: number,
+): { path: string; endPoint: PeerBoardPoint } {
+  const t = Math.max(0.25, Math.min(1, ratio));
+  const c1x = x1 + (x2 - x1) * 0.55;
+  const c1y = y1;
+  const c2x = x1 + (x2 - x1) * 0.45;
+  const c2y = y2;
+  if (t >= 0.999) {
+    return {
+      path: buildBezierConnector(x1, y1, x2, y2),
+      endPoint: { x: x2, y: y2 },
+    };
+  }
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+  const q0x = lerp(x1, c1x);
+  const q0y = lerp(y1, c1y);
+  const q1x = lerp(c1x, c2x);
+  const q1y = lerp(c1y, c2y);
+  const q2x = lerp(c2x, x2);
+  const q2y = lerp(c2y, y2);
+  const r0x = lerp(q0x, q1x);
+  const r0y = lerp(q0y, q1y);
+  const r1x = lerp(q1x, q2x);
+  const r1y = lerp(q1y, q2y);
+  const sx = lerp(r0x, r1x);
+  const sy = lerp(r0y, r1y);
+  return {
+    path: `M${x1.toFixed(1)} ${y1.toFixed(1)} C${q0x.toFixed(1)} ${q0y.toFixed(1)} ${r0x.toFixed(1)} ${r0y.toFixed(1)} ${sx.toFixed(1)} ${sy.toFixed(1)}`,
+    endPoint: { x: sx, y: sy },
+  };
+}
+
+function renderEndpointMark(kind: 'unknown' | 'blocked', point: PeerBoardPoint, testId: string) {
+  if (kind === 'unknown') {
+    return (
+      <g
+        key={testId}
+        className="peer-board-edge-unknown-mark"
+        data-testid={testId}
+        transform={`translate(${point.x.toFixed(1)} ${point.y.toFixed(1)})`}
+      >
+        <circle r="10" className="peer-board-edge-endpoint-unknown" />
+        <path
+          d="M-2.6 -2.8a2.7 2.7 0 0 1 5.2 0.8c0 1.6-2.2 2-2.2 3.3"
+          fill="none"
+          stroke="var(--warning-fg)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+        <circle cx="0.4" cy="4.4" r="1" fill="var(--warning-fg)" />
+      </g>
+    );
+  }
+  return (
+    <g
+      key={testId}
+      className="peer-board-edge-blocked-mark"
+      data-testid={testId}
+      transform={`translate(${point.x.toFixed(1)} ${point.y.toFixed(1)})`}
+    >
+      <circle r="9" className="peer-board-edge-endpoint-blocked" />
+      <path
+        d="M-3.5 -3.5L3.5 3.5M-3.5 3.5L3.5 -3.5"
+        stroke="var(--error-fg)"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </g>
+  );
 }
 
 export function OrcaPeerBoardView({
@@ -103,8 +202,10 @@ export function OrcaPeerBoardView({
   const [channelKind, setChannelKind] = useState<OrcaBoardChannelKind | null>(null);
   const [streamFilter, setStreamFilter] = useState<PeerBoardStreamFilter>('all');
   const [sidebarMode, setSidebarMode] = useState<SidebarPanelMode>('flow');
+  const [detailBackStack, setDetailBackStack] = useState<string[]>([]);
   const [followLatest, setFollowLatest] = useState(true);
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const [replayNonce, setReplayNonce] = useState(0);
   const [queuePopoverSessionId, setQueuePopoverSessionId] = useState<string | null>(null);
   const [streamScrollTop, setStreamScrollTop] = useState(0);
   const [streamViewportHeight, setStreamViewportHeight] = useState(540);
@@ -119,6 +220,11 @@ export function OrcaPeerBoardView({
     callerRole,
     channelKind,
   });
+
+  const openPendingReviews = useMemo(
+    () => getOpenPendingReviews(sync.pendingReviews),
+    [sync.pendingReviews],
+  );
 
   const extraSessionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -212,15 +318,18 @@ export function OrcaPeerBoardView({
   }, [focusedItemId, followLatest, itemById, timelineItems]);
 
   const effectiveFocusedId = effectiveFocusedItem?.id ?? null;
+  const flowAnimKey = `${viewMode}:${effectiveFocusedId ?? 'none'}:${replayNonce}`;
 
   useEffect(() => {
     setQueuePopoverSessionId(null);
     setSidebarMode('flow');
+    setDetailBackStack([]);
     setFocusedItemId(null);
     setFollowLatest(true);
     setStreamScrollTop(0);
+    sync.clearMessageDetail();
     if (streamScrollRef.current) streamScrollRef.current.scrollTop = 0;
-  }, [teamId, channelKind]);
+  }, [channelKind, sync.clearMessageDetail, teamId]);
 
   useEffect(() => {
     const el = streamScrollRef.current;
@@ -235,23 +344,69 @@ export function OrcaPeerBoardView({
     return () => observer.disconnect();
   }, [sidebarMode]);
 
+  const closeTraceToFlow = useCallback(() => {
+    setSidebarMode('flow');
+    setDetailBackStack([]);
+    sync.clearMessageDetail();
+  }, [sync.clearMessageDetail]);
+
+  const openDetailById = useCallback(
+    (messageId: string, pushCurrentToBackStack: boolean) => {
+      const prevId = sync.detailState.messageId;
+      if (pushCurrentToBackStack && prevId && prevId !== messageId) {
+        setDetailBackStack((prev) => [...prev, prevId]);
+      } else if (!pushCurrentToBackStack) {
+        setDetailBackStack([]);
+      }
+      if (itemById[messageId]) {
+        setFocusedItemId(messageId);
+      }
+      setFollowLatest(false);
+      setQueuePopoverSessionId(null);
+      setSidebarMode('trace');
+      void sync.loadMessageDetail(messageId);
+    },
+    [itemById, sync.detailState.messageId, sync.loadMessageDetail],
+  );
+
   const openTraceForItem = useCallback(
     (item: PeerBoardTimelineItem) => {
       setFocusedItemId(item.id);
       setFollowLatest(false);
       setQueuePopoverSessionId(null);
+      setDetailBackStack([]);
       setSidebarMode('trace');
       const targetMessageId = item.kind === 'message' ? item.id : item.reportMessageId;
       void sync.loadMessageDetail(targetMessageId);
     },
-    [sync],
+    [sync.loadMessageDetail],
   );
 
-  const focusItem = useCallback((itemId: string) => {
-    setFocusedItemId(itemId);
-    setFollowLatest(false);
-    setQueuePopoverSessionId(null);
-  }, []);
+  const handleTraceBack = useCallback(() => {
+    if (detailBackStack.length > 0) {
+      const previousId = detailBackStack[detailBackStack.length - 1]!;
+      setDetailBackStack((prev) => prev.slice(0, -1));
+      if (itemById[previousId]) {
+        setFocusedItemId(previousId);
+      }
+      setFollowLatest(false);
+      void sync.loadMessageDetail(previousId);
+      return;
+    }
+    closeTraceToFlow();
+  }, [closeTraceToFlow, detailBackStack, itemById, sync.loadMessageDetail]);
+
+  const focusItem = useCallback(
+    (itemId: string) => {
+      setFocusedItemId(itemId);
+      setFollowLatest(false);
+      setQueuePopoverSessionId(null);
+      if (sidebarMode === 'trace') {
+        closeTraceToFlow();
+      }
+    },
+    [closeTraceToFlow, sidebarMode],
+  );
 
   useEffect(() => {
     if (!onEscapeInterceptorChange) return undefined;
@@ -261,7 +416,7 @@ export function OrcaPeerBoardView({
         return true;
       }
       if (sidebarMode === 'trace') {
-        setSidebarMode('flow');
+        handleTraceBack();
         return true;
       }
       onBack();
@@ -269,7 +424,7 @@ export function OrcaPeerBoardView({
     };
     onEscapeInterceptorChange(handler);
     return () => onEscapeInterceptorChange(null);
-  }, [onBack, onEscapeInterceptorChange, queuePopoverSessionId, sidebarMode]);
+  }, [handleTraceBack, onBack, onEscapeInterceptorChange, queuePopoverSessionId, sidebarMode]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -289,20 +444,31 @@ export function OrcaPeerBoardView({
       const nextItem = timelineItems[nextIdx];
       if (!nextItem) return;
       event.preventDefault();
-      focusItem(nextItem.id);
+      if (sidebarMode === 'trace') {
+        openTraceForItem(nextItem);
+      } else {
+        focusItem(nextItem.id);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [effectiveFocusedId, focusItem, open, timelineItems]);
+  }, [effectiveFocusedId, focusItem, open, openTraceForItem, sidebarMode, timelineItems]);
 
   const formatReceiptLabel = useCallback(
     (receipt: PeerBoardReceiptPresentation): string => {
       switch (receipt.tone) {
         case 'accepted':
           return t('orca.peerBoard.receipt.accepted');
+        case 'recorded':
+          return t('orca.peerBoard.receipt.recorded');
         case 'active':
           return t('orca.peerBoard.receipt.active');
         case 'queued':
+          if (receipt.paused && receipt.held) {
+            return receipt.queuePosition !== null
+              ? t('orca.peerBoard.receipt.queuedPausedHeldPos', { position: receipt.queuePosition })
+              : t('orca.peerBoard.receipt.queuedPausedHeld');
+          }
           if (receipt.paused) {
             return receipt.queuePosition !== null
               ? t('orca.peerBoard.receipt.queuedPausedPos', { position: receipt.queuePosition })
@@ -341,12 +507,39 @@ export function OrcaPeerBoardView({
 
   const renderReceiptIcon = (tone: PeerBoardReceiptPresentation['tone']) => {
     if (tone === 'accepted') return <CircleCheck size={12} aria-hidden />;
+    if (tone === 'recorded') return <FileCheck size={12} aria-hidden />;
     if (tone === 'queued' || tone === 'active') return <ListOrdered size={12} aria-hidden />;
     if (tone === 'triggered') return <BellRing size={12} aria-hidden />;
     if (tone === 'unknown') return <CircleHelp size={12} aria-hidden />;
-    if (tone === 'blocked' || tone === 'rejected' || tone === 'cancelled') return <XCircle size={12} aria-hidden />;
+    if (isUndeliveredTone(tone)) return <XCircle size={12} aria-hidden />;
     return <Activity size={12} aria-hidden />;
   };
+
+  const focusedReviewPairs = useMemo(
+    () =>
+      resolveReviewPairsForItem({
+        focusedItem: effectiveFocusedItem,
+        state: sync.state,
+        pendingReviews: sync.pendingReviews,
+        leadSessionId,
+      }),
+    [effectiveFocusedItem, leadSessionId, sync.pendingReviews, sync.state],
+  );
+
+  const ambientReviewPairs = useMemo(
+    () =>
+      focusedReviewPairs.length === 0
+        ? resolveAmbientReviewPairs({
+            state: sync.state,
+            pendingReviews: sync.pendingReviews,
+            leadSessionId,
+          })
+        : [],
+    [focusedReviewPairs.length, leadSessionId, sync.pendingReviews, sync.state],
+  );
+
+  const activeCanvasPairs = focusedReviewPairs.length > 0 ? focusedReviewPairs : ambientReviewPairs;
+  const canvasPairsAreAmbient = focusedReviewPairs.length === 0;
 
   const mapLayout = useMemo(
     () =>
@@ -361,16 +554,6 @@ export function OrcaPeerBoardView({
     [effectiveFocusedItem, members, sync.pendingReviews, sync.state, timelineItems],
   );
 
-  const flowLayout = useMemo(
-    () =>
-      computePeerBoardFlowLayout({
-        members,
-        state: sync.state,
-        pendingReviews: sync.pendingReviews,
-      }),
-    [members, sync.pendingReviews, sync.state],
-  );
-
   const recipientQueueSnapshot = useMemo(
     () =>
       queuePopoverSessionId
@@ -381,31 +564,6 @@ export function OrcaPeerBoardView({
           })
         : null,
     [queuePopoverSessionId, sync.pendingReviews, sync.state],
-  );
-
-  const activePendingReviewForItem = useCallback(
-    (item: PeerBoardTimelineItem | null): OrcaBoardPendingReviewItem | null => {
-      if (!item) return null;
-      if (item.kind === 'review_notice') {
-        return sync.pendingReviews.find((r) => r.report.id === item.reportMessageId) ?? null;
-      }
-      if (item.pendingReview) return item.pendingReview;
-      if (item.message.correctsMessageId) {
-        return (
-          sync.pendingReviews.find((r) =>
-            r.pendingCorrections.some((c) => c.id === item.id)
-            || Boolean(r.receiptsByCorrectionId[item.id]),
-          ) ?? null
-        );
-      }
-      return null;
-    },
-    [sync.pendingReviews],
-  );
-
-  const focusedPendingReview = useMemo(
-    () => activePendingReviewForItem(effectiveFocusedItem),
-    [activePendingReviewForItem, effectiveFocusedItem],
   );
 
   const totalItemsCount = timelineItems.length;
@@ -422,148 +580,695 @@ export function OrcaPeerBoardView({
         ? t('orca.peerBoard.hub.reviewResolved')
         : t('orca.peerBoard.hub.reviewTriggered');
     }
-    if (effectiveFocusedItem.receipt.tone === 'blocked') return t('orca.peerBoard.hub.disconnected');
-    if (effectiveFocusedItem.receipt.tone === 'cancelled') return t('orca.peerBoard.hub.cancelled');
-    if (effectiveFocusedItem.receipt.tone === 'merged') return t('orca.peerBoard.hub.merged');
-    if (effectiveFocusedItem.unaddressedCorrectionCount > 0) {
-      return t('orca.peerBoard.hub.reportNeedsReview', { count: effectiveFocusedItem.unaddressedCorrectionCount });
+    const { tone, errorCode } = effectiveFocusedItem.receipt;
+    if (tone === 'blocked') return t('orca.peerBoard.hub.disconnected');
+    if (tone === 'cancelled') return t('orca.peerBoard.hub.cancelled');
+    if (tone === 'merged') return t('orca.peerBoard.hub.merged');
+    if (tone === 'rejected') {
+      return errorCode === 'DELIVERY_REMOVED'
+        ? t('orca.peerBoard.hub.removed')
+        : t('orca.peerBoard.hub.rejected');
     }
-    if (effectiveFocusedItem.message.messageKind === 'correction') {
-      return focusedPendingReview
-        ? t('orca.peerBoard.hub.correctionAdopted')
-        : t('orca.peerBoard.hub.correctionUnadopted');
+    if (tone === 'skipped') return t('orca.peerBoard.hub.skippedInactive');
+    if (tone === 'unknown') return t('orca.peerBoard.hub.unknown');
+    if (effectiveFocusedItem.message.channelKind === 'lead_report') {
+      if (effectiveFocusedItem.unaddressedCorrectionCount > 0) {
+        return t('orca.peerBoard.hub.reportNeedsReview', {
+          count: effectiveFocusedItem.unaddressedCorrectionCount,
+        });
+      }
+      if (effectiveFocusedItem.pendingReview?.resolvedByReportId) {
+        return t('orca.peerBoard.hub.reviewResolved');
+      }
+      return tone === 'recorded'
+        ? t('orca.peerBoard.hub.directReportRecorded')
+        : t('orca.peerBoard.hub.directReport');
     }
-    if (effectiveFocusedItem.message.channelKind === 'lead_report') return t('orca.peerBoard.hub.directReport');
+    if (
+      effectiveFocusedItem.message.messageKind === 'correction'
+      || effectiveFocusedItem.message.correctsMessageId !== null
+    ) {
+      const classification = classifyCorrectionBoardStatus({
+        correctionId: effectiveFocusedItem.id,
+        state: sync.state,
+        pendingReviews: sync.pendingReviews,
+      });
+      if (classification.status === 'pending_review') {
+        return t('orca.peerBoard.hub.correctionNeedsReview');
+      }
+      if (classification.status === 'partially_adopted') {
+        return t('orca.peerBoard.hub.correctionPartiallyAdopted');
+      }
+      if (classification.status === 'adopted') {
+        return t('orca.peerBoard.hub.correctionAdopted');
+      }
+      return t('orca.peerBoard.hub.correctionUnreferenced');
+    }
     return t('orca.peerBoard.hub.peerLinked');
-  }, [effectiveFocusedItem, focusedPendingReview, t]);
+  }, [effectiveFocusedItem, sync.pendingReviews, sync.state, t]);
 
-  const flowRouteSvg = useMemo(() => {
-    if (!effectiveFocusedItem) return null;
+  const primaryFocusedPair = focusedReviewPairs[0] ?? null;
+
+  const focusedLeadReceipt: PeerBoardReceiptPresentation | null = useMemo(() => {
+    if (!effectiveFocusedItem || effectiveFocusedItem.kind !== 'review_notice') return null;
+    if (primaryFocusedPair) return primaryFocusedPair.leadStatus.receipt;
+    if (effectiveFocusedItem.recipientRole === 'lead') return effectiveFocusedItem.receipt;
+    return effectiveFocusedItem.otherReceipt?.receipt ?? {
+      tone: 'triggered',
+      queuePosition: null,
+      held: false,
+      paused: false,
+      errorCode: null,
+    };
+  }, [effectiveFocusedItem, primaryFocusedPair]);
+
+  const focusedLeadSessionId: string | null = useMemo(() => {
+    if (!effectiveFocusedItem || effectiveFocusedItem.kind !== 'review_notice') return null;
+    if (primaryFocusedPair) return primaryFocusedPair.leadSessionId;
+    if (effectiveFocusedItem.recipientRole === 'lead') return effectiveFocusedItem.recipientSessionId;
+    return effectiveFocusedItem.otherRecipientSessionId || leadSessionId;
+  }, [effectiveFocusedItem, leadSessionId, primaryFocusedPair]);
+
+  const roleStateOf = useCallback(
+    (sessionId: string): ActorRoleState => {
+      if (!effectiveFocusedItem) return 'idle';
+      if (effectiveFocusedItem.kind === 'review_notice') {
+        if (focusedLeadSessionId && sessionId === focusedLeadSessionId && focusedLeadReceipt) {
+          if (isUndeliveredTone(focusedLeadReceipt.tone)) return 'undelivered';
+          if (focusedLeadReceipt.tone === 'unknown') return 'unknown';
+          return 'alerted';
+        }
+        return 'idle';
+      }
+      if (effectiveFocusedItem.senderSessionId === sessionId) return 'sender';
+      if (effectiveFocusedItem.recipientSessionId === sessionId) {
+        if (isUndeliveredTone(effectiveFocusedItem.receipt.tone)) return 'undelivered';
+        if (effectiveFocusedItem.receipt.tone === 'unknown') return 'unknown';
+        if (effectiveFocusedItem.receipt.tone === 'recorded') return 'recorded';
+        return 'receiver';
+      }
+      return 'idle';
+    },
+    [effectiveFocusedItem, focusedLeadReceipt, focusedLeadSessionId],
+  );
+
+  const canvasBellGroups = useMemo(() => {
+    const badges: CanvasBellBadge[] = [];
+    const seen = new Set<string>();
+    const addBadge = (
+      pair: PeerBoardReviewPair,
+      role: 'lead' | 'reporter',
+      ambient: boolean,
+    ) => {
+      const status = role === 'lead' ? pair.leadStatus : pair.reporterStatus;
+      const itemId = `notice:${pair.reportMessageId}:${pair.correctionMessageId}:${role}`;
+      const dedupeKey = `${pair.key}:${role}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      badges.push({
+        key: dedupeKey,
+        sessionId: status.targetSessionId,
+        itemId,
+        reportMessageId: pair.reportMessageId,
+        correctionMessageId: pair.correctionMessageId,
+        role,
+        receipt: status.receipt,
+        ambient,
+        active: effectiveFocusedId === itemId,
+      });
+    };
+    for (const pair of activeCanvasPairs) {
+      addBadge(pair, 'lead', canvasPairsAreAmbient);
+      addBadge(pair, 'reporter', canvasPairsAreAmbient);
+    }
+    const roleCounts: Record<'lead' | 'reporter', number> = { lead: 0, reporter: 0 };
+    for (const b of badges) roleCounts[b.role] += 1;
+    const bySession = new Map<string, CanvasBellBadge[]>();
+    for (const badge of badges) {
+      const list = bySession.get(badge.sessionId) ?? [];
+      list.push(badge);
+      bySession.set(badge.sessionId, list);
+    }
+    return { bySession, roleCounts };
+  }, [activeCanvasPairs, canvasPairsAreAmbient, effectiveFocusedId]);
+
+  const flowLayout = useMemo(() => {
+    const bellCountBySession: Record<string, number> = {};
+    for (const [sessionId, bells] of canvasBellGroups.bySession.entries()) {
+      bellCountBySession[sessionId] = bells.length;
+    }
+    return computePeerBoardFlowLayout({
+      members,
+      state: sync.state,
+      pendingReviews: sync.pendingReviews,
+      bellCountBySession,
+    });
+  }, [canvasBellGroups.bySession, members, sync.pendingReviews, sync.state]);
+
+  const flowRouteContent = useMemo(() => {
+    if (!effectiveFocusedItem) return { masks: null, paths: null };
     const hubCenterY = flowLayout.hubTop + Math.round(flowLayout.hubHeight / 2);
     if (effectiveFocusedItem.kind === 'review_notice') {
-      const targetNode = flowLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId];
-      if (!targetNode) return null;
-      const startX = targetNode.side === 'right' ? flowLayout.hubRight : flowLayout.hubLeft;
-      const path = buildBezierConnector(startX, hubCenterY - 12, targetNode.edgeX, targetNode.y);
-      return (
-        <path
-          key={`flow-alert:${effectiveFocusedItem.id}`}
-          d={path}
-          className={
-            effectiveFocusedItem.receipt.tone === 'rejected'
-              ? 'peer-board-edge-blocked'
-              : 'peer-board-edge-alert'
-          }
-          markerEnd={
-            effectiveFocusedItem.receipt.tone === 'unknown'
-              ? undefined
-              : `url(#${svgPrefix}-arr-warn)`
-          }
-        />
+      const targetLeadId = focusedLeadSessionId || leadSessionId;
+      const leadNode = flowLayout.nodeBySessionId[targetLeadId];
+      if (!leadNode) return { masks: null, paths: null };
+      const leadReceipt = focusedLeadReceipt ?? effectiveFocusedItem.receipt;
+      const leadBlocked = isUndeliveredTone(leadReceipt.tone);
+      const leadUnknown = leadReceipt.tone === 'unknown';
+      const startX = leadNode.side === 'right' ? flowLayout.hubRight : flowLayout.hubLeft;
+      const startY = hubCenterY - 14;
+      const truncated = truncateBezierConnector(
+        startX,
+        startY,
+        leadNode.edgeX,
+        leadNode.y,
+        leadBlocked ? 0.58 : leadUnknown ? 0.78 : 1,
       );
+      const maskId = `${svgPrefix}-flow-mask-alert`;
+      return {
+        masks:
+          !reducedMotion && !leadBlocked ? (
+            <mask
+              id={maskId}
+              maskUnits="userSpaceOnUse"
+              x="0"
+              y="0"
+              width={flowLayout.width}
+              height={flowLayout.height}
+            >
+              <path
+                key={`sweep-alert:${flowAnimKey}`}
+                d={truncated.path}
+                pathLength={1}
+                className="peer-board-flow-sweep"
+                data-stage="alert-out"
+                data-testid="orca-peer-board-flow-sweep-alert"
+              />
+            </mask>
+          ) : null,
+        paths: (
+          <g key={`flow-alert:${flowAnimKey}`}>
+            <path
+              d={truncated.path}
+              data-flow-leg="alert-out"
+              data-edge-kind="alert"
+              data-edge-blocked={leadBlocked ? 'true' : 'false'}
+              data-edge-unknown={leadUnknown ? 'true' : 'false'}
+              data-stage="alert-out"
+              className={
+                leadBlocked
+                  ? 'peer-board-edge-blocked'
+                  : 'peer-board-edge-alert peer-board-flow-edge-delayed'
+              }
+              markerEnd={
+                leadBlocked || leadUnknown ? undefined : `url(#${svgPrefix}-arr-warn)`
+              }
+              mask={!reducedMotion && !leadBlocked ? `url(#${maskId})` : undefined}
+            />
+            {leadBlocked && renderEndpointMark('blocked', truncated.endPoint, 'orca-peer-board-flow-blocked-alert')}
+            {leadUnknown && (
+              <g className="peer-board-flow-arrived">
+                {renderEndpointMark('unknown', truncated.endPoint, 'orca-peer-board-flow-unknown-alert')}
+              </g>
+            )}
+          </g>
+        ),
+      };
     }
+
     const senderNode = flowLayout.nodeBySessionId[effectiveFocusedItem.senderSessionId];
     const recipientNode = flowLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId];
-    if (!senderNode || !recipientNode) return null;
+    if (!senderNode || !recipientNode) return { masks: null, paths: null };
     const sameSide = senderNode.side === recipientNode.side;
     const offset = sameSide ? (senderNode.y > recipientNode.y ? 16 : -16) : 0;
     const inEdgeX = senderNode.side === 'right' ? flowLayout.hubRight : flowLayout.hubLeft;
     const outEdgeX = recipientNode.side === 'right' ? flowLayout.hubRight : flowLayout.hubLeft;
     const inPath = buildBezierConnector(senderNode.edgeX, senderNode.y, inEdgeX, hubCenterY + offset);
-    const outPath = buildBezierConnector(outEdgeX, hubCenterY - offset, recipientNode.edgeX, recipientNode.y);
-    const blocked = effectiveFocusedItem.receipt.tone === 'blocked' || effectiveFocusedItem.receipt.tone === 'cancelled';
-    return (
-      <g key={`flow-msg:${effectiveFocusedItem.id}`}>
-        <path d={inPath} className={blocked ? 'peer-board-edge-blocked' : 'peer-board-edge-primary'} />
-        {!blocked && (
+    const undelivered = isUndeliveredTone(effectiveFocusedItem.receipt.tone);
+    const unknown = effectiveFocusedItem.receipt.tone === 'unknown';
+    const recorded = effectiveFocusedItem.receipt.tone === 'recorded';
+    const outCurve = truncateBezierConnector(
+      outEdgeX,
+      hubCenterY - offset,
+      recipientNode.edgeX,
+      recipientNode.y,
+      unknown ? 0.78 : 1,
+    );
+    const inMaskId = `${svgPrefix}-flow-mask-in`;
+    const outMaskId = `${svgPrefix}-flow-mask-out`;
+    return {
+      masks: !reducedMotion ? (
+        <>
+          <mask
+            id={inMaskId}
+            maskUnits="userSpaceOnUse"
+            x="0"
+            y="0"
+            width={flowLayout.width}
+            height={flowLayout.height}
+          >
+            <path
+              key={`sweep-in:${flowAnimKey}`}
+              d={inPath}
+              pathLength={1}
+              className="peer-board-flow-sweep"
+              data-stage="in"
+              data-testid="orca-peer-board-flow-sweep-in"
+            />
+          </mask>
+          {!undelivered && (
+            <mask
+              id={outMaskId}
+              maskUnits="userSpaceOnUse"
+              x="0"
+              y="0"
+              width={flowLayout.width}
+              height={flowLayout.height}
+            >
+              <path
+                key={`sweep-out:${flowAnimKey}`}
+                d={outCurve.path}
+                pathLength={1}
+                className="peer-board-flow-sweep"
+                data-stage="out"
+                data-testid="orca-peer-board-flow-sweep-out"
+              />
+            </mask>
+          )}
+        </>
+      ) : null,
+      paths: (
+        <g key={`flow-msg:${flowAnimKey}`}>
           <path
-            d={outPath}
-            className="peer-board-edge-primary"
-            markerEnd={
-              effectiveFocusedItem.receipt.tone === 'unknown'
-                ? undefined
-                : `url(#${svgPrefix}-arr-info)`
+            d={inPath}
+            data-flow-leg="in"
+            data-edge-kind="primary"
+            data-edge-blocked={undelivered ? 'true' : 'false'}
+            data-edge-recorded={recorded ? 'true' : 'false'}
+            className={
+              undelivered
+                ? 'peer-board-edge-blocked'
+                : recorded
+                  ? 'peer-board-edge-recorded'
+                  : 'peer-board-edge-primary'
             }
+            mask={!reducedMotion ? `url(#${inMaskId})` : undefined}
           />
-        )}
+          {!undelivered && (
+            <path
+              d={outCurve.path}
+              data-flow-leg="out"
+              data-edge-kind="primary"
+              data-edge-unknown={unknown ? 'true' : 'false'}
+              data-edge-recorded={recorded ? 'true' : 'false'}
+              data-stage="out"
+              className={
+                recorded
+                  ? 'peer-board-edge-recorded'
+                  : 'peer-board-edge-primary peer-board-flow-edge-delayed'
+              }
+              markerEnd={unknown || recorded ? undefined : `url(#${svgPrefix}-arr-info)`}
+              mask={!reducedMotion ? `url(#${outMaskId})` : undefined}
+            />
+          )}
+          {!undelivered && unknown && (
+            <g className="peer-board-flow-arrived">
+              {renderEndpointMark('unknown', outCurve.endPoint, 'orca-peer-board-flow-unknown-msg')}
+            </g>
+          )}
+        </g>
+      ),
+    };
+  }, [
+    effectiveFocusedItem,
+    flowAnimKey,
+    flowLayout,
+    focusedLeadReceipt,
+    focusedLeadSessionId,
+    leadSessionId,
+    reducedMotion,
+    svgPrefix,
+  ]);
+
+  const hubInternalSvg = useMemo(() => {
+    const drawStack = (stackX: number, highlightWarn: boolean, highlightErr: boolean) => (
+      <g>
+        <rect
+          x={stackX - 28}
+          y={44}
+          width={56}
+          height={44}
+          rx={8}
+          fill="var(--surface-chip)"
+          stroke="var(--border-default)"
+          strokeWidth="1.2"
+          transform={`translate(4 4)`}
+        />
+        <rect
+          x={stackX - 28}
+          y={44}
+          width={56}
+          height={44}
+          rx={8}
+          fill="var(--surface-elevated)"
+          stroke={
+            highlightErr
+              ? 'var(--error-fg)'
+              : highlightWarn
+                ? 'var(--warning-fg)'
+                : 'var(--border-default)'
+          }
+          strokeWidth="1.4"
+        />
+        <line
+          x1={stackX - 16}
+          y1={58}
+          x2={stackX + 16}
+          y2={58}
+          stroke="var(--text-tertiary)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+        <line
+          x1={stackX - 16}
+          y1={66}
+          x2={stackX + 12}
+          y2={66}
+          stroke="var(--border-default)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+        <line
+          x1={stackX - 16}
+          y1={74}
+          x2={stackX + 6}
+          y2={74}
+          stroke="var(--border-default)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
       </g>
     );
-  }, [effectiveFocusedItem, flowLayout, svgPrefix]);
 
-  const mapBellBadges = useMemo(() => {
-    const badges: Array<{
-      key: string;
-      sessionId: string;
-      itemId: string;
-      role: 'lead' | 'reporter';
-      receipt: PeerBoardReceiptPresentation;
-    }> = [];
-    if (!effectiveFocusedItem) return badges;
+    if (!effectiveFocusedItem) {
+      return (
+        <svg className="h-[132px] w-full" viewBox="0 0 336 132" aria-hidden="true">
+          {drawStack(168, false, false)}
+        </svg>
+      );
+    }
+
     if (effectiveFocusedItem.kind === 'review_notice') {
-      badges.push({
-        key: `${effectiveFocusedItem.id}:self`,
-        sessionId: effectiveFocusedItem.recipientSessionId,
-        itemId: effectiveFocusedItem.id,
-        role: effectiveFocusedItem.recipientRole,
-        receipt: effectiveFocusedItem.receipt,
-      });
-      if (effectiveFocusedItem.otherReceipt && effectiveFocusedItem.otherRecipientSessionId) {
-        badges.push({
-          key: `${effectiveFocusedItem.id}:other`,
-          sessionId: effectiveFocusedItem.otherRecipientSessionId,
-          itemId: `notice:${effectiveFocusedItem.reportMessageId}:${effectiveFocusedItem.correctionMessageId}:${effectiveFocusedItem.otherRecipientRole}`,
-          role: effectiveFocusedItem.otherRecipientRole,
-          receipt: effectiveFocusedItem.otherReceipt.receipt,
-        });
-      }
-      return badges;
+      const targetLeadId = focusedLeadSessionId || leadSessionId;
+      const leadNode = flowLayout.nodeBySessionId[targetLeadId];
+      const leadSide = leadNode?.side ?? 'right';
+      const leadBlocked = Boolean(focusedLeadReceipt && isUndeliveredTone(focusedLeadReceipt.tone));
+      const dir = leadSide === 'right' ? 1 : -1;
+      const stackX = leadSide === 'right' ? 116 : 220;
+      const bellX = leadSide === 'right' ? 230 : 106;
+      const exitX = leadSide === 'right' ? 336 : 0;
+      const inEdgeX = leadSide === 'right' ? 0 : 336;
+      return (
+        <svg
+          key={`hub-svg:${flowAnimKey}`}
+          className="h-[132px] w-full"
+          viewBox="0 0 336 132"
+          aria-hidden="true"
+        >
+          <path
+            d={`M${inEdgeX} 74 C${inEdgeX + dir * 32} 74 ${stackX - dir * 56} 68 ${stackX - dir * 32} 68`}
+            className="peer-board-edge-secondary"
+          />
+          <path
+            d={`M${stackX + dir * 32} 66 C${stackX + dir * 64} 66 ${bellX - dir * 48} 52 ${bellX - dir * 20} 52`}
+            className="peer-board-hub-branch-in"
+            data-immediate={leadBlocked ? 'true' : 'false'}
+            data-testid="orca-peer-board-hub-branch-in"
+          />
+          {leadBlocked ? (
+            <>
+              <path
+                d={`M${bellX + dir * 20} 52 L${bellX + dir * 52} 52`}
+                className="peer-board-hub-stitch-blocked"
+              />
+              {renderEndpointMark('blocked', { x: bellX + dir * 60, y: 52 }, 'orca-peer-board-hub-blocked-mark')}
+            </>
+          ) : (
+            <path
+              d={`M${bellX + dir * 20} 52 L${exitX} 52`}
+              className="peer-board-hub-branch-out"
+              data-testid="orca-peer-board-hub-branch-out"
+            />
+          )}
+          <g
+            className="peer-board-hub-bell-born"
+            data-immediate={leadBlocked ? 'true' : 'false'}
+            data-testid="orca-peer-board-hub-bell-born"
+          >
+            <circle
+              cx={bellX}
+              cy={52}
+              r={18}
+              fill="var(--warning-bg-soft)"
+              stroke="var(--warning-fg)"
+              strokeWidth="1.5"
+            />
+            <path
+              d={`M${bellX} 44.5a5 5 0 0 0-5 5v3.2l-1.5 2.3h13l-1.5-2.3v-3.2a5 5 0 0 0-5-5zm-2 12.5a2 2 0 0 0 4 0`}
+              fill="none"
+              stroke="var(--warning-fg)"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+          {drawStack(stackX, true, false)}
+        </svg>
+      );
     }
-    if (focusedPendingReview) {
-      const firstCorrId =
-        focusedPendingReview.pendingCorrections[0]?.id
-        ?? Object.keys(focusedPendingReview.receiptsByCorrectionId)[0];
-      if (firstCorrId) {
-        const leadNoticeId = `notice:${focusedPendingReview.report.id}:${firstCorrId}:lead`;
-        const reporterNoticeId = `notice:${focusedPendingReview.report.id}:${firstCorrId}:reporter`;
-        const leadNotice = itemById[leadNoticeId];
-        const reporterNotice = itemById[reporterNoticeId];
-        if (leadNotice && leadNotice.kind === 'review_notice') {
-          badges.push({
-            key: leadNotice.id,
-            sessionId: leadNotice.recipientSessionId,
-            itemId: leadNotice.id,
-            role: 'lead',
-            receipt: leadNotice.receipt,
-          });
-        }
-        if (reporterNotice && reporterNotice.kind === 'review_notice') {
-          badges.push({
-            key: reporterNotice.id,
-            sessionId: reporterNotice.recipientSessionId,
-            itemId: reporterNotice.id,
-            role: 'reporter',
-            receipt: reporterNotice.receipt,
-          });
-        }
-      }
-    }
-    return badges;
-  }, [effectiveFocusedItem, focusedPendingReview, itemById]);
 
-  const roleStateOf = useCallback(
-    (sessionId: string): 'idle' | 'sender' | 'receiver' | 'alerted' => {
-      if (!effectiveFocusedItem) return 'idle';
-      if (effectiveFocusedItem.kind === 'review_notice') {
-        if (effectiveFocusedItem.recipientSessionId === sessionId) return 'alerted';
-        if (effectiveFocusedItem.otherRecipientSessionId === sessionId) return 'alerted';
-        return 'idle';
+    const senderNode = flowLayout.nodeBySessionId[effectiveFocusedItem.senderSessionId];
+    const recipientNode = flowLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId];
+    const senderSide = senderNode?.side ?? 'left';
+    const recipientSide = recipientNode?.side ?? 'right';
+    const inEdgeX = senderSide === 'right' ? 336 : 0;
+    const outEdgeX = recipientSide === 'right' ? 336 : 0;
+    const inSign = senderSide === 'right' ? -1 : 1;
+    const outSign = recipientSide === 'right' ? -1 : 1;
+    const sameSide = senderSide === recipientSide;
+    const off = sameSide ? (senderNode && recipientNode && senderNode.y > recipientNode.y ? 16 : -16) : 0;
+    const stackX = 168;
+    const undelivered = isUndeliveredTone(effectiveFocusedItem.receipt.tone);
+    const recorded = effectiveFocusedItem.receipt.tone === 'recorded';
+    const stopX = stackX - inSign * 64;
+    const stopY = 66 + off * 0.5;
+    const envX = inEdgeX + inSign * 64;
+    const envY = 66 + off * 0.7;
+
+    return (
+      <svg
+        key={`hub-svg:${flowAnimKey}`}
+        className="h-[132px] w-full"
+        viewBox="0 0 336 132"
+        aria-hidden="true"
+      >
+        <path
+          d={buildBezierConnector(
+            inEdgeX,
+            66 + off,
+            undelivered ? stopX - inSign * 10 : stackX - inSign * 34,
+            undelivered ? stopY : 66 + off * 0.35,
+          )}
+          className={undelivered ? 'peer-board-hub-stitch-blocked' : 'peer-board-hub-stitch-in'}
+          data-testid="orca-peer-board-hub-stitch-in"
+        />
+        {!undelivered && (
+          <>
+            <g className="peer-board-hub-envelope" transform={`translate(${envX} ${envY})`}>
+              <rect
+                x={-11}
+                y={-8}
+                width={22}
+                height={16}
+                rx={4}
+                fill="var(--surface-elevated)"
+                stroke="var(--status-info)"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M-9 -5L0 1.5L9 -5"
+                fill="none"
+                stroke="var(--status-info)"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
+            <path
+              d={buildBezierConnector(
+                stackX - outSign * 34,
+                66 - off * 0.35,
+                outEdgeX,
+                66 - off,
+              )}
+              className={recorded ? 'peer-board-hub-stitch-recorded' : 'peer-board-hub-stitch-out'}
+              data-testid="orca-peer-board-hub-stitch-out"
+            />
+          </>
+        )}
+        {undelivered && renderEndpointMark('blocked', { x: stopX, y: stopY }, 'orca-peer-board-hub-blocked-mark')}
+        {drawStack(stackX, false, undelivered)}
+      </svg>
+    );
+  }, [effectiveFocusedItem, flowAnimKey, flowLayout, focusedLeadReceipt, focusedLeadSessionId, leadSessionId]);
+
+  const detailMessage = sync.detailState.detail?.message ?? null;
+  const detailMessageId = detailMessage?.id ?? null;
+
+  const detailReviewEntries = useMemo(() => {
+    if (!detailMessageId) return [];
+    const matched: Array<{
+      review: OrcaBoardPendingReviewItem;
+      corrections: OrcaBoardMessageSummary[];
+    }> = [];
+    for (const review of openPendingReviews) {
+      if (review.report.id === detailMessageId) {
+        matched.push({ review, corrections: review.pendingCorrections });
+        continue;
       }
-      if (effectiveFocusedItem.senderSessionId === sessionId) return 'sender';
-      if (effectiveFocusedItem.recipientSessionId === sessionId) return 'receiver';
-      return 'idle';
-    },
-    [effectiveFocusedItem],
-  );
+      const matchingCorrection = review.pendingCorrections.find((c) => c.id === detailMessageId);
+      if (matchingCorrection) {
+        matched.push({ review, corrections: [matchingCorrection] });
+      }
+    }
+    return matched;
+  }, [detailMessageId, openPendingReviews]);
+
+  const loadedLocalCorrections = useMemo(() => {
+    if (
+      !detailMessage
+      || detailMessage.channelKind === 'lead_report'
+      || (sync.detailState.detail?.corrections.length ?? 0) > 0
+    ) {
+      return [];
+    }
+    return Object.values(sync.state.messagesById)
+      .filter((m) => m.correctsMessageId === detailMessage.id)
+      .sort((a, b) => (b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : b.id.localeCompare(a.id)));
+  }, [detailMessage, sync.detailState.detail?.corrections.length, sync.state.messagesById]);
+
+  const renderQueuePopover = (positionStyle: { left: string; top: string }) => {
+    if (!recipientQueueSnapshot) return null;
+    const isRestored = recipientQueueSnapshot.restored === true;
+    const hasHiddenAhead = recipientQueueSnapshot.entries.some(
+      (entry) => entry.displayPosition > recipientQueueSnapshot.entries.length,
+    );
+    return (
+      <div
+        role="dialog"
+        data-testid="orca-peer-board-queue-popover"
+        data-session-id={recipientQueueSnapshot.sessionId}
+        data-restored={isRestored ? 'true' : 'false'}
+        aria-label={t('orca.peerBoard.queuePopoverTitle', {
+          name: displayNameOf(recipientQueueSnapshot.sessionId),
+        })}
+        className="peer-board-queue-popover"
+        style={positionStyle}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] px-3 py-2">
+          <div className="min-w-0">
+            <div className="truncate text-13 font-semibold text-[var(--text-primary)]">
+              {displayNameOf(recipientQueueSnapshot.sessionId)}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-11 text-[var(--text-secondary)] tabular-nums">
+              {isRestored ? (
+                <>
+                  <span>
+                    {recipientQueueSnapshot.busy
+                      ? t('orca.peerBoard.memberBusy')
+                      : t('orca.peerBoard.memberIdle')}
+                  </span>
+                  {recipientQueueSnapshot.paused && (
+                    <span className="inline-flex items-center gap-0.5 text-[var(--warning-fg)]">
+                      <PauseCircle size={11} aria-hidden />
+                      {t('orca.peerBoard.memberPaused')}
+                    </span>
+                  )}
+                  <span>
+                    · {t('orca.peerBoard.queueVisibleCountText', { count: recipientQueueSnapshot.entries.length })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[var(--warning-fg)]">{t('orca.peerBoard.queueStateUnknown')}</span>
+                  {recipientQueueSnapshot.paused && (
+                    <span className="inline-flex items-center gap-0.5 text-[var(--warning-fg)]">
+                      · <PauseCircle size={11} aria-hidden />
+                      {t('orca.peerBoard.memberPaused')}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            tone="quiet"
+            className="h-6 w-6 px-0"
+            aria-label={t('orca.teamView.close')}
+            onClick={() => setQueuePopoverSessionId(null)}
+          >
+            <X size={13} aria-hidden />
+          </Button>
+        </div>
+        <div className="overflow-y-auto p-2">
+          {recipientQueueSnapshot.entries.length === 0 ? (
+            <p className="px-2 py-3 text-center text-12 text-[var(--text-secondary)]">
+              {isRestored ? t('orca.peerBoard.queueVisibleEmpty') : t('orca.peerBoard.queueNotRestored')}
+            </p>
+          ) : (
+            <>
+              <ul className="flex flex-col gap-1">
+                {recipientQueueSnapshot.entries.map((entry) => (
+                  <li key={entry.key}>
+                    <button
+                      type="button"
+                      data-testid={`orca-peer-board-queue-entry-${entry.messageId}`}
+                      onClick={() => focusItem(entry.itemId)}
+                      className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover-soft)]"
+                    >
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-11 font-semibold text-[var(--text-primary)] tabular-nums">
+                        {entry.displayPosition}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-12 font-medium text-[var(--text-primary)]">
+                          {displayNameOf(entry.senderSessionId)}
+                          {entry.held ? ` · ${t('orca.peerBoard.receipt.heldShort')}` : ''}
+                        </span>
+                        <span className="block truncate text-11 text-[var(--text-secondary)]">
+                          {entry.summaryText || t('orca.peerBoard.summaryUnavailable')}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {hasHiddenAhead && (
+                <p
+                  data-testid="orca-peer-board-queue-scope-note"
+                  className="mt-2 border-t border-[var(--border-default)] px-2 pt-2 text-11 text-[var(--text-tertiary)]"
+                >
+                  {t('orca.peerBoard.queueFullOrderNote')}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const isDisabledError =
     !enabled
@@ -576,6 +1281,15 @@ export function OrcaPeerBoardView({
   const isTeamDeletedError =
     sync.state.resetReason === 'team_deleted'
     || sync.errorCode === 'TEAM_NOT_FOUND';
+
+  const isHubBlocked =
+    effectiveFocusedItem?.kind === 'review_notice'
+      ? Boolean(focusedLeadReceipt && isUndeliveredTone(focusedLeadReceipt.tone))
+      : Boolean(effectiveFocusedItem && isUndeliveredTone(effectiveFocusedItem.receipt.tone));
+
+  const canOpenFocusedTrace =
+    Boolean(effectiveFocusedItem)
+    && (effectiveFocusedItem?.kind === 'review_notice' || Boolean(effectiveFocusedItem?.hasTrace));
 
   return (
     <div
@@ -626,7 +1340,7 @@ export function OrcaPeerBoardView({
               aria-pressed={viewMode === 'map'}
               onClick={() => setViewMode('map')}
               className={cn(
-                'rounded-md px-2.5 py-1 text-12 font-medium transition-colors',
+                'rounded-lg px-2.5 py-1 text-12 font-medium transition-colors',
                 viewMode === 'map'
                   ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
@@ -640,7 +1354,7 @@ export function OrcaPeerBoardView({
               aria-pressed={viewMode === 'center'}
               onClick={() => setViewMode('center')}
               className={cn(
-                'rounded-md px-2.5 py-1 text-12 font-medium transition-colors',
+                'rounded-lg px-2.5 py-1 text-12 font-medium transition-colors',
                 viewMode === 'center'
                   ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
@@ -669,7 +1383,7 @@ export function OrcaPeerBoardView({
                 aria-pressed={channelKind === kind}
                 onClick={() => setChannelKind(kind)}
                 className={cn(
-                  'rounded-md px-2 py-1 text-12 font-medium transition-colors',
+                  'rounded-lg px-2 py-1 text-12 font-medium transition-colors',
                   channelKind === kind
                     ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
@@ -680,14 +1394,31 @@ export function OrcaPeerBoardView({
             ))}
           </div>
 
+          {viewMode === 'center' && effectiveFocusedItem && !reducedMotion && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              tone="quiet"
+              className="gap-1"
+              data-testid="orca-peer-board-replay"
+              onClick={() => setReplayNonce((prev) => prev + 1)}
+            >
+              <RotateCcw size={13} aria-hidden />
+              {t('orca.peerBoard.replayPath')}
+            </Button>
+          )}
+
           <button
             type="button"
             data-testid="orca-peer-board-follow-toggle"
             aria-pressed={followLatest}
             onClick={() => {
-              setFollowLatest((prev) => !prev);
-              if (!followLatest && timelineItems[0]) {
-                setFocusedItemId(timelineItems[0].id);
+              const nextFollow = !followLatest;
+              setFollowLatest(nextFollow);
+              if (nextFollow) {
+                if (timelineItems[0]) setFocusedItemId(timelineItems[0].id);
+                if (sidebarMode === 'trace') closeTraceToFlow();
               }
             }}
             className={cn(
@@ -768,13 +1499,14 @@ export function OrcaPeerBoardView({
                     : t('orca.peerBoard.canvasEmptyHint')}
                 </span>
               </div>
-              {sync.pendingReviews.length > 0 && (
+              {openPendingReviews.length > 0 && (
                 <span
                   data-testid="orca-peer-board-pending-reviews-badge"
+                  data-open-count={String(openPendingReviews.length)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--warning-bg-soft)] px-2.5 py-0.5 text-11 font-medium text-[var(--warning-fg)] tabular-nums"
                 >
                   <BellRing size={12} aria-hidden />
-                  {t('orca.peerBoard.pendingReviewsBadge', { count: sync.pendingReviews.length })}
+                  {t('orca.peerBoard.pendingReviewsBadge', { count: openPendingReviews.length })}
                 </span>
               )}
             </div>
@@ -845,9 +1577,10 @@ export function OrcaPeerBoardView({
                       </marker>
                     </defs>
                     {mapLayout.edges.map((edge) => {
-                      const cls =
-                        edge.blocked
-                          ? 'peer-board-edge-blocked'
+                      const cls = edge.blocked
+                        ? 'peer-board-edge-blocked'
+                        : edge.recorded
+                          ? 'peer-board-edge-recorded'
                           : edge.kind === 'alert'
                             ? 'peer-board-edge-alert'
                             : edge.kind === 'primary'
@@ -858,19 +1591,35 @@ export function OrcaPeerBoardView({
                                   ? 'peer-board-edge-link'
                                   : 'peer-board-edge-history';
                       const marker =
-                        edge.unknown || edge.blocked || edge.kind === 'history' || edge.kind === 'link'
+                        edge.unknown
+                        || edge.blocked
+                        || edge.recorded
+                        || edge.kind === 'history'
+                        || edge.kind === 'link'
+                        || edge.kind === 'secondary'
                           ? undefined
                           : edge.kind === 'alert'
                             ? `url(#${svgPrefix}-arr-warn)`
                             : `url(#${svgPrefix}-arr-info)`;
                       return (
-                        <path
-                          key={edge.id}
-                          d={edge.path}
-                          className={cls}
-                          data-edge-kind={edge.kind}
-                          markerEnd={marker}
-                        />
+                        <g key={edge.id}>
+                          <path
+                            d={edge.path}
+                            className={cls}
+                            data-edge-kind={edge.kind}
+                            data-edge-blocked={edge.blocked ? 'true' : 'false'}
+                            data-edge-unknown={edge.unknown ? 'true' : 'false'}
+                            data-edge-recorded={edge.recorded ? 'true' : 'false'}
+                            data-to-session={edge.toSessionId}
+                            markerEnd={marker}
+                          />
+                          {edge.unknown
+                            && edge.endPoint
+                            && renderEndpointMark('unknown', edge.endPoint, `orca-peer-board-map-unknown-${edge.id}`)}
+                          {edge.blocked
+                            && edge.endPoint
+                            && renderEndpointMark('blocked', edge.endPoint, `orca-peer-board-map-blocked-${edge.id}`)}
+                        </g>
                       );
                     })}
                   </svg>
@@ -879,6 +1628,11 @@ export function OrcaPeerBoardView({
                     const roleState = roleStateOf(node.member.sessionId);
                     const isOpen = queuePopoverSessionId === node.member.sessionId;
                     const paused = Boolean(sync.state.liveQueue?.queuePausedBySession[node.member.sessionId]);
+                    const nodeSubtitle = paused
+                      ? t('orca.peerBoard.memberPaused')
+                      : node.restored === false && !node.busy
+                        ? t('orca.peerBoard.queueRestoringShort')
+                        : node.member.computerName;
                     return (
                       <button
                         key={node.member.sessionId}
@@ -886,6 +1640,7 @@ export function OrcaPeerBoardView({
                         data-testid={`orca-peer-board-node-${node.member.sessionId}`}
                         data-busy={node.busy ? 'true' : 'false'}
                         data-paused={paused ? 'true' : 'false'}
+                        data-restored={node.restored === null ? 'unknown' : node.restored ? 'true' : 'false'}
                         data-queue-count={String(node.queueCount)}
                         data-role-state={roleState}
                         data-open={isOpen ? 'true' : 'false'}
@@ -917,7 +1672,7 @@ export function OrcaPeerBoardView({
                           {node.member.displayName}
                         </span>
                         <span className="max-w-[128px] truncate text-11 text-[var(--text-secondary)]">
-                          {paused ? t('orca.peerBoard.memberPaused') : node.member.computerName}
+                          {nodeSubtitle}
                         </span>
                       </button>
                     );
@@ -939,116 +1694,80 @@ export function OrcaPeerBoardView({
                     </button>
                   )}
 
-                  {mapBellBadges.map((bell) => {
-                    const node = mapLayout.nodeBySessionId[bell.sessionId];
-                    if (!node) return null;
+                  {[...canvasBellGroups.bySession.entries()].map(([sessionId, bells]) => {
+                    const node = mapLayout.nodeBySessionId[sessionId];
+                    if (!node || bells.length === 0) return null;
                     return (
-                      <button
-                        key={bell.key}
-                        type="button"
-                        data-testid={`orca-peer-board-bell-${bell.role}`}
-                        data-tone={bell.receipt.tone}
-                        className="peer-board-bell-pill"
-                        style={{ left: `${node.x}px`, top: `${node.y + 44}px` }}
-                        onClick={() => {
-                          const target = itemById[bell.itemId];
-                          if (target) openTraceForItem(target);
-                        }}
+                      <div
+                        key={`map-bells:${sessionId}`}
+                        className="peer-board-bell-stack"
+                        data-testid={`orca-peer-board-bell-stack-${sessionId}`}
+                        style={{ left: `${node.x}px`, top: `${node.y + 48}px` }}
                       >
-                        <BellRing size={11} aria-hidden />
-                        <span>{formatReceiptLabel(bell.receipt)}</span>
-                      </button>
+                        {bells.map((bell) => {
+                          const multiForRole = canvasBellGroups.roleCounts[bell.role] > 1;
+                          const label = formatReceiptLabel(bell.receipt);
+                          return (
+                            <button
+                              key={bell.key}
+                              type="button"
+                              data-testid={
+                                multiForRole
+                                  ? `orca-peer-board-bell-${bell.role}-${bell.reportMessageId}-${bell.correctionMessageId}`
+                                  : `orca-peer-board-bell-${bell.role}`
+                              }
+                              data-bell-role={bell.role}
+                              data-report-id={bell.reportMessageId}
+                              data-correction-id={bell.correctionMessageId}
+                              data-ambient={bell.ambient ? 'true' : 'false'}
+                              data-active={bell.active ? 'true' : 'false'}
+                              data-tone={bell.receipt.tone}
+                              className="peer-board-bell-pill"
+                              onClick={() => {
+                                const target = itemById[bell.itemId];
+                                if (target) openTraceForItem(target);
+                                else openDetailById(bell.reportMessageId, false);
+                              }}
+                            >
+                              <BellRing size={11} aria-hidden />
+                              <span>{multiForRole ? `${bell.reportMessageId} · ${label}` : label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     );
                   })}
 
-                  {recipientQueueSnapshot && mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId] && (
-                    <div
-                      role="dialog"
-                      data-testid="orca-peer-board-queue-popover"
-                      data-session-id={recipientQueueSnapshot.sessionId}
-                      aria-label={t('orca.peerBoard.queuePopoverTitle', {
-                        name: displayNameOf(recipientQueueSnapshot.sessionId),
-                      })}
-                      className="peer-board-queue-popover"
-                      style={{
-                        left: `${Math.max(16, Math.min(mapLayout.width - 300, mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.x - 142))}px`,
-                        top: `${Math.max(16, Math.min(mapLayout.height - 260, mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.y + 52))}px`,
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-13 font-semibold text-[var(--text-primary)]">
-                            {displayNameOf(recipientQueueSnapshot.sessionId)}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-11 text-[var(--text-secondary)] tabular-nums">
-                            <span>
-                              {recipientQueueSnapshot.busy
-                                ? t('orca.peerBoard.memberBusy')
-                                : t('orca.peerBoard.memberIdle')}
-                            </span>
-                            {recipientQueueSnapshot.paused && (
-                              <span className="inline-flex items-center gap-0.5 text-[var(--warning-fg)]">
-                                <PauseCircle size={11} aria-hidden />
-                                {t('orca.peerBoard.memberPaused')}
-                              </span>
-                            )}
-                            <span>
-                              · {t('orca.peerBoard.queueCountText', { count: recipientQueueSnapshot.entries.length })}
-                            </span>
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          tone="quiet"
-                          className="h-6 w-6 px-0"
-                          aria-label={t('orca.teamView.close')}
-                          onClick={() => setQueuePopoverSessionId(null)}
-                        >
-                          <X size={13} aria-hidden />
-                        </Button>
-                      </div>
-                      <div className="overflow-y-auto p-2">
-                        {recipientQueueSnapshot.entries.length === 0 ? (
-                          <p className="px-2 py-3 text-center text-12 text-[var(--text-secondary)]">
-                            {t('orca.peerBoard.queueEmpty')}
-                          </p>
-                        ) : (
-                          <ul className="flex flex-col gap-1">
-                            {recipientQueueSnapshot.entries.map((entry) => (
-                              <li key={entry.key}>
-                                <button
-                                  type="button"
-                                  data-testid={`orca-peer-board-queue-entry-${entry.messageId}`}
-                                  onClick={() => focusItem(entry.itemId)}
-                                  className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover-soft)]"
-                                >
-                                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-11 font-semibold text-[var(--text-primary)] tabular-nums">
-                                    {entry.displayPosition}
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-12 font-medium text-[var(--text-primary)]">
-                                      {displayNameOf(entry.senderSessionId)}
-                                      {entry.held ? ` · ${t('orca.peerBoard.receipt.heldShort')}` : ''}
-                                    </span>
-                                    <span className="block truncate text-11 text-[var(--text-secondary)]">
-                                      {entry.summaryText || t('orca.peerBoard.summaryUnavailable')}
-                                    </span>
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                  {effectiveFocusedItem?.kind === 'message'
+                    && isUndeliveredTone(effectiveFocusedItem.receipt.tone)
+                    && !canvasBellGroups.bySession.has(effectiveFocusedItem.recipientSessionId)
+                    && mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId] && (
+                      <span
+                        data-testid="orca-peer-board-map-undelivered-pill"
+                        data-tone={effectiveFocusedItem.receipt.tone}
+                        className="peer-board-undelivered-pill"
+                        style={{
+                          left: `${mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.x}px`,
+                          top: `${mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.y + 48}px`,
+                        }}
+                      >
+                        <XCircle size={11} aria-hidden />
+                        {formatReceiptLabel(effectiveFocusedItem.receipt)}
+                      </span>
+                    )}
+
+                  {recipientQueueSnapshot
+                    && mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]
+                    && renderQueuePopover({
+                      left: `${Math.max(16, Math.min(mapLayout.width - 308, mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.x - 146))}px`,
+                      top: `${Math.max(16, Math.min(mapLayout.height - 260, mapLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.y + 52))}px`,
+                    })}
                 </div>
               ) : (
                 <div
                   className="relative mx-auto"
                   data-testid="orca-peer-board-flow-stage"
+                  data-anim-key={flowAnimKey}
                   style={{ width: `${flowLayout.width}px`, height: `${flowLayout.height}px` }}
                 >
                   <svg
@@ -1095,15 +1814,16 @@ export function OrcaPeerBoardView({
                           strokeLinejoin="round"
                         />
                       </marker>
+                      {flowRouteContent.masks}
                     </defs>
-                    {flowRouteSvg}
+                    {flowRouteContent.paths}
                   </svg>
 
                   <div
                     className="peer-board-hub-card"
                     data-testid="orca-peer-board-hub-card"
                     data-alert={effectiveFocusedItem?.kind === 'review_notice' ? 'true' : 'false'}
-                    data-blocked={effectiveFocusedItem?.receipt.tone === 'blocked' ? 'true' : 'false'}
+                    data-blocked={isHubBlocked ? 'true' : 'false'}
                     style={{
                       left: `${flowLayout.hubLeft}px`,
                       top: `${flowLayout.hubTop}px`,
@@ -1111,42 +1831,56 @@ export function OrcaPeerBoardView({
                       height: `${flowLayout.hubHeight}px`,
                     }}
                   >
-                    <span className="text-13 font-semibold text-[var(--text-primary)]">
+                    <span className="text-12 font-semibold text-[var(--text-primary)]">
                       {t('orca.peerBoard.hubTitle')}
                     </span>
-                    <div className="flex flex-col items-center gap-1.5 text-center">
-                      {effectiveFocusedItem?.kind === 'review_notice' ? (
-                        <BellRing size={26} className="text-[var(--warning-fg)]" aria-hidden />
-                      ) : effectiveFocusedItem?.receipt.tone === 'blocked' ? (
-                        <XCircle size={26} className="text-[var(--error-fg)]" aria-hidden />
+                    {hubInternalSvg}
+                    <div className="px-3">
+                      {effectiveFocusedItem && canOpenFocusedTrace ? (
+                        <button
+                          type="button"
+                          data-testid="orca-peer-board-hub-trace"
+                          onClick={() => openTraceForItem(effectiveFocusedItem)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-3 py-1 text-12 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                        >
+                          <span>{hubReasonText}</span>
+                          <ChevronRight size={13} aria-hidden />
+                        </button>
                       ) : (
-                        <Activity size={26} className="text-[var(--status-info)]" aria-hidden />
+                        <span
+                          data-testid="orca-peer-board-hub-caption"
+                          className="text-12 font-medium text-[var(--text-secondary)]"
+                        >
+                          {hubReasonText}
+                        </span>
                       )}
-                      <span className="text-12 text-[var(--text-secondary)]">{hubReasonText}</span>
                     </div>
-                    {effectiveFocusedItem ? (
-                      <button
-                        type="button"
-                        data-testid="orca-peer-board-hub-trace"
-                        onClick={() => openTraceForItem(effectiveFocusedItem)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-3 py-1 text-12 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
-                      >
-                        {t('orca.peerBoard.openTrace')}
-                        <ChevronRight size={13} aria-hidden />
-                      </button>
-                    ) : (
-                      <span className="text-11 text-[var(--text-tertiary)]">{t('orca.peerBoard.readOnlyNote')}</span>
-                    )}
                   </div>
 
                   {flowLayout.nodes.map((node) => {
                     const roleState = roleStateOf(node.member.sessionId);
                     const isOpen = queuePopoverSessionId === node.member.sessionId;
                     const paused = Boolean(sync.state.liveQueue?.queuePausedBySession[node.member.sessionId]);
-                    const arrivedReceipt =
-                      effectiveFocusedItem && effectiveFocusedItem.recipientSessionId === node.member.sessionId
+                    const isLeadAlertTarget =
+                      effectiveFocusedItem?.kind === 'review_notice'
+                      && focusedLeadSessionId === node.member.sessionId;
+                    const arrivedReceipt = isLeadAlertTarget
+                      ? (focusedLeadReceipt ?? effectiveFocusedItem.receipt)
+                      : effectiveFocusedItem?.kind === 'message'
+                        && effectiveFocusedItem.recipientSessionId === node.member.sessionId
                         ? effectiveFocusedItem.receipt
                         : null;
+                    const deliveryKind = effectiveFocusedItem?.kind === 'review_notice' ? 'notice' : 'message';
+                    const showLandOverlay =
+                      roleState === 'receiver'
+                      || roleState === 'recorded'
+                      || roleState === 'alerted'
+                      || roleState === 'unknown';
+                    const idleSubtitle = paused
+                      ? t('orca.peerBoard.memberPaused')
+                      : node.restored === false && !node.busy
+                        ? t('orca.peerBoard.queueRestoringShort')
+                        : node.member.computerName;
                     return (
                       <button
                         key={node.member.sessionId}
@@ -1155,17 +1889,28 @@ export function OrcaPeerBoardView({
                         data-side={node.side}
                         data-busy={node.busy ? 'true' : 'false'}
                         data-paused={paused ? 'true' : 'false'}
+                        data-restored={node.restored === null ? 'unknown' : node.restored ? 'true' : 'false'}
                         data-queue-count={String(node.queueCount)}
                         data-role-state={roleState}
+                        data-delivery-kind={deliveryKind}
                         data-open={isOpen ? 'true' : 'false'}
                         className="peer-board-flow-actor"
-                        style={{ left: `${node.x}px`, top: `${node.y - 30}px` }}
+                        style={{ left: `${node.x}px`, top: `${node.y - 28}px` }}
                         onClick={() =>
                           setQueuePopoverSessionId((prev) =>
                             prev === node.member.sessionId ? null : node.member.sessionId,
                           )
                         }
                       >
+                        {showLandOverlay && (
+                          <span
+                            key={`land:${flowAnimKey}`}
+                            className="peer-board-flow-land-overlay"
+                            data-role-state={roleState}
+                            data-delivery-kind={deliveryKind}
+                            aria-hidden
+                          />
+                        )}
                         <span
                           className="peer-board-node-coin shrink-0"
                           data-lead={node.member.role === 'lead' ? 'true' : 'false'}
@@ -1180,89 +1925,93 @@ export function OrcaPeerBoardView({
                           <span className="block truncate text-13 font-semibold text-[var(--text-primary)]">
                             {node.member.displayName}
                           </span>
-                          <span className="block truncate text-11 text-[var(--text-secondary)]">
-                            {arrivedReceipt
-                              ? formatReceiptLabel(arrivedReceipt)
-                              : paused
-                                ? t('orca.peerBoard.memberPaused')
-                                : node.member.computerName}
-                          </span>
+                          {arrivedReceipt ? (
+                            <span
+                              key={`arrived:${flowAnimKey}`}
+                              className="peer-board-flow-arrived block truncate text-11 font-medium text-[var(--text-secondary)]"
+                              data-testid={`orca-peer-board-flow-arrived-${node.member.sessionId}`}
+                              data-tone={arrivedReceipt.tone}
+                            >
+                              {formatReceiptLabel(arrivedReceipt)}
+                            </span>
+                          ) : (
+                            <span className="block truncate text-11 text-[var(--text-secondary)]">
+                              {idleSubtitle}
+                            </span>
+                          )}
                         </span>
                       </button>
                     );
                   })}
 
-                  {recipientQueueSnapshot && flowLayout.nodeBySessionId[recipientQueueSnapshot.sessionId] && (
-                    <div
-                      role="dialog"
-                      data-testid="orca-peer-board-queue-popover"
-                      data-session-id={recipientQueueSnapshot.sessionId}
-                      aria-label={t('orca.peerBoard.queuePopoverTitle', {
-                        name: displayNameOf(recipientQueueSnapshot.sessionId),
-                      })}
-                      className="peer-board-queue-popover"
-                      style={{
-                        left: `${flowLayout.hubLeft + 26}px`,
-                        top: `${Math.max(16, Math.min(flowLayout.height - 240, flowLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.y - 24))}px`,
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-13 font-semibold text-[var(--text-primary)]">
-                            {displayNameOf(recipientQueueSnapshot.sessionId)}
-                          </div>
-                          <div className="text-11 text-[var(--text-secondary)] tabular-nums">
-                            {recipientQueueSnapshot.busy ? t('orca.peerBoard.memberBusy') : t('orca.peerBoard.memberIdle')}
-                            {recipientQueueSnapshot.paused ? ` · ${t('orca.peerBoard.memberPaused')}` : ''}
-                            {` · ${t('orca.peerBoard.queueCountText', { count: recipientQueueSnapshot.entries.length })}`}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          tone="quiet"
-                          className="h-6 w-6 px-0"
-                          aria-label={t('orca.teamView.close')}
-                          onClick={() => setQueuePopoverSessionId(null)}
-                        >
-                          <X size={13} aria-hidden />
-                        </Button>
+                  {[...canvasBellGroups.bySession.entries()].map(([sessionId, bells]) => {
+                    const node = flowLayout.nodeBySessionId[sessionId];
+                    if (!node) return null;
+                    const visibleBells = bells.filter(
+                      (bell) =>
+                        !(
+                          effectiveFocusedItem?.kind === 'review_notice'
+                          && bell.role === 'lead'
+                          && sessionId === focusedLeadSessionId
+                          && bells.length === 1
+                        ),
+                    );
+                    if (visibleBells.length === 0) return null;
+                    return (
+                      <div
+                        key={`flow-bells:${sessionId}`}
+                        className="peer-board-flow-bell-stack"
+                        data-side={node.side}
+                        style={{ left: `${node.x}px`, top: `${node.y + 30}px` }}
+                      >
+                        {visibleBells.map((bell) => {
+                          const multiForRole = canvasBellGroups.roleCounts[bell.role] > 1;
+                          const roleLabel =
+                            bell.role === 'reporter'
+                              ? t('orca.peerBoard.originalReporterShort')
+                              : t('orca.peerBoard.reviewTriggerLabel');
+                          const receiptLabel = formatReceiptLabel(bell.receipt);
+                          return (
+                            <button
+                              key={`flow:${bell.key}`}
+                              type="button"
+                              data-testid={
+                                multiForRole
+                                  ? `orca-peer-board-flow-bell-${bell.role}-${bell.reportMessageId}-${bell.correctionMessageId}`
+                                  : `orca-peer-board-flow-bell-${bell.role}`
+                              }
+                              data-bell-role={bell.role}
+                              data-report-id={bell.reportMessageId}
+                              data-correction-id={bell.correctionMessageId}
+                              data-ambient={bell.ambient ? 'true' : 'false'}
+                              data-active={bell.active ? 'true' : 'false'}
+                              data-tone={bell.receipt.tone}
+                              className="peer-board-other-bell"
+                              onClick={() => {
+                                const target = itemById[bell.itemId];
+                                if (target) openTraceForItem(target);
+                                else openDetailById(bell.reportMessageId, false);
+                              }}
+                            >
+                              <BellRing size={11} className="shrink-0" aria-hidden />
+                              <span className="truncate">
+                                {multiForRole
+                                  ? `${bell.reportMessageId} · ${roleLabel} · ${receiptLabel}`
+                                  : `${roleLabel} · ${receiptLabel}`}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
-                      <div className="overflow-y-auto p-2">
-                        {recipientQueueSnapshot.entries.length === 0 ? (
-                          <p className="px-2 py-3 text-center text-12 text-[var(--text-secondary)]">
-                            {t('orca.peerBoard.queueEmpty')}
-                          </p>
-                        ) : (
-                          <ul className="flex flex-col gap-1">
-                            {recipientQueueSnapshot.entries.map((entry) => (
-                              <li key={entry.key}>
-                                <button
-                                  type="button"
-                                  onClick={() => focusItem(entry.itemId)}
-                                  className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover-soft)]"
-                                >
-                                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-11 font-semibold tabular-nums">
-                                    {entry.displayPosition}
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-12 font-medium text-[var(--text-primary)]">
-                                      {displayNameOf(entry.senderSessionId)}
-                                      {entry.held ? ` · ${t('orca.peerBoard.receipt.heldShort')}` : ''}
-                                    </span>
-                                    <span className="block truncate text-11 text-[var(--text-secondary)]">
-                                      {entry.summaryText || t('orca.peerBoard.summaryUnavailable')}
-                                    </span>
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })}
+
+                  {recipientQueueSnapshot
+                    && flowLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]
+                    && renderQueuePopover({
+                      left: `${flowLayout.hubLeft + 22}px`,
+                      top: `${Math.max(16, Math.min(flowLayout.height - 240, flowLayout.nodeBySessionId[recipientQueueSnapshot.sessionId]!.y - 24))}px`,
+                    })}
                 </div>
               )}
             </div>
@@ -1300,7 +2049,7 @@ export function OrcaPeerBoardView({
                       aria-pressed={streamFilter === 'all'}
                       onClick={() => setStreamFilter('all')}
                       className={cn(
-                        'rounded-md px-2 py-0.5 text-12 font-medium',
+                        'rounded-lg px-2 py-0.5 text-12 font-medium',
                         streamFilter === 'all'
                           ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)]',
@@ -1314,7 +2063,7 @@ export function OrcaPeerBoardView({
                       aria-pressed={streamFilter === 'alerts'}
                       onClick={() => setStreamFilter('alerts')}
                       className={cn(
-                        'rounded-md px-2 py-0.5 text-12 font-medium',
+                        'rounded-lg px-2 py-0.5 text-12 font-medium',
                         streamFilter === 'alerts'
                           ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)]',
@@ -1468,10 +2217,12 @@ export function OrcaPeerBoardView({
                     tone="quiet"
                     className="gap-1 px-2"
                     data-testid="orca-peer-board-trace-back"
-                    onClick={() => setSidebarMode('flow')}
+                    onClick={handleTraceBack}
                   >
                     <ArrowLeft size={13} aria-hidden />
-                    {t('orca.peerBoard.streamTitle')}
+                    {detailBackStack.length > 0
+                      ? t('orca.peerBoard.backToPrevious')
+                      : t('orca.peerBoard.streamTitle')}
                   </Button>
                   <h3 className="text-13 font-semibold text-[var(--text-primary)]">
                     {t('orca.peerBoard.traceTitle')}
@@ -1480,6 +2231,7 @@ export function OrcaPeerBoardView({
 
                 <div
                   data-testid="orca-peer-board-detail-panel"
+                  data-detail-message-id={detailMessageId ?? ''}
                   className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
                 >
                   {sync.detailState.loading ? (
@@ -1488,25 +2240,31 @@ export function OrcaPeerBoardView({
                       {t('orca.peerBoard.loadingDetail')}
                     </div>
                   ) : sync.detailState.errorMessage ? (
-                    <div className="rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] p-3 text-12 text-[var(--error-fg)]">
+                    <div
+                      data-testid="orca-peer-board-detail-error"
+                      className="rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] p-3 text-12 text-[var(--error-fg)]"
+                    >
                       {sync.detailState.errorMessage}
                     </div>
-                  ) : sync.detailState.detail ? (
+                  ) : detailMessage && sync.detailState.detail ? (
                     <>
                       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-3">
                         <div className="flex items-center justify-between gap-2 text-12">
                           <span className="font-semibold text-[var(--text-primary)]">
-                            {displayNameOf(sync.detailState.detail.message.senderSessionId)} →{' '}
-                            {displayNameOf(sync.detailState.detail.message.recipientSessionId)}
+                            {displayNameOf(detailMessage.senderSessionId)} →{' '}
+                            {displayNameOf(detailMessage.recipientSessionId)}
                           </span>
                           <time className="text-11 text-[var(--text-tertiary)] tabular-nums">
-                            {formatBoardClock(sync.detailState.detail.message.createdAt)}
+                            {formatBoardClock(detailMessage.createdAt)}
                           </time>
                         </div>
-                        <div className="mt-1 font-mono text-11 text-[var(--text-tertiary)]">
-                          {sync.detailState.detail.message.id}
+                        <div
+                          data-testid="orca-peer-board-detail-id"
+                          className="mt-1 font-mono text-11 text-[var(--text-tertiary)]"
+                        >
+                          {detailMessage.id}
                         </div>
-                        {isInvalidatedBoardStatus(sync.detailState.detail.message.deliveryStatus) ? (
+                        {isInvalidatedBoardStatus(detailMessage.deliveryStatus) ? (
                           <p
                             data-testid="orca-peer-board-detail-invalidated"
                             className="mt-2 rounded-lg bg-[var(--surface-chip)] px-2.5 py-2 text-12 text-[var(--text-secondary)]"
@@ -1518,7 +2276,7 @@ export function OrcaPeerBoardView({
                             data-testid="orca-peer-board-detail-body"
                             className="mt-2 whitespace-pre-wrap break-words text-13 text-[var(--text-primary)]"
                           >
-                            {sync.detailState.detail.message.body}
+                            {detailMessage.body}
                           </p>
                         )}
                       </div>
@@ -1532,7 +2290,8 @@ export function OrcaPeerBoardView({
                             <button
                               key={adopted.id}
                               type="button"
-                              onClick={() => void sync.loadMessageDetail(adopted.id)}
+                              data-testid={`orca-peer-board-adopted-item-${adopted.id}`}
+                              onClick={() => openDetailById(adopted.id, true)}
                               className="block w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover-soft)]"
                             >
                               <div className="flex items-center justify-between gap-2 text-12">
@@ -1551,77 +2310,153 @@ export function OrcaPeerBoardView({
                         </div>
                       )}
 
-                      {focusedPendingReview && focusedPendingReview.pendingCorrections.length > 0 && (
+                      {detailReviewEntries.length > 0 && (
                         <div
                           className="space-y-2 rounded-xl border border-[var(--warning-fg)] bg-[var(--warning-bg-soft)] p-3"
                           data-testid="orca-peer-board-unaddressed-panel"
                         >
                           <div className="flex items-center gap-1.5 text-12 font-semibold text-[var(--warning-fg)]">
                             <BellRing size={13} aria-hidden />
-                            {t('orca.peerBoard.detail.unaddressedTitle', {
-                              count: focusedPendingReview.pendingCorrections.length,
-                            })}
+                            {detailReviewEntries.length === 1 && detailReviewEntries[0]!.review.report.id === detailMessageId
+                              ? t('orca.peerBoard.detail.unaddressedTitle', {
+                                  count: detailReviewEntries[0]!.corrections.length,
+                                })
+                              : t('orca.peerBoard.detail.affectedReportsTitle', {
+                                  count: detailReviewEntries.length,
+                                })}
                           </div>
-                          {focusedPendingReview.pendingCorrections.map((corr) => {
-                            const pair = focusedPendingReview.receiptsByCorrectionId[corr.id];
-                            const leadNotice = itemById[`notice:${focusedPendingReview.report.id}:${corr.id}:lead`];
-                            const reporterNotice = itemById[`notice:${focusedPendingReview.report.id}:${corr.id}:reporter`];
+                          {detailReviewEntries.map(({ review, corrections }) => {
+                            const multipleReports = detailReviewEntries.length > 1;
+                            const showReportHeader = multipleReports || review.report.id !== detailMessageId;
                             return (
                               <div
-                                key={corr.id}
-                                data-testid={`orca-peer-board-unaddressed-corr-${corr.id}`}
-                                className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2.5"
+                                key={review.report.id}
+                                data-testid={`orca-peer-board-unaddressed-report-${review.report.id}`}
+                                className="space-y-2"
                               >
-                                <div className="flex items-center justify-between gap-2 text-12">
-                                  <span className="font-medium text-[var(--text-primary)]">
-                                    {displayNameOf(corr.senderSessionId)} → {displayNameOf(corr.recipientSessionId)}
-                                  </span>
-                                  <span className="font-mono text-11 text-[var(--text-tertiary)]">{corr.id}</span>
-                                </div>
-                                <p className="mt-1 text-12 text-[var(--text-secondary)]">
-                                  {isInvalidatedBoardStatus(corr.deliveryStatus)
-                                    ? t('orca.peerBoard.detailInvalidated')
-                                    : corr.summary}
-                                </p>
-                                <div className="mt-2 flex flex-col gap-1.5">
-                                  <div
-                                    data-testid={`orca-peer-board-receipt-lead-${corr.id}`}
-                                    className="flex items-center justify-between gap-2 text-11"
+                                {showReportHeader && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDetailById(review.report.id, true)}
+                                    className="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--surface-elevated)] px-2.5 py-1.5 text-left text-11 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover-soft)]"
                                   >
-                                    <span className="font-medium text-[var(--text-primary)]">
-                                      {displayNameOf(pair?.lead?.targetSessionId || leadSessionId)}
+                                    <span className="truncate">
+                                      {displayNameOf(review.report.senderSessionId)} →{' '}
+                                      {displayNameOf(review.report.recipientSessionId)}
                                     </span>
-                                    <span
-                                      className="peer-board-receipt-chip tabular-nums"
-                                      data-tone={leadNotice?.receipt.tone ?? 'triggered'}
+                                    <span className="font-mono text-[var(--text-tertiary)]">{review.report.id}</span>
+                                  </button>
+                                )}
+                                {corrections.map((corr) => {
+                                  const pair = resolveReviewPairsForItem({
+                                    focusedItem: {
+                                      kind: 'review_notice',
+                                      id: `notice:${review.report.id}:${corr.id}:lead`,
+                                      reportMessageId: review.report.id,
+                                      correctionMessageId: corr.id,
+                                      senderSessionId: SYSTEM_REVIEW_SENDER_ID,
+                                      recipientSessionId: leadSessionId,
+                                      recipientRole: 'lead',
+                                      otherRecipientSessionId: review.report.senderSessionId,
+                                      otherRecipientRole: 'reporter',
+                                      createdAt: corr.createdAt,
+                                      updatedAt: corr.updatedAt,
+                                      summaryText: corr.summary,
+                                      receipt: {
+                                        tone: 'triggered',
+                                        queuePosition: null,
+                                        held: false,
+                                        paused: false,
+                                        errorCode: null,
+                                      },
+                                      otherReceipt: null,
+                                      reportStatus: 'pending_review',
+                                      resolvedByReportId: review.resolvedByReportId,
+                                      correctionMessage: corr,
+                                      reportMessage: review.report,
+                                      clientId: null,
+                                    },
+                                    state: sync.state,
+                                    pendingReviews: sync.pendingReviews,
+                                    leadSessionId,
+                                  })[0];
+                                  const leadStatus = pair?.leadStatus ?? null;
+                                  const reporterStatus = pair?.reporterStatus ?? null;
+                                  const leadTestId = multipleReports
+                                    ? `orca-peer-board-receipt-lead-${review.report.id}-${corr.id}`
+                                    : `orca-peer-board-receipt-lead-${corr.id}`;
+                                  const reporterTestId = multipleReports
+                                    ? `orca-peer-board-receipt-reporter-${review.report.id}-${corr.id}`
+                                    : `orca-peer-board-receipt-reporter-${corr.id}`;
+                                  return (
+                                    <div
+                                      key={`${review.report.id}:${corr.id}`}
+                                      data-testid={
+                                        multipleReports
+                                          ? `orca-peer-board-unaddressed-corr-${review.report.id}-${corr.id}`
+                                          : `orca-peer-board-unaddressed-corr-${corr.id}`
+                                      }
+                                      data-report-id={review.report.id}
+                                      data-correction-id={corr.id}
+                                      className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2.5"
                                     >
-                                      {leadNotice
-                                        ? formatReceiptLabel(leadNotice.receipt)
-                                        : t('orca.peerBoard.receipt.triggered')}
-                                    </span>
-                                  </div>
-                                  <div
-                                    data-testid={`orca-peer-board-receipt-reporter-${corr.id}`}
-                                    className="flex items-center justify-between gap-2 text-11"
-                                  >
-                                    <span className="font-medium text-[var(--text-primary)]">
-                                      {displayNameOf(
-                                        pair?.reporter?.targetSessionId || focusedPendingReview.report.senderSessionId,
-                                      )}{' '}
-                                      <span className="text-[var(--text-tertiary)]">
-                                        ({t('orca.peerBoard.originalReporter')})
-                                      </span>
-                                    </span>
-                                    <span
-                                      className="peer-board-receipt-chip tabular-nums"
-                                      data-tone={reporterNotice?.receipt.tone ?? 'triggered'}
-                                    >
-                                      {reporterNotice
-                                        ? formatReceiptLabel(reporterNotice.receipt)
-                                        : t('orca.peerBoard.receipt.triggered')}
-                                    </span>
-                                  </div>
-                                </div>
+                                      <div className="flex items-center justify-between gap-2 text-12">
+                                        <span className="font-medium text-[var(--text-primary)]">
+                                          {displayNameOf(corr.senderSessionId)} → {displayNameOf(corr.recipientSessionId)}
+                                        </span>
+                                        <span className="font-mono text-11 text-[var(--text-tertiary)]">{corr.id}</span>
+                                      </div>
+                                      <p className="mt-1 text-12 text-[var(--text-secondary)]">
+                                        {isInvalidatedBoardStatus(corr.deliveryStatus)
+                                          ? t('orca.peerBoard.detailInvalidated')
+                                          : corr.summary}
+                                      </p>
+                                      <div className="mt-2 flex flex-col gap-1.5">
+                                        <div
+                                          data-testid={leadTestId}
+                                          data-report-id={review.report.id}
+                                          data-correction-id={corr.id}
+                                          className="flex items-center justify-between gap-2 text-11"
+                                        >
+                                          <span className="font-medium text-[var(--text-primary)]">
+                                            {displayNameOf(leadStatus?.targetSessionId || leadSessionId)}
+                                          </span>
+                                          <span
+                                            className="peer-board-receipt-chip tabular-nums"
+                                            data-tone={leadStatus?.receipt.tone ?? 'triggered'}
+                                          >
+                                            {leadStatus
+                                              ? formatReceiptLabel(leadStatus.receipt)
+                                              : t('orca.peerBoard.receipt.triggered')}
+                                          </span>
+                                        </div>
+                                        <div
+                                          data-testid={reporterTestId}
+                                          data-report-id={review.report.id}
+                                          data-correction-id={corr.id}
+                                          className="flex items-center justify-between gap-2 text-11"
+                                        >
+                                          <span className="font-medium text-[var(--text-primary)]">
+                                            {displayNameOf(
+                                              reporterStatus?.targetSessionId || review.report.senderSessionId,
+                                            )}{' '}
+                                            <span className="text-[var(--text-tertiary)]">
+                                              ({t('orca.peerBoard.originalReporter')})
+                                            </span>
+                                          </span>
+                                          <span
+                                            className="peer-board-receipt-chip tabular-nums"
+                                            data-tone={reporterStatus?.receipt.tone ?? 'triggered'}
+                                          >
+                                            {reporterStatus
+                                              ? formatReceiptLabel(reporterStatus.receipt)
+                                              : t('orca.peerBoard.receipt.triggered')}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             );
                           })}
@@ -1640,7 +2475,8 @@ export function OrcaPeerBoardView({
                             <button
                               key={corr.id}
                               type="button"
-                              onClick={() => void sync.loadMessageDetail(corr.id)}
+                              data-testid={`orca-peer-board-correction-item-${corr.id}`}
+                              onClick={() => openDetailById(corr.id, true)}
                               className="block w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover-soft)]"
                             >
                               <div className="flex items-center justify-between gap-2 text-12">
@@ -1658,11 +2494,41 @@ export function OrcaPeerBoardView({
                           ))}
                         </div>
                       )}
+
+                      {loadedLocalCorrections.length > 0 && (
+                        <div className="space-y-1.5" data-testid="orca-peer-board-detail-loaded-corrections">
+                          <h4 className="text-12 font-semibold text-[var(--text-secondary)]">
+                            {t('orca.peerBoard.detail.loadedCorrectionsTitle')}
+                          </h4>
+                          {loadedLocalCorrections.map((corr) => (
+                            <button
+                              key={corr.id}
+                              type="button"
+                              data-testid={`orca-peer-board-loaded-correction-${corr.id}`}
+                              onClick={() => openDetailById(corr.id, true)}
+                              className="block w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover-soft)]"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-12">
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  {displayNameOf(corr.senderSessionId)} → {displayNameOf(corr.recipientSessionId)}
+                                </span>
+                                <span className="font-mono text-11 text-[var(--text-tertiary)]">{corr.id}</span>
+                              </div>
+                              <p className="mt-1 line-clamp-2 text-12 text-[var(--text-secondary)]">
+                                {isInvalidatedBoardStatus(corr.deliveryStatus)
+                                  ? t('orca.peerBoard.detailInvalidated')
+                                  : corr.summary}
+                              </p>
+                            </button>
+                          ))}
+                          <p className="text-11 text-[var(--text-tertiary)]">
+                            {t('orca.peerBoard.detail.loadedCorrectionsScopeNote')}
+                          </p>
+                        </div>
+                      )}
                     </>
                   ) : (
-                    <p className="py-6 text-center text-12 text-[var(--text-secondary)]">
-                      {t('orca.peerBoard.detailEmpty')}
-                    </p>
+                    <p className="text-12 text-[var(--text-secondary)]">{t('orca.peerBoard.detailEmpty')}</p>
                   )}
                 </div>
               </div>

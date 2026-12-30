@@ -9,10 +9,14 @@ import type {
 import {
   buildPeerBoardMembers,
   buildPeerBoardTimelineItems,
+  classifyCorrectionBoardStatus,
   computePeerBoardFlowLayout,
   computePeerBoardMapLayout,
   computePeerBoardRecipientQueue,
+  getOpenPendingReviews,
+  isUndeliveredTone,
   resolvePeerBoardEntryEligibility,
+  resolveReviewPairsForItem,
 } from '../orcaPeerBoardModel';
 
 function makeSettings(effectiveEnabled: boolean): OrcaPeerCollabSettingsView {
@@ -507,6 +511,17 @@ describe('orcaPeerBoardModel', () => {
         expect(Number.isFinite(n.y)).toBe(true);
       }
       expect(mapLayout.edges.some((e) => e.kind === 'primary')).toBe(true);
+      if (members.length === 14) {
+        for (let i = 0; i < mapLayout.nodes.length; i += 1) {
+          for (let j = i + 1; j < mapLayout.nodes.length; j += 1) {
+            const a = mapLayout.nodes[i]!;
+            const b = mapLayout.nodes[j]!;
+            const overlapsX = Math.abs(a.x - b.x) < 118;
+            const overlapsY = Math.abs(a.y - b.y) < 88;
+            expect(overlapsX && overlapsY).toBe(false);
+          }
+        }
+      }
 
       const flowLayout = computePeerBoardFlowLayout({
         members,
@@ -516,6 +531,16 @@ describe('orcaPeerBoardModel', () => {
       expect(flowLayout.nodes).toHaveLength(members.length);
       expect(flowLayout.height).toBeGreaterThanOrEqual(420);
     }
+
+    const stackedFlow = computePeerBoardFlowLayout({
+      members: smallMembers,
+      state,
+      pendingReviews: [],
+      bellCountBySession: { 'lead-1': 2, 'w-1': 2 },
+    });
+    const leadFlowNode = stackedFlow.nodeBySessionId['lead-1']!;
+    const w2FlowNode = stackedFlow.nodeBySessionId['w-2']!;
+    expect(w2FlowNode.y - 28).toBeGreaterThan(leadFlowNode.y + 30 + 2 * 27 - 3);
 
     const crossMembers = buildPeerBoardMembers({
       leadSessionId: 'lead-1',
@@ -577,5 +602,256 @@ describe('orcaPeerBoardModel', () => {
       const dist = Math.hypot(crossMap.triggerPoint!.x - node.x, crossMap.triggerPoint!.y - node.y);
       expect(dist).toBeGreaterThanOrEqual(105);
     }
+  });
+
+  it('distinguishes open vs resolved reviews, classifies adopted/pending/partial/unreferenced corrections, and pairs multi-correction and multi-report reviews exactly', () => {
+    const rep1 = makeMessage({
+      id: 'rep-1',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-1', 'ev-2'],
+      deliveryStatus: 'recorded',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const rep2 = makeMessage({
+      id: 'rep-2',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['corr-1', 'ev-2'],
+      deliveryStatus: 'recorded',
+      createdAt: 3000,
+      changeSeq: 4,
+    });
+    const rep3 = makeMessage({
+      id: 'rep-3',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-c',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-1'],
+      deliveryStatus: 'recorded',
+      createdAt: 3100,
+      changeSeq: 5,
+    });
+    const corr1 = makeMessage({
+      id: 'corr-1',
+      channelKind: 'peer',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-1',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      createdAt: 2000,
+      changeSeq: 2,
+    });
+    const corr2 = makeMessage({
+      id: 'corr-2',
+      channelKind: 'peer',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-2',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      createdAt: 2500,
+      changeSeq: 3,
+    });
+    const corrUnref = makeMessage({
+      id: 'corr-unref',
+      channelKind: 'peer',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-other',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-c',
+      createdAt: 3500,
+      changeSeq: 6,
+    });
+
+    const reviews: OrcaBoardPendingReviewItem[] = [
+      {
+        report: rep1,
+        resolvedByReportId: null,
+        pendingCorrections: [corr2],
+        receiptsByCorrectionId: {
+          'corr-1': {
+            lead: { clientId: 'c1-r1-l', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 2100 },
+            reporter: { clientId: 'c1-r1-r', targetSessionId: 'worker-a', state: 'queued', errorCode: null, updatedAt: 2100 },
+          },
+          'corr-2': {
+            lead: { clientId: 'c2-r1-l', targetSessionId: 'lead-1', state: 'queued', errorCode: null, updatedAt: 2600 },
+            reporter: { clientId: 'c2-r1-r', targetSessionId: 'worker-a', state: 'queued', errorCode: null, updatedAt: 2600 },
+          },
+        },
+      },
+      {
+        report: rep2,
+        resolvedByReportId: null,
+        pendingCorrections: [],
+        receiptsByCorrectionId: {},
+      },
+      {
+        report: rep3,
+        resolvedByReportId: null,
+        pendingCorrections: [corr1, corr2],
+        receiptsByCorrectionId: {
+          'corr-1': {
+            lead: { clientId: 'c1-r3-l', targetSessionId: 'lead-1', state: 'queued', errorCode: null, updatedAt: 3200 },
+            reporter: { clientId: 'c1-r3-r', targetSessionId: 'worker-c', state: 'accepted', errorCode: null, updatedAt: 3200 },
+          },
+          'corr-2': {
+            lead: { clientId: 'c2-r3-l', targetSessionId: 'lead-1', state: 'accepted', errorCode: null, updatedAt: 3300 },
+            reporter: { clientId: 'c2-r3-r', targetSessionId: 'worker-c', state: 'unknown', errorCode: null, updatedAt: 3300 },
+          },
+        },
+      },
+    ];
+
+    const state = makeState({ messages: [corrUnref, rep3, rep2, corr2, corr1, rep1] });
+    expect(getOpenPendingReviews(reviews).map((r) => r.report.id)).toEqual(['rep-1', 'rep-3']);
+    expect(classifyCorrectionBoardStatus({ correctionId: 'corr-1', state, pendingReviews: reviews }).status).toBe('partially_adopted');
+    expect(classifyCorrectionBoardStatus({ correctionId: 'corr-2', state, pendingReviews: reviews }).status).toBe('pending_review');
+    expect(classifyCorrectionBoardStatus({ correctionId: 'corr-unref', state, pendingReviews: reviews }).status).toBe('unreferenced');
+
+    const resolvedReviews: OrcaBoardPendingReviewItem[] = [
+      { report: rep1, resolvedByReportId: 'rep-2', pendingCorrections: [], receiptsByCorrectionId: {} },
+      { report: rep2, resolvedByReportId: null, pendingCorrections: [], receiptsByCorrectionId: {} },
+    ];
+    expect(getOpenPendingReviews(resolvedReviews)).toHaveLength(0);
+    expect(classifyCorrectionBoardStatus({ correctionId: 'corr-1', state, pendingReviews: resolvedReviews }).status).toBe('adopted');
+
+    const timeline = buildPeerBoardTimelineItems({ state, pendingReviews: reviews, leadSessionId: 'lead-1', filter: 'all' });
+    const corr2Item = timeline.find((it) => it.kind === 'message' && it.id === 'corr-2')!;
+    const corr2Pairs = resolveReviewPairsForItem({ focusedItem: corr2Item, state, pendingReviews: reviews, leadSessionId: 'lead-1' });
+    expect(corr2Pairs.map((p) => p.key)).toEqual(['rep-1::corr-2', 'rep-3::corr-2']);
+    expect(corr2Pairs[0]!.leadStatus.receipt.tone).toBe('queued');
+    expect(corr2Pairs[1]!.leadStatus.receipt.tone).toBe('accepted');
+    expect(corr2Pairs[1]!.reporterStatus.receipt.tone).toBe('unknown');
+
+    const rep1Item = timeline.find((it) => it.kind === 'message' && it.id === 'rep-1')!;
+    expect(rep1Item.receipt.tone).toBe('recorded');
+  });
+
+  it('halts Map edges for all undelivered statuses, keeps recorded distinct from accepted, and routes Reporter notice alert branch strictly to Lead', () => {
+    const members = buildPeerBoardMembers({
+      leadSessionId: 'lead-1',
+      leadName: 'Lead',
+      leadComputerName: 'Mac',
+      localDeviceLabel: 'Mac',
+      existingMembers: [
+        { id: 'worker-a', name: 'Worker A', executionDeviceId: null },
+        { id: 'worker-b', name: 'Worker B', executionDeviceId: null },
+      ],
+    });
+
+    const terminalStatuses: OrcaBoardMessageSummary['deliveryStatus'][] = [
+      'cancelled',
+      'merged',
+      'voided_disconnected',
+      'rejected',
+    ];
+    for (const status of terminalStatuses) {
+      const msg = makeMessage({
+        id: `m-${status}`,
+        deliveryStatus: status,
+        errorCode: status === 'rejected' ? 'DELIVERY_REMOVED' : null,
+      });
+      const st = makeState({ messages: [msg] });
+      const items = buildPeerBoardTimelineItems({ state: st, pendingReviews: [], leadSessionId: 'lead-1', filter: 'all' });
+      expect(isUndeliveredTone(items[0]!.receipt.tone)).toBe(true);
+      const layout = computePeerBoardMapLayout({
+        members,
+        links: [],
+        items,
+        focusedItem: items[0]!,
+        state: st,
+        pendingReviews: [],
+      });
+      const primary = layout.edges.find((e) => e.kind === 'primary');
+      expect(primary?.blocked).toBe(true);
+      expect(primary?.endPoint).toBeDefined();
+    }
+
+    const repSkip = makeMessage({
+      id: 'rep-skip',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      deliveryStatus: 'recorded',
+      reviewNotices: {
+        'corr-skip': {
+          lead: { clientId: 'l-skip', targetSessionId: 'lead-1', state: 'skipped_inactive', errorCode: null, updatedAt: 2000 },
+          reporter: { clientId: 'r-skip', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 2000 },
+        },
+      },
+    });
+    const corrSkip = makeMessage({
+      id: 'corr-skip',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      createdAt: 1900,
+    });
+    const skipState = makeState({ messages: [corrSkip, repSkip] });
+    const skipReviews: OrcaBoardPendingReviewItem[] = [
+      { report: repSkip, resolvedByReportId: null, pendingCorrections: [corrSkip], receiptsByCorrectionId: repSkip.reviewNotices! },
+    ];
+    const skipTimeline = buildPeerBoardTimelineItems({ state: skipState, pendingReviews: skipReviews, leadSessionId: 'lead-1', filter: 'all' });
+    const skipLeadNotice = skipTimeline.find((it) => it.id === 'notice:rep-skip:corr-skip:lead')!;
+    expect(isUndeliveredTone(skipLeadNotice.receipt.tone)).toBe(true);
+    const skipMap = computePeerBoardMapLayout({
+      members,
+      links: [],
+      items: skipTimeline,
+      focusedItem: skipLeadNotice,
+      state: skipState,
+      pendingReviews: skipReviews,
+    });
+    expect(skipMap.edges.find((e) => e.kind === 'alert')?.blocked).toBe(true);
+
+    const rep = makeMessage({
+      id: 'rep-rec',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      deliveryStatus: 'recorded',
+      reviewNotices: {
+        'corr-x': {
+          lead: { clientId: 'l-x', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 2000 },
+          reporter: { clientId: 'r-x', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 2000 },
+        },
+      },
+    });
+    const corr = makeMessage({
+      id: 'corr-x',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      createdAt: 1900,
+    });
+    const st = makeState({ messages: [corr, rep] });
+    const reviews: OrcaBoardPendingReviewItem[] = [
+      { report: rep, resolvedByReportId: null, pendingCorrections: [corr], receiptsByCorrectionId: rep.reviewNotices! },
+    ];
+    const items = buildPeerBoardTimelineItems({ state: st, pendingReviews: reviews, leadSessionId: 'lead-1', filter: 'all' });
+    const reporterNotice = items.find((it) => it.id === 'notice:rep-rec:corr-x:reporter')!;
+    const noticeMap = computePeerBoardMapLayout({
+      members,
+      links: [],
+      items,
+      focusedItem: reporterNotice,
+      state: st,
+      pendingReviews: reviews,
+    });
+    const alertEdge = noticeMap.edges.find((e) => e.kind === 'alert');
+    expect(alertEdge?.toSessionId).toBe('lead-1');
+    expect(alertEdge?.blocked).toBe(true);
+
+    const peerOnlyState = { ...st, channelKind: 'peer' as const };
+    const peerOnlyItems = buildPeerBoardTimelineItems({ state: peerOnlyState, pendingReviews: reviews, leadSessionId: 'lead-1', filter: 'all' });
+    expect(peerOnlyItems.some((it) => it.kind === 'review_notice')).toBe(false);
   });
 });

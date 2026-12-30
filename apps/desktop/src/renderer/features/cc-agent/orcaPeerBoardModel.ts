@@ -27,6 +27,7 @@ export interface PeerBoardMemberInfo {
 
 export type PeerBoardReceiptTone =
   | 'accepted'
+  | 'recorded'
   | 'queued'
   | 'active'
   | 'triggered'
@@ -37,6 +38,36 @@ export type PeerBoardReceiptTone =
   | 'merged'
   | 'skipped'
   | 'pending';
+
+export function isUndeliveredTone(tone: PeerBoardReceiptTone): boolean {
+  return (
+    tone === 'blocked'
+    || tone === 'cancelled'
+    || tone === 'merged'
+    || tone === 'rejected'
+    || tone === 'skipped'
+  );
+}
+
+export type PeerBoardCorrectionStatus =
+  | 'pending_review'
+  | 'partially_adopted'
+  | 'adopted'
+  | 'unreferenced';
+
+export interface PeerBoardReviewPair {
+  key: string;
+  reportMessageId: string;
+  correctionMessageId: string;
+  reportMessage: OrcaBoardMessageSummary;
+  correctionMessage: OrcaBoardMessageSummary | null;
+  leadSessionId: string;
+  reporterSessionId: string;
+  leadStatus: PeerBoardRecipientReviewStatus;
+  reporterStatus: PeerBoardRecipientReviewStatus;
+  isPending: boolean;
+  resolvedByReportId: string | null;
+}
 
 export interface PeerBoardReceiptPresentation {
   tone: PeerBoardReceiptTone;
@@ -132,6 +163,7 @@ export interface PeerBoardMapNodeLayout {
   y: number;
   isLead: boolean;
   busy: boolean;
+  restored: boolean | null;
   queueCount: number;
 }
 
@@ -140,9 +172,11 @@ export interface PeerBoardMapEdgeLayout {
   fromSessionId: string;
   toSessionId: string;
   path: string;
+  endPoint: PeerBoardPoint | null;
   kind: 'history' | 'link' | 'primary' | 'secondary' | 'alert';
   unknown: boolean;
   blocked: boolean;
+  recorded: boolean;
 }
 
 export interface PeerBoardMapLayout {
@@ -161,6 +195,7 @@ export interface PeerBoardFlowNodeLayout {
   y: number;
   edgeX: number;
   busy: boolean;
+  restored: boolean | null;
   queueCount: number;
 }
 
@@ -335,7 +370,13 @@ function receiptFromMessage(
       receipt: { tone: 'blocked', queuePosition: null, held: false, paused: false, errorCode: msg.errorCode },
     };
   }
-  if (msg.deliveryStatus === 'accepted' || msg.deliveryStatus === 'delivered' || msg.deliveryStatus === 'recorded') {
+  if (msg.deliveryStatus === 'recorded') {
+    return {
+      liveEntry: null,
+      receipt: { tone: 'recorded', queuePosition: null, held: false, paused: false, errorCode: null },
+    };
+  }
+  if (msg.deliveryStatus === 'accepted' || msg.deliveryStatus === 'delivered') {
     return {
       liveEntry: null,
       receipt: { tone: 'accepted', queuePosition: null, held: false, paused: false, errorCode: null },
@@ -526,6 +567,197 @@ function resolveReviewReceiptStatus(params: {
   };
 }
 
+export function getOpenPendingReviews(
+  pendingReviews: readonly OrcaBoardPendingReviewItem[],
+): OrcaBoardPendingReviewItem[] {
+  return pendingReviews.filter((r) => r.pendingCorrections.length > 0);
+}
+
+export function classifyCorrectionBoardStatus(params: {
+  correctionId: string;
+  state: OrcaBoardClientState;
+  pendingReviews: readonly OrcaBoardPendingReviewItem[];
+}): {
+  status: PeerBoardCorrectionStatus;
+  pendingReports: OrcaBoardPendingReviewItem[];
+  adoptedReportIds: string[];
+} {
+  const { correctionId, state, pendingReviews } = params;
+  const pendingReports = pendingReviews.filter((r) =>
+    r.pendingCorrections.some((c) => c.id === correctionId),
+  );
+  const adoptedIds = new Set<string>();
+  for (const r of pendingReviews) {
+    if (r.report.adoptedMessageIds.includes(correctionId)) {
+      adoptedIds.add(r.report.id);
+    }
+  }
+  for (const msg of Object.values(state.messagesById)) {
+    if (msg.channelKind === 'lead_report' && msg.adoptedMessageIds.includes(correctionId)) {
+      adoptedIds.add(msg.id);
+    }
+  }
+  const adoptedReportIds = [...adoptedIds];
+  if (pendingReports.length > 0 && adoptedReportIds.length > 0) {
+    return { status: 'partially_adopted', pendingReports, adoptedReportIds };
+  }
+  if (pendingReports.length > 0) {
+    return { status: 'pending_review', pendingReports, adoptedReportIds };
+  }
+  if (adoptedReportIds.length > 0) {
+    return { status: 'adopted', pendingReports, adoptedReportIds };
+  }
+  return { status: 'unreferenced', pendingReports, adoptedReportIds };
+}
+
+function buildReviewPair(params: {
+  reportMsg: OrcaBoardMessageSummary;
+  correctionId: string;
+  correctionMsg: OrcaBoardMessageSummary | null;
+  authoritativePair: OrcaBoardPendingReviewItem['receiptsByCorrectionId'][string] | null;
+  fallbackPair: OrcaBoardPendingReviewItem['receiptsByCorrectionId'][string] | null;
+  isPending: boolean;
+  resolvedByReportId: string | null;
+  state: OrcaBoardClientState;
+  leadSessionId: string;
+}): PeerBoardReviewPair {
+  const { reportMsg, correctionId, correctionMsg, state, leadSessionId } = params;
+  const leadStatus = resolveReviewReceiptStatus({
+    recipientRole: 'lead',
+    fallbackTargetSessionId: reportMsg.recipientSessionId || leadSessionId,
+    authoritativeReceipt: params.authoritativePair?.lead ?? null,
+    fallbackReceipt: params.fallbackPair?.lead ?? null,
+    state,
+  });
+  const reporterStatus = resolveReviewReceiptStatus({
+    recipientRole: 'reporter',
+    fallbackTargetSessionId: reportMsg.senderSessionId,
+    authoritativeReceipt: params.authoritativePair?.reporter ?? null,
+    fallbackReceipt: params.fallbackPair?.reporter ?? null,
+    state,
+  });
+  return {
+    key: `${reportMsg.id}::${correctionId}`,
+    reportMessageId: reportMsg.id,
+    correctionMessageId: correctionId,
+    reportMessage: reportMsg,
+    correctionMessage: correctionMsg,
+    leadSessionId: leadStatus.targetSessionId,
+    reporterSessionId: reporterStatus.targetSessionId,
+    leadStatus,
+    reporterStatus,
+    isPending: params.isPending,
+    resolvedByReportId: params.resolvedByReportId,
+  };
+}
+
+export function resolveReviewPairsForItem(params: {
+  focusedItem: PeerBoardTimelineItem | null;
+  state: OrcaBoardClientState;
+  pendingReviews: readonly OrcaBoardPendingReviewItem[];
+  leadSessionId: string;
+}): PeerBoardReviewPair[] {
+  const { focusedItem, state, pendingReviews, leadSessionId } = params;
+  if (!focusedItem) return [];
+
+  if (focusedItem.kind === 'review_notice') {
+    const pending = pendingReviews.find((r) => r.report.id === focusedItem.reportMessageId) ?? null;
+    const reportMsg = state.messagesById[focusedItem.reportMessageId] ?? pending?.report ?? focusedItem.reportMessage;
+    if (!reportMsg) return [];
+    const corrMsg =
+      state.messagesById[focusedItem.correctionMessageId]
+      ?? pending?.pendingCorrections.find((c) => c.id === focusedItem.correctionMessageId)
+      ?? focusedItem.correctionMessage;
+    const isPending = Boolean(pending?.pendingCorrections.some((c) => c.id === focusedItem.correctionMessageId));
+    return [
+      buildReviewPair({
+        reportMsg,
+        correctionId: focusedItem.correctionMessageId,
+        correctionMsg: corrMsg,
+        authoritativePair: pending?.receiptsByCorrectionId[focusedItem.correctionMessageId] ?? null,
+        fallbackPair: reportMsg.reviewNotices?.[focusedItem.correctionMessageId] ?? null,
+        isPending,
+        resolvedByReportId: pending?.resolvedByReportId ?? focusedItem.resolvedByReportId,
+        state,
+        leadSessionId,
+      }),
+    ];
+  }
+
+  if (focusedItem.message.channelKind === 'lead_report') {
+    const pending = pendingReviews.find((r) => r.report.id === focusedItem.id);
+    if (!pending || pending.pendingCorrections.length === 0) return [];
+    const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
+    return pending.pendingCorrections.map((corr) =>
+      buildReviewPair({
+        reportMsg,
+        correctionId: corr.id,
+        correctionMsg: state.messagesById[corr.id] ?? corr,
+        authoritativePair: pending.receiptsByCorrectionId[corr.id] ?? null,
+        fallbackPair: reportMsg.reviewNotices?.[corr.id] ?? null,
+        isPending: true,
+        resolvedByReportId: pending.resolvedByReportId,
+        state,
+        leadSessionId,
+      }),
+    );
+  }
+
+  if (focusedItem.message.messageKind === 'correction' || focusedItem.message.correctsMessageId) {
+    const corrId = focusedItem.id;
+    const pairs: PeerBoardReviewPair[] = [];
+    for (const pending of pendingReviews) {
+      const corr = pending.pendingCorrections.find((c) => c.id === corrId);
+      if (!corr) continue;
+      const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
+      pairs.push(
+        buildReviewPair({
+          reportMsg,
+          correctionId: corrId,
+          correctionMsg: state.messagesById[corrId] ?? corr,
+          authoritativePair: pending.receiptsByCorrectionId[corrId] ?? null,
+          fallbackPair: reportMsg.reviewNotices?.[corrId] ?? null,
+          isPending: true,
+          resolvedByReportId: pending.resolvedByReportId,
+          state,
+          leadSessionId,
+        }),
+      );
+    }
+    return pairs;
+  }
+
+  return [];
+}
+
+export function resolveAmbientReviewPairs(params: {
+  state: OrcaBoardClientState;
+  pendingReviews: readonly OrcaBoardPendingReviewItem[];
+  leadSessionId: string;
+}): PeerBoardReviewPair[] {
+  const { state, pendingReviews, leadSessionId } = params;
+  const pairs: PeerBoardReviewPair[] = [];
+  for (const pending of getOpenPendingReviews(pendingReviews)) {
+    const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
+    for (const corr of pending.pendingCorrections) {
+      pairs.push(
+        buildReviewPair({
+          reportMsg,
+          correctionId: corr.id,
+          correctionMsg: state.messagesById[corr.id] ?? corr,
+          authoritativePair: pending.receiptsByCorrectionId[corr.id] ?? null,
+          fallbackPair: reportMsg.reviewNotices?.[corr.id] ?? null,
+          isPending: true,
+          resolvedByReportId: pending.resolvedByReportId,
+          state,
+          leadSessionId,
+        }),
+      );
+    }
+  }
+  return pairs;
+}
+
 export function buildPeerBoardTimelineItems(params: {
   state: OrcaBoardClientState;
   pendingReviews: readonly OrcaBoardPendingReviewItem[];
@@ -601,9 +833,12 @@ export function buildPeerBoardTimelineItems(params: {
       leadStatus.updatedAt ?? 0,
       reporterStatus.updatedAt ?? 0,
     );
-    const summaryText = correctionMsg && !isInvalidatedBoardStatus(correctionMsg.deliveryStatus)
-      ? correctionMsg.summary
-      : reportMsg.summary;
+    const summaryText =
+      correctionMsg && !isInvalidatedBoardStatus(correctionMsg.deliveryStatus)
+        ? correctionMsg.summary
+        : !isInvalidatedBoardStatus(reportMsg.deliveryStatus)
+          ? reportMsg.summary
+          : '';
 
     const addOne = (self: PeerBoardRecipientReviewStatus, other: PeerBoardRecipientReviewStatus) => {
       if (state.callerRole === 'worker' && self.targetSessionId !== state.callerSessionId) {
@@ -641,40 +876,43 @@ export function buildPeerBoardTimelineItems(params: {
     }
   };
 
-  for (const pending of pendingReviews) {
-    const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
-    const correctionById = new Map<string, OrcaBoardMessageSummary>();
-    for (const corr of pending.pendingCorrections) {
-      correctionById.set(corr.id, state.messagesById[corr.id] ?? corr);
+  if (state.channelKind !== 'peer') {
+    for (const pending of pendingReviews) {
+      const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
+      const correctionById = new Map<string, OrcaBoardMessageSummary>();
+      for (const corr of pending.pendingCorrections) {
+        correctionById.set(corr.id, state.messagesById[corr.id] ?? corr);
+      }
+      const corrIds = new Set<string>([
+        ...pending.pendingCorrections.map((c) => c.id),
+        ...Object.keys(pending.receiptsByCorrectionId),
+      ]);
+      for (const corrId of corrIds) {
+        const isStillPending = pending.pendingCorrections.some((c) => c.id === corrId);
+        pushPairNotices(
+          reportMsg,
+          corrId,
+          correctionById.get(corrId) ?? state.messagesById[corrId] ?? null,
+          pending.receiptsByCorrectionId[corrId] ?? null,
+          reportMsg.reviewNotices?.[corrId] ?? null,
+          isStillPending ? null : (pending.resolvedByReportId ?? 'resolved'),
+        );
+      }
     }
-    const corrIds = new Set<string>([
-      ...pending.pendingCorrections.map((c) => c.id),
-      ...Object.keys(pending.receiptsByCorrectionId),
-    ]);
-    for (const corrId of corrIds) {
-      pushPairNotices(
-        reportMsg,
-        corrId,
-        correctionById.get(corrId) ?? state.messagesById[corrId] ?? null,
-        pending.receiptsByCorrectionId[corrId] ?? null,
-        reportMsg.reviewNotices?.[corrId] ?? null,
-        pending.resolvedByReportId,
-      );
-    }
-  }
 
-  for (const item of messageItems) {
-    if (item.message.channelKind !== 'lead_report' || !item.message.reviewNotices) continue;
-    if (pendingByReportId.has(item.message.id)) continue;
-    for (const [corrId, pair] of Object.entries(item.message.reviewNotices)) {
-      pushPairNotices(
-        item.message,
-        corrId,
-        state.messagesById[corrId] ?? null,
-        null,
-        pair,
-        null,
-      );
+    for (const item of messageItems) {
+      if (item.message.channelKind !== 'lead_report' || !item.message.reviewNotices) continue;
+      if (pendingByReportId.has(item.message.id)) continue;
+      for (const [corrId, pair] of Object.entries(item.message.reviewNotices)) {
+        pushPairNotices(
+          item.message,
+          corrId,
+          state.messagesById[corrId] ?? null,
+          null,
+          pair,
+          null,
+        );
+      }
     }
   }
 
@@ -686,11 +924,26 @@ export function buildPeerBoardTimelineItems(params: {
   });
 
   if (filter === 'alerts') {
-    return combined.filter(
-      (item) =>
-        item.kind === 'review_notice'
-        || (item.kind === 'message' && (item.unaddressedCorrectionCount > 0 || item.message.messageKind === 'correction')),
-    );
+    const openPendingCorrIds = new Set<string>();
+    for (const r of getOpenPendingReviews(pendingReviews)) {
+      for (const c of r.pendingCorrections) openPendingCorrIds.add(c.id);
+    }
+    return combined.filter((item) => {
+      if (item.kind === 'review_notice') {
+        return (
+          item.reportStatus === 'pending_review'
+          || isUndeliveredTone(item.receipt.tone)
+          || item.receipt.tone === 'unknown'
+          || item.receipt.tone === 'queued'
+        );
+      }
+      return (
+        item.unaddressedCorrectionCount > 0
+        || openPendingCorrIds.has(item.id)
+        || isUndeliveredTone(item.receipt.tone)
+        || item.receipt.tone === 'unknown'
+      );
+    });
   }
   return combined;
 }
@@ -778,11 +1031,13 @@ function buildAvoidantArc(
   triggerPoint: PeerBoardPoint | null,
   width: number,
   height: number,
-): string {
+  truncateRatio = 1,
+): { path: string; endPoint: PeerBoardPoint } | null {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const distLen = Math.hypot(dx, dy);
-  if (distLen < 1) return '';
+  if (distLen < 1) return null;
+  const ratio = Math.max(0.25, Math.min(1, truncateRatio));
   const offsets = [28, -28, 0, 74, -74, 132, -132, 198, -198, 270, -270];
   for (const offset of offsets) {
     const cx = (from.x + to.x) / 2 - (dy * offset) / distLen;
@@ -825,16 +1080,60 @@ function buildAvoidantArc(
       lastFree = t;
     }
     if (!valid || firstFree < 0 || lastFree <= firstFree) continue;
+    const effectiveEnd = firstFree + (lastFree - firstFree) * ratio;
     const start = pointAt(firstFree);
-    const end = pointAt(lastFree);
-    const mid = pointAt((firstFree + lastFree) / 2);
+    const end = pointAt(effectiveEnd);
+    const mid = pointAt((firstFree + effectiveEnd) / 2);
     const ctrlX = 2 * mid[0] - (start[0] + end[0]) / 2;
     const ctrlY = 2 * mid[1] - (start[1] + end[1]) / 2;
-    return `M${start[0].toFixed(1)} ${start[1].toFixed(1)} Q${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${end[0].toFixed(1)} ${end[1].toFixed(1)}`;
+    return {
+      path: `M${start[0].toFixed(1)} ${start[1].toFixed(1)} Q${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${end[0].toFixed(1)} ${end[1].toFixed(1)}`,
+      endPoint: { x: end[0], y: end[1] },
+    };
   }
-  const mx = (from.x + to.x) / 2;
-  const my = (from.y + to.y) / 2 - 24;
-  return `M${from.x.toFixed(1)} ${from.y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
+  const endX = from.x + dx * ratio;
+  const endY = from.y + dy * ratio;
+  const mx = (from.x + endX) / 2;
+  const my = (from.y + endY) / 2 - 24;
+  return {
+    path: `M${from.x.toFixed(1)} ${from.y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`,
+    endPoint: { x: endX, y: endY },
+  };
+}
+
+function buildTriggerToLeadAlertArc(
+  triggerPoint: PeerBoardPoint,
+  leadNode: PeerBoardMapNodeLayout,
+  truncateRatio: number,
+): { path: string; endPoint: PeerBoardPoint } {
+  const dx = leadNode.x - triggerPoint.x;
+  const dy = leadNode.y - triggerPoint.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const chipHalfW = 54;
+  const chipHalfH = 17;
+  const scaleChip = Math.min(
+    Math.abs(ux) > 0.001 ? chipHalfW / Math.abs(ux) : Number.POSITIVE_INFINITY,
+    Math.abs(uy) > 0.001 ? chipHalfH / Math.abs(uy) : Number.POSITIVE_INFINITY,
+  );
+  const startX = triggerPoint.x + ux * (scaleChip + 3);
+  const startY = triggerPoint.y + uy * (scaleChip + 3);
+  const leadRadius = 36;
+  const fullEndX = leadNode.x - ux * leadRadius;
+  const fullEndY = leadNode.y - uy * leadRadius;
+  const ratio = Math.max(0.3, Math.min(1, truncateRatio));
+  const endX = startX + (fullEndX - startX) * ratio;
+  const endY = startY + (fullEndY - startY) * ratio;
+  const perpX = -uy;
+  const perpY = ux;
+  const bend = Math.min(26, dist * 0.14) * (dx >= 0 ? 1 : -1);
+  const ctrlX = (startX + endX) / 2 + perpX * bend;
+  const ctrlY = (startY + endY) / 2 + perpY * bend;
+  return {
+    path: `M${startX.toFixed(1)} ${startY.toFixed(1)} Q${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`,
+    endPoint: { x: endX, y: endY },
+  };
 }
 
 function chooseClearTriggerPoint(
@@ -893,29 +1192,32 @@ export function computePeerBoardMapLayout(params: {
   pendingReviews: readonly OrcaBoardPendingReviewItem[];
 }): PeerBoardMapLayout {
   const width = 960;
-  const height = 660;
   const workers = params.members.filter((m) => m.role === 'worker');
   const lead = params.members.find((m) => m.role === 'lead') ?? null;
+  const count = workers.length;
+  const useTwoRings = count > 8;
+  const height = useTwoRings ? 740 : 660;
 
   const nodes: PeerBoardMapNodeLayout[] = [];
   const queueCountOf = (sessionId: string): number =>
     computePeerBoardRecipientQueue({ sessionId, state: params.state, pendingReviews: params.pendingReviews }).entries.length;
   const busyOf = (sessionId: string): boolean => Boolean(params.state.liveQueue?.recipientBusyBySession[sessionId]);
+  const restoredOf = (sessionId: string): boolean | null =>
+    params.state.liveQueue ? (params.state.liveQueue.queueRestoredBySession[sessionId] ?? null) : null;
 
   if (lead) {
     nodes.push({
       member: lead,
       x: width / 2,
-      y: height / 2 + 12,
+      y: height / 2 + (useTwoRings ? 8 : 12),
       isLead: true,
       busy: busyOf(lead.sessionId),
+      restored: restoredOf(lead.sessionId),
       queueCount: queueCountOf(lead.sessionId),
     });
   }
 
-  const count = workers.length;
   if (count > 0) {
-    const useTwoRings = count > 8;
     const innerCount = useTwoRings ? Math.min(6, Math.floor(count / 2)) : count;
     const outerCount = count - innerCount;
     for (let idx = 0; idx < count; idx += 1) {
@@ -925,16 +1227,19 @@ export function computePeerBoardMapLayout(params: {
       const ringTotal = isOuter ? outerCount : innerCount;
       const angleOffset = isOuter ? -Math.PI / 2 + Math.PI / Math.max(1, ringTotal) : -Math.PI / 2;
       const angle = angleOffset + (ringIndex * Math.PI * 2) / Math.max(1, ringTotal);
-      const rx = useTwoRings ? (isOuter ? 378 : 228) : (count <= 3 ? 270 : 340);
-      const ry = useTwoRings ? (isOuter ? 238 : 148) : (count <= 3 ? 175 : 220);
+      const rx = useTwoRings ? (isOuter ? 396 : 216) : (count <= 3 ? 270 : 340);
+      const ry = useTwoRings ? (isOuter ? 274 : 148) : (count <= 3 ? 175 : 220);
+      const minY = useTwoRings ? 72 : 92;
+      const maxY = useTwoRings ? height - 76 : height - 96;
       const x = Math.max(88, Math.min(width - 88, width / 2 + Math.cos(angle) * rx));
-      const y = Math.max(92, Math.min(height - 96, height / 2 + 8 + Math.sin(angle) * ry));
+      const y = Math.max(minY, Math.min(maxY, height / 2 + 8 + Math.sin(angle) * ry));
       nodes.push({
         member: worker,
         x,
         y,
         isLead: false,
         busy: busyOf(worker.sessionId),
+        restored: restoredOf(worker.sessionId),
         queueCount: queueCountOf(worker.sessionId),
       });
     }
@@ -947,10 +1252,17 @@ export function computePeerBoardMapLayout(params: {
 
   const focused = params.focusedItem;
   const focusedNotice = focused?.kind === 'review_notice' ? focused : null;
+  const focusedPairs = resolveReviewPairsForItem({
+    focusedItem: focused,
+    state: params.state,
+    pendingReviews: params.pendingReviews,
+    leadSessionId: lead?.sessionId ?? '',
+  });
+  const primaryPair = focusedPairs[0] ?? null;
   const focusedMessage =
     focused?.kind === 'message'
       ? focused.message
-      : (focusedNotice?.correctionMessage ?? focusedNotice?.reportMessage ?? null);
+      : (focusedNotice?.correctionMessage ?? primaryPair?.correctionMessage ?? focusedNotice?.reportMessage ?? null);
 
   let triggerPoint: PeerBoardPoint | null = null;
   if (focusedNotice && focusedMessage) {
@@ -991,16 +1303,18 @@ export function computePeerBoardMapLayout(params: {
     const b = nodeBySessionId[link.memberBSessionId];
     if (!a || !b) continue;
     drawnPairs.add(pairKey);
-    const path = buildAvoidantArc(a, b, nodes, triggerPoint, width, height);
-    if (!path) continue;
+    const arc = buildAvoidantArc(a, b, nodes, triggerPoint, width, height);
+    if (!arc) continue;
     edges.push({
       id: `link:${link.id}`,
       fromSessionId: link.memberASessionId,
       toSessionId: link.memberBSessionId,
-      path,
+      path: arc.path,
+      endPoint: arc.endPoint,
       kind: 'link',
       unknown: false,
       blocked: false,
+      recorded: false,
     });
   }
 
@@ -1012,16 +1326,18 @@ export function computePeerBoardMapLayout(params: {
     const b = nodeBySessionId[item.recipientSessionId];
     if (!a || !b) continue;
     drawnPairs.add(pairKey);
-    const path = buildAvoidantArc(a, b, nodes, triggerPoint, width, height);
-    if (!path) continue;
+    const arc = buildAvoidantArc(a, b, nodes, triggerPoint, width, height);
+    if (!arc) continue;
     edges.push({
       id: `hist:${pairKey}`,
       fromSessionId: item.senderSessionId,
       toSessionId: item.recipientSessionId,
-      path,
+      path: arc.path,
+      endPoint: arc.endPoint,
       kind: 'history',
       unknown: false,
       blocked: false,
+      recorded: false,
     });
   }
 
@@ -1029,35 +1345,50 @@ export function computePeerBoardMapLayout(params: {
     const a = nodeBySessionId[focusedMessage.senderSessionId];
     const b = nodeBySessionId[focusedMessage.recipientSessionId];
     if (a && b) {
-      const path = buildAvoidantArc(a, b, nodes, triggerPoint, width, height);
-      if (path) {
+      const undelivered = !focusedNotice && Boolean(focused && isUndeliveredTone(focused.receipt.tone));
+      const unknown = !focusedNotice && focused?.receipt.tone === 'unknown';
+      const recorded = !focusedNotice && focused?.receipt.tone === 'recorded';
+      const truncateRatio = undelivered ? 0.56 : unknown ? 0.78 : 1;
+      const arc = buildAvoidantArc(a, b, nodes, triggerPoint, width, height, truncateRatio);
+      if (arc) {
         edges.push({
           id: `primary:${focusedMessage.id}`,
           fromSessionId: focusedMessage.senderSessionId,
           toSessionId: focusedMessage.recipientSessionId,
-          path,
+          path: arc.path,
+          endPoint: arc.endPoint,
           kind: focusedNotice ? 'secondary' : 'primary',
-          unknown: !focusedNotice && focused?.receipt.tone === 'unknown',
-          blocked: !focusedNotice && focused?.receipt.tone === 'blocked',
+          unknown,
+          blocked: undelivered,
+          recorded,
         });
       }
     }
   }
 
   if (focusedNotice && triggerPoint) {
-    const targetNode = nodeBySessionId[focusedNotice.recipientSessionId];
-    if (targetNode) {
-      const midX = (triggerPoint.x + targetNode.x) / 2 + (targetNode.x >= triggerPoint.x ? 22 : -22);
-      const midY = (triggerPoint.y + targetNode.y) / 2;
-      const alertPath = `M${triggerPoint.x.toFixed(1)} ${(triggerPoint.y + 18).toFixed(1)} Q${midX.toFixed(1)} ${midY.toFixed(1)} ${targetNode.x.toFixed(1)} ${(targetNode.y - 26).toFixed(1)}`;
+    const leadSession = primaryPair?.leadSessionId || lead?.sessionId || focusedNotice.recipientSessionId;
+    const leadNode = nodeBySessionId[leadSession];
+    const leadReceiptTone = primaryPair
+      ? primaryPair.leadStatus.receipt.tone
+      : focusedNotice.recipientRole === 'lead'
+        ? focusedNotice.receipt.tone
+        : (focusedNotice.otherReceipt?.receipt.tone ?? 'triggered');
+    if (leadNode) {
+      const leadBlocked = isUndeliveredTone(leadReceiptTone);
+      const leadUnknown = leadReceiptTone === 'unknown';
+      const truncateRatio = leadBlocked ? 0.58 : leadUnknown ? 0.78 : 1;
+      const alertArc = buildTriggerToLeadAlertArc(triggerPoint, leadNode, truncateRatio);
       edges.push({
-        id: `alert:${focusedNotice.id}`,
+        id: `alert:${focusedNotice.reportMessageId}:${focusedNotice.correctionMessageId}:lead`,
         fromSessionId: SYSTEM_REVIEW_SENDER_ID,
-        toSessionId: focusedNotice.recipientSessionId,
-        path: alertPath,
+        toSessionId: leadSession,
+        path: alertArc.path,
+        endPoint: alertArc.endPoint,
         kind: 'alert',
-        unknown: focusedNotice.receipt.tone === 'unknown',
-        blocked: focusedNotice.receipt.tone === 'rejected',
+        unknown: leadUnknown,
+        blocked: leadBlocked,
+        recorded: false,
       });
     }
   }
@@ -1076,11 +1407,12 @@ export function computePeerBoardFlowLayout(params: {
   members: readonly PeerBoardMemberInfo[];
   state: OrcaBoardClientState;
   pendingReviews: readonly OrcaBoardPendingReviewItem[];
+  bellCountBySession?: Readonly<Record<string, number>>;
 }): PeerBoardFlowLayout {
   const width = 960;
   const hubLeft = 312;
   const hubRight = 648;
-  const hubHeight = 200;
+  const hubHeight = 216;
 
   const leftMembers: PeerBoardMemberInfo[] = [];
   const rightMembers: PeerBoardMemberInfo[] = [];
@@ -1092,22 +1424,58 @@ export function computePeerBoardFlowLayout(params: {
     else rightMembers.push(w);
   });
 
-  const maxRows = Math.max(leftMembers.length, rightMembers.length, 2);
-  const rowStep = 76;
-  const topOffset = 68;
-  const height = Math.max(540, topOffset + maxRows * rowStep + 56);
+  const openBellCountBySession: Record<string, number> = {};
+  const leadIdFallback = lead?.sessionId ?? '';
+  for (const review of getOpenPendingReviews(params.pendingReviews)) {
+    const leadSession = review.report.recipientSessionId || leadIdFallback;
+    const reporterSession = review.report.senderSessionId;
+    const corrCount = review.pendingCorrections.length;
+    if (leadSession) {
+      openBellCountBySession[leadSession] = (openBellCountBySession[leadSession] ?? 0) + corrCount;
+    }
+    if (reporterSession) {
+      openBellCountBySession[reporterSession] = (openBellCountBySession[reporterSession] ?? 0) + corrCount;
+    }
+  }
+
+  const bellCountOf = (sessionId: string): number =>
+    Math.max(openBellCountBySession[sessionId] ?? 0, params.bellCountBySession?.[sessionId] ?? 0);
+
+  const bottomExtentOf = (sessionId: string): number => {
+    const count = bellCountOf(sessionId);
+    return count > 0 ? 30 + count * 27 - 3 : 28;
+  };
+
+  const stepAfter = (sessionId: string): number => Math.max(88, bottomExtentOf(sessionId) + 28 + 18);
+
+  const measureColumn = (list: readonly PeerBoardMemberInfo[]): { span: number; offsets: number[] } => {
+    if (list.length === 0) return { span: 0, offsets: [] };
+    const offsets: number[] = [28];
+    for (let i = 1; i < list.length; i += 1) {
+      offsets.push(offsets[i - 1]! + stepAfter(list[i - 1]!.sessionId));
+    }
+    const last = list[list.length - 1]!;
+    const span = offsets[offsets.length - 1]! + bottomExtentOf(last.sessionId);
+    return { span, offsets };
+  };
+
+  const leftMetric = measureColumn(leftMembers);
+  const rightMetric = measureColumn(rightMembers);
+  const height = Math.max(540, Math.max(leftMetric.span, rightMetric.span) + 96);
   const hubTop = Math.round((height - hubHeight) / 2);
 
   const queueCountOf = (sessionId: string): number =>
     computePeerBoardRecipientQueue({ sessionId, state: params.state, pendingReviews: params.pendingReviews }).entries.length;
   const busyOf = (sessionId: string): boolean => Boolean(params.state.liveQueue?.recipientBusyBySession[sessionId]);
+  const restoredOf = (sessionId: string): boolean | null =>
+    params.state.liveQueue ? (params.state.liveQueue.queueRestoredBySession[sessionId] ?? null) : null;
 
   const nodes: PeerBoardFlowNodeLayout[] = [];
   const nodeBySessionId: Record<string, PeerBoardFlowNodeLayout> = {};
 
+  const leftTop = Math.max(32, Math.round((height - leftMetric.span) / 2));
   leftMembers.forEach((member, idx) => {
-    const startY = Math.round((height - (leftMembers.length - 1) * rowStep) / 2);
-    const y = Math.max(60, startY + idx * rowStep);
+    const y = leftTop + leftMetric.offsets[idx]!;
     const node: PeerBoardFlowNodeLayout = {
       member,
       side: 'left',
@@ -1115,15 +1483,16 @@ export function computePeerBoardFlowLayout(params: {
       y,
       edgeX: 238,
       busy: busyOf(member.sessionId),
+      restored: restoredOf(member.sessionId),
       queueCount: queueCountOf(member.sessionId),
     };
     nodes.push(node);
     nodeBySessionId[member.sessionId] = node;
   });
 
+  const rightTop = Math.max(32, Math.round((height - rightMetric.span) / 2));
   rightMembers.forEach((member, idx) => {
-    const startY = Math.round((height - (rightMembers.length - 1) * rowStep) / 2);
-    const y = Math.max(60, startY + idx * rowStep);
+    const y = rightTop + rightMetric.offsets[idx]!;
     const node: PeerBoardFlowNodeLayout = {
       member,
       side: 'right',
@@ -1131,6 +1500,7 @@ export function computePeerBoardFlowLayout(params: {
       y,
       edgeX: 722,
       busy: busyOf(member.sessionId),
+      restored: restoredOf(member.sessionId),
       queueCount: queueCountOf(member.sessionId),
     };
     nodes.push(node);

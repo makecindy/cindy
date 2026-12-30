@@ -12,6 +12,7 @@ import {
   type OrcaBoardChannelKind,
   type OrcaBoardClientState,
   type OrcaBoardMessageDetailResponse,
+  type OrcaBoardMessageSummary,
   type OrcaBoardPendingReviewItem,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import {
@@ -21,6 +22,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isInvalidatedBoardStatus } from './orcaPeerBoardModel';
 
 const DEFAULT_SNAPSHOT_LIMIT = 50;
 const DEFAULT_DELTA_LIMIT = 200;
@@ -79,6 +81,112 @@ function buildScopeKey(params: {
   return `${params.ownerGen.dataOwnerId ?? ''}:${params.ownerGen.generation}::${params.accountScopeId}::${params.teamId}::${params.callerSessionId}::${params.callerRole}::${params.channelKind ?? 'all'}`;
 }
 
+function sanitizeBoardSummary(
+  item: OrcaBoardMessageSummary,
+  messagesById: Record<string, OrcaBoardMessageSummary>,
+): OrcaBoardMessageSummary {
+  const latest = messagesById[item.id];
+  if (latest) {
+    if (isInvalidatedBoardStatus(latest.deliveryStatus) || isInvalidatedBoardStatus(item.deliveryStatus)) {
+      return { ...item, ...latest, summary: '' };
+    }
+    if (
+      latest.changeSeq > item.changeSeq
+      || latest.revision > item.revision
+      || latest.deliveryStatus !== item.deliveryStatus
+    ) {
+      return { ...item, ...latest };
+    }
+    return item;
+  }
+  if (isInvalidatedBoardStatus(item.deliveryStatus)) {
+    return { ...item, summary: '' };
+  }
+  return item;
+}
+
+function sanitizeDetailResponse(
+  detail: OrcaBoardMessageDetailResponse,
+  messagesById: Record<string, OrcaBoardMessageSummary>,
+): OrcaBoardMessageDetailResponse {
+  const latest = messagesById[detail.message.id];
+  const isInvalid =
+    isInvalidatedBoardStatus(detail.message.deliveryStatus)
+    || Boolean(latest && isInvalidatedBoardStatus(latest.deliveryStatus));
+  const nextMessage = isInvalid
+    ? {
+        ...detail.message,
+        ...(latest ?? {}),
+        deliveryStatus: latest?.deliveryStatus ?? detail.message.deliveryStatus,
+        body: '',
+        summary: '',
+      }
+    : latest
+      ? {
+          ...detail.message,
+          deliveryStatus: latest.deliveryStatus,
+          errorCode: latest.errorCode,
+          errorMessage: latest.errorMessage,
+          mergedIntoMessageId: latest.mergedIntoMessageId,
+          updatedAt: Math.max(detail.message.updatedAt, latest.updatedAt),
+        }
+      : detail.message;
+  const adoptedMessages = detail.adoptedMessages.map((m) => sanitizeBoardSummary(m, messagesById));
+  const corrections = detail.corrections.map((m) => sanitizeBoardSummary(m, messagesById));
+  return {
+    ...detail,
+    message: nextMessage,
+    adoptedMessages,
+    corrections,
+  };
+}
+
+function isCachedDetailStale(
+  cached: OrcaBoardMessageDetailResponse,
+  messagesById: Record<string, OrcaBoardMessageSummary>,
+): boolean {
+  const latest = messagesById[cached.message.id];
+  if (latest) {
+    if (
+      isInvalidatedBoardStatus(latest.deliveryStatus)
+      || latest.changeSeq !== cached.message.changeSeq
+      || latest.revision !== cached.message.revision
+      || latest.deliveryStatus !== cached.message.deliveryStatus
+    ) {
+      return true;
+    }
+  }
+  for (const item of cached.adoptedMessages) {
+    const latestChild = messagesById[item.id];
+    if (
+      latestChild
+      && (
+        isInvalidatedBoardStatus(latestChild.deliveryStatus)
+        || latestChild.changeSeq !== item.changeSeq
+        || latestChild.revision !== item.revision
+        || latestChild.deliveryStatus !== item.deliveryStatus
+      )
+    ) {
+      return true;
+    }
+  }
+  for (const item of cached.corrections) {
+    const latestChild = messagesById[item.id];
+    if (
+      latestChild
+      && (
+        isInvalidatedBoardStatus(latestChild.deliveryStatus)
+        || latestChild.changeSeq !== item.changeSeq
+        || latestChild.revision !== item.revision
+        || latestChild.deliveryStatus !== item.deliveryStatus
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrcaPeerBoardSyncResult {
   const {
     open,
@@ -135,7 +243,9 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   const liveQueueQueuedMicrotaskRef = useRef(false);
   const activePageOriginKeyRef = useRef<string | null>(null);
   const detailSeqRef = useRef(0);
+  const detailStateRef = useRef<OrcaPeerBoardDetailState>(detailState);
   const detailCacheRef = useRef<Map<string, OrcaBoardMessageDetailResponse>>(new Map());
+  const loadMessageDetailRef = useRef<(messageId: string) => Promise<void>>(async () => undefined);
   const scheduleDeltaSyncRef = useRef<() => void>(() => undefined);
   const scheduleLiveQueueRefreshRef = useRef<(includeReviews: boolean) => void>(() => undefined);
   const readCountsRef = useRef<OrcaPeerBoardReadCounts>({
@@ -147,12 +257,74 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     details: 0,
   });
 
+  const commitDetailState = useCallback((next: OrcaPeerBoardDetailState) => {
+    detailStateRef.current = next;
+    if (mountedRef.current) {
+      setDetailState(next);
+    }
+  }, []);
+
   const commitState = useCallback((next: OrcaBoardClientState) => {
     stateRef.current = next;
     if (mountedRef.current) {
       setBoardState(next);
     }
-  }, []);
+    for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
+      if (isCachedDetailStale(cachedDetail, next.messagesById)) {
+        detailCacheRef.current.delete(cacheKey);
+      }
+    }
+    const curDetail = detailStateRef.current;
+    if (!curDetail.messageId) return;
+    const latest = next.messagesById[curDetail.messageId];
+    if (latest && isInvalidatedBoardStatus(latest.deliveryStatus)) {
+      detailSeqRef.current += 1;
+      for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
+        if (cachedDetail.message.id === latest.id) {
+          detailCacheRef.current.delete(cacheKey);
+        }
+      }
+      commitDetailState({
+        messageId: latest.id,
+        loading: false,
+        errorCode: null,
+        errorMessage: null,
+        detail: {
+          ok: true,
+          message: { ...latest, body: '', summary: '' },
+          adoptedMessages: (curDetail.detail?.adoptedMessages ?? []).map((m) =>
+            sanitizeBoardSummary(m, next.messagesById),
+          ),
+          corrections: (curDetail.detail?.corrections ?? []).map((m) =>
+            sanitizeBoardSummary(m, next.messagesById),
+          ),
+        },
+      });
+      return;
+    }
+    if (curDetail.detail && (!latest || !isInvalidatedBoardStatus(latest.deliveryStatus))) {
+      if (latest && latest.revision !== curDetail.detail.message.revision) {
+        queueMicrotask(() => {
+          if (detailStateRef.current.messageId === latest.id) {
+            void loadMessageDetailRef.current(latest.id);
+          }
+        });
+        return;
+      }
+      const sanitized = sanitizeDetailResponse(curDetail.detail, next.messagesById);
+      const changed =
+        sanitized.message.deliveryStatus !== curDetail.detail.message.deliveryStatus
+        || sanitized.message.updatedAt !== curDetail.detail.message.updatedAt
+        || sanitized.adoptedMessages.some((m, i) => m !== curDetail.detail!.adoptedMessages[i])
+        || sanitized.corrections.some((m, i) => m !== curDetail.detail!.corrections[i]);
+      if (changed) {
+        commitDetailState({
+          ...curDetail,
+          detail: sanitized,
+        });
+      }
+    }
+  }, [commitDetailState]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -209,13 +381,14 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
       commitState(nextState);
       if (nextState.needsFullReset) {
         setPendingReviews([]);
+        detailSeqRef.current += 1;
         detailCacheRef.current.clear();
-        setDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
+        commitDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
       }
       setErrorCode(code);
       setErrorMessage(message);
     },
-    [commitState, isLiveQueueTokenCurrent, isSnapshotTokenCurrent],
+    [commitDetailState, commitState, isLiveQueueTokenCurrent, isSnapshotTokenCurrent],
   );
 
   const fetchPendingReviewsForToken = useCallback(
@@ -525,6 +698,11 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           )
         ) {
           shouldRefreshReviews = true;
+          for (const [cacheKey, cachedDetail] of detailCacheRef.current.entries()) {
+            if (cachedDetail.message.channelKind === 'lead_report') {
+              detailCacheRef.current.delete(cacheKey);
+            }
+          }
         }
         const next = applyBoardDelta(stateRef.current, res, { loadToken });
         commitState(next);
@@ -679,28 +857,50 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
   ]);
 
   const loadMessageDetail = useCallback(
-    async (messageId: string): Promise<void> => {
+    async (messageId: string, retryOnEdit = true): Promise<void> => {
       const api = window.electronAPI?.orcaPeerCollab;
       if (!open || !enabled || !api?.getMessageDetail || !messageId.trim()) return;
+      const seq = ++detailSeqRef.current;
       const ownerGen = getDataOwnerGeneration();
       const scopeKey = activeScopeKeyRef.current;
       const snapshotLoadToken = stateRef.current.snapshotLoadToken;
       const known = stateRef.current.messagesById[messageId];
+      if (known && isInvalidatedBoardStatus(known.deliveryStatus)) {
+        for (const [key, entry] of detailCacheRef.current.entries()) {
+          if (entry.message.id === messageId) {
+            detailCacheRef.current.delete(key);
+          }
+        }
+        if (known.channelKind !== 'lead_report' && known.adoptedMessageIds.length === 0) {
+          commitDetailState({
+            messageId,
+            loading: false,
+            errorCode: null,
+            errorMessage: null,
+            detail: {
+              ok: true,
+              message: { ...known, body: '', summary: '' },
+              adoptedMessages: [],
+              corrections: [],
+            },
+          });
+          return;
+        }
+      }
       const cacheKey = `${scopeKey}::${messageId}::${known?.changeSeq ?? 'x'}::${known?.revision ?? 'x'}`;
       const cached = detailCacheRef.current.get(cacheKey);
-      if (cached) {
-        setDetailState({
+      if (cached && !isCachedDetailStale(cached, stateRef.current.messagesById)) {
+        commitDetailState({
           messageId,
           loading: false,
           errorCode: null,
           errorMessage: null,
-          detail: cached,
+          detail: sanitizeDetailResponse(cached, stateRef.current.messagesById),
         });
         return;
       }
 
-      const seq = ++detailSeqRef.current;
-      setDetailState({
+      commitDetailState({
         messageId,
         loading: true,
         errorCode: null,
@@ -730,7 +930,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
             applyGuardedFailure(scopeKey, ownerGen, snapshotLoadToken, res.errorCode, res.message);
             return;
           }
-          setDetailState({
+          commitDetailState({
             messageId,
             loading: false,
             errorCode: res.errorCode,
@@ -739,19 +939,47 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
           });
           return;
         }
-        detailCacheRef.current.set(cacheKey, res);
-        setDetailState({
+        if (res.message.id !== messageId) {
+          return;
+        }
+        const latestNow = stateRef.current.messagesById[messageId];
+        if (latestNow && isInvalidatedBoardStatus(latestNow.deliveryStatus)) {
+          const masked = sanitizeDetailResponse(res, stateRef.current.messagesById);
+          commitDetailState({
+            messageId,
+            loading: false,
+            errorCode: null,
+            errorMessage: null,
+            detail: masked,
+          });
+          return;
+        }
+        if (
+          retryOnEdit
+          && latestNow
+          && !isInvalidatedBoardStatus(latestNow.deliveryStatus)
+          && (latestNow.revision > res.message.revision || latestNow.changeSeq > res.message.changeSeq)
+        ) {
+          void loadMessageDetail(messageId, false);
+          return;
+        }
+        const sanitized = sanitizeDetailResponse(res, stateRef.current.messagesById);
+        if (!isInvalidatedBoardStatus(sanitized.message.deliveryStatus)) {
+          const finalKey = `${scopeKey}::${messageId}::${latestNow?.changeSeq ?? sanitized.message.changeSeq}::${latestNow?.revision ?? sanitized.message.revision}`;
+          detailCacheRef.current.set(finalKey, sanitized);
+        }
+        commitDetailState({
           messageId,
           loading: false,
           errorCode: null,
           errorMessage: null,
-          detail: res,
+          detail: sanitized,
         });
       } catch (err) {
         if (!isSnapshotTokenCurrent(scopeKey, ownerGen, snapshotLoadToken) || seq !== detailSeqRef.current) {
           return;
         }
-        setDetailState({
+        commitDetailState({
           messageId,
           loading: false,
           errorCode: 'READ_FAILED',
@@ -760,19 +988,21 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
         });
       }
     },
-    [applyGuardedFailure, callerRole, callerSessionId, enabled, isSnapshotTokenCurrent, open, teamId],
+    [applyGuardedFailure, callerRole, callerSessionId, commitDetailState, enabled, isSnapshotTokenCurrent, open, teamId],
   );
+
+  loadMessageDetailRef.current = loadMessageDetail;
 
   const clearMessageDetail = useCallback(() => {
     detailSeqRef.current += 1;
-    setDetailState({
+    commitDetailState({
       messageId: null,
       loading: false,
       errorCode: null,
       errorMessage: null,
       detail: null,
     });
-  }, []);
+  }, [commitDetailState]);
 
   useEffect(() => {
     const baseEmpty = createEmptyOrcaBoardState({
@@ -799,7 +1029,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     detailSeqRef.current += 1;
     detailCacheRef.current.clear();
     setPendingReviews([]);
-    setDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
+    commitDetailState({ messageId: null, loading: false, errorCode: null, errorMessage: null, detail: null });
 
     if (!open || !teamId || !callerSessionId) {
       commitState({
@@ -832,6 +1062,7 @@ export function useOrcaPeerBoardSync(params: UseOrcaPeerBoardSyncParams): UseOrc
     callerRole,
     callerSessionId,
     channelKind,
+    commitDetailState,
     commitState,
     enabled,
     loadSnapshotInternal,

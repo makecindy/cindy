@@ -27581,8 +27581,8 @@
       "labelLocked": "Le libellé de ce Worker est référencé par un plan d'équipe de plugin actif et ne peut pas être modifié avant la fin du plan. Modifiez le nom du rôle ou libérez d'abord le Worker."
     },
     "peerBoard": {
-      "entryButton": "Activité",
-      "title": "Activité de collaboration",
+      "entryButton": "Activité d’équipe",
+      "title": "Activité d’équipe",
       "subtitle": "{{members}} membres · {{messages}} messages",
       "backToTeam": "Retour à l’équipe",
       "readOnlyNote": "Lecture seule",
@@ -27606,7 +27606,7 @@
         "unauthorized": "Accès refusé à ce tableau d’activité.",
         "teamDeleted": "Cette équipe n’est plus disponible."
       },
-      "pendingReviewsBadge": "{{count}} révisions en attente",
+      "pendingReviewsBadge": "{{count}} rapports à réviser",
       "canvasEmptyHint": "Aucun message de collaboration dans ce canal.",
       "inspectMemberQueue": "Voir la file de {{name}}",
       "memberBusy": "Occupé",
@@ -27615,19 +27615,27 @@
       "queuePopoverTitle": "File · {{name}}",
       "queueCountText": "{{count}} en attente",
       "queueEmpty": "Aucun message en attente",
-      "hubTitle": "Centre d’activité",
+      "hubTitle": "Centre de messages",
       "hub": {
         "idle": "En attente d’activité",
-        "reviewTriggered": "Alerte de révision déclenchée",
-        "reviewResolved": "Révision résolue",
+        "reviewTriggered": "Preuve modifiée · révision déclenchée",
+        "reviewResolved": "Rapport mis à jour, révision terminée",
         "cancelled": "Annulé avant remise",
-        "disconnected": "Annulé après déconnexion",
+        "disconnected": "Lien rompu, non livré",
         "merged": "Fusionné dans un autre envoi",
-        "correctionAdopted": "Correction intégrée au rapport",
+        "correctionAdopted": "Correction adoptée dans le rapport",
         "correctionUnadopted": "Correction en attente de révision",
         "reportNeedsReview": "Rapport à vérifier ({{count}})",
-        "directReport": "Rapport direct au Lead",
-        "peerLinked": "Échange entre pairs"
+        "directReport": "Rapport direct",
+        "peerLinked": "Pairs connectés",
+        "removed": "Livraison supprimée par le destinataire",
+        "rejected": "Livraison refusée",
+        "skippedInactive": "Destinataire inactif, ignoré",
+        "unknown": "Résultat de livraison inconnu",
+        "correctionNeedsReview": "Message cité corrigé · révision en attente",
+        "correctionPartiallyAdopted": "Révision en attente sur certains rapports",
+        "correctionUnreferenced": "Pas encore citée dans les rapports chargés",
+        "directReportRecorded": "Rapport enregistré"
       },
       "legend": {
         "peerMessage": "Message pair",
@@ -27665,7 +27673,10 @@
         "adoptedTitle": "Preuves intégrées",
         "unaddressedTitle": "Corrections non traitées ({{count}})",
         "correctionsTitle": "Corrections associées",
-        "independentDeliveryNote": "Les alertes destinées au Lead et au rapporteur sont suivies séparément."
+        "independentDeliveryNote": "Les alertes destinées au Lead et au rapporteur sont suivies séparément.",
+        "affectedReportsTitle": "Concerne {{count}} rapports à réviser",
+        "loadedCorrectionsTitle": "Corrections chargées visant ce message",
+        "loadedCorrectionsScopeNote": "Seules les corrections des pages déjà chargées sont affichées ; l’historique plus ancien n’est pas interrogé."
       },
       "receipt": {
         "accepted": "Accepté",
@@ -27685,8 +27696,20 @@
         "cancelled": "Annulé",
         "merged": "Fusionné",
         "skippedInactive": "Ignoré (inactif)",
-        "pending": "En attente"
-      }
+        "pending": "En attente",
+        "recorded": "Enregistré",
+        "queuedPausedHeld": "En file · retenu · en pause",
+        "queuedPausedHeldPos": "En file #{{position}} · retenu · en pause"
+      },
+      "backToPrevious": "Retour",
+      "replayPath": "Rejouer le trajet",
+      "originalReporterShort": "Rapporteur",
+      "queueStateUnknown": "État de file inconnu",
+      "queueRestoringShort": "Restauration de la file",
+      "queueNotRestored": "La file n’est pas encore restaurée ; son état et son activité sont inconnus.",
+      "queueVisibleCountText": "{{count}} éléments visibles en file",
+      "queueVisibleEmpty": "Aucun élément visible en file",
+      "queueFullOrderNote": "Les positions suivent la file complète du destinataire ; les saisies ordinaires précédentes ne sont pas affichées."
     }
   },
   "splitGroup": {

@@ -27055,15 +27055,15 @@
       "labelLocked": "此 Worker 之標識已為方行之法器團隊計畫所引，計畫未畢不得改；可改角色名，或先釋此 Worker。"
     },
     "peerBoard": {
-      "entryButton": "協同動態",
-      "title": "協同動態",
+      "entryButton": "協作動態",
+      "title": "協作動態",
       "subtitle": "{{members}} 員 · {{messages}} 札",
       "backToTeam": "返團隊",
       "readOnlyNote": "唯覽",
       "viewModeGroup": "檢視切換",
       "view": {
-        "map": "輿圖",
-        "center": "流向"
+        "map": "關係圖",
+        "center": "訊息流"
       },
       "channelGroup": "渠道篩選",
       "channel": {
@@ -27080,7 +27080,7 @@
         "unauthorized": "無權覽此協同動態。",
         "teamDeleted": "此團隊已不存。"
       },
-      "pendingReviewsBadge": "{{count}} 項待複核",
+      "pendingReviewsBadge": "{{count}} 份稟報待複核",
       "canvasEmptyHint": "此渠道尚無往來訊息。",
       "inspectMemberQueue": "覽 {{name}} 候列",
       "memberBusy": "治事中",
@@ -27089,19 +27089,27 @@
       "queuePopoverTitle": "{{name}} 候列",
       "queueCountText": "{{count}} 札候遞",
       "queueEmpty": "無候遞之札",
-      "hubTitle": "協同中樞",
+      "hubTitle": "協同訊息中樞",
       "hub": {
         "idle": "靜候動態",
-        "reviewTriggered": "已發複核之警",
-        "reviewResolved": "複核已畢",
+        "reviewTriggered": "稟據有易 · 啟複核",
+        "reviewResolved": "稟報已更，複核既畢",
         "cancelled": "未遞先撤",
-        "disconnected": "斷交作廢",
+        "disconnected": "連結已絕，未達",
         "merged": "已併他遞",
-        "correctionAdopted": "勘誤已採入呈報",
+        "correctionAdopted": "更正已納於稟報",
         "correctionUnadopted": "勘誤尚待複核",
         "reportNeedsReview": "呈報待複核（{{count}} 項）",
-        "directReport": "直呈 Lead",
-        "peerLinked": "同儕互通"
+        "directReport": "直呈稟報",
+        "peerLinked": "雙侶已通",
+        "removed": "投遞為受者所除",
+        "rejected": "投遞見拒",
+        "skippedInactive": "受者未起，略之",
+        "unknown": "投遞果報未明",
+        "correctionNeedsReview": "所引之訊已更 · 待複核",
+        "correctionPartiallyAdopted": "尚有稟報待複核",
+        "correctionUnreferenced": "未見稟報所引",
+        "directReportRecorded": "稟報已錄"
       },
       "legend": {
         "peerMessage": "同儕訊息",
@@ -27139,15 +27147,18 @@
         "adoptedTitle": "已採同儕之據",
         "unaddressedTitle": "未應之勘誤（{{count}}）",
         "correctionsTitle": "關聯勘誤",
-        "independentDeliveryNote": "致 Lead 與原呈報者之警各自獨記。"
+        "independentDeliveryNote": "致 Lead 與原呈報者之警各自獨記。",
+        "affectedReportsTitle": "涉 {{count}} 份待複核稟報",
+        "loadedCorrectionsTitle": "已載相關更正",
+        "loadedCorrectionsScopeNote": "僅列今已載頁中指此訊之更正，往昔未溯。"
       },
       "receipt": {
         "accepted": "已納",
         "active": "治事中",
         "queued": "候遞中",
         "queuedPos": "候遞第 {{position}} 位",
-        "queuedHeld": "候遞（暫留）",
-        "queuedHeldPos": "候遞第 {{position}} 位（暫留）",
+        "queuedHeld": "候列（暫留）",
+        "queuedHeldPos": "候列第 {{position}} 位（暫留）",
         "queuedPaused": "候遞（佇列暫歇）",
         "queuedPausedPos": "候遞第 {{position}} 位（佇列暫歇）",
         "heldShort": "暫留",
@@ -27159,8 +27170,20 @@
         "cancelled": "已撤",
         "merged": "已併",
         "skippedInactive": "已略（未躍）",
-        "pending": "待辦"
-      }
+        "pending": "待辦",
+        "recorded": "已錄",
+        "queuedPausedHeld": "候列（暫留 · 列止）",
+        "queuedPausedHeldPos": "候列第 {{position}} 位（暫留 · 列止）"
+      },
+      "backToPrevious": "返前一筆",
+      "replayPath": "重演其徑",
+      "originalReporterShort": "原稟報者",
+      "queueStateUnknown": "佇列未明",
+      "queueRestoringShort": "佇列待復",
+      "queueNotRestored": "佇列尚未復原，候列與忙閒皆未可知。",
+      "queueVisibleCountText": "{{count}} 筆可見協同候列",
+      "queueVisibleEmpty": "今無可見協同候列",
+      "queueFullOrderNote": "位次依收件成員全列而計，前序常言不列於此。"
     }
   },
   "splitGroup": {

@@ -27240,15 +27240,15 @@
       "labelLocked": "This worker's label is referenced by an active plugin team plan and can't be changed until the plan finishes. Change the role name, or release the worker first."
     },
     "peerBoard": {
-      "entryButton": "Activity Board",
-      "title": "Collaboration Activity",
+      "entryButton": "Team Activity",
+      "title": "Team Activity",
       "subtitle": "{{members}} members · {{messages}} messages",
       "backToTeam": "Back to team",
       "readOnlyNote": "Read-only view",
       "viewModeGroup": "Board view mode",
       "view": {
         "map": "Map",
-        "center": "Flow"
+        "center": "Message flow"
       },
       "channelGroup": "Channel filter",
       "channel": {
@@ -27265,7 +27265,7 @@
         "unauthorized": "You do not have access to this activity board.",
         "teamDeleted": "This team is no longer available."
       },
-      "pendingReviewsBadge": "{{count}} pending review",
+      "pendingReviewsBadge": "{{count}} reports pending review",
       "canvasEmptyHint": "No collaboration messages in this channel yet.",
       "inspectMemberQueue": "Inspect queue for {{name}}",
       "memberBusy": "Busy",
@@ -27274,19 +27274,27 @@
       "queuePopoverTitle": "Queue · {{name}}",
       "queueCountText": "{{count}} queued",
       "queueEmpty": "No queued messages",
-      "hubTitle": "Activity Hub",
+      "hubTitle": "Collaboration Message Center",
       "hub": {
         "idle": "Waiting for activity",
-        "reviewTriggered": "Review reminder triggered",
-        "reviewResolved": "Review resolved",
+        "reviewTriggered": "Report evidence changed · review triggered",
+        "reviewResolved": "Report updated, review complete",
         "cancelled": "Cancelled before delivery",
-        "disconnected": "Voided after disconnect",
+        "disconnected": "Link disconnected, not delivered",
         "merged": "Merged into another delivery",
         "correctionAdopted": "Correction adopted in report",
         "correctionUnadopted": "Correction awaiting review",
         "reportNeedsReview": "Report needs review ({{count}})",
-        "directReport": "Direct report to Lead",
-        "peerLinked": "Peer exchange"
+        "directReport": "Direct report",
+        "peerLinked": "Peers linked",
+        "removed": "Delivery removed by recipient",
+        "rejected": "Delivery rejected",
+        "skippedInactive": "Recipient inactive, skipped",
+        "unknown": "Delivery outcome unknown",
+        "correctionNeedsReview": "Corrected cited evidence · pending review",
+        "correctionPartiallyAdopted": "Pending review on some reports",
+        "correctionUnreferenced": "Not yet cited by any loaded report",
+        "directReportRecorded": "Report recorded"
       },
       "legend": {
         "peerMessage": "Peer message",
@@ -27324,7 +27332,10 @@
         "adoptedTitle": "Adopted peer evidence",
         "unaddressedTitle": "Unaddressed corrections ({{count}})",
         "correctionsTitle": "Related corrections",
-        "independentDeliveryNote": "Lead and reporter reminders are tracked independently."
+        "independentDeliveryNote": "Lead and reporter reminders are tracked independently.",
+        "affectedReportsTitle": "Affects {{count}} reports pending review",
+        "loadedCorrectionsTitle": "Loaded corrections referencing this message",
+        "loadedCorrectionsScopeNote": "Only corrections in currently loaded pages are shown; older history is not reverse-queried."
       },
       "receipt": {
         "accepted": "Accepted",
@@ -27344,8 +27355,20 @@
         "cancelled": "Cancelled",
         "merged": "Merged",
         "skippedInactive": "Skipped (inactive)",
-        "pending": "Pending"
-      }
+        "pending": "Pending",
+        "recorded": "Recorded",
+        "queuedPausedHeld": "Queued · held · paused",
+        "queuedPausedHeldPos": "Queued #{{position}} · held · paused"
+      },
+      "backToPrevious": "Back",
+      "replayPath": "Replay path",
+      "originalReporterShort": "Reporter",
+      "queueStateUnknown": "Queue state unknown",
+      "queueRestoringShort": "Queue restoring",
+      "queueNotRestored": "Queue has not finished restoring; busy and queued states are unknown.",
+      "queueVisibleCountText": "{{count}} visible collaboration items queued",
+      "queueVisibleEmpty": "No visible collaboration items queued",
+      "queueFullOrderNote": "Positions follow the recipient full queue; ordinary inputs ahead are not shown here."
     }
   },
   "splitGroup": {

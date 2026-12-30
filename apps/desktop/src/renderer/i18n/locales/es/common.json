@@ -27581,8 +27581,8 @@
       "labelLocked": "La etiqueta de este Worker está referenciada en un plan de equipo de un complemento activo y no se puede cambiar hasta que finalice el plan. Cambia el nombre del rol o libera primero al Worker."
     },
     "peerBoard": {
-      "entryButton": "Actividad",
-      "title": "Actividad de Colaboración",
+      "entryButton": "Actividad del equipo",
+      "title": "Actividad del equipo",
       "subtitle": "{{members}} miembros · {{messages}} mensajes",
       "backToTeam": "Volver al equipo",
       "readOnlyNote": "Solo lectura",
@@ -27606,7 +27606,7 @@
         "unauthorized": "Sin acceso a este tablero de actividad.",
         "teamDeleted": "Este equipo ya no está disponible."
       },
-      "pendingReviewsBadge": "{{count}} pendientes de revisión",
+      "pendingReviewsBadge": "{{count}} informes por revisar",
       "canvasEmptyHint": "Aún no hay mensajes de colaboración en este canal.",
       "inspectMemberQueue": "Ver cola de {{name}}",
       "memberBusy": "Ocupado",
@@ -27615,19 +27615,27 @@
       "queuePopoverTitle": "Cola · {{name}}",
       "queueCountText": "{{count}} en cola",
       "queueEmpty": "No hay mensajes en cola",
-      "hubTitle": "Centro de actividad",
+      "hubTitle": "Centro de mensajes",
       "hub": {
         "idle": "En espera de actividad",
-        "reviewTriggered": "Aviso de revisión activado",
-        "reviewResolved": "Revisión resuelta",
+        "reviewTriggered": "Evidencia modificada · revisión activada",
+        "reviewResolved": "Informe actualizado, revisión completa",
         "cancelled": "Cancelado antes de entrega",
-        "disconnected": "Anulado al desconectar",
+        "disconnected": "Enlace desconectado, no entregado",
         "merged": "Fusionado con otra entrega",
-        "correctionAdopted": "Corrección adoptada en informe",
+        "correctionAdopted": "Corrección adoptada en el informe",
         "correctionUnadopted": "Corrección pendiente de revisión",
         "reportNeedsReview": "Informe requiere revisión ({{count}})",
-        "directReport": "Informe directo a Lead",
-        "peerLinked": "Intercambio entre pares"
+        "directReport": "Informe directo",
+        "peerLinked": "Pares conectados",
+        "removed": "Entrega eliminada por el destinatario",
+        "rejected": "Entrega rechazada",
+        "skippedInactive": "Destinatario inactivo, omitido",
+        "unknown": "Resultado de entrega desconocido",
+        "correctionNeedsReview": "Mensaje citado corregido · revisión pendiente",
+        "correctionPartiallyAdopted": "Revisión pendiente en algunos informes",
+        "correctionUnreferenced": "Aún no citada en informes cargados",
+        "directReportRecorded": "Informe registrado"
       },
       "legend": {
         "peerMessage": "Mensaje entre pares",
@@ -27665,7 +27673,10 @@
         "adoptedTitle": "Evidencia adoptada",
         "unaddressedTitle": "Correcciones sin atender ({{count}})",
         "correctionsTitle": "Correcciones relacionadas",
-        "independentDeliveryNote": "Los avisos a Lead y al emisor original se rastrean de forma independiente."
+        "independentDeliveryNote": "Los avisos a Lead y al emisor original se rastrean de forma independiente.",
+        "affectedReportsTitle": "Afecta a {{count}} informes por revisar",
+        "loadedCorrectionsTitle": "Correcciones cargadas de este mensaje",
+        "loadedCorrectionsScopeNote": "Solo se muestran correcciones de las páginas cargadas; el historial anterior no se consulta."
       },
       "receipt": {
         "accepted": "Aceptado",
@@ -27685,8 +27696,20 @@
         "cancelled": "Cancelado",
         "merged": "Fusionado",
         "skippedInactive": "Omitido (inactivo)",
-        "pending": "Pendiente"
-      }
+        "pending": "Pendiente",
+        "recorded": "Registrado",
+        "queuedPausedHeld": "En cola · retenido · pausado",
+        "queuedPausedHeldPos": "En cola #{{position}} · retenido · pausado"
+      },
+      "backToPrevious": "Volver",
+      "replayPath": "Repetir recorrido",
+      "originalReporterShort": "Informante",
+      "queueStateUnknown": "Estado de cola desconocido",
+      "queueRestoringShort": "Restaurando cola",
+      "queueNotRestored": "La cola aún no termina de restaurarse; el estado de actividad y espera es desconocido.",
+      "queueVisibleCountText": "{{count}} elementos visibles en cola",
+      "queueVisibleEmpty": "No hay elementos visibles en cola",
+      "queueFullOrderNote": "Las posiciones reflejan la cola completa del destinatario; las entradas normales previas no se muestran aquí."
     }
   },
   "splitGroup": {

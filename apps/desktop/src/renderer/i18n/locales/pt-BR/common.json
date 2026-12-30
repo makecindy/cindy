@@ -27581,8 +27581,8 @@
       "labelLocked": "O rótulo deste Worker é referenciado por um plano de equipe de plugin ativo e não pode ser alterado até o plano terminar. Altere o nome da função ou libere o Worker primeiro."
     },
     "peerBoard": {
-      "entryButton": "Atividade",
-      "title": "Atividade de Colaboração",
+      "entryButton": "Atividade da equipe",
+      "title": "Atividade da equipe",
       "subtitle": "{{members}} membros · {{messages}} mensagens",
       "backToTeam": "Voltar à equipe",
       "readOnlyNote": "Somente leitura",
@@ -27606,7 +27606,7 @@
         "unauthorized": "Sem acesso a este painel de atividade.",
         "teamDeleted": "Esta equipe não está mais disponível."
       },
-      "pendingReviewsBadge": "{{count}} revisões pendentes",
+      "pendingReviewsBadge": "{{count}} relatórios para revisar",
       "canvasEmptyHint": "Ainda não há mensagens de colaboração neste canal.",
       "inspectMemberQueue": "Ver fila de {{name}}",
       "memberBusy": "Ocupado",
@@ -27615,19 +27615,27 @@
       "queuePopoverTitle": "Fila · {{name}}",
       "queueCountText": "{{count}} na fila",
       "queueEmpty": "Nenhuma mensagem na fila",
-      "hubTitle": "Centro de atividade",
+      "hubTitle": "Central de mensagens",
       "hub": {
         "idle": "Aguardando atividade",
-        "reviewTriggered": "Aviso de revisão disparado",
-        "reviewResolved": "Revisão concluída",
+        "reviewTriggered": "Evidência alterada · revisão acionada",
+        "reviewResolved": "Relatório atualizado, revisão concluída",
         "cancelled": "Cancelada antes da entrega",
-        "disconnected": "Invalidada após desconexão",
+        "disconnected": "Conexão encerrada, não entregue",
         "merged": "Mesclada em outra entrega",
         "correctionAdopted": "Correção adotada no relatório",
         "correctionUnadopted": "Correção aguardando revisão",
         "reportNeedsReview": "Relatório precisa de revisão ({{count}})",
-        "directReport": "Relatório direto ao Lead",
-        "peerLinked": "Troca entre pares"
+        "directReport": "Relatório direto",
+        "peerLinked": "Pares conectados",
+        "removed": "Entrega removida pelo destinatário",
+        "rejected": "Entrega rejeitada",
+        "skippedInactive": "Destinatário inativo, ignorado",
+        "unknown": "Resultado da entrega desconhecido",
+        "correctionNeedsReview": "Mensagem citada corrigida · revisão pendente",
+        "correctionPartiallyAdopted": "Revisão pendente em alguns relatórios",
+        "correctionUnreferenced": "Ainda não citada nos relatórios carregados",
+        "directReportRecorded": "Relatório registrado"
       },
       "legend": {
         "peerMessage": "Mensagem entre pares",
@@ -27665,15 +27673,18 @@
         "adoptedTitle": "Evidências adotadas",
         "unaddressedTitle": "Correções pendentes ({{count}})",
         "correctionsTitle": "Correções relacionadas",
-        "independentDeliveryNote": "Os avisos ao Lead e ao relator são acompanhados de forma independente."
+        "independentDeliveryNote": "Os avisos ao Lead e ao relator são acompanhados de forma independente.",
+        "affectedReportsTitle": "Afeta {{count}} relatórios para revisar",
+        "loadedCorrectionsTitle": "Correções carregadas desta mensagem",
+        "loadedCorrectionsScopeNote": "Apenas correções das páginas carregadas são exibidas; o histórico anterior não é consultado."
       },
       "receipt": {
         "accepted": "Aceita",
         "active": "Processando",
         "queued": "Na fila",
         "queuedPos": "Na fila #{{position}}",
-        "queuedHeld": "Na fila · retida",
-        "queuedHeldPos": "Na fila #{{position}} · retida",
+        "queuedHeld": "Na fila · retido",
+        "queuedHeldPos": "Na fila #{{position}} · retido",
         "queuedPaused": "Na fila · pausada",
         "queuedPausedPos": "Na fila #{{position}} · pausada",
         "heldShort": "Retida",
@@ -27685,8 +27696,20 @@
         "cancelled": "Cancelada",
         "merged": "Mesclada",
         "skippedInactive": "Ignorada (inativa)",
-        "pending": "Pendente"
-      }
+        "pending": "Pendente",
+        "recorded": "Registrado",
+        "queuedPausedHeld": "Na fila · retido · pausado",
+        "queuedPausedHeldPos": "Na fila #{{position}} · retido · pausado"
+      },
+      "backToPrevious": "Voltar",
+      "replayPath": "Reproduzir trajeto",
+      "originalReporterShort": "Relator",
+      "queueStateUnknown": "Estado da fila desconhecido",
+      "queueRestoringShort": "Restaurando fila",
+      "queueNotRestored": "A fila ainda não foi restaurada; o estado de atividade e espera é desconhecido.",
+      "queueVisibleCountText": "{{count}} itens visíveis na fila",
+      "queueVisibleEmpty": "Nenhum item visível na fila",
+      "queueFullOrderNote": "As posições seguem a fila completa do destinatário; entradas comuns anteriores não são exibidas aqui."
     }
   },
   "splitGroup": {

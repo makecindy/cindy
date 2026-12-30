@@ -27242,15 +27242,15 @@
       "labelLocked": "Die Kennung dieses Workers wird von einem aktiven Plugin-Teamplan verwendet und kann erst nach dessen Abschluss geändert werden. Ändere den Rollennamen oder gib den Worker zuerst frei."
     },
     "peerBoard": {
-      "entryButton": "Aktivitätsboard",
-      "title": "Zusammenarbeit · Aktivität",
+      "entryButton": "Team-Aktivität",
+      "title": "Team-Aktivität",
       "subtitle": "{{members}} Mitglieder · {{messages}} Nachrichten",
       "backToTeam": "Zurück zum Team",
       "readOnlyNote": "Schreibgeschützt",
       "viewModeGroup": "Ansichtsmodus",
       "view": {
-        "map": "Karte",
-        "center": "Fluss"
+        "map": "Beziehungskarte",
+        "center": "Nachrichtenfluss"
       },
       "channelGroup": "Kanalfilter",
       "channel": {
@@ -27267,7 +27267,7 @@
         "unauthorized": "Kein Zugriff auf dieses Aktivitätsboard.",
         "teamDeleted": "Dieses Team ist nicht mehr verfügbar."
       },
-      "pendingReviewsBadge": "{{count}} Prüfungen offen",
+      "pendingReviewsBadge": "{{count}} Berichte zur Prüfung",
       "canvasEmptyHint": "In diesem Kanal gibt es noch keine Nachrichten.",
       "inspectMemberQueue": "Warteschlange von {{name}} prüfen",
       "memberBusy": "Aktiv",
@@ -27276,19 +27276,27 @@
       "queuePopoverTitle": "Warteschlange · {{name}}",
       "queueCountText": "{{count}} in Warteschlange",
       "queueEmpty": "Keine Nachrichten in der Warteschlange",
-      "hubTitle": "Aktivitätsknoten",
+      "hubTitle": "Nachrichtenzentrale",
       "hub": {
         "idle": "Wartet auf Aktivität",
-        "reviewTriggered": "Prüfhinweis ausgelöst",
-        "reviewResolved": "Prüfung abgeschlossen",
+        "reviewTriggered": "Berichtsgrundlage geändert · Prüfung ausgelöst",
+        "reviewResolved": "Bericht aktualisiert, Prüfung abgeschlossen",
         "cancelled": "Vor Zustellung abgebrochen",
-        "disconnected": "Nach Trennung ungültig",
+        "disconnected": "Verbindung getrennt, nicht zugestellt",
         "merged": "In andere Zustellung zusammengeführt",
         "correctionAdopted": "Korrektur im Bericht übernommen",
         "correctionUnadopted": "Korrektur wartet auf Prüfung",
         "reportNeedsReview": "Bericht braucht Prüfung ({{count}})",
-        "directReport": "Direkter Bericht an Lead",
-        "peerLinked": "Peer-Austausch"
+        "directReport": "Direkter Bericht",
+        "peerLinked": "Peers verbunden",
+        "removed": "Zustellung vom Empfänger entfernt",
+        "rejected": "Zustellung abgelehnt",
+        "skippedInactive": "Empfänger inaktiv, übersprungen",
+        "unknown": "Zustellergebnis unbekannt",
+        "correctionNeedsReview": "Zitierte Nachricht korrigiert · Prüfung offen",
+        "correctionPartiallyAdopted": "Prüfung bei einigen Berichten offen",
+        "correctionUnreferenced": "In geladenen Berichten noch nicht zitiert",
+        "directReportRecorded": "Bericht erfasst"
       },
       "legend": {
         "peerMessage": "Peer-Nachricht",
@@ -27326,15 +27334,18 @@
         "adoptedTitle": "Übernommene Belege",
         "unaddressedTitle": "Offene Korrekturen ({{count}})",
         "correctionsTitle": "Zugehörige Korrekturen",
-        "independentDeliveryNote": "Hinweise an Lead und Absender werden unabhängig verfolgt."
+        "independentDeliveryNote": "Hinweise an Lead und Absender werden unabhängig verfolgt.",
+        "affectedReportsTitle": "Betrifft {{count}} Berichte zur Prüfung",
+        "loadedCorrectionsTitle": "Geladene Korrekturen zu dieser Nachricht",
+        "loadedCorrectionsScopeNote": "Es werden nur Korrekturen aus bereits geladenen Seiten angezeigt; ältere Verläufe werden nicht rückabgefragt."
       },
       "receipt": {
         "accepted": "Angenommen",
         "active": "In Arbeit",
         "queued": "In Warteschlange",
         "queuedPos": "Warteschlange #{{position}}",
-        "queuedHeld": "Warteschlange · gehalten",
-        "queuedHeldPos": "Warteschlange #{{position}} · gehalten",
+        "queuedHeld": "Wartend · zurückgehalten",
+        "queuedHeldPos": "Platz #{{position}} · zurückgehalten",
         "queuedPaused": "Warteschlange · pausiert",
         "queuedPausedPos": "Warteschlange #{{position}} · pausiert",
         "heldShort": "Gehalten",
@@ -27346,8 +27357,20 @@
         "cancelled": "Abgebrochen",
         "merged": "Zusammengeführt",
         "skippedInactive": "Übersprungen (inaktiv)",
-        "pending": "Ausstehend"
-      }
+        "pending": "Ausstehend",
+        "recorded": "Erfasst",
+        "queuedPausedHeld": "Wartend · zurückgehalten · pausiert",
+        "queuedPausedHeldPos": "Platz #{{position}} · zurückgehalten · pausiert"
+      },
+      "backToPrevious": "Zurück",
+      "replayPath": "Pfad abspielen",
+      "originalReporterShort": "Berichterstatter",
+      "queueStateUnknown": "Warteschlangenstatus unbekannt",
+      "queueRestoringShort": "Wird wiederhergestellt",
+      "queueNotRestored": "Warteschlange wurde noch nicht wiederhergestellt; Auslastung und Warteschlange sind unbekannt.",
+      "queueVisibleCountText": "{{count}} sichtbare Einträge in Warteschlange",
+      "queueVisibleEmpty": "Keine sichtbaren Einträge in Warteschlange",
+      "queueFullOrderNote": "Positionen beziehen sich auf die gesamte Warteschlange; normale Eingaben davor werden nicht angezeigt."
     }
   },
   "splitGroup": {

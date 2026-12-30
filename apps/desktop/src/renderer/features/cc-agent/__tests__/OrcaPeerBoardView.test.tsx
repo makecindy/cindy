@@ -1118,7 +1118,10 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
 
     fireEvent.click(screen.getByTestId('orca-peer-board-node-lead-1'));
     const leadPopover = await screen.findByTestId('orca-peer-board-queue-popover');
-    expect(within(leadPopover).getByText('No queued messages')).toBeTruthy();
+    expect(within(leadPopover).getByText('No visible collaboration items queued')).toBeTruthy();
+
+    const queuedRow = screen.getByTestId('orca-peer-board-row-m-queued');
+    expect(within(queuedRow).getByText('Queued #2 · held · paused')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-1'));
     const detailPanel = await screen.findByTestId('orca-peer-board-detail-panel');
@@ -1130,7 +1133,17 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
     expect(within(unaddressedPanel).getByTestId('orca-peer-board-receipt-reporter-corr-2').textContent).toContain('Accepted');
 
     fireEvent.click(screen.getByTestId('orca-peer-board-view-center'));
-    await screen.findByTestId('orca-peer-board-flow-stage');
+    const flowStage = await screen.findByTestId('orca-peer-board-flow-stage');
+    const masks = [...flowStage.querySelectorAll('mask')];
+    expect(masks.length).toBeGreaterThan(0);
+    for (const mask of masks) {
+      expect(mask.getAttribute('maskUnits')).toBe('userSpaceOnUse');
+    }
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(within(screen.getByTestId('orca-peer-board-row-notice:rep-1:corr-2:reporter')).getAllByRole('button')[0]!);
+    expect(screen.getByTestId('orca-peer-board-hub-branch-in').getAttribute('data-immediate')).toBe('true');
+    expect(screen.getByTestId('orca-peer-board-hub-bell-born').getAttribute('data-immediate')).toBe('true');
 
     expect(api.setSettings).not.toHaveBeenCalled();
     expect(api.setTeamLinks).not.toHaveBeenCalled();
@@ -1163,5 +1176,520 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThan(30);
     expect(screen.getByText('Loaded 500 of 10000')).toBeTruthy();
+  });
+
+  it('prevents cache-hit detail race, recall resurrection, live cancel leak, and refreshes live valid edits', async () => {
+    const api = installMockBoardApi();
+    const ev1 = makeMessage({
+      id: 'ev-1',
+      summary: 'Evidence one summary',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const ev2 = makeMessage({
+      id: 'ev-2',
+      summary: 'Evidence two summary',
+      createdAt: 2000,
+      changeSeq: 2,
+    });
+    const mQueued = makeMessage({
+      id: 'm-q',
+      deliveryStatus: 'queued',
+      summary: 'Queued secret summary',
+      createdAt: 3000,
+      changeSeq: 3,
+    });
+
+    api.getBoardSnapshot.mockResolvedValueOnce(
+      makeSnapshot({
+        messages: [mQueued, ev2, ev1],
+        afterSeq: 3,
+      }),
+    );
+
+    let resolveEv2!: (value: OrcaBoardMessageDetailResponse) => void;
+    const slowEv2Promise = new Promise<OrcaBoardMessageDetailResponse>((resolve) => {
+      resolveEv2 = resolve;
+    });
+    let resolveQueued!: (value: OrcaBoardMessageDetailResponse) => void;
+    const slowQueuedPromise = new Promise<OrcaBoardMessageDetailResponse>((resolve) => {
+      resolveQueued = resolve;
+    });
+
+    api.getMessageDetail.mockImplementation(async (params) => {
+      if (params.messageId === 'ev-1') {
+        return { ok: true, message: { ...ev1, body: 'BODY_EV1' }, adoptedMessages: [], corrections: [] };
+      }
+      if (params.messageId === 'ev-2') {
+        return slowEv2Promise;
+      }
+      if (params.messageId === 'm-q') {
+        return slowQueuedPromise;
+      }
+      return { ok: false, errorCode: 'NOT_FOUND', message: 'Missing' };
+    });
+
+    renderBoard();
+    await screen.findByText('Queued secret summary');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-ev-1'));
+    await screen.findByText('BODY_EV1');
+    expect(api.getMessageDetail).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-ev-2'));
+    expect(api.getMessageDetail).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-ev-1'));
+    await screen.findByText('BODY_EV1');
+    expect(api.getMessageDetail).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveEv2({ ok: true, message: { ...ev2, body: 'BODY_EV2_LATE' }, adoptedMessages: [], corrections: [] });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('orca-peer-board-detail-id').textContent).toBe('ev-1');
+    expect(screen.getByTestId('orca-peer-board-detail-body').textContent).toBe('BODY_EV1');
+    expect(screen.queryByText('BODY_EV2_LATE')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-q'));
+
+    const cancelledQueued = { ...mQueued, deliveryStatus: 'cancelled' as const, summary: '', changeSeq: 4 };
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      resetRequired: false,
+      teamStatus: 'active',
+      cursor: makeSnapshot({ messages: [], afterSeq: 4 }).cursor,
+      changes: [cancelledQueued],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 3,
+    });
+
+    await act(async () => {
+      api.emitBoardChanged({
+        kind: 'message_changed',
+        hostInstanceId: 'host-1',
+        syncEpoch: 1,
+        teamId: 'team-1',
+        boardEpoch: 1,
+        emittedAt: Date.now(),
+      });
+      await Promise.resolve();
+    });
+
+    await screen.findByTestId('orca-peer-board-detail-invalidated');
+    expect(screen.queryByText('SECRET_QUEUED_BODY')).toBeNull();
+
+    await act(async () => {
+      resolveQueued({
+        ok: true,
+        message: { ...mQueued, body: 'SECRET_QUEUED_BODY' },
+        adoptedMessages: [],
+        corrections: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('orca-peer-board-detail-invalidated')).toBeTruthy();
+    expect(screen.queryByText('SECRET_QUEUED_BODY')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    let resolveSlowErr!: (value: OrcaBoardErrorResponse) => void;
+    api.getMessageDetail.mockImplementationOnce(
+      () =>
+        new Promise<OrcaBoardErrorResponse>((resolve) => {
+          resolveSlowErr = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-ev-2'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-ev-1'));
+    await screen.findByText('BODY_EV1');
+    await act(async () => {
+      resolveSlowErr({ ok: false, errorCode: 'INTERNAL', message: 'LATE_ERROR_SHOULD_IGNORE' });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('orca-peer-board-detail-body').textContent).toBe('BODY_EV1');
+    expect(screen.queryByText('LATE_ERROR_SHOULD_IGNORE')).toBeNull();
+
+    const editedEv1 = { ...ev1, revision: 2, summary: 'Evidence one edited', changeSeq: 5 };
+    api.getMessageDetail.mockResolvedValueOnce({
+      ok: true,
+      message: { ...editedEv1, body: 'BODY_EV1_REV2' },
+      adoptedMessages: [],
+      corrections: [],
+    });
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      resetRequired: false,
+      teamStatus: 'active',
+      cursor: makeSnapshot({ messages: [], afterSeq: 5 }).cursor,
+      changes: [editedEv1],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 3,
+    });
+
+    await act(async () => {
+      api.emitBoardChanged({
+        kind: 'message_changed',
+        hostInstanceId: 'host-1',
+        syncEpoch: 1,
+        teamId: 'team-1',
+        boardEpoch: 1,
+        emittedAt: Date.now(),
+      });
+      await Promise.resolve();
+    });
+
+    await screen.findByText('BODY_EV1_REV2');
+
+    const cancelledEv1 = { ...editedEv1, deliveryStatus: 'cancelled' as const, summary: '', changeSeq: 6 };
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      resetRequired: false,
+      teamStatus: 'active',
+      cursor: makeSnapshot({ messages: [], afterSeq: 6 }).cursor,
+      changes: [cancelledEv1],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 3,
+    });
+
+    await act(async () => {
+      api.emitBoardChanged({
+        kind: 'message_changed',
+        hostInstanceId: 'host-1',
+        syncEpoch: 1,
+        teamId: 'team-1',
+        boardEpoch: 1,
+        emittedAt: Date.now(),
+      });
+      await Promise.resolve();
+    });
+
+    await screen.findByTestId('orca-peer-board-detail-invalidated');
+    expect(screen.queryByText('BODY_EV1_REV2')).toBeNull();
+  });
+
+  it('binds detail strictly on adopted navigation and keyboard step, distinguishes recorded/unrestored/multi-correction bells, and keeps Reporter alert routed to Lead', async () => {
+    const api = installMockBoardApi();
+    const ev1 = makeMessage({ id: 'ev-1', summary: 'Evidence 1', createdAt: 1000, changeSeq: 1 });
+    const ev2 = makeMessage({ id: 'ev-2', summary: 'Evidence 2', createdAt: 1500, changeSeq: 2 });
+    const rep1 = makeMessage({
+      id: 'rep-1',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-1', 'ev-2'],
+      deliveryStatus: 'recorded',
+      summary: 'Report 1 recorded',
+      createdAt: 2000,
+      changeSeq: 3,
+      reviewNotices: {
+        'corr-1': {
+          lead: { clientId: 'l-c1', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 2600 },
+          reporter: { clientId: 'r-c1', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 2600 },
+        },
+        'corr-2': {
+          lead: { clientId: 'l-c2', targetSessionId: 'lead-1', state: 'queued', errorCode: null, updatedAt: 2900 },
+          reporter: { clientId: 'r-c2', targetSessionId: 'worker-a', state: 'queued', errorCode: null, updatedAt: 2900 },
+        },
+      },
+    });
+    const corr1 = makeMessage({
+      id: 'corr-1',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-1',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      summary: 'Correction 1 adopted later',
+      createdAt: 2500,
+      changeSeq: 4,
+    });
+    const corr2 = makeMessage({
+      id: 'corr-2',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-2',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      summary: 'Correction 2 still pending',
+      createdAt: 2800,
+      changeSeq: 5,
+    });
+    const rep2 = makeMessage({
+      id: 'rep-2',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['corr-1', 'ev-2'],
+      deliveryStatus: 'recorded',
+      summary: 'Report 2 adopts corr-1',
+      createdAt: 3100,
+      changeSeq: 6,
+    });
+
+    const pendingReviews: OrcaBoardPendingReviewItem[] = [
+      {
+        report: rep1,
+        resolvedByReportId: null,
+        pendingCorrections: [corr2],
+        receiptsByCorrectionId: rep1.reviewNotices!,
+      },
+      {
+        report: rep2,
+        resolvedByReportId: null,
+        pendingCorrections: [],
+        receiptsByCorrectionId: {},
+      },
+    ];
+
+    api.getBoardSnapshot.mockResolvedValueOnce(
+      makeSnapshot({
+        messages: [rep2, corr2, corr1, rep1, ev2, ev1],
+        afterSeq: 6,
+        liveQueue: makeLiveQueue({
+          recipientBusyBySession: { 'lead-1': false, 'worker-a': false, 'worker-b': false },
+          queueRestoredBySession: { 'lead-1': true, 'worker-a': true, 'worker-b': false },
+          queuedReviewNoticesByClientId: {
+            'l-c2': {
+              clientId: 'l-c2',
+              reportMessageId: 'rep-1',
+              correctionId: 'corr-2',
+              targetSessionId: 'lead-1',
+              recipientRole: 'lead',
+              position: 0,
+              deliveryMode: 'queue',
+              held: false,
+              consuming: false,
+            },
+            'r-c2': {
+              clientId: 'r-c2',
+              reportMessageId: 'rep-1',
+              correctionId: 'corr-2',
+              targetSessionId: 'worker-a',
+              recipientRole: 'reporter',
+              position: 5,
+              deliveryMode: 'queue',
+              held: false,
+              consuming: false,
+            },
+          },
+        }),
+      }),
+    );
+    api.listPendingReviews.mockResolvedValueOnce({ ok: true, reviews: pendingReviews });
+    api.getMessageDetail.mockImplementation(async (params) => {
+      if (params.messageId === 'rep-1') {
+        return { ok: true, message: { ...rep1, body: 'REP1_FULL' }, adoptedMessages: [ev1, ev2], corrections: [corr1, corr2] };
+      }
+      if (params.messageId === 'ev-2') {
+        return { ok: true, message: { ...ev2, body: 'EV2_FULL' }, adoptedMessages: [], corrections: [] };
+      }
+      if (params.messageId === 'corr-2') {
+        return { ok: true, message: { ...corr2, body: 'CORR2_FULL' }, adoptedMessages: [], corrections: [] };
+      }
+      return { ok: true, message: { ...rep2, body: 'REP2_FULL' }, adoptedMessages: [corr1, ev2], corrections: [] };
+    });
+
+    renderBoard();
+    await screen.findByText('Report 2 adopts corr-1');
+
+    const badge = screen.getByTestId('orca-peer-board-pending-reviews-badge');
+    expect(badge.getAttribute('data-open-count')).toBe('1');
+    expect(badge.textContent).toContain('1 reports pending review');
+
+    const rep2Row = screen.getByTestId('orca-peer-board-row-rep-2');
+    expect(rep2Row.getAttribute('data-receipt-tone')).toBe('recorded');
+    expect(within(rep2Row).getByText('Recorded')).toBeTruthy();
+
+    fireEvent.click(within(screen.getByTestId('orca-peer-board-row-corr-2')).getByRole('button', { name: /Correction 2 still pending/ }));
+    expect(screen.getByTestId('orca-peer-board-bell-lead').textContent).toContain('Queued #1');
+    expect(screen.getByTestId('orca-peer-board-bell-reporter').textContent).toContain('Queued #6');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-center'));
+    await screen.findByTestId('orca-peer-board-flow-stage');
+    expect(screen.getByTestId('orca-peer-board-hub-card').textContent).toContain('Collaboration Message Center');
+    expect(screen.getByTestId('orca-peer-board-hub-card').textContent).toContain('Corrected cited evidence · pending review');
+
+    fireEvent.click(within(screen.getByTestId('orca-peer-board-row-corr-1')).getByRole('button', { name: /Correction 1 adopted later/ }));
+    expect(screen.getByTestId('orca-peer-board-hub-card').textContent).toContain('Correction adopted in report');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-map'));
+    await screen.findByTestId('orca-peer-board-map-stage');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-node-worker-b'));
+    const unrestoredPopover = await screen.findByTestId('orca-peer-board-queue-popover');
+    expect(unrestoredPopover.getAttribute('data-restored')).toBe('false');
+    expect(within(unrestoredPopover).getByText('Queue state unknown')).toBeTruthy();
+    expect(within(unrestoredPopover).queryByText('Idle')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-node-worker-a'));
+    const aheadPopover = await screen.findByTestId('orca-peer-board-queue-popover');
+    expect(within(aheadPopover).getByTestId('orca-peer-board-queue-scope-note')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-1'));
+    await screen.findByText('REP1_FULL');
+    expect(screen.getByTestId('orca-peer-board-unaddressed-panel')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-adopted-item-ev-2'));
+    await screen.findByText('EV2_FULL');
+    expect(screen.queryByTestId('orca-peer-board-unaddressed-panel')).toBeNull();
+    expect(screen.getByTestId('orca-peer-board-detail-loaded-corrections').textContent).toContain('corr-2');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    await screen.findByText('REP1_FULL');
+    expect(screen.getByTestId('orca-peer-board-unaddressed-panel')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByTestId('orca-peer-board-detail-id').textContent).not.toBe('rep-1');
+    });
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-follow-toggle'));
+    await screen.findByTestId('orca-peer-board-stream-list');
+  });
+
+  it('keeps Reporter notice alert branch anchored to Lead, halts undelivered routes in both views, and separates multi-report correction reviews', async () => {
+    const api = installMockBoardApi();
+    const cancelledMsg = makeMessage({
+      id: 'm-cancelled',
+      deliveryStatus: 'cancelled',
+      summary: 'SHOULD_NOT_SHOW',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const rep1 = makeMessage({
+      id: 'rep-1',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-shared'],
+      deliveryStatus: 'recorded',
+      createdAt: 2000,
+      changeSeq: 2,
+      reviewNotices: {
+        'corr-shared': {
+          lead: { clientId: 'r1-l', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 3100 },
+          reporter: { clientId: 'r1-r', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 3100 },
+        },
+      },
+    });
+    const rep3 = makeMessage({
+      id: 'rep-3',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'lead-1',
+      adoptedMessageIds: ['ev-shared'],
+      deliveryStatus: 'recorded',
+      createdAt: 2200,
+      changeSeq: 3,
+      reviewNotices: {
+        'corr-shared': {
+          lead: { clientId: 'r3-l', targetSessionId: 'lead-1', state: 'queued', errorCode: null, updatedAt: 3200 },
+          reporter: { clientId: 'r3-r', targetSessionId: 'worker-b', state: 'unknown', errorCode: null, updatedAt: 3200 },
+        },
+      },
+    });
+    const corrShared = makeMessage({
+      id: 'corr-shared',
+      messageKind: 'correction',
+      correctsMessageId: 'ev-shared',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      summary: 'Shared correction affecting rep-1 and rep-3',
+      createdAt: 3000,
+      changeSeq: 4,
+    });
+
+    const pendingReviews: OrcaBoardPendingReviewItem[] = [
+      {
+        report: rep1,
+        resolvedByReportId: null,
+        pendingCorrections: [corrShared],
+        receiptsByCorrectionId: rep1.reviewNotices!,
+      },
+      {
+        report: rep3,
+        resolvedByReportId: null,
+        pendingCorrections: [corrShared],
+        receiptsByCorrectionId: rep3.reviewNotices!,
+      },
+    ];
+
+    api.getBoardSnapshot.mockResolvedValueOnce(
+      makeSnapshot({
+        messages: [corrShared, rep3, rep1, cancelledMsg],
+        afterSeq: 4,
+        liveQueue: makeLiveQueue({
+          queuedReviewNoticesByClientId: {
+            'r3-l': {
+              clientId: 'r3-l',
+              reportMessageId: 'rep-3',
+              correctionId: 'corr-shared',
+              targetSessionId: 'lead-1',
+              recipientRole: 'lead',
+              position: 0,
+              deliveryMode: 'queue',
+              held: false,
+              consuming: false,
+            },
+          },
+        }),
+      }),
+    );
+    api.listPendingReviews.mockResolvedValueOnce({ ok: true, reviews: pendingReviews });
+    api.getMessageDetail.mockResolvedValueOnce({
+      ok: true,
+      message: { ...corrShared, body: 'SHARED_CORR_BODY' },
+      adoptedMessages: [],
+      corrections: [],
+    });
+
+    renderBoard();
+    await screen.findByTestId('orca-peer-board-row-corr-shared');
+
+    fireEvent.click(
+      within(screen.getByTestId('orca-peer-board-row-m-cancelled')).getByRole('button', { name: /Cancelled/ }),
+    );
+    const mapStage = screen.getByTestId('orca-peer-board-map-stage');
+    const blockedPrimary = mapStage.querySelector('path[data-edge-kind="primary"][data-edge-blocked="true"]');
+    expect(blockedPrimary).toBeTruthy();
+    expect(blockedPrimary?.getAttribute('marker-end')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-center'));
+    const flowStage = await screen.findByTestId('orca-peer-board-flow-stage');
+    expect(flowStage.querySelector('path[data-flow-leg="in"][data-edge-blocked="true"]')).toBeTruthy();
+    expect(flowStage.querySelector('path[data-flow-leg="out"]')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-map'));
+    await screen.findByTestId('orca-peer-board-map-stage');
+
+    fireEvent.click(
+      within(screen.getByTestId('orca-peer-board-row-notice:rep-1:corr-shared:reporter')).getByRole('button', {
+        name: /Shared correction affecting rep-1 and rep-3/,
+      }),
+    );
+    const alertEdge = screen
+      .getByTestId('orca-peer-board-map-stage')
+      .querySelector('path[data-edge-kind="alert"]');
+    expect(alertEdge?.getAttribute('data-to-session')).toBe('lead-1');
+    expect(alertEdge?.getAttribute('data-edge-blocked')).toBe('true');
+    expect(alertEdge?.getAttribute('marker-end')).toBeNull();
+    expect(screen.getByTestId('orca-peer-board-node-lead-1').getAttribute('data-role-state')).toBe('undelivered');
+    expect(screen.getByTestId('orca-peer-board-node-worker-a').getAttribute('data-role-state')).toBe('idle');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-corr-shared'));
+    await screen.findByText('SHARED_CORR_BODY');
+    expect(screen.getByTestId('orca-peer-board-receipt-lead-rep-1-corr-shared').textContent).toContain('Removed');
+    expect(screen.getByTestId('orca-peer-board-receipt-lead-rep-3-corr-shared').textContent).toContain('Queued #1');
+    expect(screen.getByTestId('orca-peer-board-receipt-reporter-rep-3-corr-shared').textContent).toContain('Unconfirmed');
   });
 });
