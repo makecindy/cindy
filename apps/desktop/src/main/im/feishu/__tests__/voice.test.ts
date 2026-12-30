@@ -28,12 +28,31 @@ describe('offline Feishu voice', () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ENOENT', 'python_unavailable'],
+    [20, 'python_unavailable'],
+    [21, 'model_unavailable'],
+    [22, 'invalid_audio'],
+    [1, 'recognition_failed'],
+    ['SIGKILL', 'recognition_timeout'],
+  ] as const)('reports a controlled code for subprocess failure %s', async (status, code) => {
+    const stdin = new PassThrough();
+    vi.mocked(execFile).mockReturnValueOnce({ stdin } as unknown as ReturnType<typeof execFile>);
+    const audio = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead')]);
+    const result = createFeishuVoiceTranscriber(config)!(audio);
+    const done = vi.mocked(execFile).mock.lastCall![3]!;
+    done(Object.assign(new Error('private'), { code: status, killed: status === 'SIGKILL' }), '', 'private');
+    await expect(result).rejects.toMatchObject({ code, message: code });
+  });
+
   it('pipes audio to an isolated, time-limited process without forwarding the host environment', async () => {
     const stdin = new PassThrough();
     vi.mocked(execFile).mockReturnValueOnce({ stdin } as unknown as ReturnType<typeof execFile>);
     const audio = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead')]);
-    const result = createFeishuVoiceTranscriber({ ...config, OTHER_SETTING: 'excluded' })!(audio);
-    const [program, args, options, done] = vi.mocked(execFile).mock.calls[0];
+    const { signal } = new AbortController();
+    const result = createFeishuVoiceTranscriber({ ...config, OTHER_SETTING: 'excluded' })!(audio, signal);
+    const [program, args, options, done] = vi.mocked(execFile).mock.lastCall!;
+    expect(options?.signal).toBe(signal);
     expect(program).toBe(config.CINDY_FEISHU_VOICE_PYTHON);
     expect(args).toContain(config.CINDY_FEISHU_VOICE_MODEL);
     expect(options).toMatchObject({ timeout: 60_000, env: { HF_HUB_OFFLINE: '1' } });

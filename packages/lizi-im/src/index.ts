@@ -1,3 +1,4 @@
+export { FeishuVoiceError } from './feishu/voice.js';
 export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';

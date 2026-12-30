@@ -1115,7 +1115,7 @@ async function processClaimedMessage(
     ...(voice ? { feishuVoice: {
       transcribe: voice,
       current: () => isActiveConnection(generation, botAppId) && ownerGuard.check(senderOpenId),
-      read: () => downloadFeishuVoice(outbound.getBoundClient(), messageId, rawContent),
+      read: (signal?: AbortSignal) => downloadFeishuVoice(outbound.getBoundClient(), messageId, rawContent, signal),
     } } : {}),
     ...(!isGroup && data.message?.thread_id && data.message?.root_id
       ? { scopeKey: ['feishu-topic', data.message.root_id, data.message.thread_id, chatId].join(':'),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ChannelIM, IMAttachment, IMMessageEvent } from '@cindy/im';
+import { FeishuVoiceError, type ChannelIM, type IMAttachment, type IMMessageEvent } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
   logger: {
@@ -172,6 +172,99 @@ describe('messageHandler !stop routing', () => {
     for (const [turn] of runAgentTurn.mock.calls) {
       expect(turn).toMatchObject({ botContextId: 'bot-ctx', userId: 'ou_owner', attachments: [] });
     }
+  });
+
+  it.each(['!stop', '！STOP', '/stop'])('interrupts recognition and queued voice on typed %s', async text => {
+    const voice = voiceEvent();
+    const started = deferred();
+    const release = deferred();
+    let signal: AbortSignal | undefined;
+    const read = vi.fn(voice.feishuVoice!.read);
+    voice.feishuVoice!.read = read;
+    voice.feishuVoice!.transcribe = async (_, cancellation) => {
+      signal = cancellation;
+      started.resolve();
+      await release.promise;
+      return 'late transcript';
+    };
+    stopActiveTurn.mockResolvedValueOnce({ stopped: false, droppedQueued: 0 });
+    const first = deliver(voice);
+    await started.promise;
+    const second = deliver({ ...voice, messageId: 'queued' });
+    const stop = deliver({ ...voice, feishuVoice: undefined, messageId: 'stop', text });
+    await stop;
+    expect(signal?.aborted).toBe(true);
+    expect(stopActiveTurn).toHaveBeenCalledExactlyOnceWith({
+      botContextId: voice.contextId, userId: voice.senderId, scopeKey: undefined,
+    });
+    expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(2));
+    release.resolve();
+    await Promise.all([first, second]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+    await deliver({ ...voice, feishuVoice: undefined, text: '继续', messageId: 'after' });
+    expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);
+  });
+
+  it('cancels a waiting download without a failure notice or transcription', async () => {
+    const voice = voiceEvent();
+    const started = deferred();
+    voice.feishuVoice!.read = signal => new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+      started.resolve();
+    });
+    const work = deliver(voice);
+    await started.promise;
+    await deliver({ ...voice, feishuVoice: undefined, messageId: 'stop', text: '!stop' });
+    await work;
+    expect(stopActiveTurn).toHaveBeenCalledTimes(1);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('does not let other topics, non-owners or mixed messages interrupt voice', async () => {
+    const voice = voiceEvent();
+    const started = deferred();
+    const release = deferred();
+    voice.feishuVoice!.transcribe = async (_, signal) => {
+      started.resolve();
+      await release.promise;
+      signal!.throwIfAborted();
+      return '会议记录';
+    };
+    const work = deliver(voice);
+    await started.promise;
+    const stop = { ...voice, feishuVoice: undefined, text: '!stop' };
+    const other = deliver({ ...stop, scopeKey: 'feishu-root:other', messageId: 'other' });
+    const guest = deliver({ ...stop, speaker: { id: 'guest', name: '', isOwner: false }, messageId: 'guest' });
+    const mixed = deliver({ ...stop, unsupported: [{ type: 'audio', label: 'audio' }], messageId: 'mixed' });
+    await other;
+    release.resolve();
+    await Promise.all([work, guest, mixed]);
+    expect(runAgentTurn.mock.calls[0][0].text).toBe('会议记录');
+    expect(stopActiveTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs only controlled failure codes, throttled independently of user notices', async () => {
+    const voice = voiceEvent();
+    voice.feishuVoice!.read = async () => { throw new FeishuVoiceError('download_timeout'); };
+    await deliver(voice);
+    await deliver({ ...voice, messageId: 'retry' });
+    voice.feishuVoice!.read = async () => Buffer.from('audio');
+    transcribe.mockRejectedValueOnce(new FeishuVoiceError('model_unavailable'));
+    await deliver({ ...voice, messageId: 'model' });
+    transcribe.mockRejectedValueOnce(new Error('sensitive transcript and path'));
+    await deliver({ ...voice, messageId: 'unknown' });
+    expect(mocks.logger.warn.mock.calls).toEqual([
+      ['Feishu voice failed stage=download code=download_timeout'],
+      ['Feishu voice failed stage=recognition code=model_unavailable'],
+      ['Feishu voice failed stage=recognition code=unexpected'],
+    ]);
+    expect(sendText).toHaveBeenCalledTimes(4);
+    expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
   it.each(['/ctr', '!stop', '！STOP'])('never executes voice control %s', async text => {

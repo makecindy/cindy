@@ -238,6 +238,25 @@ describe('feishu inbound message dedupe', () => {
     expect(mocks.getBoundClient).not.toHaveBeenCalled();
   });
 
+  it('aborts a pending download and destroys the late response stream', async () => {
+    const events = collectMessages();
+    await connect();
+    const stream = Readable.from([Buffer.from('audio')]);
+    let respond!: () => void;
+    const get = () => new Promise(resolve => {
+      respond = () => resolve({ getReadableStream: () => stream });
+    });
+    mocks.getBoundClient.mockReturnValue({ im: { v1: { messageResource: { get } } } });
+    await audio('om_abort');
+    const controller = new AbortController();
+    const work = events[0].feishuVoice!.read(controller.signal);
+    controller.abort();
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+    respond();
+    await Promise.resolve();
+    expect(stream.destroyed).toBe(true);
+  });
+
   it('rejects excess duration before download and stops an oversized stream', async () => {
     const events = collectMessages();
     await connect();
@@ -245,10 +264,10 @@ describe('feishu inbound message dedupe', () => {
     const get = vi.fn(async () => ({ getReadableStream: () => stream }));
     mocks.getBoundClient.mockReturnValue({ im: { v1: { messageResource: { get } } } });
     await audio('om_long', OWNER, 'p2p', 60001);
-    await expect(events[0].feishuVoice!.read()).rejects.toThrow();
+    await expect(events[0].feishuVoice!.read()).rejects.toMatchObject({ code: 'invalid_metadata' });
     expect(get).not.toHaveBeenCalled();
     await audio('om_large');
-    await expect(events[1].feishuVoice!.read()).rejects.toThrow();
+    await expect(events[1].feishuVoice!.read()).rejects.toMatchObject({ code: 'size_limit' });
     expect(stream.destroyed).toBe(true);
   });
 

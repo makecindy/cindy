@@ -1,7 +1,7 @@
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
-import { buildInboundMessageFacts, reactToMessageAutomatically } from '@cindy/im';
+import { buildInboundMessageFacts, FeishuVoiceError, reactToMessageAutomatically } from '@cindy/im';
 import { decodeDingTalkLaneUserId, decodeWecomLane } from '@cindy/im';
 import { receivedHistoryScope, recordReceivedImageMessage } from './receivedImageHistory';
 
@@ -38,6 +38,10 @@ import {
 
 export { isStopCommand } from './controlCommands';
 
+function isPlainText(event: IMMessageEvent): boolean {
+  return !event.feishuVoice && event.text.length > 0 && !event.attachments.length && !event.unsupported.length;
+}
+
 function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): boolean {
   if (event.groupContextLane) return event.groupContextLane.threadId !== '';
   const lane = adapter.companionLane?.(event.senderId);
@@ -70,6 +74,8 @@ export function createMessageHandler(
 
   const log = createLogger(`im:${channel}:msg`);
 
+  const pendingVoice = new Map<AbortController, string>();
+  const voiceWarnings = new Map<string, number>();
   const userLocks = new Map<string, Promise<void>>();
   const isPrivateRoot = (event: IMMessageEvent) =>
     channel === 'feishu' && event.scopeKey?.startsWith('feishu-root:');
@@ -89,16 +95,17 @@ export function createMessageHandler(
     im: TextChannelIM,
     event: IMMessageEvent,
     accountGeneration: ImAccountGeneration,
+    voiceInput: AbortController | undefined,
+    stopTargets: AbortController[],
   ): Promise<void> {
-    if (event.delivery?.isCancelled?.()) return;
+    if (event.delivery?.isCancelled?.() || voiceInput?.signal.aborted) return;
     event.assertCurrent?.();
     log.info(
       `processOne sender=...${event.senderId.slice(-8)} chat=...${event.chatId.slice(-8)} ` +
         `textLen=${event.text.length} att=${event.attachments.length} unsupported=${event.unsupported.length}`,
     );
 
-    const pureTextCommandInput =
-      event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0;
+    const pureTextCommandInput = isPlainText(event);
     const commandLike =
       pureTextCommandInput && (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
     if (commandLike && !isCommandAuthorized(event)) {
@@ -177,7 +184,18 @@ export function createMessageHandler(
       return;
     }
 
-    if (pureTextCommandInput && (isStopCommand(event.text) ||
+    let cancelledVoice = 0;
+    if (stopTargets.length) {
+      event.assertCurrent?.();
+      if (!isImAccountGenerationCurrent(accountGeneration)) return;
+      for (const target of stopTargets) {
+        if (pendingVoice.delete(target)) {
+          target.abort();
+          cancelledVoice++;
+        }
+      }
+    }
+    if (pureTextCommandInput && (cancelledVoice > 0 || isStopCommand(event.text) ||
       (event.delivery && event.text.trim().toLowerCase() === '/stop'))) {
       let reply: string;
       let droppedExternal = 0;
@@ -196,8 +214,8 @@ export function createMessageHandler(
           scopeKey: turnScope,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
-        reply = result.stopped || droppedExternal > 0
-          ? ui.agent.stopDone(result.droppedQueued + droppedExternal) : ui.agent.stopIdle;
+        reply = result.stopped || droppedExternal > 0 || cancelledVoice > 0
+          ? ui.agent.stopDone(result.droppedQueued + droppedExternal + cancelledVoice) : ui.agent.stopIdle;
         log.info(
           `!stop handled sender=...${event.senderId.slice(-8)} stopped=${result.stopped} dropped=${result.droppedQueued}`,
         );
@@ -303,16 +321,29 @@ export function createMessageHandler(
     if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
     if (event.feishuVoice) {
+      if (!voiceInput) return;
+      const { signal } = voiceInput;
       const voice = event.feishuVoice;
-      const current = () => isImAccountGenerationCurrent(accountGeneration) && voice.current();
-      if (channel !== 'feishu' || event.speaker || !current()) return;
+      const current = () => !signal.aborted && isImAccountGenerationCurrent(accountGeneration) && voice.current();
+      if (!current()) return;
+      let stage = 'download';
       let text: string;
       try {
-        const audio = await voice.read();
+        const audio = await voice.read(signal);
         if (!current()) return;
-        text = (await voice.transcribe(audio)).trim();
-      } catch {
-        if (current()) await im.sendText(event.senderId, imText('imBot.text.feishu.agent.voiceFailed'), { threadTs: event.scopeKey });
+        stage = 'recognition';
+        text = (await voice.transcribe(audio, signal)).trim();
+        if (!text) throw new FeishuVoiceError('empty_transcript');
+      } catch (error) {
+        if (!current()) return;
+        const code = error instanceof FeishuVoiceError ? error.code : 'unexpected';
+        const key = stage + ':' + code;
+        const now = Date.now();
+        if (now >= (voiceWarnings.get(key) ?? 0)) {
+          voiceWarnings.set(key, now + 60_000);
+          log.warn(`Feishu voice failed stage=${stage} code=${code}`);
+        }
+        await im.sendText(event.senderId, imText('imBot.text.feishu.agent.voiceFailed'), { threadTs: event.scopeKey });
         return;
       }
       if (!current()) return;
@@ -409,6 +440,7 @@ export function createMessageHandler(
     const requesterIsOwner = turnPermissionPolicy?.autoReviewContext
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
+    if (voiceInput?.signal.aborted) return;
     if (adapter.prepareAgentTurnText) {
       if (!adapter.queuedEmoji) handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
@@ -441,6 +473,8 @@ export function createMessageHandler(
       }
     }
     const channelNoteSource = await channelNoteSourcePromise;
+    if (voiceInput?.signal.aborted) return;
+    if (voiceInput) pendingVoice.delete(voiceInput);
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
@@ -649,12 +683,26 @@ export function createMessageHandler(
       }
       const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
-      const process = () => prev
+      const direct = channel === 'feishu' && !event.speaker && !event.delivery;
+      const voiceInput = direct && event.feishuVoice ? new AbortController() : undefined;
+      const stopping = direct && pendingVoice.size > 0 && isPlainText(event) &&
+        (isStopCommand(event.text) || (looksLikeSlashCommand(event.text) &&
+          tokenizeBotCommand(event.text).definition?.command === 'stop'));
+      const stopTargets: AbortController[] = [];
+      if (voiceInput || stopping) {
+        const scope = JSON.stringify([accountGeneration, event.contextId, event.senderId, event.chatId,
+          event.scopeKey ?? event.replyThread?.rootMessageId]);
+        if (voiceInput) pendingVoice.set(voiceInput, scope);
+        else for (const [controller, lane] of pendingVoice) {
+          if (lane === scope) stopTargets.push(controller);
+        }
+      }
+      const process = () => (stopTargets.length ? Promise.resolve() : prev)
         .catch(() => {
         })
         .then(() =>
           runInImAccountGeneration(accountGeneration, () =>
-            processOne(im, event, accountGeneration),
+            processOne(im, event, accountGeneration, voiceInput, stopTargets),
           ).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop inbound message from stale account generation channel=${channel}`);
@@ -665,9 +713,11 @@ export function createMessageHandler(
           }),
         );
       const work = turnRunner.withInputAttempt ? turnRunner.withInputAttempt(process) : process();
-      userLocks.set(key, work);
-      void work.finally(() => {
-        if (userLocks.get(key) === work) userLocks.delete(key);
+      const tail = stopTargets.length ? Promise.allSettled([prev, work]).then(() => {}) : work;
+      userLocks.set(key, tail);
+      void tail.finally(() => {
+        if (voiceInput) pendingVoice.delete(voiceInput);
+        if (userLocks.get(key) === tail) userLocks.delete(key);
       });
       return work;
     }));
