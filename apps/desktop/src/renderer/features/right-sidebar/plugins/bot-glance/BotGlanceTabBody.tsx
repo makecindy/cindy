@@ -642,14 +642,14 @@ function BotGlanceTabBodyInner({
     ...(activeTasks.length > 0
       ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
       : []),
-    ...(idleChannelTasks.length > 0
-      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
-      : []),
     ...(data.snoozed.length > 0
       ? [{ id: 'snoozed', label: t('ccAgent.sidebar.inbox.snoozed'), items: data.snoozed }]
       : []),
     ...(data.archived.length > 0
       ? [{ id: 'archived', label: t('bots.workspace.done'), items: data.archived }]
+      : []),
+    ...(idleChannelTasks.length > 0
+      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
       : []),
   ];
 

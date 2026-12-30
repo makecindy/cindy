@@ -107,7 +107,7 @@ describe('drizzle proxy', () => {
       const card = (html: string) => ({ callId: 'reply', ghostId: 'g1', sessionId: 's1', html, height: 120, v: 1, updatedAt: 7 });
       expect(await upsertReplyCard(card('first'), client.drizzle)).toBe(true);
       expect(await upsertReplyCard(card('second'), client.drizzle)).toBe(true);
-      expect(await getGhostCard('reply', client.drizzle)).toEqual({ callId: 'reply', ghostId: 'g1', sessionId: 's1', html: 'second', height: 120, v: 1 });
+      expect(await getGhostCard('reply', client.drizzle)).toEqual(card('second'));
       await client.exec("UPDATE messages SET rewind_at = 5 WHERE id = 'm1'");
       expect(await upsertReplyCard(card('late'), client.drizzle)).toBe(false);
       expect((await getGhostCard('reply', client.drizzle))?.html).toBe('second');

@@ -154,7 +154,8 @@ async function fixture(t: TestContext, crossRegion = false) {
   setCurrentDbClient(client, owner);
 
   const state = {
-    held: false, hold: 0, quotaHeld: false, quotaHold: 0, policy: 0, runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
+    held: false, hold: 0, quotaHeld: false, quotaHold: 0, policy: 0, accountKind: 'org' as 'personal' | 'org',
+    runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
     requests: [request('request-1')], members: [member(MEMBER)], claude: { loggedIn: false } as ClaudeStatus,
     used: new Map<string, number>(), configured: true,
     received: [received], cross: [crossShare()], managed: [] as string[], group: {} as object | null,
@@ -185,6 +186,7 @@ async function fixture(t: TestContext, crossRegion = false) {
       state.members = [...state.members, member('member-new')];
       return Response.json({ shareId: SHARE, memberId: 'member-new' });
     }
+    if (kind === 'received' && verb === 'accept') return Response.json({ shareId: SHARE, memberId: id, status: 'active', ownerPaused: false });
     if (kind === 'members') return Response.json({ memberId: id, status: verb === 'pause' ? 'paused' : 'active' });
     if (route === '/links') return Response.json({ shareId: SHARE, invitation: 'I'.repeat(43), expiresAt: later(), linkId: LINK });
     if (kind === 'links') return Response.json({ linkId: LINK, status: 'withdrawn' });
@@ -203,6 +205,30 @@ async function fixture(t: TestContext, crossRegion = false) {
       dispatch?.();
       assert.match(String(url), /\/provider-shares\/x\/(session|directory)$/);
       return Response.json({ shares: state.cross, credential: state.cross.length ? 'C'.repeat(43) : null, expiresAt: later(), directoryReadSupported: true });
+    }
+    if (String(url).endsWith('/api/me/provider-shares/custody')) {
+      dispatch?.();
+      const method = init.method ?? 'GET';
+      if (method === 'GET') return Response.json({ enabled: true, consoleUrlPath: '/personal/provider-shares', items: [] });
+      await state.beforePost('/custody');
+      seen.posts.push('/custody');
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) as { providerId?: string; enabled?: boolean } : {};
+      return Response.json({
+        item: {
+          custodyId: 'custody-1',
+          providerId: body.providerId ?? CLAUDE,
+          providerLabel: 'Anthropic',
+          deviceLinkShareId: SHARE,
+          status: body.enabled ? 'active' : 'stopped',
+          collaboratorsCount: 0,
+          collaboratorPreview: [],
+          updatedAt: JOINED,
+        },
+      });
+    }
+    if (/\/api\/me\/provider-shares\/custody\/[^/]+\/quota$/.test(String(url))) {
+      dispatch?.();
+      return Response.json({});
     }
     if (String(url).endsWith('/api/me/identity-card')) {
       dispatch?.();
@@ -370,7 +396,8 @@ async function fixture(t: TestContext, crossRegion = false) {
         async withMutation(_id, work) { await state.beforeSave(); return work(); } }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => usageService,
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, async triggerRefresh() {} },
-    accountKind: () => 'personal', serverApi, accountFacts: facts, providerConfig: () => state.configured ? configs.at(-1)! : null,
+    accountKind: () => state.accountKind, serverApi, accountFacts: facts, providerConfig: () => state.configured ? configs.at(-1)! : null,
+    readProviderGroup: () => null,
     owner: () => owner,
     pushes: { providerChanged() { seen.pushes.push('provider'); }, catalogChanged(id) { seen.pushes.push('catalog:' + id); } },
   };
@@ -496,11 +523,13 @@ const SAMPLE: Record<string, Record<string, unknown>> = {
   approve: { requestId: 'request-1' }, reject: { requestId: 'request-2' }, 'set-member': { memberId: MEMBER, status: 'pause' },
   'set-member-note': { memberId: MEMBER, note: 'friend' }, 'reshare-decide': { id: 'reshare-unknown', decision: 'approve' },
   'retry-model-catalog': { agentDeviceId: 'share:' + received.shareId }, preview: { link: INVITATION }, 'send-request': { link: INVITATION },
-  'get-request': { requestId: 'request-out' }, withdraw: { requestId: 'request-out' }, leave: { memberId: received.memberId },
+  'get-request': { requestId: 'request-out' }, withdraw: { requestId: 'request-out' }, 'accept-invitation': { memberId: 'member-invited' },
+  leave: { memberId: received.memberId },
   'set-credential-consent': { shareId: received.shareId, skip: true },
+  'get-custody': { providerId: CLAUDE }, 'set-custody': { providerId: CLAUDE, enabled: false },
 };
 
-test('every share action that needs this computer is answered by one of the seven ports', async t => {
+test('every share action that needs this computer is answered by one of the eight ports', async t => {
   const f = await fixture(t);
   f.state.requests.push(request('request-2'));
   const refused: string[] = [];
@@ -512,7 +541,7 @@ test('every share action that needs this computer is answered by one of the seve
     const reply = await f.outcome(action, SAMPLE[action]);
     if (!reply.ok) refused.push(`${action} ${reply.code}`);
   }
-  assert.deepEqual([...routes].sort(), ['guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
+  assert.deepEqual([...routes].sort(), ['custody', 'guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
   assert.deepEqual(refused, ['reshare-decide NOT_FOUND']);
 });
 

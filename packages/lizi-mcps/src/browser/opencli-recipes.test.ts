@@ -815,6 +815,97 @@ describe("bundled OpenCLI recipes", () => {
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
+  it('preserves mapped fields across the second map step in binance 24hr recipes', async () => {
+    const ticker24hrFixture = [
+      {
+        symbol: 'BTCUSDT',
+        lastPrice: '95000.50',
+        priceChangePercent: '4.25',
+        highPrice: '96200.00',
+        lowPrice: '91000.00',
+        volume: '12345.6',
+        quoteVolume: '1150000000.00',
+        count: 987654,
+      },
+      {
+        symbol: 'ETHUSDT',
+        lastPrice: '3400.20',
+        priceChangePercent: '-12.80',
+        highPrice: '3900.00',
+        lowPrice: '3350.00',
+        volume: '54321.0',
+        quoteVolume: '185000000.00',
+        count: 456789,
+      },
+      {
+        symbol: 'SOLUSDT',
+        lastPrice: '210.75',
+        priceChangePercent: '18.60',
+        highPrice: '215.00',
+        lowPrice: '175.50',
+        volume: '999999.0',
+        quoteVolume: '210000000.00',
+        count: 321000,
+      },
+      {
+        symbol: 'DOGEUSDT',
+        lastPrice: '0.32',
+        priceChangePercent: '-25.40',
+        highPrice: '0.43',
+        lowPrice: '0.31',
+        volume: '8888888.0',
+        quoteVolume: '2844444.00',
+        count: 112233,
+      },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(ticker24hrFixture), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+
+    const losers = await executeAdapter('binance/losers', { limit: 2 }, {} as IPage);
+    expect(losers).toEqual([
+      { rank: 1, symbol: 'DOGEUSDT', price: '0.32', change_24h: '-25.40', volume: '2844444.00' },
+      { rank: 2, symbol: 'ETHUSDT', price: '3400.20', change_24h: '-12.80', volume: '185000000.00' },
+    ]);
+
+    const gainers = await executeAdapter('binance/gainers', { limit: 2 }, {} as IPage);
+    expect(gainers).toEqual([
+      { rank: 1, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', volume: '210000000.00' },
+      { rank: 2, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', volume: '1150000000.00' },
+    ]);
+
+    const top = await executeAdapter('binance/top', { limit: 2 }, {} as IPage);
+    expect(top).toEqual([
+      { rank: 1, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', high: '96200.00', low: '91000.00', volume: '1150000000.00' },
+      { rank: 2, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', high: '215.00', low: '175.50', volume: '210000000.00' },
+    ]);
+
+    const ticker = await executeAdapter('binance/ticker', { limit: 2 }, {} as IPage);
+    expect(ticker).toEqual([
+      {
+        symbol: 'BTCUSDT',
+        price: '95000.50',
+        change_pct: '4.25',
+        high: '96200.00',
+        low: '91000.00',
+        volume: '12345.6',
+        quote_vol: '1150000000.00',
+        trades: 987654,
+      },
+      {
+        symbol: 'SOLUSDT',
+        price: '210.75',
+        change_pct: '18.60',
+        high: '215.00',
+        low: '175.50',
+        volume: '999999.0',
+        quote_vol: '210000000.00',
+        trades: 321000,
+      },
+    ]);
+  });
+
   it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
     const createFakeJimengPage = () => {
       const gotos: string[] = [];
