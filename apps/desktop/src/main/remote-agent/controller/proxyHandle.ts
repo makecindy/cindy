@@ -539,6 +539,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return [{
         type: 'agent_task_update',
         source: eventSource,
+        turnScope: 'background',
         data: {
           taskId: task.taskId,
           status: 'failed',

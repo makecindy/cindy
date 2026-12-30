@@ -1345,7 +1345,7 @@ export class AgentIslandService {
       return;
     }
     let releasedRelayHold = false;
-    if (!isCompletionDoneEvent(event)) {
+    if (!isCompletionDoneEvent(event) && event.type !== 'agent_task_update' && event.turnScope !== 'background') {
       this.clearCompletedSilencedRunForNewActivity(hydrated.sessionId);
       this.deferredCompletions.delete(hydrated.sessionId);
       if (isRunningStatusEvent(event) || event.type === 'tool_use' || isTerminalAgentErrorEvent(event)) {
@@ -1468,7 +1468,7 @@ export class AgentIslandService {
       this.publish();
       return true;
     }
-    removeAgentIslandSession(this.state, sessionId);
+    closeAgentIslandSessionPreservingUnread(this.state, sessionId, Date.now());
     this.publish();
     return true;
   }

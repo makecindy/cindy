@@ -1590,7 +1590,11 @@ describe('shared provider revocation during continuation and background tasks', 
       });
       fIdle.deliver({ t: 'closed', reason: 'access-revoked' });
       await vi.waitFor(() =>
-        expect(fIdle.seen.some((e) => e.type === 'agent_task_update' && (e.data as { taskId?: string }).taskId === 'sub-idle')).toBe(true),
+        expect(fIdle.seen.some((e) =>
+          e.type === 'agent_task_update'
+          && e.turnScope === 'background'
+          && (e.data as { taskId?: string }).taskId === 'sub-idle',
+        )).toBe(true),
       );
       expect(fIdle.controller.handle.listBackgroundTasks?.()).toEqual([{ taskId: 'local-keep', taskType: 'local_bash' }]);
       expect(fIdle.controller.isQuiet()).toBe(true);

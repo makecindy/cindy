@@ -12298,6 +12298,121 @@ describe('AgentIslandService.reconcileSessionIdle', () => {
     expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, unreadCount: 0 });
     expect(service.getLocalTaskActivitySnapshots().find((row) => row.sessionId === 'bg-signal-task')).toBeUndefined();
   });
+
+  it('preserves deferred completions across synthesized background task updates until queue empties', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    let deferCompletion = true;
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void frameOrFrames;
+      return state.visible;
+    });
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const onSessionActivityChange = vi.fn();
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+      onSessionActivityChange,
+    });
+    service.setCompletionDeferResolver(() => deferCompletion);
+    syncEnabledForTest(service, publish);
+    service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        complete: customSound('complete.wav'),
+      },
+    });
+
+    const meta = { sessionId: 'deferred-task-update', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(meta, 'finish remote turn with background shell');
+    service.handleAgentEvent(meta, doneEvent());
+    playSound.mockClear();
+
+    service.handleAgentEvent(meta, {
+      type: 'agent_task_update',
+      source: 'claude-code',
+      turnScope: 'background',
+      data: {
+        taskId: 'bash-1',
+        taskType: 'local_bash',
+        status: 'failed',
+        provider: 'claude-code',
+        summary: 'Remote run ended (access-revoked)',
+      },
+    });
+    service.handleAgentEvent(meta, {
+      type: 'agent_task_update',
+      source: 'claude-code',
+      data: {
+        taskId: 'bash-2',
+        taskType: 'local_bash',
+        status: 'failed',
+        provider: 'claude-code',
+        summary: 'Remote run ended (access-revoked)',
+      },
+    });
+
+    expect(service.reconcileSessionIdle(meta.sessionId)).toBe(false);
+    expect(playSound).not.toHaveBeenCalled();
+
+    deferCompletion = false;
+    service.notifyQueueEmptied(meta.sessionId);
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
+    expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ sessionId: meta.sessionId, phase: 'completed', attention: true }),
+    ]);
+  });
+
+  it('retains earlier unread completed and error results when reconciling a stale follow-up running row', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+
+    const completedMeta = { sessionId: 'unread-completed-followup', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(completedMeta, 'initial turn');
+    service.handleAgentEvent(completedMeta, textEvent('First result ready.', true));
+    service.handleAgentEvent(completedMeta, doneEvent());
+    expect(service.getLocalTaskActivitySnapshots()).toContainEqual(
+      expect.objectContaining({ sessionId: completedMeta.sessionId, phase: 'completed', attention: true }),
+    );
+
+    service.handleAgentEvent(completedMeta, {
+      type: 'status',
+      source: 'claude-code',
+      turnOrigin: { kind: 'scheduler', runId: 'sched-1' },
+      data: { isRunning: true, status: 'Scheduled follow-up' },
+    });
+    expect(service.getLocalTaskActivitySnapshots()).toContainEqual(
+      expect.objectContaining({ sessionId: completedMeta.sessionId, phase: 'running' }),
+    );
+
+    expect(service.reconcileSessionIdle(completedMeta.sessionId)).toBe(true);
+    expect(service.getLocalTaskActivitySnapshots()).toContainEqual(
+      expect.objectContaining({ sessionId: completedMeta.sessionId, phase: 'completed', attention: true }),
+    );
+
+    const errorMeta = { sessionId: 'unread-error-followup', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(errorMeta, 'initial failing turn');
+    service.handleAgentEvent(errorMeta, {
+      type: 'error',
+      source: 'claude-code',
+      data: { message: 'earlier error', isTerminal: true },
+    } as AgentEvent);
+    service.handleAgentEvent(errorMeta, {
+      type: 'status',
+      source: 'claude-code',
+      turnOrigin: { kind: 'scheduler', runId: 'sched-2' },
+      data: { isRunning: true, status: 'Scheduled retry' },
+    });
+
+    expect(service.reconcileSessionIdle(errorMeta.sessionId)).toBe(true);
+    expect(service.getLocalTaskActivitySnapshots()).toContainEqual(
+      expect.objectContaining({ sessionId: errorMeta.sessionId, phase: 'error', attention: true }),
+    );
+  });
 });
 
 describe('same-account issue confirmation', () => {
