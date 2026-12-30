@@ -33,7 +33,7 @@ import {
 import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
 import type { DesktopCredentialKey } from './desktopCredentialKey.js';
-import { managedHostEnvironment, restoreToolCertificates } from './managedHostEnvironment.js';
+import { managedHostEnvironment } from './managedHostEnvironment.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -944,7 +944,6 @@ export async function managedServe(layout: { packaged: boolean; version: string;
   const install = bundle(resources, input);
   assertSamePhysicalFile(process.execPath, install.node, input.platform);
   assertSamePhysicalFile(process.argv[1], install.main, input.platform);
-  restoreToolCertificates();
   const key = process.platform === 'darwin' && phase !== 'preflight' ? await receiveCredentialKey() : undefined;
   if (phase === 'coordinate') {
     if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
@@ -969,7 +968,7 @@ export async function managedServe(layout: { packaged: boolean; version: string;
       });
     if (result) {
       const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
-        detached: true, stdio: 'ignore', env: restoreToolCertificates(managedHostEnvironment(process.platform)),
+        detached: true, stdio: 'ignore', env: managedHostEnvironment(process.platform),
       });
       await once(next, 'spawn');
       next.unref();

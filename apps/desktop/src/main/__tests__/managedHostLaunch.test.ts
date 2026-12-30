@@ -159,7 +159,7 @@ mac('a Mac Host only starts with a key from the desktop', async () => {
 let received = null;
 const phase = await managedServe({ packaged: true, version: '1.2.3' }, process.env.CINDY_HOST_APP_DATA_DIR, 'global',
   process.env.CINDY_HOST_DATA_DIR, async () => { throw new Error('unused'); }, key => { received = key.toString('hex'); });
-process.stdout.write(JSON.stringify({ phase, received, tools: process.env.NODE_EXTRA_CA_CERTS ?? null }));
+process.stdout.write(JSON.stringify({ phase, received }));
 ` } });
   const binding = launcher.managedBinding(f.input);
   const digest = createHash('sha256').update(JSON.stringify([id])).digest('hex');
@@ -168,7 +168,7 @@ process.stdout.write(JSON.stringify({ phase, received, tools: process.env.NODE_E
     const child = spawn(node, ['--disable-sigusr1', path.join(f.bin, 'host.mjs'), 'serve', '--handover-to-host',
       '--managed-handover=start', '--profile-binding=' + binding], { stdio: ['ignore', 'pipe', 'pipe', channel],
       env: { HOME: appData, PATH: process.env.PATH, CINDY_MANAGED_HANDOVER: '1', CINDY_HOST_REGION: 'global',
-        CINDY_HOST_APP_DATA_DIR: appData, CINDY_HOST_DATA_DIR: f.source, CINDY_MANAGED_TOOL_CA_CERTS: '/company.pem' } });
+        CINDY_HOST_APP_DATA_DIR: appData, CINDY_HOST_DATA_DIR: f.source } });
     let output = '';
     let errors = '';
     child.stdout!.on('data', chunk => { output += chunk; });
@@ -180,7 +180,7 @@ process.stdout.write(JSON.stringify({ phase, received, tools: process.env.NODE_E
   }
   const keyed = await start('pipe');
   expect(keyed, keyed.errors).toMatchObject({ code: 0 });
-  expect(JSON.parse(keyed.output)).toEqual({ phase: 'start', received: key.toString('hex'), tools: '/company.pem' });
+  expect(JSON.parse(keyed.output)).toEqual({ phase: 'start', received: key.toString('hex') });
   const alone = await start('ignore');
   expect(alone).toMatchObject({ code: 1, output: '' });
   expect(readFileSync(f.session, 'utf8')).toBe('sealed sign-in');

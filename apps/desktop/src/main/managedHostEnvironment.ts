@@ -10,19 +10,9 @@ const MAC_PREFIXES = [
   'OPENAI_', 'PI_', 'OLLAMA_', 'OPENCODE_', 'OPENCLI_', 'OPENCLAW_', 'HERMES_',
 ];
 const INHERITED_BLOCKLIST = /^(?:CINDY_HOST_|XDT_USER_DATA_DIR|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)/i;
-const TOOL_CA_CERTS = 'CINDY_MANAGED_TOOL_CA_CERTS';
 
 export function managedHostEnvironment(platform: NodeJS.Platform, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const mac = platform === 'darwin';
-  const env = Object.fromEntries(Object.entries(source).filter(([name]) => mac
+  return Object.fromEntries(Object.entries(source).filter(([name]) => platform === 'darwin'
     ? MAC_NAMES.has(name.toUpperCase()) || MAC_PREFIXES.some(prefix => name.startsWith(prefix))
     : !INHERITED_BLOCKLIST.test(name)));
-  if (mac && source.NODE_EXTRA_CA_CERTS) env[TOOL_CA_CERTS] = source.NODE_EXTRA_CA_CERTS;
-  return env;
-}
-
-export function restoreToolCertificates(env: NodeJS.ProcessEnv = process.env) {
-  if (env[TOOL_CA_CERTS]) env.NODE_EXTRA_CA_CERTS = env[TOOL_CA_CERTS];
-  delete env[TOOL_CA_CERTS];
-  return env;
 }
