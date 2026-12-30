@@ -44,6 +44,29 @@ describe("standard provider catalog", () => {
       .toContain('deepseek-v4.1-flash');
   });
 
+  it('excludes OpenRouter batch-only models from route and bundled preset candidates while preserving metadata lookup', () => {
+    const upstream = 'https://openrouter.ai/api/v1';
+    const sampleBatchIds = [
+      'google/gemini-4-neon:batch',
+      'anthropic/claude-fable-5.2:batch',
+      'openai/gpt-6.1-terra-pro:batch',
+    ];
+    for (const protocol of [undefined, 'openai-chat', 'openai-responses'] as const) {
+      const candidates = providerModelsForRoute(upstream, protocol);
+      expect(candidates.some(row => /:batch$/i.test(row.id))).toBe(false);
+    }
+    const openRouterPreset = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'openrouter')!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const ids = openRouterPreset.runtimes[agent]!.models.map(model => model.id);
+      expect(ids.some(id => /:batch$/i.test(id))).toBe(false);
+      expect(ids).toContain('google/gemini-helium');
+    }
+    for (const id of sampleBatchIds) {
+      expect(providerModelRecord(id, upstream, 'openai-chat')).toMatchObject({ id, upstream });
+      expect(providerCatalogForPi().providers.openrouter.some(row => row.id === id)).toBe(true);
+    }
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];

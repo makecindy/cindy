@@ -3,7 +3,7 @@ import type { DingTalkIM } from '@cindy/im';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
 import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
-import { attributeImQuestion } from '../shared/interactionCardModel';
+import { attributeImQuestion, resolveQuestionTextAnswer } from '../shared/interactionCardModel';
 import { imText } from '../shared/imText.js';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { permissionOutcomeText } from '../shared/permissionPresentation';
@@ -113,9 +113,7 @@ function parseQuestionAnswer(
 ): string | null {
   const text = rawText.trim();
   if (!text) return null;
-  const index = Number.parseInt(text, 10);
-  const option = Number.isInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
-  return option?.label ?? text;
+  return resolveQuestionTextAnswer(question, text);
 }
 
 function parseInteractionReply(
@@ -148,10 +146,7 @@ function parseInteractionReply(
 
   const answers: Record<string, string> = {};
   for (const question of request.questions) {
-    const index = Number.parseInt(text, 10);
-    const option =
-      Number.isInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
-    answers[question.question] = option?.label ?? text;
+    answers[question.question] = resolveQuestionTextAnswer(question, text);
   }
   return { kind: 'ask_user_question', answers };
 }

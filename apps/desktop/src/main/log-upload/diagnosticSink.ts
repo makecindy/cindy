@@ -10,6 +10,7 @@ import {
 } from '@cindy/maker-shared/diagnostic-events';
 import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
+import { METADATA_SCOPE_CHANGED_MESSAGE, metadataScopeChangeOf, type MetadataScopeChange } from '../device-link/metadataScopeChange.js';
 
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
@@ -44,14 +45,43 @@ export function isDeviceLinkDiagnosticCode(code: string): boolean {
 const IPC_DETAIL_CODES = new Set([
   'NOT_FOUND', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL',
   'UNSUPPORTED_CAPABILITY', 'CONFLICT', 'BUSY', 'TIMEOUT', 'DEVICE_UNRESPONSIVE',
+  'MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE',
 ]);
 
-function syncFailureReason(code: string, rawError?: string): string | undefined {
+const LOCAL_FAILURE_REASONS = [
+  'METADATA_SCOPE_CHANGED', 'MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE',
+  'DEVICE_LINK_CONTROL_DISABLED', 'DEVICE_LINK_STANDBY', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED',
+  'FILE_PEER_CANCELLED', 'REMOTE_DAEMON_OUTBOUND_FAILED', 'ABORTED', 'UNCLASSIFIED',
+] as const;
+type LocalFailureReason = typeof LOCAL_FAILURE_REASONS[number];
+
+export interface LocalSyncFailure {
+  reason: LocalFailureReason;
+  scopeChange?: MetadataScopeChange;
+}
+
+export function classifyLocalSyncFailure(error: unknown): LocalSyncFailure {
+  try {
+    if (!error || typeof error !== 'object') return { reason: 'UNCLASSIFIED' };
+    const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
+    if (message === METADATA_SCOPE_CHANGED_MESSAGE) {
+      return { reason: 'METADATA_SCOPE_CHANGED', scopeChange: metadataScopeChangeOf(error) };
+    }
+    const tag = typeof message === 'string' ? /^\[([A-Z_]+)\]/.exec(message.slice(0, 96))?.[1] : undefined;
+    const reason = LOCAL_FAILURE_REASONS.find(known => known === code || known === tag || known === message);
+    return { reason: reason ?? (name === 'AbortError' ? 'ABORTED' : 'UNCLASSIFIED') };
+  } catch {
+    return { reason: 'UNCLASSIFIED' };
+  }
+}
+
+function syncFailureReason(code: string, rawError?: string, local?: LocalSyncFailure): string | undefined {
   if (code === 'IPC_ERROR') {
     const detail = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(rawError?.slice(0, 96) ?? '')?.[1];
     if (detail && IPC_DETAIL_CODES.has(detail)) return detail;
   }
-  return isDeviceLinkDiagnosticCode(code) ? code : undefined;
+  if (isDeviceLinkDiagnosticCode(code)) return code;
+  return code === 'MAPPED_NOT_CONNECTED' ? undefined : local?.reason ?? 'UNCLASSIFIED';
 }
 
 const IPC_CAUSE_CODES = new Set<string>([
@@ -85,11 +115,31 @@ function channelDenialCause(channel: string, message?: string): string {
 const PEER_UNREACHABLE_CAUSE = 'PEER_UNREACHABLE';
 
 function notConnectedCause(message?: string): string {
-  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '')) {
+  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '').replace(/ \(request not sent\)$/, '')) {
     case 'peer is listed online but could not be reached yet': return PEER_UNREACHABLE_CAUSE;
     case 'not connected to relay':
     case 'no active connection':
     case 'relay connection lost': return 'LOCAL_LINK_DOWN';
+    default: return 'OTHER';
+  }
+}
+
+const PEER_REF = /^(.{1,48}) for peer \S{1,64}$/;
+
+function backpressureCause(message?: string): string {
+  const text = message?.replace(/^\[DEVICE_LINK_BUSY\] /, '') ?? '';
+  if (/^request expired before socket write within \d{1,9}ms$/.test(text)) return 'EXPIRED_BEFORE_WRITE';
+  switch (PEER_REF.exec(text)?.[1] ?? text) {
+    case 'local remote invoke queue is full': return 'LOCAL_QUEUE_FULL';
+    case 'remote invoke expired before dispatch': return 'LOCAL_QUEUE_EXPIRED';
+    case 'remote invoke expired across system suspend': return 'SYSTEM_SUSPEND';
+    case 'background refresh paused while checking relay connectivity': return 'RELAY_PROBE_PAUSE';
+    case 'reliable transport buffer is full': return 'PEER_SEND_BUFFER_FULL';
+    case 'websocket send buffer is full':
+    case 'relay frame burst budget is full': return 'SOCKET_SEND_BUFFER_FULL';
+    case 'Agent-Net session send backlog is full': return 'SESSION_SEND_BUFFER_FULL';
+    case 'invoke expired before session dispatch': return 'SESSION_QUEUE_EXPIRED';
+    case 'remote invoke execution queue is full': return 'REMOTE_EXECUTION_QUEUE_FULL';
     default: return 'OTHER';
   }
 }
@@ -127,10 +177,13 @@ function dialMeta(dial: AgentNetDialEvidence | null | undefined): Record<string,
 function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
   if (code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED') return notConnectedCause(rawError);
   if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
+  if (code === 'BACKPRESSURE') return backpressureCause(rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
   if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
+  if (head.startsWith("[NOT_FOUND] no local IPC handler for channel '")) return 'NO_LOCAL_HANDLER';
+  if (text === '[NOT_FOUND] Session does not exist') return 'SESSION_NOT_FOUND';
   const tokens = head.split(/[^A-Za-z0-9_]+/);
   if (text.length > IPC_CAUSE_SCAN_CHARS) tokens.pop();
   return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
@@ -162,14 +215,15 @@ export function recordSyncDiagnostic(input: {
   rawError?: string;
   peerId?: string;
   dial?: AgentNetDialEvidence | null;
+  local?: LocalSyncFailure;
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
   if ((input.operation === 'open-link' || input.operation === 'unsubscribe')
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
-  const reason = syncFailureReason(input.code, input.rawError);
-  const cause = syncFailureCause(input.code, input.channel, input.rawError);
+  const reason = syncFailureReason(input.code, input.rawError, input.local);
+  const cause = syncFailureCause(input.code, input.channel, input.rawError) ?? input.local?.scopeChange;
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',

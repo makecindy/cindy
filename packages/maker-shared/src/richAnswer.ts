@@ -734,11 +734,17 @@ export class RichAnswerStream {
       return text;
     }
     if (!record(v) || JSON.stringify(v).length > 65_536) throw new RejectedOperation("invalid", "props");
-    return Object.fromEntries(
-      Object.entries(v).filter(
-        ([key]) => !["__proto__", "constructor", "prototype"].includes(key),
-      ),
+    const sanitized = Object.fromEntries(
+      Object.entries(v).filter(([key]) => !UNSAFE_KEYS.includes(key)),
     );
+    if (record(sanitized.style)) {
+      sanitized.style = Object.fromEntries(
+        Object.entries(sanitized.style).filter(
+          ([key]) => !UNSAFE_KEYS.includes(key),
+        ),
+      );
+    }
+    return sanitized;
   }
   private descendant(root: string, id: string): boolean {
     return (
@@ -1184,6 +1190,7 @@ export function richLaidOut(node: RichNode, values: RichValues): RichNode {
   if (style) {
     const next: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(style)) {
+      if (UNSAFE_KEYS.includes(key)) continue;
       if (!dynamic(v)) { next[key] = v; continue; }
       const result = richEvaluate(v as RichData, values);
       if (result !== undefined && !isList(result) && !isObject(result)) next[key] = result;
@@ -1438,7 +1445,7 @@ export interface RichCallState { status: RichCallStatus; error?: string; errorCo
 
 export class RichCallController {
   private pending = new Set<string>();
-  private errors = new Map<string, Omit<RichCallState, "status">>();
+  private errors = new Map<string, Omit<RichCallState, "status"> & { syncedAt: number }>();
   private oversized = new Set<string>();
   private listeners = new Set<() => void>();
   private snapshots = new Map<string, RichCallState>();
@@ -1450,11 +1457,21 @@ export class RichCallController {
   };
   private notify() { this.listeners.forEach((listener) => listener()); }
   state(key: string, request: RichCallRequest | undefined): RichCallState {
+    const matched = Boolean(request && this.memory.get(key).request === requestDigest(request));
+    let failed = this.errors.get(key);
+    if (failed && matched && this.memory.syncedVersion(key) > failed.syncedAt) {
+      this.errors.delete(key);
+      failed = undefined;
+    }
     const next: RichCallState = this.pending.has(key)
       ? { status: "calling" }
-      : this.errors.has(key)
-        ? { status: "failed", ...this.errors.get(key) }
-        : request && this.memory.get(key).request === requestDigest(request)
+      : failed
+        ? {
+            status: "failed",
+            ...(failed.error !== undefined ? { error: failed.error } : {}),
+            ...(failed.errorCode !== undefined ? { errorCode: failed.errorCode } : {}),
+          }
+        : matched
           ? this.oversized.has(key) ? { status: "done", errorCode: "resultTooLarge" } : { status: "done" }
           : { status: "idle" };
     const previous = this.snapshots.get(key);
@@ -1476,11 +1493,21 @@ export class RichCallController {
     this.errors.delete(key);
     this.oversized.delete(key);
     this.notify();
+    let syncedBefore = this.memory.syncedVersion(key);
     try {
-      await this.memory.load();
+      if (target.once) {
+        await this.memory.reload();
+        if (this.memory.get(key).request === requestDigest(request)) return;
+      } else {
+        await this.memory.load();
+      }
+      syncedBefore = this.memory.syncedVersion(key);
       const outcome = await caller(request);
       if (!outcome.ok) {
-        this.errors.set(key, outcome.message ? { error: outcome.message } : { errorCode: "callFailed" });
+        this.errors.set(key, {
+          ...(outcome.message ? { error: outcome.message } : { errorCode: "callFailed" }),
+          syncedAt: syncedBefore,
+        });
         return;
       }
       this.memory.set(key, { request: requestDigest(request) });
@@ -1491,7 +1518,7 @@ export class RichCallController {
       }
       await this.memory.flush();
     } catch {
-      this.errors.set(key, { errorCode: "callFailed" });
+      this.errors.set(key, { errorCode: "callFailed", syncedAt: syncedBefore });
     } finally {
       if (this.errors.size > 256) this.errors.delete(this.errors.keys().next().value!);
       if (this.oversized.size > 256) this.oversized.delete(this.oversized.keys().next().value!);
@@ -1565,6 +1592,7 @@ export function richMarkdown(node: RichNode): string | null {
 
 export interface RichStateStorage {
   read(): Promise<string | null>;
+  readSync?(): string | null;
   write(serialized: string): Promise<void>;
   writeSync?(serialized: string): void;
 }
@@ -1581,14 +1609,24 @@ function requestDigest(request: RichCallRequest): string {
 }
 export class RichInteractionMemory {
   private entries = new Map<string, RichValues>();
+  private dirty = new Map<string, RichValues>();
+  private keySyncVersions = new Map<string, number>();
   private empty: RichValues = Object.freeze({});
   private listeners = new Set<() => void>();
   private loading?: Promise<void>;
+  private activeRead?: Promise<void>;
+  private readSeq = 0;
+  private syncVersion = 0;
+  private syncWriteSeq = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private writes = Promise.resolve();
+  private pendingWrites = 0;
   constructor(private storage?: RichStateStorage) {}
   get(key: string): RichValues {
     return this.entries.get(key) ?? this.empty;
+  }
+  syncedVersion(key: string): number {
+    return this.keySyncVersions.get(key) ?? 0;
   }
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -1599,51 +1637,117 @@ export class RichInteractionMemory {
   private notify(): void {
     this.listeners.forEach((listener) => listener());
   }
-  load(): Promise<void> {
-    return (this.loading ??= (async () => {
-      if (!this.storage) return;
-      try {
-        const raw = await this.storage.read();
-        if (!raw || raw.length > 524288) return;
-        const parsed: unknown = JSON.parse(raw);
+  private parse(raw: string | null | undefined): Map<string, RichValues> | null {
+    if (!raw) return new Map<string, RichValues>();
+    if (raw.length > 524288) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        !record(parsed) ||
+        parsed.version !== 1 ||
+        !Array.isArray(parsed.entries)
+      )
+        return null;
+      const stored = new Map<string, RichValues>();
+      for (const pair of parsed.entries.slice(-256)) {
         if (
-          !record(parsed) ||
-          parsed.version !== 1 ||
-          !Array.isArray(parsed.entries)
+          !Array.isArray(pair) ||
+          typeof pair[0] !== "string" ||
+          !record(pair[1])
         )
+          continue;
+        const values = Object.fromEntries(
+          Object.entries(pair[1]).flatMap(([key, v]) => {
+            const data = ID.test(key) ? richData(v) : undefined;
+            return data === undefined ? [] : [[key, data]];
+          }),
+        );
+        if (JSON.stringify(values).length <= MAX_ENTRY_CHARS)
+          stored.set(pair[0], values as Record<string, RichData>);
+      }
+      return stored;
+    } catch {
+      return null;
+    }
+  }
+  private merge(base: Map<string, RichValues>, patches: Map<string, RichValues>): Map<string, RichValues> {
+    const merged = new Map(base);
+    for (const [key, patch] of patches) {
+      const next = { ...merged.get(key), ...patch };
+      if (Object.keys(next).length > 2048 || JSON.stringify(next).length > MAX_ENTRY_CHARS)
+        continue;
+      merged.delete(key);
+      merged.set(key, next);
+    }
+    return this.trimmed(merged);
+  }
+  private recordExternalChanges(
+    stored: Map<string, RichValues>,
+    next: Map<string, RichValues>,
+    localPatches?: Map<string, RichValues>,
+  ): void {
+    for (const [key, values] of stored) {
+      const localPatch = localPatches?.get(key);
+      const current = this.entries.get(key) ?? this.empty;
+      const changed = Object.entries(values).some(
+        ([field, val]) =>
+          (!localPatch || !Object.prototype.hasOwnProperty.call(localPatch, field)) &&
+          JSON.stringify(val) !== JSON.stringify(current[field]),
+      );
+      if (changed) {
+        this.syncVersion += 1;
+        this.keySyncVersions.set(key, this.syncVersion);
+      }
+    }
+    for (const key of this.keySyncVersions.keys()) {
+      if (!next.has(key)) this.keySyncVersions.delete(key);
+    }
+  }
+  private applyStorage(raw: string | null | undefined): void {
+    const stored = this.parse(raw);
+    if (!stored) return;
+    const next = this.merge(stored, this.dirty);
+    if (this.serializeEntries(next) === this.serialize()) return;
+    this.recordExternalChanges(stored, next, this.dirty);
+    this.entries = next;
+    this.notify();
+  }
+  load(): Promise<void> {
+    return (this.loading ??= this.reload());
+  }
+  reload(): Promise<void> {
+    if (!this.storage) return Promise.resolve();
+    let task!: Promise<void>;
+    task = (async () => {
+      while (this.pendingWrites > 0) await this.writes;
+      const seq = ++this.readSeq;
+      try {
+        const raw = await this.storage!.read();
+        if (seq === this.readSeq) {
+          this.applyStorage(raw);
           return;
-        const stored = new Map<string, RichValues>();
-        for (const pair of parsed.entries.slice(-256)) {
-          if (
-            !Array.isArray(pair) ||
-            typeof pair[0] !== "string" ||
-            !record(pair[1])
-          )
-            continue;
-          const values = Object.fromEntries(
-            Object.entries(pair[1]).flatMap(([key, v]) => {
-              const data = ID.test(key) ? richData(v) : undefined;
-              return data === undefined ? [] : [[key, data]];
-            }),
-          );
-          if (JSON.stringify(values).length <= MAX_ENTRY_CHARS)
-            stored.set(pair[0], values as Record<string, RichData>);
         }
-        for (const [key, edited] of this.entries)
-          stored.set(key, { ...stored.get(key), ...edited });
-        this.entries = stored;
-        this.trim();
-        this.notify();
       } catch {
       }
-    })());
+      if (this.activeRead && this.activeRead !== task) await this.activeRead;
+    })();
+    this.activeRead = task;
+    void task.finally(() => {
+      if (this.activeRead === task) this.activeRead = undefined;
+    });
+    return task;
   }
   set(key: string, patch: RichValues): RichValues {
-    const next = { ...this.get(key), ...patch };
+    const current = this.get(key);
+    if (!Object.keys(patch).length) return current;
+    const next = { ...current, ...patch };
     if (Object.keys(next).length > 2048 || JSON.stringify(next).length > MAX_ENTRY_CHARS)
-      return this.get(key);
+      return current;
     this.entries.delete(key);
     this.entries.set(key, next);
+    const dirtyPatch = { ...this.dirty.get(key), ...patch };
+    this.dirty.delete(key);
+    this.dirty.set(key, dirtyPatch);
     this.trim();
     this.notify();
     if (this.storage) {
@@ -1654,32 +1758,116 @@ export class RichInteractionMemory {
     }
     return next;
   }
+  private serializeEntries(entries: Map<string, RichValues>): string {
+    return JSON.stringify({ version: 1, entries: [...entries] });
+  }
   private serialize(): string {
-    return JSON.stringify({ version: 1, entries: [...this.entries] });
+    return this.serializeEntries(this.entries);
+  }
+  private trimmed(entries: Map<string, RichValues>): Map<string, RichValues> {
+    while (entries.size > 256 || this.serializeEntries(entries).length > 524288)
+      entries.delete(entries.keys().next().value!);
+    return entries;
   }
   private trim(): void {
-    while (this.entries.size > 256 || this.serialize().length > 524288)
-      this.entries.delete(this.entries.keys().next().value!);
+    while (this.entries.size > 256 || this.serialize().length > 524288) {
+      const evicted = this.entries.keys().next().value!;
+      this.entries.delete(evicted);
+      this.dirty.delete(evicted);
+      this.keySyncVersions.delete(evicted);
+    }
+    this.trimmed(this.dirty);
+  }
+  private restoreDirty(pending: Map<string, RichValues>): void {
+    const restored = new Map<string, RichValues>();
+    for (const [key, patch] of pending) {
+      if (this.entries.has(key) && !this.dirty.has(key)) restored.set(key, patch);
+    }
+    for (const [key, patch] of this.dirty) {
+      if (this.entries.has(key)) restored.set(key, { ...pending.get(key), ...patch });
+    }
+    this.dirty = this.trimmed(restored);
   }
   flushSync(): void {
     clearTimeout(this.timer);
+    if (!this.storage?.writeSync || this.dirty.size === 0) return;
+    const pending = this.dirty;
+    this.dirty = new Map();
     try {
-      this.storage?.writeSync?.(this.serialize());
+      const stored = this.storage.readSync
+        ? this.parse(this.storage.readSync()) ?? new Map<string, RichValues>()
+        : undefined;
+      const next = stored ? this.merge(stored, pending) : this.trimmed(new Map(this.entries));
+      this.readSeq += 1;
+      const serialized = this.serializeEntries(next);
+      this.storage.writeSync(serialized);
+      this.syncWriteSeq += 1;
+      if (serialized !== this.serialize()) {
+        if (stored) this.recordExternalChanges(stored, next, pending);
+        this.entries = next;
+        this.notify();
+      }
     } catch {
+      this.restoreDirty(pending);
     }
   }
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
     clearTimeout(this.timer);
-    await this.load();
-    const serialized = this.serialize();
+    if (!this.storage || this.dirty.size === 0) return this.writes;
+    this.pendingWrites += 1;
     this.writes = this.writes
-      .then(() => this.storage?.write(serialized))
-      .then(() => undefined)
-      .catch(() => undefined);
+      .then(async () => {
+        if (!this.storage || this.dirty.size === 0) return;
+        let stored: Map<string, RichValues> | undefined;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const syncSeq = this.syncWriteSeq;
+          const raw = await this.storage.read();
+          if (this.dirty.size === 0) return;
+          if (this.syncWriteSeq === syncSeq) {
+            stored = this.parse(raw) ?? new Map<string, RichValues>();
+            break;
+          }
+        }
+        if (!stored) {
+          if (!this.storage.readSync) {
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => {
+              void this.flush();
+            }, 200);
+            return;
+          }
+          stored = this.parse(this.storage.readSync()) ?? new Map<string, RichValues>();
+        }
+        const pending = this.dirty;
+        this.dirty = new Map();
+        let changed = false;
+        try {
+          const next = this.merge(stored, pending);
+          this.readSeq += 1;
+          const serialized = this.serializeEntries(next);
+          changed = serialized !== this.serialize();
+          if (changed) {
+            this.recordExternalChanges(stored, next, pending);
+            this.entries = next;
+          }
+          await this.storage.write(serialized);
+        } catch {
+          this.restoreDirty(pending);
+        }
+        if (changed) this.notify();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingWrites -= 1;
+      });
     return this.writes;
   }
   clear(): void {
+    clearTimeout(this.timer);
     this.entries.clear();
+    this.dirty.clear();
+    this.keySyncVersions.clear();
+    this.readSeq += 1;
     this.notify();
   }
 }

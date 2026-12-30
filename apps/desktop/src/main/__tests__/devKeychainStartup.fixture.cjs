@@ -19,6 +19,7 @@ const app = {
     getSwitchValue: name => switches.get(name) ?? '',
   },
   getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
+  getName: () => appName,
   setName: name => { appName = name; },
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
   getAppPath() {
@@ -61,7 +62,7 @@ const boundaries = {
     attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
   },
 };
-const real = new Set(['./profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
+const real = new Set(['./desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
 if (scenario) {
   const gate = require('@cindy/maker-core/handover-gate');
@@ -119,7 +120,7 @@ if (scenario === 'open-url') {
   const startup = require(versionEntry);
   boundaries['@cindy/maker-core/handover-gate'] = { isHostProfileAdopted: () => true };
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: noop, cutoverScope: noop };
-  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null };
+  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
     await new Promise(resolve => setImmediate(resolve));
     events.emit('open-url', { preventDefault: noop }, 'cindy://session/task-1?device=desktop&message=m%202');

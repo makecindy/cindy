@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PlainUnifiedDiff } from '@/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff';
 import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { useRepositoryTrustGeneration } from '@/hooks/useRepositoryTrustGeneration';
 import type { FileDiff, ReviewFileDiffData } from '@/lib/gitReview.types';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 
@@ -46,23 +47,26 @@ export default function DocumentGitChanges({ target, onSettled }: {
   onSettled(outcome: DocumentGitOutcome): void;
 }) {
   const { t } = useTranslation();
-  const [snapshot, setSnapshot] = useState<{ target: DocumentGitTarget; result: ChangeResult } | null>(null);
+  const trustGeneration = useRepositoryTrustGeneration();
+  const [snapshot, setSnapshot] = useState<{
+    target: DocumentGitTarget; trustGeneration: number; result: ChangeResult;
+  } | null>(null);
   useEffect(() => {
     let current = true;
     const finish = (result: ChangeResult) => {
-      if (current) setSnapshot({ target, result });
+      if (current) setSnapshot({ target, trustGeneration, result });
     };
     void readChanges(target).then(finish, () => finish('error'));
     return () => { current = false; };
-  }, [target]);
+  }, [target, trustGeneration]);
 
   useEffect(() => {
-    if (snapshot?.target === target) {
+    if (snapshot?.target === target && snapshot.trustGeneration === trustGeneration) {
       onSettled({ target, fresh: Array.isArray(snapshot.result) });
     }
-  }, [snapshot, target, onSettled]);
+  }, [snapshot, target, trustGeneration, onSettled]);
 
-  const loading = snapshot?.target !== target;
+  const loading = snapshot?.target !== target || snapshot.trustGeneration !== trustGeneration;
   const result = snapshot?.target.sessionId === target.sessionId
     && snapshot.target.workingDir === target.workingDir && snapshot.target.relPath === target.relPath
     ? snapshot.result : null;
