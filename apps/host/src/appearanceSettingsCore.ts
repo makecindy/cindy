@@ -8,6 +8,7 @@ import {
   composeAppearanceSnapshot, getHostThemeAppearanceProjection, mergeAppearanceOverrides,
   parseAppearanceResetFields, stripSyntheticAppearanceKeys,
 } from '../../desktop/src/main/attachedAppearanceCore.js';
+import { createLogger } from '../../desktop/src/main/logger.js';
 import { readBoundedFileNoFollowSync } from '../../desktop/src/main/utils/readBoundedFile.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { LockedPublication, OverrideSettingsState } from '../../desktop/src/main/maker-host/override-settings-file.js';
@@ -20,6 +21,95 @@ import {
 
 const APPEARANCE_MAX_BYTES = 16 * 1024;
 const CUSTOM_WALLPAPER_MAX_BYTES = 4096;
+const APPEARANCE_READ_OP = 'readStrictAppearanceOverrides';
+const APPEARANCE_READ_DIAGNOSTIC_THROTTLE_MS = 60_000;
+const MAX_CONTROLLED_TOKEN_LENGTH = 32;
+
+const CONTROLLED_ERROR_CODES = new Map<string, string>([
+  ['EACCES', 'EACCES'],
+  ['EAGAIN', 'EAGAIN'],
+  ['EBADF', 'EBADF'],
+  ['EBUSY', 'EBUSY'],
+  ['EFAULT', 'EFAULT'],
+  ['EFBIG', 'EFBIG'],
+  ['EINTR', 'EINTR'],
+  ['EINVAL', 'EINVAL'],
+  ['EIO', 'EIO'],
+  ['EISDIR', 'EISDIR'],
+  ['ELOOP', 'ELOOP'],
+  ['EMFILE', 'EMFILE'],
+  ['ENAMETOOLONG', 'ENAMETOOLONG'],
+  ['ENFILE', 'ENFILE'],
+  ['ENODEV', 'ENODEV'],
+  ['ENOENT', 'ENOENT'],
+  ['ENOMEM', 'ENOMEM'],
+  ['ENOSPC', 'ENOSPC'],
+  ['ENOTDIR', 'ENOTDIR'],
+  ['ENXIO', 'ENXIO'],
+  ['EPERM', 'EPERM'],
+  ['ESTALE', 'ESTALE'],
+  ['ETIMEDOUT', 'ETIMEDOUT'],
+  ['EWOULDBLOCK', 'EWOULDBLOCK'],
+  ['FILE_CONTENT_CHANGED', 'FILE_CONTENT_CHANGED'],
+  ['FILE_READ_UNCERTAIN', 'FILE_READ_UNCERTAIN'],
+]);
+
+const CONTROLLED_READ_STAGES = new Map<string, string>([
+  ['open', 'open'],
+  ['fstat', 'fstat'],
+  ['read', 'read'],
+  ['lstat', 'lstat'],
+  ['close', 'close'],
+]);
+
+const appearanceReadLog = createLogger('appearance-settings');
+const lastDiagnosticAtByStage = new Map<string, number>();
+
+export const appearanceReadDiagnostics = {
+  warn: (message: string, fields: { op: string; stage: string; code: string }) => {
+    appearanceReadLog.warn(`${message} ${JSON.stringify(fields)}`);
+  },
+};
+
+function readControlledToken(
+  error: unknown,
+  prop: 'code' | 'syscall',
+  allowlist: ReadonlyMap<string, string>,
+  fallback: string,
+): string {
+  try {
+    if (error === null || typeof error !== 'object' || !(prop in error)) return fallback;
+    const raw = (error as Record<string, unknown>)[prop];
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_CONTROLLED_TOKEN_LENGTH) return fallback;
+    return allowlist.get(raw) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function recordStrictAppearanceReadFailure(
+  stage: 'lstat' | 'read',
+  error: unknown,
+  preReadCode?: string,
+): void {
+  try {
+    const resolvedStage = stage === 'lstat'
+      ? 'lstat'
+      : readControlledToken(error, 'syscall', CONTROLLED_READ_STAGES, 'unknown');
+    const code = preReadCode ?? readControlledToken(error, 'code', CONTROLLED_ERROR_CODES, 'UNKNOWN');
+    const throttleKey = `${APPEARANCE_READ_OP}:${resolvedStage}`;
+    const now = Date.now();
+    const last = lastDiagnosticAtByStage.get(throttleKey);
+    if (last !== undefined && now >= last && now - last < APPEARANCE_READ_DIAGNOSTIC_THROTTLE_MS) return;
+    lastDiagnosticAtByStage.set(throttleKey, now);
+    appearanceReadDiagnostics.warn('Failed to read appearance settings', {
+      op: APPEARANCE_READ_OP,
+      stage: resolvedStage,
+      code,
+    });
+  } catch {
+  }
+}
 
 function readCustomWallpaperMeta(dataDir: string) {
   const file = path.join(dataDir, 'custom-wallpaper.json');
@@ -41,7 +131,9 @@ function readStrictAppearanceOverrides(file: string): Record<string, unknown> {
   let stat;
   try { stat = fs.lstatSync(file, { bigint: true }); }
   catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return {};
+    const code = readControlledToken(error, 'code', CONTROLLED_ERROR_CODES, 'UNKNOWN');
+    if (code === 'ENOENT') return {};
+    recordStrictAppearanceReadFailure('lstat', error, code);
     throwIpcError('INTERNAL', 'Unable to read appearance settings');
   }
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(APPEARANCE_MAX_BYTES)) {
@@ -49,7 +141,10 @@ function readStrictAppearanceOverrides(file: string): Record<string, unknown> {
   }
   let bytes: Buffer | null;
   try { bytes = readBoundedFileNoFollowSync(file, APPEARANCE_MAX_BYTES); }
-  catch { throwIpcError('INTERNAL', 'Unable to read appearance settings'); }
+  catch (error) {
+    recordStrictAppearanceReadFailure('read', error);
+    throwIpcError('INTERNAL', 'Unable to read appearance settings');
+  }
   if (!bytes) throwIpcError('INTERNAL', 'Unable to read appearance settings');
   let parsed;
   try { parsed = JSON.parse(bytes.toString('utf8')); }
