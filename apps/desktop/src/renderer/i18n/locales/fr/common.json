@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
+    "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
+    "ENTRY_LINKED_HELP": "Quittez les programmes susceptibles de l’utiliser, faites une copie du fichier, remplacez l’original par la copie en gardant le même nom, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",

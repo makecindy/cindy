@@ -1,5 +1,5 @@
 import { AdmissionError } from '@cindy/maker-core/handover-error';
-import { canMoveAway, type ProfileCheck } from './managedProfileCheckCore.js';
+import { entryRemedy, type ProfileCheck, type ProfileEntryRemedy } from './managedProfileCheckCore.js';
 
 const guidance = {
   WRITER: 'WRITER_STILL_RUNNING', REBOOT: 'WRITER_RESTART_REQUIRED', UPDATE: 'WRITER_UPGRADE_REQUIRED',
@@ -9,7 +9,8 @@ const guidance = {
 } as const;
 type Stage = keyof typeof guidance;
 const stages = new WeakMap<AdmissionError, Stage>();
-const refusedEntries = new WeakMap<AdmissionError, { path: string; movable: boolean }>();
+const refusedEntries = new WeakMap<AdmissionError, { path: string; remedy?: ProfileEntryRemedy }>();
+const remedies = { move: 'ENTRY_REFUSED', copy: 'ENTRY_LINKED' } as const;
 
 export function recoveryFailure(stage: Stage): AdmissionError {
   const error = new AdmissionError('HANDOVER_UNVERIFIED');
@@ -24,7 +25,7 @@ export function recoveryStage(error: unknown): Stage | undefined {
 export function explainRefusedEntry(error: unknown, profile: string, check: ProfileCheck) {
   if (check.ok || !(error instanceof AdmissionError)) return;
   if (check.path !== undefined && check.kind !== 'missing')
-    refusedEntries.set(error, { path: check.path, movable: canMoveAway(profile, check.path, check.kind) });
+    refusedEntries.set(error, { path: check.path, remedy: entryRemedy(profile, check.path, check.kind) });
 }
 
 export function recoveryMessage(error: AdmissionError, t: (key: string) => string, switched = false): string {
@@ -34,7 +35,7 @@ export function recoveryMessage(error: AdmissionError, t: (key: string) => strin
     : error.code === 'HOST_PROFILE_ADOPTED' ? 'CLIENT' : 'VERIFY');
   const refused = refusedEntries.get(error);
   const text = !refused ? [t('profileHandover.' + (stage === 'REBOOT' && switched ? 'HOST_RESTART_REQUIRED' : guidance[stage]))]
-    : refused.movable ? [t('profileHandover.ENTRY_REFUSED'), refused.path, t('profileHandover.ENTRY_REFUSED_HELP')]
+    : refused.remedy ? [t('profileHandover.' + remedies[refused.remedy]), refused.path, t('profileHandover.' + remedies[refused.remedy] + '_HELP')]
       : [t('profileHandover.HANDOVER_UNVERIFIED'), refused.path];
   return [...text, '[PH-' + stage + ']'].join('\n\n');
 }

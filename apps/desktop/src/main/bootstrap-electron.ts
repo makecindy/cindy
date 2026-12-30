@@ -5573,7 +5573,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, hasActiveTurn);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;

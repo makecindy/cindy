@@ -31,26 +31,32 @@ async function launch(env: NodeJS.ProcessEnv = {}) {
   return render(error);
 }
 
-it.each<[string, ProfileEntryKind, boolean]>([
-  ['owners/a/dialogues/d/run.sock', 'socket', true],
-  ['owners/a/bots/b/settings.json', 'link', true],
-  ['run.sock', 'socket', true],
-  ['owners/a/run.sock', 'pipe', true],
-  ['owners/a/dialogues', 'link', false],
-  ['settings.json', 'hard-link', false],
-  ['owners/a/cindy.db-wal', 'hard-link', false],
-  ['owners/a', 'link', false],
-  ['owners', 'link', false],
-  ['.', 'link', false],
-  ['../elsewhere/file', 'socket', false],
-  ['owners/a/bots', 'directory', false],
-  ['owners/a/bots/b/bot.json', 'file', false],
-])('names %s (%s) and only suggests moving what Cindy can do without', (name, kind, movable) => {
+it.each<[string, ProfileEntryKind, string?]>([
+  ['owners/a/dialogues/d/run.sock', 'socket', 'ENTRY_REFUSED'],
+  ['owners/a/bots/b/settings.json', 'link', 'ENTRY_REFUSED'],
+  ['run.sock', 'socket', 'ENTRY_REFUSED'],
+  ['owners/a/run.sock', 'pipe', 'ENTRY_REFUSED'],
+  ['safe-storage/auth-session.enc', 'hard-link', 'ENTRY_LINKED'],
+  ['cindy-versions/pending.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/bots/b/bot.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/dialogues/d/cindy.db', 'hard-link', 'ENTRY_LINKED'],
+  ['settings.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/cindy.db-wal', 'hard-link', 'ENTRY_LINKED'],
+  ['../elsewhere/file', 'hard-link'],
+  ['settings.json', 'socket'],
+  ['owners/a/dialogues', 'link'],
+  ['owners/a', 'link'],
+  ['owners', 'link'],
+  ['.', 'link'],
+  ['../elsewhere/file', 'socket'],
+  ['owners/a/bots', 'directory'],
+  ['owners/a/bots/b/bot.json', 'file'],
+])('names %s (%s), only suggests moving what Cindy can do without and never moves a hard link', (name, kind, advice) => {
   const error = recoveryFailure('VERIFY');
   const file = join(profile, name);
   explainRefusedEntry(error, profile, { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind, path: file });
-  expect(render(error).split('\n\n')).toEqual(movable
-    ? ['profileHandover.ENTRY_REFUSED', file, 'profileHandover.ENTRY_REFUSED_HELP', '[PH-VERIFY]']
+  expect(render(error).split('\n\n')).toEqual(advice
+    ? ['profileHandover.' + advice, file, `profileHandover.${advice}_HELP`, '[PH-VERIFY]']
     : ['profileHandover.HANDOVER_UNVERIFIED', file, '[PH-VERIFY]']);
 });
 

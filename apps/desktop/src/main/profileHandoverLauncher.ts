@@ -14,7 +14,7 @@ import {
 } from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
-  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isManagedStartFailure, profileWitnessScope,
+  evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isBootIdentity, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, startAbandonedError, verifyAdoptedRebootRoute,
   type ManagedStartFailure, type RecoveryWitness,
 } from './profileHandoverRecoveryCore.js';
@@ -63,10 +63,12 @@ type Retirement = Readonly<{ id: string; boot: string; owner: string; generation
 type TransportSnapshot = {
   transport: Retirement & { scope: string; identity: string };
   reboot: null | { scope: string; machine: string; boot: string; fingerprint: string; clean?: string | null };
+  cleanExit: boolean;
 };
 type Checkpoint = Readonly<Retirement & {
   binding: string;
   witnessBoot?: string;
+  followedBoot?: string;
   fingerprint: string | null;
   started: boolean;
   recovery?: RecoveryWitness;
@@ -274,9 +276,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
       const paths = currentPaths();
       const source = verifiedSource(rawSource, paths.source, platform);
       requireMatch(version.trim() && version === version.trim() &&
-        hash.test(machine) && boot.startsWith(platform + ':') &&
-        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot.slice(platform.length + 1)) &&
-        !boot.endsWith(':00000000-0000-0000-0000-000000000000'));
+        hash.test(machine) && isBootIdentity(boot, platform));
       const target = platform === 'linux' ? paths.target : source;
       const sourceScope = physical(source);
       const plan: Target = Object.freeze({ ...initial, source, sourceScope, target, argument: '--handover-to-host' });
@@ -407,8 +407,8 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         });
         const followNewRecord = async () => {
           const record = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
-          if (!record || (record.boot === (checkpoint.witnessBoot ?? checkpoint.boot) && record.fingerprint === checkpoint.fingerprint)) return false;
-          const next = Object.freeze({ ...checkpoint, witnessBoot: record.boot, fingerprint: record.fingerprint, started: false });
+          if (!record || record.boot === (checkpoint.witnessBoot ?? checkpoint.boot)) return false;
+          const next = Object.freeze({ ...checkpoint, witnessBoot: record.boot, followedBoot: boot, fingerprint: record.fingerprint, started: false });
           if (rollbackFor(startAbandonedError(), next) !== 'retry') return false;
           verify(false);
           checkpoint = next;
@@ -418,7 +418,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           return true;
         };
         await followNewRecord();
-        if (boot === (checkpoint.witnessBoot ?? checkpoint.boot)) {
+        if (boot === (checkpoint.witnessBoot ?? checkpoint.boot) || boot === checkpoint.followedBoot) {
           requireMatch(!checkpoint.started && ports.hostState(plan) === 'absent');
           verify(true);
           return { stage: 'awaiting_system_reboot' };
@@ -433,7 +433,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           admitted = await bounded(signal => ports.waitForAdmission(plan, signal).catch(ignoreAbandonedStart), FIRST_READ_LIMIT_MS);
         }
         if (!admitted) {
-          if (await followNewRecord() && checkpoint.witnessBoot === boot) return { stage: 'awaiting_system_reboot' };
+          if (await followNewRecord()) return { stage: 'awaiting_system_reboot' };
           stage = 'startup';
           requireMatch(!isHostProfileAdopted(target));
           if (checkpoint.started) requireMatch(rollbackFor(startAbandonedError()) === 'retry');
@@ -486,6 +486,7 @@ const readClose = 'SELECT id,boot,scope,identity,owner,generation FROM transport
 const readTable = "SELECT name FROM sqlite_master WHERE type='table' AND name=?";
 const readWindows = 'SELECT * FROM windows_reboot WHERE id=1';
 const readMac = 'SELECT * FROM reboot WHERE id=1';
+const readMacExit = 'SELECT 1 FROM clean_exit WHERE id=1 AND boot=? AND receipt=?';
 
 export function readManagedReceipt(raw: string, windows: boolean): TransportSnapshot {
   const file = windows ? verifyPhysicalPath(raw, 'file', 'win32') : raw;
@@ -502,15 +503,17 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
     const reboot = db.prepare(readTable).get(windows ? 'windows_reboot' : 'reboot')
       ? db.prepare(windows ? readWindows : readMac).get() ?? null : null;
     if (reboot) {
-      requireMatch(typeof reboot.boot === 'string' && reboot.boot.startsWith(windows ? 'win32:' : 'darwin:') &&
+      requireMatch(isBootIdentity(reboot.boot, windows ? 'win32' : 'darwin') &&
         typeof reboot.fingerprint === 'string' && hash.test(reboot.fingerprint) && typeof reboot.machine === 'string' &&
         typeof reboot.scope === 'string' && (!windows ||
           (reboot.receipt === createHash('sha256').update(JSON.stringify(transport)).digest('hex') &&
             (reboot.clean === null || typeof reboot.clean === 'string'))));
     }
+    const cleanExit = !!reboot && (windows ? reboot.clean !== null
+      : !!db.prepare(readTable).get('clean_exit') && !!db.prepare(readMacExit).get(reboot.boot, transport.id));
     requireMatch(key === retirementFileIdentity(file, 1n, windows) &&
       (!windows || file === verifyPhysicalPath(raw, 'file', 'win32')));
-    return { transport, reboot } as TransportSnapshot;
+    return { transport, reboot, cleanExit } as TransportSnapshot;
   } finally { db.close(); }
 }
 
@@ -997,6 +1000,8 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           let endpoint = probe.status !== 'incompatible' && hostStarting()
             ? await waitUntilReady(limit => ports.waitForAdmission(plan, limit).catch(ignoreAbandonedStart)) : undefined;
           if (!endpoint) {
+            const left = input.platform === 'linux' ? undefined : readManagedReceipt(file, windows);
+            if (left?.reboot?.boot === input.boot && !left.cleanExit) throw exitRebootError();
             await ports.start(plan, probe.status === 'incompatible' ? signal : AbortSignal.timeout(REOPEN_START_LIMIT_MS));
             endpoint = await waitUntilReady(limit => ports.waitForAdmission(plan, limit));
           }
@@ -1016,7 +1021,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
             check();
             requireMatch(!launched && ports.hostState(plan) === 'absent');
             result = 'OFFLINE';
-          } else if (isManagedStartFailure(error) && error.kind === 'exit-reboot' && launched) {
+          } else if (isManagedStartFailure(error) && error.kind === 'exit-reboot') {
             check();
             const snap = input.platform === 'linux' ? null : readManagedReceipt(file, windows);
             const expectedBinding = digest([input.platform, input.version, input.region, input.machine, physical(input.source, input.platform), physical(target)]);
@@ -1026,8 +1031,8 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
               adopted: isHostProfileAdopted(target),
               hostState: ports.hostState(plan),
               ledgerStage: recoveryStage(unavailableHost(target)),
-              exitCode: launched.exitCode,
-              signalCode: launched.signalCode,
+              exitCode: error.exitCode ?? null,
+              signalCode: launched?.signalCode ?? null,
               currentBoot: input.boot,
               machine: input.machine,
               expectedScope: profileWitnessScope(target, input.platform),

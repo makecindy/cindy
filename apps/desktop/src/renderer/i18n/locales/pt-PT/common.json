@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Podes continuar a usar o Cindy normalmente. Será feita uma nova tentativa da próxima vez que o abrires.",
     "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
+    "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",
+    "ENTRY_LINKED_HELP": "Fecha os programas que possam estar a usar o ficheiro, faz uma cópia, substitui o original pela cópia mantendo o mesmo nome e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",

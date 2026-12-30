@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "Kali ini Cindy belum berhasil beralih ke layanan latar belakang. Anda tetap dapat memakai Cindy seperti biasa. Cindy akan mencoba lagi saat dibuka berikutnya.",
     "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
     "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
+    "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
+    "ENTRY_LINKED_HELP": "Tutup program yang mungkin sedang memakainya, buat salinan berkas itu, ganti berkas aslinya dengan salinan tersebut tanpa mengubah namanya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
     "WINDOW_DATA_COPY_RETRY": "Coba lagi",
     "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",

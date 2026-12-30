@@ -84,6 +84,8 @@
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
+    "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
+    "ENTRY_LINKED_HELP": "请先退或正用此档之程序，抄录一份，以所抄者代原档，其名不改，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
