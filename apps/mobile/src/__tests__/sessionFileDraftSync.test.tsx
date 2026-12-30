@@ -1958,4 +1958,111 @@ describe('session file send draft sync', () => {
     expect(cleanReopened.inputText()).toBe('newer desktop draft');
     expect(host.drafts.get(cleanSession)?.text).toBe('newer desktop draft');
   });
+
+  it('fences late pre-disconnect setText observation to its reconnect generation', async () => {
+    const deviceId = 'mac-host';
+
+    const runLateSetTextCase = async (sessionId: string, desktopChangedWhileOffline: boolean) => {
+      const host = createHostDraftBackend();
+      host.seedDesktopDraft(sessionId, 'initial draft');
+
+      let getCount = 0;
+      let heldSetTextResult: unknown;
+      let resolvePreDisconnectSetText: ((value: unknown) => void) | undefined;
+      let resolveReconnectGet: ((value: unknown) => void) | undefined;
+      const gatedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          getCount += 1;
+          if (getCount === 2) {
+            return new Promise((resolve) => {
+              resolveReconnectGet = resolve;
+            });
+          }
+        }
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL && !resolvePreDisconnectSetText) {
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'setText') {
+            heldSetTextResult = await host.invoke(targetDeviceId, channel, args);
+            return new Promise((resolve) => {
+              resolvePreDisconnectSetText = resolve;
+            });
+          }
+        }
+        return host.invoke(targetDeviceId, channel, args);
+      }) as unknown as RemoteInvoke;
+
+      const session = await mountSyncedSession(sessionId, host, {}, true, { invoke: gatedInvoke });
+      await session.typeDocument(textComposerDocument('mobile pre-disconnect text'), 500);
+      expect(resolvePreDisconnectSetText).toBeDefined();
+
+      const appliedDraft = host.drafts.get(sessionId)!;
+      await act(async () => {
+        for (const listener of draftPushListeners) {
+          listener(deviceId, {
+            sessionKey: sessionId,
+            op: 'setText',
+            revision: appliedDraft.revision,
+            updatedAt: appliedDraft.updatedAt,
+            sourceDeviceId: 'mobile-phone',
+            draft: { ...appliedDraft, attachments: [] },
+          });
+        }
+        await Promise.resolve();
+      });
+      expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+      await session.disconnect();
+
+      vi.advanceTimersByTime(1000);
+      const expectedAfterReconnect = desktopChangedWhileOffline
+        ? host.seedDesktopDraft(sessionId, 'desktop edited during disconnect')
+        : host.drafts.get(sessionId)!;
+      vi.advanceTimersByTime(1000);
+
+      host.calls.length = 0;
+      await session.render({ remoteHistoryAvailable: true });
+      expect(resolveReconnectGet).toBeDefined();
+      expect(session.current().syncedComposerDraft.hydrated).toBe(false);
+      expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+      await act(async () => {
+        resolvePreDisconnectSetText!(heldSetTextResult);
+        await Promise.resolve();
+      });
+      await settleAsync(100);
+
+      expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+      if (desktopChangedWhileOffline) {
+        mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+        expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+      }
+
+      await act(async () => {
+        resolveReconnectGet!({
+          sessionKey: sessionId,
+          revision: expectedAfterReconnect.revision,
+          draft: { ...expectedAfterReconnect, attachments: [] },
+        });
+        await Promise.resolve();
+      });
+      await settleAsync(500);
+
+      if (desktopChangedWhileOffline) {
+        expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+        expect(host.drafts.get(sessionId)?.text).toBe('desktop edited during disconnect');
+        expect(session.inputText()).toBe('desktop edited during disconnect');
+        expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+      } else {
+        expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+        await session.sendFromFileBrowser('src/b.ts');
+        expect(session.inputText()).toBe('mobile pre-disconnect text @src/b.ts ');
+        expect(host.drafts.get(sessionId)?.text).toBe('mobile pre-disconnect text @src/b.ts ');
+      }
+      session.unmount();
+    };
+
+    await runLateSetTextCase('late-settext-desktop-edited', true);
+    await runLateSetTextCase('late-settext-desktop-unchanged', false);
+  });
 });
