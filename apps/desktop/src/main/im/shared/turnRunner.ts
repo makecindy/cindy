@@ -5350,36 +5350,13 @@ export function createTurnRunner(
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
-        const fixAgentKind = state.makerSession.agentKind;
-        if (
-          policyUnsupported &&
-          unsupportedKind === 'mode' &&
-          fixAgentKind !== 'acp' &&
-          adapter.ui.cards.permissionModeFix &&
-          output.kind === 'rich-card' &&
-          userId.startsWith('g/')
-        ) {
-          try {
-            const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
-            let sessionTitle = '';
-            try {
-              sessionTitle = (await readSessionTitle(state.makerSession.id)) ?? '';
-            } catch {
-            }
-            const fixSpec = cards.buildPermissionModeFixCard({
-              sessionId: state.makerSession.id,
-              agentKind: fixAgentKind,
-              sessionTitle: sessionTitle || state.makerSession.id.slice(-8),
-            });
-            await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
-            log.info(
-              `permissionModeFix card sent to owner DM for session=...${state.makerSession.id.slice(-8)}`,
-            );
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
-          }
-        }
+        await sendPermissionModeFixCardIfApplicable(
+          state.makerSession.id,
+          state.makerSession.agentKind,
+          userId,
+          policyUnsupported,
+          unsupportedKind,
+        );
       } catch (deliveryErr) {
         log.warn('pre-dispatch failure notice delivery failed', {
           operation: 'im.pre_dispatch_failure_notice',
@@ -5394,6 +5371,88 @@ export function createTurnRunner(
     await settleUnconsumedStream();
     if (finishDeferredDetachIfIdle(state)) return;
     maybeDispatchNextQueued(state, userId);
+  }
+
+  async function sendPermissionModeFixCardIfApplicable(
+    sessionId: string,
+    fixAgentKind: MakerSession['agentKind'],
+    userId: string,
+    policyUnsupported: boolean,
+    unsupportedKind: string,
+  ): Promise<void> {
+    if (
+      !policyUnsupported ||
+      unsupportedKind !== 'mode' ||
+      fixAgentKind === 'acp' ||
+      !adapter.ui.cards.permissionModeFix ||
+      output.kind !== 'rich-card' ||
+      !userId.startsWith('g/')
+    ) {
+      return;
+    }
+    try {
+      const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
+      let sessionTitle = '';
+      try {
+        sessionTitle = (await readSessionTitle(sessionId)) ?? '';
+      } catch {
+      }
+      const fixSpec = cards.buildPermissionModeFixCard({
+        sessionId,
+        agentKind: fixAgentKind,
+        sessionTitle: sessionTitle || sessionId.slice(-8),
+      });
+      await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
+      log.info(
+        `permissionModeFix card sent to owner DM for session=...${sessionId.slice(-8)}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
+    }
+  }
+
+  async function finishOverloadTurnPolicyFailure(
+    state: SessionState,
+    userId: string,
+    turn: TurnState,
+    item: QueuedSend,
+    reason: string,
+    isStillCurrent: () => boolean,
+  ): Promise<void> {
+    const [, unsupportedKind = '', rejectedMode = ''] = reason.split(':');
+    const unsupportedEngine = unsupportedKind === 'agent';
+    const sessionId = state.makerSession.id;
+    const fixAgentKind = state.makerSession.agentKind;
+    const fixUserId = turn.userId;
+    const movedNotice = taskMoveImNotice(sessionId);
+    const unsupportedCopy = unsupportedEngine
+      ? adapter.ui.error?.agentUnsupported
+      : adapter.ui.error?.permissionModeUnsupported;
+    const message = movedNotice ?? (unsupportedCopy
+      ? (typeof unsupportedCopy === 'function' ? unsupportedCopy(rejectedMode) : unsupportedCopy)
+      : dispatchFailureNotice(reason));
+    turn.overloadRetryPending = true;
+    if (
+      turn.queueMode === 'internal'
+      && !item.protectedContent
+      && !turn.stopRequested
+      && !state.disposalIntent
+    ) {
+      if (unsupportedEngine) {
+        await recordDispatchError(sessionId, `${channel}-runner`, reason, undefined, turn.recordTopicError);
+      } else if (turn.recordTopicError) {
+        turn.recordTopicError(message);
+      }
+    }
+    if (!isStillCurrent() || state.disposalIntent) return;
+    await handleTurnErrorAsync(state, userId, { message: reason }, {
+      displayMessage: message,
+      terminalErrorCode: reason,
+    });
+    if (!state.disposalIntent) {
+      await sendPermissionModeFixCardIfApplicable(sessionId, fixAgentKind, fixUserId, true, unsupportedKind);
+    }
   }
 
   function buildSendContext(sessionId: string): string {
@@ -5938,6 +5997,7 @@ export function createTurnRunner(
       fallbackReason?: string;
       allowBotFallback?: boolean;
       turnPolicyUnsupported?: true;
+      turnPolicyFailureReason?: string;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
@@ -6015,6 +6075,12 @@ export function createTurnRunner(
           log.warn(
             `[${channel}/turn] Smart Routing overload switch did not switch (session=...${rowId.slice(-8)}, outcome=${fallbackResult.outcome})`,
           );
+          if (plan.turnPolicyFailureReason) {
+            await finishOverloadTurnPolicyFailure(
+              state, userId, turn, item, plan.turnPolicyFailureReason, isStillCurrent,
+            );
+            return;
+          }
           turn.overloadRetryPending = false;
           await handleTurnErrorAsync(state, userId, errData);
           return;
@@ -6357,6 +6423,7 @@ export function createTurnRunner(
               cause: 'unavailable',
               allowBotFallback: false,
               turnPolicyUnsupported: true,
+              turnPolicyFailureReason,
             });
             return;
           }
@@ -6366,8 +6433,9 @@ export function createTurnRunner(
           if (!isStillCurrent() || state.disposalIntent) return;
         }
         if (isStillCurrent() && !state.disposalIntent) {
-          turn.overloadRetryPending = false;
-          await handleTurnErrorAsync(state, userId, errData);
+          await finishOverloadTurnPolicyFailure(
+            state, userId, turn, item, turnPolicyFailureReason, isStillCurrent,
+          );
         }
         return;
       }
@@ -6524,6 +6592,7 @@ export function createTurnRunner(
     state: SessionState,
     userId: string,
     errData: unknown,
+    options?: { displayMessage?: string; terminalErrorCode?: string },
   ): Promise<void> {
     const turn = state.queue.shift();
     if (!turn) return;
@@ -6548,7 +6617,7 @@ export function createTurnRunner(
     if (turn) clearActivityTicker(turn);
     if (turn) {
       turn.terminalKind = 'error';
-      turn.terminalErrorCode = 'agent_turn_error';
+      turn.terminalErrorCode = options?.terminalErrorCode ?? 'agent_turn_error';
     }
     if (turn) completeTurnCallback(turn);
     if (turn) clearRunningIndicators(turn.presenter.activity);
@@ -6563,7 +6632,7 @@ export function createTurnRunner(
       ? await readLocalSignInEngineAsync(state, failedSession)
       : readLocalSignInEngineForSession(state, failedSession);
     const actionRequired = isActionRequired ? actionRequiredNotice(errData, engine) : null;
-    const msg = actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),

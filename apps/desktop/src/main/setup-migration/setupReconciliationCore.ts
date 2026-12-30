@@ -1,7 +1,12 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
+import { collaborationPortableOptions } from '../maker-host/collaborationSettingsStoreCore.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
 import type { SetupReadBack } from './setupExecutionCore.js';
 import { splitSettingsValues } from './plan.js';
+
+export function settingsValuesForImport(id: string, values: Record<string, unknown>) {
+  return id === 'collaboration' ? collaborationPortableOptions.filter(values) : values;
+}
 
 function codeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -104,7 +109,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       let edited = false;
       const changed = await group.applyPatch(local => {
         deps.assertCurrent();
-        const { apply, kept } = splitSettingsValues(values, local);
+        const { apply, kept } = splitSettingsValues(settingsValuesForImport(item.id, values), local);
         if (recorded) {
           const names = Object.keys(values).filter(name => recorded.has(name));
           edited = names.some(name => kept.includes(name));

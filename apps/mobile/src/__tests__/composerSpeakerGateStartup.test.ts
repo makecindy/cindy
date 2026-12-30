@@ -4,15 +4,15 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 function readStart(page: string) {
   const source = ts.createSourceFile(page, readFileSync(resolve(process.cwd(), 'app/sessions', page), 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let callback = '';
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'startVoiceRecording'
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      callback = node.initializer.arguments[0].getText(source);
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'startVoiceRecording') {
+      callback = callbackExpression(node.initializer)?.getText(source) ?? callback;
     }
     ts.forEachChild(node, visit);
   }

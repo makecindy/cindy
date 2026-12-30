@@ -155,7 +155,8 @@ export function describeProviderTaskTarget(
     && (!catalogName || catalogName === model || catalogName === providerModel?.id)
     ? sourceRouteCatalogName(model) : undefined;
   const modelName = fallbackName ?? catalogName ?? displayNameOfStoredModelId(model);
-  return { modelName, provider, engine };
+  const source = hostProviderId && provider ? provider : engine?.name ?? provider;
+  return { modelName, provider, engine, source };
 }
 
 export const OTHER_ROUTE_TASK_SOURCE = 'other';
@@ -272,7 +273,7 @@ function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget
 export function recordedProviderTaskSource(
   index: ProviderTaskRouteIndex,
   target: { providerId: string; deviceId: string | null; accountId?: string },
-  { provider, engine }: ReturnType<typeof describeProviderTaskTarget>,
+  { source }: ReturnType<typeof describeProviderTaskTarget>,
   fallback?: string,
 ): string | TaskProviderName | undefined {
   const { providerId, deviceId, accountId } = target;
@@ -280,9 +281,9 @@ export function recordedProviderTaskSource(
   const label = index.sourceLabels?.get(key);
   if (label) return label;
   const location = deviceId ? index.deviceNames?.get(deviceId) : undefined;
-  const name = engine?.name ?? provider?.name ?? providerId;
+  const name = typeof source === 'string' ? source : source?.name ?? providerId;
   if (location) return `${name} · ${location}`;
-  return fallback ?? (deviceId ? name : accountId ? undefined : engine?.name ?? provider);
+  return fallback ?? (deviceId ? name : accountId ? undefined : source);
 }
 
 function taskRouteChanges(
@@ -302,7 +303,7 @@ function taskRouteChanges(
   const engineChanged = agentKind !== normalizeDbEngineKind(current.agentKind);
   if (!sourceChanged && !modelChanged && !engineChanged) return undefined;
   const description = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
-  const { modelName, provider, engine } = description;
+  const { modelName, engine } = description;
   const sourceKey = providerId ? modelGroupSourceKey({
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
@@ -310,14 +311,16 @@ function taskRouteChanges(
   const recordedSource = recordedAlignment && providerId
     ? recordedProviderTaskSource(index, { ...target, providerId }, description) : undefined;
   const source = sourceChanged
-    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
+    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? description.source)
     : undefined;
   if (sourceChanged && !source && !modelChanged && !engineChanged) return undefined;
+  const hostEngineChanged = engine?.name && description.provider && pluginEngineHostProviderIdFromProviderId(providerId)
+    && (engineChanged || pluginEngineKeyFromProviderId(providerId) !== pluginEngineKeyFromProviderId(currentProvider.providerId));
   return {
     kind: 'pendingSwitch',
     ...(modelChanged || source ? { modelName } : {}),
     ...(source ? { source } : {}),
-    ...(engineChanged && !source ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
+    ...((engineChanged && !source) || hostEngineChanged ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
   };
 }
 
