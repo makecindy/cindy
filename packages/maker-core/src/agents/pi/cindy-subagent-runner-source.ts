@@ -11,6 +11,8 @@ export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
+// tsx/esbuild keepNames inserts __name(...) calls into .toString()-serialized functions.
+const __name = (target, value) => Object.defineProperty(target, 'name', { value, configurable: true });
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
 const isInternalInput = ${isPiInternalInput.toString()};
 const inputResponse = ${piSubagentInputResponse.toString()};
