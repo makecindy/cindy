@@ -666,7 +666,9 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
 if (proxyWarmup) {
-  void warmHostSystemCaInBackground();
+  void warmHostSystemCaInBackground().catch((error: unknown) => {
+    console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+  });
 }
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
