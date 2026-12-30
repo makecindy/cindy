@@ -18,7 +18,10 @@ import { useSettingsEscape } from '../useSettingsEscape';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => ({ 'settings.search.ariaLabel': 'Search settings' })[key] ?? key,
+    t: (key: string) => ({
+      'settings.search.ariaLabel': 'Search settings',
+      'settings.appearance.font.title': 'Fonts',
+    })[key] ?? key,
   }),
 }));
 
@@ -125,6 +128,91 @@ describe('useSettingsEscape', () => {
 
     pressEscape();
     expect(onEscape).toHaveBeenCalledTimes(1);
+  });
+
+  function mountSettingsSearch(onEscape: () => void) {
+    render(
+      <Harness onEscape={onEscape}>
+        <SettingsSidebarNav tabIds={TAB_IDS} activeTab="general" onSelectTab={vi.fn()} />
+      </Harness>,
+    );
+    return screen.getByRole('combobox', { name: 'Search settings' }) as HTMLInputElement;
+  }
+
+  it.each(['result', 'clear'])('clears settings search from the focused %s and restores input focus', (control) => {
+    const onEscape = vi.fn();
+    const search = mountSettingsSearch(onEscape);
+    fireEvent.change(search, { target: { value: 'font' } });
+    const target = control === 'result'
+      ? screen.getAllByRole('option')[0]
+      : screen.getByRole('button', { name: 'commonUi.clearSearch' });
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+
+    pressEscape(target);
+    if (control === 'clear' && search.value) {
+      expect(onEscape).not.toHaveBeenCalled();
+      pressEscape(target);
+    }
+
+    expect(search.value).toBe('');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(search);
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { isComposing: true },
+    { keyCode: 229 },
+    { repeat: true },
+    { metaKey: true },
+  ])('retains the settings query when Escape is reserved by %j', (options) => {
+    const onEscape = vi.fn();
+    const search = mountSettingsSearch(onEscape);
+    search.focus();
+    fireEvent.change(search, { target: { value: 'font' } });
+
+    pressEscape(search, options);
+
+    expect(search.value).toBe('font');
+    expect(document.activeElement).toBe(search);
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it('retains the settings query when Escape was already handled', () => {
+    const onEscape = vi.fn();
+    const search = mountSettingsSearch(onEscape);
+    search.focus();
+    fireEvent.change(search, { target: { value: 'font' } });
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    event.preventDefault();
+
+    act(() => search.dispatchEvent(event));
+
+    expect(search.value).toBe('font');
+    expect(document.activeElement).toBe(search);
+    expect(onEscape).not.toHaveBeenCalled();
+  });
+
+  it('keeps the normal Escape behavior for an empty search and outside the search area', () => {
+    const onEscape = vi.fn();
+    const search = mountSettingsSearch(onEscape);
+    const outside = screen.getByRole('button', { name: 'Tab' });
+    search.focus();
+
+    pressEscape(search);
+    expect(document.activeElement).not.toBe(search);
+    expect(onEscape).not.toHaveBeenCalled();
+
+    pressEscape();
+    expect(onEscape).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(search, { target: { value: 'font' } });
+    outside.focus();
+    pressEscape(outside);
+
+    expect(search.value).toBe('font');
+    expect(onEscape).toHaveBeenCalledTimes(2);
   });
 
   it('clears a non-empty plugin search first, then leaves the field, then exits', () => {

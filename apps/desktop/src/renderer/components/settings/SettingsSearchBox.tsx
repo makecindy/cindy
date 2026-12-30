@@ -68,7 +68,22 @@ export function SettingsSearchBox({ requestedQuery = '', visibleTabIds, searchCo
   };
 
   return (
-    <div className="mb-3 px-1">
+    <div
+      className="mb-3 px-1"
+      onKeyDown={(event) => {
+        if (
+          event.key !== 'Escape' || !hasQuery || event.defaultPrevented || event.repeat ||
+          event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          !event.currentTarget.contains(event.target as Node)
+        ) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setQuery('');
+        setActiveIndex(0);
+        inputRef.current?.focus();
+      }}
+    >
         <SearchInput
           inputRef={inputRef}
           value={query}
@@ -95,10 +110,6 @@ export function SettingsSearchBox({ requestedQuery = '', visibleTabIds, searchCo
             } else if (event.key === 'Enter' && activeResult) {
               event.preventDefault();
               selectResult(activeResult);
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              setQuery('');
-              setActiveIndex(0);
             }
           }}
         />
