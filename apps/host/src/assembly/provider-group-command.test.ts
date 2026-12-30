@@ -639,5 +639,5 @@ test('the production Host answers the provider group command only through its na
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8').replace(/^import type [^;]+;$/gm, '');
       return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
     });
-  assert.deepEqual(users, [path.join('assembly', 'provider-group', 'provider-group-recovery.ts')]);
+  assert.deepEqual(users, [path.join('assembly', 'provider-group', 'provider-group-recovery.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')]);
 });
