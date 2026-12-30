@@ -31,7 +31,7 @@ import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sess
 
 const row = { agentKind: 'claude-code', providerId: 'xd', model: 'stored-model', status: 'active', permissionMode: 'ask' } as const;
 const reset = { kind: 'reset', confirmedFullAccess: true };
-async function setup(t: TestContext) {
+async function setup(t: TestContext, persistMessage = async () => {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'session-writer-')));
   const profile = path.join(dir, 'CindyHost', resolveHostRegion());
   const source = path.join(dir, 'source');
@@ -59,7 +59,7 @@ async function setup(t: TestContext) {
   const queue = createInputQueue({
     getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, hub,
     statDirectory: async () => ({ isDirectory: () => true }), readSession: async (id: string) => ({ ...row, id, workingDir: dir }),
-    persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent() {}, admitLocalRoute: async () => {},
+    persistMessage, readAuthorizationHistory: async () => [], sent() {}, admitLocalRoute: async () => {},
     sessionControlAdmission: { profile, current: () => lease }, loadQueueSnapshot: loadAgentInputQueueSnapshot,
     persistQueueSnapshot: saveAgentInputQueueSnapshot, readOwnerStamp: getActiveDataOwnerPushStamp,
   });
@@ -112,7 +112,7 @@ async function setup(t: TestContext) {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
-  return { dir, profile, state, db, queue, session, maker, orca, ports, call, retire, pushes, ownerDir, lease };
+  return { dir, profile, state, db, hub, queue, session, maker, orca, ports, call, retire, pushes, ownerDir, lease };
 }
 
 test('branch staging rechecks after mkdir and before writing an exclusively opened file', async t => {
@@ -356,4 +356,92 @@ test('workerPermission read enforces write-level hold on reply and reset updates
   const after = await resetReq.actions.workerPermission(reset);
   assert.equal(after.override, null);
   assert.equal(getWorkerPermissionOverrideMirror(owner), null);
+});
+
+test('stopping a session while a window queue edit is waiting to persist does not invalidate the queue', async t => {
+  for (const mode of ['text', 'content'] as const) {
+    for (const keepQueue of [true, false] as const) {
+      await t.test(`${mode}-keepQueue-${keepQueue}`, async t => {
+        const f = await setup(t);
+        const id = `stop-during-edit-${mode}-${keepQueue}`;
+        await f.session(id, true);
+        const item = f.queue.projection(id).pendingQueue[0];
+        const { exec } = f.db;
+        let stopPromise: Promise<unknown> | undefined;
+        const trap = t.mock.method(f.db, 'exec', (...args: Parameters<typeof exec>) => {
+          if (!stopPromise && args[0].includes('insert into "agent_input_queue_snapshots"') && JSON.stringify(args[1]).includes('edited')) {
+            stopPromise = f.queue.stop(id, { keepQueue, pauseQueue: true });
+          }
+          return exec(...args);
+        });
+        const controls = f.call().actions.queue();
+        const editing = mode === 'text'
+          ? controls.updateText(id, 'head', 'edited')
+          : controls.updateContent(id, 'head', { ...item, text: 'edited', persistedContent: 'edited' });
+        try {
+          await editing;
+          assert.ok(stopPromise);
+          await stopPromise;
+        } finally {
+          trap.mock.restore();
+        }
+        const saved = await loadAgentInputQueueSnapshot(id);
+        if (keepQueue) {
+          assert.equal(saved[0]?.text, 'edited');
+          await f.call('two').actions.queue().updateText(id, 'head', 'after-stop');
+          assert.equal((await loadAgentInputQueueSnapshot(id))[0]?.text, 'after-stop');
+        } else {
+          assert.deepEqual(saved, []);
+          await f.queue.enqueue(id, { clientId: 'after', text: 'after-stop' });
+          assert.equal((await loadAgentInputQueueSnapshot(id))[0]?.text, 'after-stop');
+        }
+      });
+    }
+  }
+});
+
+test('stopping during pre-send preserves accepted window edits until the stop snapshot commits', async t => {
+  for (const mode of ['text', 'content'] as const) {
+    for (const keepQueue of [true, false]) {
+      await t.test(`${mode}-keepQueue-${keepQueue}`, async t => {
+        const preparing = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const f = await setup(t, async () => {
+          preparing.resolve();
+          await release.promise;
+        });
+        const id = 'stop-pre-send';
+        await f.session(id);
+        await f.queue.enqueue(id, { clientId: 'first', text: 'first' });
+        await preparing.promise;
+        try {
+          await f.queue.enqueue(id, { clientId: 'head', text: 'before' });
+          const item = f.queue.projection(id).pendingQueue.find((row: { clientId: string }) => row.clientId === 'head');
+          assert.ok(item);
+          const controls = f.call().actions.queue();
+          let stopping: Promise<unknown> | undefined;
+          const unsubscribe = f.hub.subscribe(() => {
+            if (f.queue.projection(id).pendingQueue.some((row: { text: string }) => row.text === 'edited')) {
+              unsubscribe();
+              stopping = f.queue.stop(id, { keepQueue, pauseQueue: true });
+              release.resolve();
+            }
+          });
+          const editing = mode === 'text'
+            ? controls.updateText(id, 'head', 'edited')
+            : controls.updateContent(id, 'head', { ...item, text: 'edited', persistedContent: 'edited' });
+          await editing;
+          assert.ok(stopping);
+          await stopping;
+          const saved = await loadAgentInputQueueSnapshot(id);
+          if (keepQueue) assert.equal(saved.find(row => row.clientId === 'head')?.text, 'edited');
+          else assert.deepEqual(saved, []);
+          await f.queue.enqueue(id, { clientId: 'after', text: 'after-stop' });
+          assert.equal((await loadAgentInputQueueSnapshot(id)).at(-1)?.text, 'after-stop');
+        } finally {
+          release.resolve();
+        }
+      });
+    }
+  }
 });

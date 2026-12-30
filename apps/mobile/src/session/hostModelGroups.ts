@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { fallbackSourceIdForCreditsCheck, type ProviderView } from '@cindy/model-providers/registry';
 import { sameModelKey } from '@cindy/model-providers/model-identity';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
@@ -494,6 +495,7 @@ export type HostModelGroupResult = {
   | {
       outcome: 'missing' | 'unavailable';
       skipped?: HostModelGroupSkippedSource[];
+      blockedFallbackProviderIds?: string[];
     });
 
 export interface HostModelGroupSkippedSource {
@@ -584,7 +586,10 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
   };
   if (value.outcome === 'missing' || value.outcome === 'unavailable') {
     const skipped = parseSkippedSources(value.trace);
-    return { ...base, outcome: value.outcome, ...(skipped.length ? { skipped } : {}) };
+    const blocked = Array.isArray(value.blockedFallbackProviderIds)
+      ? value.blockedFallbackProviderIds.map(id => str(id, 256)).filter(Boolean) : [];
+    return { ...base, outcome: value.outcome, ...(skipped.length ? { skipped } : {}),
+      ...(blocked.length ? { blockedFallbackProviderIds: blocked } : {}) };
   }
   if (value.outcome !== 'routed') return null;
   const route = record(value.route);
@@ -746,6 +751,19 @@ export function useHostModelGroupSwitchOffer(
     return () => { cancelled = true; };
   }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted, excludeCurrentModel]);
   return offer;
+}
+
+export function isHostModelGroupFallbackBlocked(
+  result: HostModelGroupResult,
+  draft: NewSessionDraft,
+  providers?: readonly ProviderView[],
+): boolean {
+  if (result.outcome !== 'unavailable') return false;
+  if (result.skipped?.some(entry =>
+    entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) return true;
+  if (draft.agentDeviceId || draft.pluginEngine || !result.blockedFallbackProviderIds?.length) return false;
+  const providerId = fallbackSourceIdForCreditsCheck(providers, draft);
+  return !!providerId && result.blockedFallbackProviderIds.includes(providerId);
 }
 
 export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostModelGroupResult | null): NewSessionDraft {
