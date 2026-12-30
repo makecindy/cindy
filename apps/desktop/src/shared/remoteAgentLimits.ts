@@ -82,13 +82,13 @@ export interface RemoteAgentLimitsView {
   usage: RemoteAgentLimitUsage;
 }
 
-export function remoteAgentBusyReason(error: unknown): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | 'BUSY' | null {
+export function remoteAgentBusyReason(error: unknown): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | 'MEMBER_RELAY_RATE' | 'BUSY' | null {
   const message = error instanceof Error ? error.message : typeof error === 'string'
     ? error : (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return null;
   if (sharedTaskRecoveryReason(message)) return null;
-  const reason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
-  if (reason === 'DEVICE_LIMIT' || reason === 'TOTAL_LIMIT') return reason;
+  const reason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT|MEMBER_RELAY_RATE)\]/.exec(message)?.[1];
+  if (reason === 'DEVICE_LIMIT' || reason === 'TOTAL_LIMIT' || reason === 'MEMBER_RELAY_RATE') return reason;
   return message.includes('[REMOTE_AGENT_BUSY]') ? 'BUSY' : null;
 }
 

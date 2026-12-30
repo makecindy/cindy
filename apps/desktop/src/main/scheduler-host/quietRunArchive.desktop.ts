@@ -8,6 +8,7 @@ import {
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
 } from '../maker-ipc/register.js';
+import { pendingPrPublishFallback } from '../cindy-brain/prPublishFallback.js';
 import { createQuietRunArchive, shouldKeepSilentDispatchOpen, type QuietRunArchivePorts } from './quietRunArchiveCore.js';
 
 let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
@@ -42,6 +43,7 @@ const quietArchivePorts: QuietRunArchivePorts = {
   getLiveSession: id => getSchedulerTargetLiveSession(id),
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   hasInflightScheduledRun,
+  pendingTurnEndWork: (id: string) => pendingPrPublishFallback(id),
   flushQueueSnapshots: (id: string) => awaitAgentInputQueueSnapshotPersistence(id).catch(() => undefined),
   async writeArchive(id, { beforeWrite, beforeCleanup, archivedAt }) {
     await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, beforeCleanup, archivedAt });

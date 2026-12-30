@@ -89,11 +89,12 @@ function settings(r: unknown) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
   const fields = r as Fields;
   if (!['version', 'workingDir', 'workingDirAvailable'].every(key => Object.hasOwn(fields, key))) return false;
-  if (Object.keys(fields).some(key => !['version', 'workingDir', 'workingDirAvailable', 'companionBotId', 'syncDesktopReplies'].includes(key))) return false;
+  if (Object.keys(fields).some(key => !['version', 'workingDir', 'workingDirAvailable', 'companionBotId', 'syncDesktopReplies', 'longTaskProcessingNotice'].includes(key))) return false;
   return fields.version === 1 && (fields.workingDir === null || directory(fields.workingDir))
     && typeof fields.workingDirAvailable === 'boolean'
     && (fields.companionBotId === undefined || id(fields.companionBotId))
-    && (fields.syncDesktopReplies === undefined || typeof fields.syncDesktopReplies === 'boolean');
+    && (fields.syncDesktopReplies === undefined || typeof fields.syncDesktopReplies === 'boolean')
+    && (fields.longTaskProcessingNotice === undefined || typeof fields.longTaskProcessingNotice === 'boolean');
 }
 function writeResult(op: string, r: unknown, now: number): boolean {
   switch (op) {

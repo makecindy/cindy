@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import type { Link, Root } from 'mdast';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mapClaudeHostedEvent } from '../../controller/eventMap';
 import { RemoteEventProjection } from '../../controller/eventProjection';
@@ -49,6 +50,189 @@ function readBack(result: { content: Array<{ type: string; text?: string }> }): 
 }
 
 describe('remote provider file paths', () => {
+  it('keeps tilde reads on the preferred local spelling behind a symlinked home alias', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const note = path.join(workingDir, 'note.txt');
+    fs.writeFileSync(note, 'before');
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: '~/project/note.txt' });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: `${shortHome}/project/note.txt`,
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(note, 'utf8')).toBe('after');
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
+  it('normalizes literal absolute home aliases before tracking reads', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const shared = path.join(home, 'shared.txt');
+    fs.writeFileSync(shared, 'before');
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: path.join(homeLink, 'shared.txt') });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: `${shortHome}/shared.txt`,
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(shared, 'utf8')).toBe('after');
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
+  it('tracks virtual reads by the same physical identity used by a symlinked workspace path', async () => {
+    const home = path.join(root, 'actual-home');
+    const workingDir = path.join(home, 'project');
+    const workingDirLink = path.join(root, 'project-link');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(workingDir, workingDirLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const note = path.join(workingDir, 'note.txt');
+    fs.writeFileSync(note, 'before');
+    const { workspace, executor } = setup(workingDirLink);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: `${shortHome}/project/note.txt` });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: path.join(workingDirLink, 'note.txt'),
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(note, 'utf8')).toBe('after');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('preserves a final home symlink entry when mapping exec-server remove paths', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const removePath = pathToFileURL(homeLink).href;
+      expect(workspace.toAgentPath(homeLink)).toBe(shortHome);
+      expect(workspace.resolve(homeLink)).toBe(homeLink);
+      expect(mapExecServerParams({ path: removePath }, workspace, 'fs/remove')).toEqual({ path: removePath });
+      expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('matches exact Windows virtual entry aliases without controller case sensitivity', () => {
+    const home = path.join(root, 'windows-home-target');
+    const homeLink = path.join(root, 'windows-home-link');
+    fs.mkdirSync(home, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const mirrorRoot = 'C:\\Agent\\mirror\\fs';
+    const entryRoot = `${mirrorRoot}\\additional\\home-entry`;
+    const workspace = new ExecutorWorkspace({
+      workingDir: home,
+      aliases: [{ from: entryRoot, to: homeLink, exact: true }],
+    });
+    workspace.setVirtualRoot(mirrorRoot);
+
+    const differentlyCased = 'c:/agent/MIRROR/fs/additional/home-entry';
+    for (const suffix of ['', '/', '\\', '//', '\\/']) {
+      expect(workspace.resolve(differentlyCased + suffix)).toBe(homeLink);
+    }
+    expect(mapExecServerParams({ path: 'file:///c:/agent/MIRROR/fs/additional/home-entry' }, workspace, 'fs/remove'))
+      .toEqual({ path: pathToFileURL(homeLink).href });
+  });
+
+  it('does not retarget project paths through personal skill overlays', async () => {
+    const home = path.join(root, 'home');
+    const workingDir = path.join(home, 'project');
+    const personalSkill = path.join(home, '.claude', 'skills', 'foo');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.mkdirSync(personalSkill, { recursive: true });
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const { workspace, executor } = setup(workingDir);
+    workspace.addAliases([
+      { from: `${VIRTUAL_ROOT}/home`, to: home },
+      { from: `${SHADOW}/.claude/skills/foo`, to: personalSkill },
+    ]);
+    try {
+      const projectTarget = path.join(workingDir, '.claude', 'skills', 'foo', 'new.txt');
+      expect(workspace.resolve('~/project/.claude/skills/foo/new.txt')).toBe(projectTarget);
+      const write = await executor.callTool('Write', {
+        file_path: '~/project/.claude/skills/foo/new.txt',
+        content: 'project skill file',
+      });
+      expect(write.isError).toBeFalsy();
+      expect(fs.readFileSync(projectTarget, 'utf8')).toBe('project skill file');
+      expect(fs.existsSync(path.join(personalSkill, 'new.txt'))).toBe(false);
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
+  it('rejects encoded virtual paths before an absolute alias round trip', async () => {
+    const home = path.join(root, 'alice');
+    const workingDir = path.join(home, 'project');
+    const mirrorRoot = path.join(home, 'Library', 'Application Support', 'CindyGlobal', 'remote-agent', 'workspaces', 'task', 'fs');
+    fs.mkdirSync(workingDir, { recursive: true });
+    const workspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: path.join(mirrorRoot, 'home'), to: home }] });
+    workspace.setVirtualRoot(mirrorRoot);
+    const executor = new RemoteExecutor({ workspace, gate: new ExecutorGate(workspace, 'full'), rgPath: 'unused' });
+    const encodedPath = path.join(
+      home,
+      'Library',
+      'Application%20Support',
+      'CindyGlobal',
+      'remote-agent',
+      'workspaces',
+      'task',
+      'fs',
+      'workspace',
+      'p',
+      'p',
+      'new.txt',
+    );
+    try {
+      expect(() => workspace.resolve(encodedPath)).toThrow(/URL-encode/);
+      const write = await executor.callTool('Write', { file_path: encodedPath, content: 'must not write' });
+      expect(write.isError).toBe(true);
+      expect(fs.existsSync(encodedPath)).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('rejects unmapped Windows absolute paths without writing into the project', async () => {
     const { workingDir, executor } = setup();
     const mappedWorkspace = new ExecutorWorkspace({

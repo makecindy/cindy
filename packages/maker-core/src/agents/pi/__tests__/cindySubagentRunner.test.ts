@@ -173,6 +173,7 @@ async function makeFixture(options: {
   approvalTitle?: string;
   modelError?: boolean;
   windowOverflow?: boolean;
+  windowOverflowBudget?: boolean;
   retryThenSucceed?: boolean;
   retryThenHang?: boolean;
   outputThenHang?: boolean;
@@ -193,6 +194,8 @@ async function makeFixture(options: {
   echoSteer?: boolean;
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
+  taskText?: string;
+  exitBeforeReading?: { code: number; stderr: string };
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -297,6 +300,7 @@ setTimeout(() => process.exit(0), 60000).unref();
       ? ''
     : options.windowOverflow
       ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      ${options.windowOverflowBudget ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'budget:300000:272000:4096' }) + '\\n');` : ''}
       process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`
@@ -336,6 +340,9 @@ const controlRequestMarker = createControlRequestMarker({
 if (!process.env.PI_CODING_AGENT_DIR || !fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, 'models.json'))) {
   process.exit(9);
 }
+${options.exitBeforeReading
+    ? `fs.writeSync(2, ${JSON.stringify(options.exitBeforeReading.stderr)});\nprocess.exit(${options.exitBeforeReading.code});`
+    : ''}
 if (process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE) process.exit(14);
 if (Object.keys(process.env).some((key) => key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_'))) {
   process.exit(10);
@@ -512,7 +519,7 @@ process.stdin.on('end', () => {
       sessionDir: options.poisonSessionDirIndex === index ? poisonedSessionDir : sessions,
       agent: 'scout',
       title: `scout ${index + 1}`,
-      task: `task ${index + 1}`,
+      task: options.taskText ?? `task ${index + 1}`,
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
@@ -804,8 +811,8 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
-  it('reports preflight overflow as a failed child after an aborted message and clean exit', async () => {
-    const fixture = await makeFixture({ windowOverflow: true });
+  it.each([false, true])('reports preflight overflow as a failed child after an aborted message and clean exit (budget included: %s)', async windowOverflowBudget => {
+    const fixture = await makeFixture({ windowOverflow: true, windowOverflowBudget });
     await waitForClose(fixture.child, fixture.stderr);
     const [run] = await listPiSubagentRuns(fixture.root);
     expect(run?.state).toBe('failed');
@@ -815,6 +822,22 @@ describe('Cindy durable PI Subagent runner', () => {
       resultReady: false,
       output: '',
     });
+  });
+
+  it('reports why a child exited before reading a large task and lets the runner finish', async () => {
+    const fixture = await makeFixture({
+      taskText: 'x'.repeat(1024 * 1024),
+      exitBeforeReading: { code: 7, stderr: 'fixture provider is not signed in\n' },
+    });
+    await waitFor(
+      async () => (fixture.child.exitCode !== null || fixture.child.signalCode !== null ? true : null),
+      undefined,
+      'the runner to exit after its child stopped reading',
+    );
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({ status: 'failed', error: 'fixture provider is not signed in' });
+    expect(fixture.stderr()).not.toMatch(/EPIPE|EOF/);
   });
 
   it('waits through agent_end and completes after a successful automatic retry', async () => {

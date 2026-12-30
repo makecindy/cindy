@@ -8,7 +8,7 @@ import type { GitReviewDeps, LocalMergeResult } from './types.js';
 
 type Dependencies = Pick<GitReviewDeps, 'resolveScope' | 'isSessionRunning'>;
 const operations = new Set([
-  'MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
+  'MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
   'REVERT_HEAD', 'BISECT_START', 'BISECT_LOG', 'sequencer', 'index.lock',
 ]);
 
@@ -122,7 +122,7 @@ export async function localMerge(
         ], { cwd: checkout, settleAfterExit: true });
         if (await oid(ref) !== sourceOid) return { kind: 'blocked' };
       } else {
-        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir });
+        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir, settleAfterExit: true });
       }
       return { kind: 'merged', pushed: false, removedWorktree: false };
     }
