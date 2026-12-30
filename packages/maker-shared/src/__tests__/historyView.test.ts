@@ -1188,6 +1188,49 @@ describe('shared history view lifecycle', () => {
     }
   });
 
+  it('places a local card between folded work steps before the work summary even when a later reply is projected ahead in live overlay', async () => {
+    type Message = HistoryMessageSource & { localCard?: 'team' | 'compact' };
+    const user = row(1, 'user', 'question');
+    const work1 = row(2, 'thinking', 'step one');
+    const work2 = row(4, 'thinking', 'step two');
+    const answer = row(6, 'assistant', 'done');
+    const view = new HistoryViewController<Message>({
+      page: async () => ({ version: 1, items: projectHistoryView([user, work1, work2, answer], true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [work1, work2], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = (liveMessages: Message[]) => renderHistoryView<Message, string>({
+      view, snapshot: view.getSnapshot(), liveMessages, streaming: false,
+      isLocalMessage: (message) => message.localCard !== undefined,
+      placeBeforeLaterWork: (message) => message.localCard !== undefined,
+      preserveWorkDetailAnchor: (message) => message.localCard === 'compact',
+      build: (rows) => rows.map((message) => message.clientId),
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: '',
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    try {
+      await view.refresh();
+      const team: Message = { ...row(3, 'assistant', ''), clientId: 'team-card', localCard: 'team' };
+      const compact: Message = { ...row(3, 'assistant', ''), clientId: 'compact-card', localCard: 'compact' };
+      const skewedCompact: Message = { ...row(90, 'assistant', ''), clientId: 'compact-skewed', localCard: 'compact' };
+      expect(render([user, answer, work1, team, work2])).toEqual(['c1', 'team-card', 'c2', 'c6']);
+      expect(render([user, answer, work1, compact, work2])).toEqual(['c1', 'compact-card', 'c2', 'c6']);
+      expect(render([user, answer, work1, skewedCompact, work2])).toEqual(['c1', 'compact-skewed', 'c2', 'c6']);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('preserves current local user bubbles, source authority and store order despite clock skew', async () => {
     type Message = HistoryMessageSource & { isPendingPersist?: boolean; blockedByGhost?: boolean };
     const source = [row(1, 'user', 'kept'), row(10, 'assistant', 'answer'), row(11, 'user', 'persisted rewrite')];

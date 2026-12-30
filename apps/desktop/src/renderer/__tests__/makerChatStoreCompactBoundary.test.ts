@@ -1,3 +1,4 @@
+import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { describe, expect, it, vi } from 'vitest';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -403,6 +404,73 @@ describe('handleStreamEvent compact boundary identity', () => {
 
       const localAfterCompact = handleStreamEvent(state, compactEvent('local-boundary-1'));
       expect(Date.parse(localAfterCompact.messages.at(-1)!.createdAt ?? '')).toBe(viewerAheadMs);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('preserves compact_boundary ordering after trailing unpersisted remote tool steps', () => {
+    const remoteSessionId = 'remote-compact-after-unpersisted-tools';
+    const compactAtMs = Date.parse('2026-09-08T00:00:04.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(compactAtMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:01.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Run tools then compact',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'tool-use-1',
+            role: 'tool_use' as const,
+            toolUseId: 'call-1',
+            toolName: 'Read',
+            content: 'Read a.ts',
+            remoteToolReceipt: nextHistoryCacheReceipt(),
+            createdAt: '2026-09-08T00:00:02.000Z',
+          },
+          {
+            clientId: 'tool-result-1',
+            role: 'tool_result' as const,
+            toolUseId: 'call-1',
+            content: 'contents',
+            createdAt: '2026-09-08T00:00:03.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-after-tools'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(compactAtMs);
+      expect(Date.parse(divider.createdAt ?? '')).toBeGreaterThan(Date.parse('2026-09-08T00:00:03.000Z'));
+
+      const deferredOnlyState = {
+        ...state,
+        messages: state.messages.slice(0, 2),
+      };
+      const afterDeferredTool = handleStreamEvent(deferredOnlyState, {
+        ...compactEvent('remote-boundary-after-deferred-tool'),
+        sessionId: remoteSessionId,
+      });
+      expect(Date.parse(afterDeferredTool.messages.at(-1)!.createdAt ?? '')).toBe(compactAtMs);
     } finally {
       vi.useRealTimers();
       remoteProjectsStore.removeDevice('remote-host');

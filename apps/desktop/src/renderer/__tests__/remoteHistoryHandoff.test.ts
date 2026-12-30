@@ -237,6 +237,30 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
       expect(project([older, newer])).toEqual(['user', 'old-compact', 'work_group', 'answer', 'new-compact']);
       const laggingNewer = divider('lagging-compact', '2026-09-08T00:00:02.500Z');
       expect(project([question, answer, laggingNewer])).toEqual(['user', 'work_group', 'answer', 'lagging-compact']);
+
+      const work1: HistoryChatMessage = {
+        ...row('work-1'), role: 'thinking', content: 'First step',
+        createdAt: '2026-09-08T00:00:01Z',
+      };
+      const work2: HistoryChatMessage = {
+        ...row('work-2'), role: 'thinking', content: 'Second step',
+        createdAt: '2026-09-08T00:00:03Z',
+      };
+      const teamCard: HistoryChatMessage = {
+        ...row('team-card'), createdAt: '2026-09-08T00:00:02Z', content: '',
+        isLocalSystemCard: true, systemCardType: 'orca-team-enable', systemCardData: { runId: 'run-1' },
+      };
+      setSource([question, work1, work2, answer]);
+      await view.refresh();
+      const historyIds = new Set(
+        historyViewLeaves(view.getSnapshot().items).flatMap((item) =>
+          item.type === 'messages' ? item.messages.map((message) => message.clientId) : [],
+        ),
+      );
+      expect(project(projectRemoteUsers([question, work1, teamCard, work2, answer], historyIds)))
+        .toEqual(['user', 'team-card', 'work_group', 'answer']);
+      expect(project(projectRemoteUsers([question, work1, older, work2, answer], historyIds)))
+        .toEqual(['user', 'old-compact', 'work_group', 'answer']);
     } finally {
       view.setActive(false);
     }

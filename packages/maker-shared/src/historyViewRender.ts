@@ -189,17 +189,22 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       const preserveInline = options.preserveWorkDetailAnchor?.(row) === true;
       const anchoredId = anchoredBefore.get(row.clientId);
       if (preserveInline && anchoredId !== undefined && references.has(anchoredId)) continue;
-      const minIndex = precedingNonWorkClientId === undefined
-        ? -1
-        : rows.findIndex(item => item.clientId === precedingNonWorkClientId);
       const time = Date.parse(row.createdAt);
       const laterLiveRows = laterLiveRowsByLocal.get(row.clientId) ?? [];
+      const hasLaterWorkRow = laterLiveRows.some((later) => isFoldableWorkRole(later.role));
+      const historyMinIndex = findHistoryMinIndex(rows, current, time, sourceIds);
+      const overlayMinIndex =
+        preserveInline && !hasLaterWorkRow && precedingNonWorkClientId !== undefined
+          ? rows.findIndex(item => item.clientId === precedingNonWorkClientId)
+          : -1;
+      const minIndex = Math.max(historyMinIndex, overlayMinIndex);
       const beforeWork = findWorkPlacementIndex({
         rows,
         current,
         minIndex,
         time,
         laterLiveRows,
+        hasLaterWorkRow,
         preserveInline,
         isLocal,
         sourceIds,
@@ -292,12 +297,71 @@ function summaryMatchesLiveRow<T extends HistoryMessageSource>(
   ) === true;
 }
 
+function findHistoryMinIndex<T extends HistoryMessageSource>(
+  rows: readonly T[],
+  current: number,
+  time: number,
+  sourceIds: ReadonlySet<string>,
+): number {
+  if (!Number.isFinite(time)) return -1;
+  let minIndex = -1;
+  for (let index = 0; index < current; index++) {
+    const item = rows[index];
+    if (!sourceIds.has(item.clientId)) continue;
+    const itemTime = Date.parse(item.createdAt);
+    if (Number.isFinite(itemTime) && itemTime <= time) {
+      minIndex = index;
+    }
+  }
+  return minIndex;
+}
+
+function findInlinePlacementInSummary<T extends HistoryMessageSource>({
+  rows,
+  startIndex,
+  current,
+  time,
+  summary,
+  preferSummaryStart,
+  sourceIds,
+  references,
+  placeholders,
+}: {
+  rows: readonly T[];
+  startIndex: number;
+  current: number;
+  time: number;
+  summary: HistoryWorkSummary;
+  preferSummaryStart: boolean;
+  sourceIds: ReadonlySet<string>;
+  references: ReadonlyMap<string, HistoryWorkSummary>;
+  placeholders: ReadonlySet<string>;
+}): number {
+  let hasDetailRows = false;
+  let inlineIndex = -1;
+  for (let cursor = startIndex; cursor < current; cursor++) {
+    const candidate = rows[cursor];
+    if (sourceIds.has(candidate.clientId) || references.get(candidate.clientId) !== summary) continue;
+    if (placeholders.has(candidate.clientId)) continue;
+    hasDetailRows = true;
+    if (inlineIndex < 0 && Number.isFinite(time) && Date.parse(candidate.createdAt) > time) {
+      inlineIndex = cursor;
+    }
+  }
+  if (hasDetailRows) {
+    if (inlineIndex >= 0) return inlineIndex;
+    return preferSummaryStart ? startIndex : -1;
+  }
+  return startIndex;
+}
+
 function findWorkPlacementIndex<T extends HistoryMessageSource>({
   rows,
   current,
   minIndex,
   time,
   laterLiveRows,
+  hasLaterWorkRow,
   preserveInline,
   isLocal,
   sourceIds,
@@ -310,6 +374,7 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
   minIndex: number;
   time: number;
   laterLiveRows: readonly T[];
+  hasLaterWorkRow: boolean;
   preserveInline: boolean;
   isLocal: (row: T) => boolean;
   sourceIds: ReadonlySet<string>;
@@ -324,7 +389,29 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
       return summary !== undefined && !expanded.has(summary.key) && time < summary.endedAtMs;
     });
   }
-  const hasLaterWorkRow = laterLiveRows.some((later) => isFoldableWorkRole(later.role));
+  if (laterLiveRows.length > 0) {
+    const visitedMatches = new Set<string>();
+    for (let index = 0; index < current; index++) {
+      const item = rows[index];
+      if (sourceIds.has(item.clientId)) continue;
+      const summary = references.get(item.clientId);
+      if (!summary || visitedMatches.has(summary.key)) continue;
+      visitedMatches.add(summary.key);
+      if (!laterLiveRows.some((later) => summaryMatchesLiveRow(summary, later))) continue;
+      const placed = findInlinePlacementInSummary({
+        rows,
+        startIndex: index,
+        current,
+        time,
+        summary,
+        preferSummaryStart: true,
+        sourceIds,
+        references,
+        placeholders,
+      });
+      if (placed >= 0) return placed;
+    }
+  }
   let contiguousWorkSummaryKey: string | undefined;
   for (let index = current - 1; index > minIndex; index--) {
     const item = rows[index];
@@ -344,26 +431,20 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
     if (!summary || visitedSummaries.has(summary.key)) continue;
     visitedSummaries.add(summary.key);
     const timeBeforeEnd = Number.isFinite(time) && time < summary.endedAtMs;
-    const matchesLaterLive = laterLiveRows.some((later) => summaryMatchesLiveRow(summary, later));
     const matchesContiguousLaterWork = hasLaterWorkRow && summary.key === contiguousWorkSummaryKey;
-    if (!timeBeforeEnd && !matchesLaterLive && !matchesContiguousLaterWork) continue;
-    let hasDetailRows = false;
-    let inlineIndex = -1;
-    for (let cursor = index; cursor < current; cursor++) {
-      const candidate = rows[cursor];
-      if (sourceIds.has(candidate.clientId) || references.get(candidate.clientId) !== summary) continue;
-      if (placeholders.has(candidate.clientId)) continue;
-      hasDetailRows = true;
-      if (inlineIndex < 0 && Number.isFinite(time) && Date.parse(candidate.createdAt) > time) {
-        inlineIndex = cursor;
-      }
-    }
-    if (hasDetailRows) {
-      if (inlineIndex >= 0) return inlineIndex;
-      if (matchesLaterLive || matchesContiguousLaterWork) return index;
-      continue;
-    }
-    return index;
+    if (!timeBeforeEnd && !matchesContiguousLaterWork) continue;
+    const placed = findInlinePlacementInSummary({
+      rows,
+      startIndex: index,
+      current,
+      time,
+      summary,
+      preferSummaryStart: matchesContiguousLaterWork,
+      sourceIds,
+      references,
+      placeholders,
+    });
+    if (placed >= 0) return placed;
   }
   return -1;
 }
