@@ -18,7 +18,7 @@ import {
   type DevServerEnvironment,
 } from '@/config/devServerEnvironment';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
-import { mobileAgentNetPushScope, mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
+import { mobileAgentNetPushConnection, mobileAgentNetPushScope, mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
 import {
@@ -149,6 +149,7 @@ const PERSISTENT_PUSH_CONFIG_FAILURE_CODES = new Set([
 let persistentConfigFailure: {
   generation: number;
   owner: MobileAuthOwnerGeneration;
+  connection: string;
   code: string;
   until: number;
 } | null = null;
@@ -168,12 +169,14 @@ function extractAllowedPushFailureCode(error: unknown): string | undefined {
   return undefined;
 }
 
-function rememberPersistentPushConfigFailure(error: unknown, generation: number, owner: MobileAuthOwnerGeneration): void {
+function rememberPersistentPushConfigFailure(
+  error: unknown, generation: number, owner: MobileAuthOwnerGeneration, connection: string,
+): void {
   const code = extractAllowedPushFailureCode(error);
   if (code && PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
     && generation === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)) {
     persistentConfigFailure = {
-      generation, owner, code, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
+      generation, owner, connection, code, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
     };
   }
 }
@@ -182,11 +185,12 @@ export function shouldDeferAutomaticPushRegistration(): boolean {
   return !!persistentConfigFailure
     && persistentConfigFailure.generation === pushLifecycleGeneration
     && isMobileAuthOwnerCurrent(persistentConfigFailure.owner)
+    && persistentConfigFailure.connection === mobileAgentNetPushConnection()
     && Date.now() < persistentConfigFailure.until;
 }
 
-export function noteAutomaticPushRegistrationFailure(error: unknown): void {
-  rememberPersistentPushConfigFailure(error, pushLifecycleGeneration, getMobileAuthOwner());
+export function noteAutomaticPushRegistrationFailure(error: unknown, connection: string): void {
+  rememberPersistentPushConfigFailure(error, pushLifecycleGeneration, getMobileAuthOwner(), connection);
 }
 
 export function isPushRegistrationInFlight(): boolean {
@@ -598,6 +602,7 @@ async function syncPushRegistrationInternal(
   }
   let delivery: { task: boolean; chat: boolean };
   let agentNetScope: string | null;
+  const connection = mobileAgentNetPushConnection();
   let taskBadgeVersion: 0 | 1;
   try {
     const preview = await readPushPreviewEnabled();
@@ -609,6 +614,7 @@ async function syncPushRegistrationInternal(
     agentNetScope = mobileAgentNetPushScope();
     delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration, taskBadgeVersion);
   } catch (error) {
+    rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner, connection);
     if (registrationCurrent() && Platform.OS === 'android') {
       setAndroidPushAvailability('unavailable');
       return 'local-only';
@@ -693,7 +699,6 @@ export function syncPushRegistration(opts: {
         const status = httpErrorStatus(error);
         const code = extractAllowedPushFailureCode(error);
         const failureStage = registration.stage;
-        if (opts.enabled) rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
         registration.stage = `failed:${failureStage}`;
         mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed',
           ...(typeof status === 'number' ? { status } : {}),

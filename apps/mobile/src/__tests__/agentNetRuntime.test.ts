@@ -65,6 +65,7 @@ vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirec
 vi.mock('@/device-link/agentNetMode', () => ({ verifyMobileAgentNetModeProof: vi.fn() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarget: fake.target, setMobileAgentNetPrivateSharingSupport: vi.fn() }));
 
+import { mobileAgentNetPushConnection } from '@/device-link/agentNetPushRegistry';
 import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
@@ -113,14 +114,20 @@ it('signals pending sends once per restored relay only for enabled online relay 
     options.onDirectory?.(directory);
     expect(listener).not.toHaveBeenCalled();
     options.onRelayClosed?.(1012);
+    const previousConnection = mobileAgentNetPushConnection();
     options.onRelayConnected?.(2);
+    const pushConnection = mobileAgentNetPushConnection();
+    expect(pushConnection).not.toBe(previousConnection);
     options.onDirectory?.(directory);
     options.onDirectory?.(directory);
+    expect(mobileAgentNetPushConnection()).toBe(pushConnection);
     expect(listener.mock.calls).toEqual([['pc']]);
     options.onDirectory?.(directory.map(view => ({ ...view, online: true })));
     expect(listener.mock.calls).toEqual([['pc'], ['offline']]);
     stopMobileAgentNetRuntime();
     options.onRelayClosed?.(1012);
+    options.onRelayConnected?.(3);
+    expect(mobileAgentNetPushConnection()).toBe(pushConnection);
     options.onDirectory?.(directory);
     expect(listener).toHaveBeenCalledTimes(2);
   } finally {

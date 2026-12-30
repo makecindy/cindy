@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, mobileAgentNetPushConnection, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -168,6 +168,7 @@ export function updateMobileAgentNetNotificationTrust(
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
     if (value.authFailure?.certificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
+    const connection = mobileAgentNetPushConnection();
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
       assertCurrent(value);
@@ -177,7 +178,7 @@ export function updateMobileAgentNetNotificationTrust(
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
       if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
     } catch (error) {
-      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { }
+      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error, connection); } catch { }
       throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);

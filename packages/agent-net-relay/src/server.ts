@@ -373,13 +373,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       || existing.certificate.transportKey !== c.transportKey || existing.certificate.role !== c.role || !sameMembership(existing, c)) return fail(401, 'DEVICE_REVOKED');
     if (!validProof(c.signingKey, envelope.proof)) return fail(401, 'PROOF_INVALID');
     await remember(n.id, c.deviceId, envelope.proof.nonce);
-    if (c.issuedAt > existing.certificate.issuedAt) await store.transaction((state) => {
+    if (c.issuedAt > existing.certificate.issuedAt && await store.transaction((state) => {
       const currentNetwork = own(state.networks, n.id);
       const current = currentNetwork && own(currentNetwork.devices, c.deviceId);
       if (!current || current.revokedAt !== null || current.certificate.signingKey !== c.signingKey
         || !sameMembership(current, c)) return fail(401, 'DEVICE_REVOKED');
-      if (c.issuedAt > current.certificate.issuedAt) current.certificate = c;
-    });
+      if (c.issuedAt <= current.certificate.issuedAt) return false;
+      current.certificate = c;
+      return true;
+    })) announce(n.id);
     return { networkId: n.id, deviceId: c.deviceId, certificate: c };
   }
   const certificateGeneration = (certificate: DeviceCertificate): string | undefined =>
@@ -1023,11 +1025,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           registration.notificationKey = binding;
         }
       }
-      await store.transaction((state) => {
-        if (registration) state.networks[n.id].pushTokens[principal.deviceId] = registration;
-        else delete state.networks[n.id].pushTokens[principal.deviceId];
+      const directoryChanged = await store.transaction((state) => {
+        const tokens = state.networks[n.id].pushTokens;
+        const published = JSON.stringify(own(tokens, principal.deviceId)?.notificationKey);
+        if (registration) tokens[principal.deviceId] = registration;
+        else delete tokens[principal.deviceId];
+        return published !== JSON.stringify(registration?.notificationKey);
       });
-      announce(n.id);
+      if (directoryChanged) announce(n.id);
       return writeJson(res, 200, { registered: method === 'PUT', deliveryConfigured: !!options.notify, notificationKeys: true });
     }
     if (url.pathname === API + '/notify' && method === 'POST') {

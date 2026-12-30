@@ -12,7 +12,7 @@ import { createHmac } from 'node:crypto';
 import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
-import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid, type DeviceCertificate } from '@cindy/agent-net-protocol';
+import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, notificationKeyPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
 import { Store } from '../store.js';
 import { RelayStateUnavailableError } from '../clusterStore.js';
@@ -1008,6 +1008,38 @@ describe('independent V2 relay', () => {
     const recoveredOwner = await f.client.connect(); const recoveredMember = await client.connect(); f.uplinks.push(recoveredOwner, recoveredMember);
     const after = nextPacket(recoveredOwner); recoveredMember.send('owner', opaque);
     expect(await after).toEqual(['member', opaque]);
+  });
+
+  it('publishes the directory after a push registration only when its notification key changes', async () => {
+    const delivered: string[] = [];
+    const f = await fixture({ notify: async ({ registration }) => { delivered.push(registration.token); } });
+    const m = await f.join(), owner = await f.client.connect(); f.uplinks.push(owner);
+    const ready = once(owner, 'directory'); owner.presence(true, []); await ready;
+    const published: Array<string | undefined> = [];
+    owner.on('directory', () => published.push(owner.devices.find(d => d.certificate.deviceId === 'member')?.notificationKey?.encryptionKey));
+    const key = () => {
+      const plain = { v: 2 as const, networkId: m.certificate.networkId, deviceId: 'member', encryptionKey: randomBytes(32).toString('base64url') };
+      return { ...plain, signature: signature(m.identity.signingPrivateKey, notificationKeyPayload(plain)) };
+    };
+    const register = (token: string, notificationKey: ReturnType<typeof key>) => m.client.request('PUT', '/push-token',
+      { provider: 'bridge', token, appVariant: 'global', apnsEnv: null, notificationKey });
+    const first = key(), second = key();
+    for (let attempt = 0; attempt < 5; attempt++) await register('first-token', first);
+    await register('second-token', first);
+    await f.client.request('POST', '/notify', { to: 'member', ciphertext: 'encrypted-notification' });
+    expect(delivered).toEqual(['second-token']);
+    await register('second-token', second);
+    await m.client.request('DELETE', '/push-token');
+    await m.client.request('DELETE', '/push-token');
+    await register('third-token', first);
+    await vi.waitFor(() => expect(published.length).toBeGreaterThanOrEqual(4));
+    expect(published).toEqual([first.encryptionKey, second.encryptionKey, undefined, first.encryptionKey]);
+    const renewed = issueCertificate(f.root, { networkId: m.certificate.networkId, subject: m.certificate.subject, identity: m.identity, role: 'member', now: m.certificate.issuedAt + 1 });
+    const updated = once(owner, 'directory');
+    await new AgentNetClient(f.relay.url, m.identity, renewed, f.rootPublicKey).request('PUT', '/push-token',
+      { provider: 'bridge', token: 'third-token', appVariant: 'global', apnsEnv: null, notificationKey: first });
+    await updated;
+    expect(owner.devices.find(d => d.certificate.deviceId === 'member')?.certificate).toEqual(renewed);
   });
 
   it.each(['timeout', 'two peers', 'reconnected', 'inherited', 'unannounced', 'close'])(

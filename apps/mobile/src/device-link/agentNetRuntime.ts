@@ -22,7 +22,7 @@ import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobi
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
   mobileAgentNetNotificationScope, mutateMobileAgentNetNotificationRegistration, updateMobileAgentNetNotificationTrust,
   sendMobileAgentNetNotification } from './agentNetNotifications';
-import { installMobileAgentNetPush } from './agentNetPushRegistry';
+import { installMobileAgentNetPush, noteMobileAgentNetRelayConnected } from './agentNetPushRegistry';
 import { installMobileAgentNetMedia, type MobileMediaPreparation } from './agentNetMediaRegistry';
 import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
@@ -611,6 +611,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnected: (connectAttempt) => {
         if (attempt !== openAttempt) return;
+        noteMobileAgentNetRelayConnected();
         if (receivedLiveDirectory) observeRelayEvent('reconnected');
         relayReconnected = receivedLiveDirectory;
         noteRelayRetrying(attempt, false);
