@@ -444,7 +444,20 @@ export function remoteDesktopFallbackReason(reason: unknown): string {
     : 'other';
 }
 
-export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): StructuredDiagnosticEventInput | null {
+const FIRST_FRAME_PATHS: ReadonlySet<unknown> = new Set(['direct', 'relay']);
+const FIRST_FRAME_MEDIA: ReadonlySet<unknown> = new Set(['not-growing', 'receiving', 'decoding']);
+
+function firstFrameMeta(evidence: { path?: unknown; media?: unknown } | undefined) {
+  return {
+    channel: FIRST_FRAME_PATHS.has(evidence?.path) ? String(evidence?.path) : 'unknown',
+    phase: FIRST_FRAME_MEDIA.has(evidence?.media) ? String(evidence?.media) : 'unknown',
+  };
+}
+
+export function buildRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): StructuredDiagnosticEventInput | null {
   if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(reason)) return null;
   return {
     level: 'warn',
@@ -455,12 +468,16 @@ export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): Stru
       service: 'remote-desktop',
       stage: 'media',
       reason: remoteDesktopFallbackReason(reason),
+      ...(reason === 'first-frame-timeout' ? firstFrameMeta(evidence) : {}),
     }),
   };
 }
 
-export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): void {
-  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
+export function recordRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): void {
+  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason, evidence));
 }
 
 const MOBILE_ROUTES = new Set([
