@@ -4985,6 +4985,48 @@ describe('maker SEND transaction', () => {
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
   });
 
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {
     const cleanupBeforeAcceptance = vi.fn(async () => {});
     const cleanupAfterAcceptance = vi.fn();
