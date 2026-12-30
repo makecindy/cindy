@@ -34,6 +34,7 @@ import { useProviders } from '@/hooks/useProviders';
 
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { TFunction } from 'i18next';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import {
   isCodexResumeNotReadyProjectionError,
@@ -43,6 +44,8 @@ import {
   remoteModelVersionMismatch,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   codexCompactProxyLimit,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
@@ -115,6 +118,16 @@ import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 
 export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promise<boolean> }
 export type PendingModelSwitch = Pick<AgentSwitchIntentRecord, 'model' | 'preparation'>;
+
+export function localizePiContextWindowBudget(t: TFunction, reason: string | null | undefined, message: string) {
+  if (reason !== CONTEXT_OVERFLOW_REASON || !message.startsWith(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE)) return;
+  const details = /^ Estimated input: (\d+) tokens\. Available input: (\d+) tokens \((\d+) window, (\d+) reserved for output\)\.$/
+    .exec(message.slice(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE.length));
+  if (!details) return;
+  const [estimatedInput, availableInput, contextWindow, outputReserve] = details.slice(1).map(Number);
+  if (![estimatedInput, availableInput, contextWindow, outputReserve].every(Number.isSafeInteger)) return;
+  return t('chat.errorBanner.piContextWindowBudget', { estimatedInput, availableInput, contextWindow, outputReserve });
+}
 
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
@@ -474,7 +487,7 @@ export function ErrorBanner({
       : toolLoopI18nKey && toolLoop
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : errorReasonI18nKey
-          ? t(errorReasonI18nKey)
+          ? localizePiContextWindowBudget(t, errorReason, error) ?? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
