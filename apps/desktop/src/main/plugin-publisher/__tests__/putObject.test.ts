@@ -127,7 +127,7 @@ describe('putLocalFile', () => {
           },
           resolveDispatcher: async () => undefined,
         }),
-      ).rejects.toMatchObject({ disposition: 'commit_same_upload' });
+      ).rejects.toMatchObject({ disposition: 'commit_same_upload', diagnosticCode: 'UPLOAD_TIMEOUT' });
     } finally {
       await handle.close();
     }

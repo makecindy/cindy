@@ -672,6 +672,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     putLocalFile: putFile,
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
     clientVersion: ports.appVersion,
+    uploadLog: ports.log,
     queryTransport: {
       auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
       locale: ports.locale,

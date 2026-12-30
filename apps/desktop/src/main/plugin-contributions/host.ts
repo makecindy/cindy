@@ -71,6 +71,7 @@ const runtime = createContributionsRuntime({
   putLocalFile: (handle, options) => putLocalFile(handle, options),
   isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
   clientVersion: () => app.getVersion(),
+  uploadLog: createLogger('plugin-contributions:upload'),
   queryTransport: { auth, locale: getResolvedMainLocale, log: createLogger('plugin-contributions') },
   outboundFetch: (url, init) => net.fetch(url instanceof URL ? url.href : url, init),
   watch({ authChanged, quit }) {

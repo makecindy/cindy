@@ -17,7 +17,6 @@ import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 import type { createPutLocalFile } from '../plugin-publisher/putObjectCore.js';
-import { PluginPublisherPutError } from '../plugin-publisher/putObjectCore.js';
 import { PluginMarketLedger } from '../plugin-market/ledger.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -49,6 +48,7 @@ export interface ContributionsRuntimePorts {
   putLocalFile: ReturnType<typeof createPutLocalFile>;
   isServerApiError(error: unknown): error is { code: string; statusCode: number };
   clientVersion(): string;
+  uploadLog: Pick<ContributionQueryPorts['transport']['log'], 'warn'>;
   queryTransport: Omit<ContributionQueryPorts['transport'], 'outboundFetch'>;
   outboundFetch(url: Parameters<typeof fetch>[0], init: RequestInit | undefined): Promise<Response>;
   watch?(handlers: { authChanged(): void; quit(): void }): void;
@@ -177,14 +177,15 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
           }
           return released;
         },
-        safeCode(error) {
-          if (error instanceof PluginPublisherPutError) {
-            ports.queryTransport.log.warn('Plugin contribution upload did not complete', {
-              disposition: error.disposition,
-              status: error.status,
-            });
-          }
-          return safeCode(error);
+        safeCode,
+        reportUploadFailure(error, operationId) {
+          const diagnostic = {
+            operationHash: operationId ? crypto.createHash('sha256').update(operationId).digest('hex').slice(0, 12) : undefined,
+            disposition: error.disposition,
+            status: error.status,
+            reason: error.diagnosticCode,
+          };
+          ports.uploadLog.warn(`Plugin contribution upload did not complete ${JSON.stringify(diagnostic)}`);
         },
         track: trackSubmissions,
         execute(value) {

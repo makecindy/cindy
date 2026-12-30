@@ -192,6 +192,7 @@ export interface SubmitAdmissionPorts {
   track(): void;
   execute(value: Submission): Promise<void>;
   safeCode(error: unknown): string;
+  reportUploadFailure(error: PluginPublisherPutError, operationId: string | undefined): void;
 }
 export async function admitContributionSubmit(preparedId: string, ports: SubmitAdmissionPorts,
   scope?: ContributionRequestScope, assertCaller?: () => Promise<void>): Promise<ContributionTransferView> {
@@ -248,10 +249,11 @@ export async function admitContributionSubmit(preparedId: string, ports: SubmitA
       value.errorCode = 'MUTATION_CANCELLED';
       return;
     }
-    const code = ports.safeCode(error);
     if (value.stage === 'uploading' && error instanceof PluginPublisherPutError) {
       value.errorCode = 'CONTRIBUTION_UPLOAD_UNCONFIRMED';
+      ports.reportUploadFailure(error, value.operation?.operationId);
     } else {
+      const code = ports.safeCode(error);
       value.errorCode = value.stage === 'processing' && code === 'INTERNAL' ? 'CONTRIBUTION_RESULT_UNCONFIRMED' : code;
     }
   }).finally(() => {
