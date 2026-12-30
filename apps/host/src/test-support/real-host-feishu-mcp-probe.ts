@@ -96,7 +96,7 @@ export async function runFeishuProbe(args: {
     return config;
   });
   const originalHost = im.scope.host!;
-  const secrets = new Map([['feishu_bot_lifecycle_announcement', 'false']]);
+  const secrets = new Map<string, string>();
   im.scope.host = { ...originalHost, secrets: {
     read: key => secrets.get(key) ?? null,
     write: (key, value) => { secrets.set(key, value); return true; },
@@ -116,6 +116,8 @@ export async function runFeishuProbe(args: {
     return release;
   };
   try {
+    // The connection was initialized before the fake secret store was installed.
+    if (!im.setLifecycleAnnouncement(false)) throw new Error('Could not disable fixture lifecycle announcements');
     const enabledBefore = bot.isEnabled?.(context) === true;
     const { verdict } = await im.saveCredentials({ appId: APP_ID, appSecret: 'not-a-real-secret', service: 'feishu', ownerOpenId: 'ou_owner' });
     const enabledAfter = bot.isEnabled?.(context) === true;
