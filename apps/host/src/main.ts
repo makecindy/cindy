@@ -2250,8 +2250,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
 
   const pluginRuntime = plugins;
+  const gatewayOwnerStamp = getActiveDataOwnerPushStamp();
   pluginGateway = createHostPluginGateway({ maintenance, runtime: pluginRuntime, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    openExternal: async url => { await openSystemBrowser(url); },
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    onCustomMcpChanged: () => { if (pluginRuntime.current()) broadcastMcpChanged(gatewayOwnerStamp); },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: () => assertHostIpcWritable(),
