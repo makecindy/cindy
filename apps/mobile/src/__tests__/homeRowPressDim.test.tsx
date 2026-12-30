@@ -66,7 +66,7 @@ function homeSessionRow() {
     HomeSessionRowShell: ({ children }: any) => children,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }), useWallpaper: () => ({}),
     useTranslation: () => ({ t: (key: string) => key, i18n: {} }), latestMobileSessionRow: (item: unknown) => item,
-    useTaskFollowers: () => [], useHomeRowDisplay: () => ({}), resolveMobileRowIdentity: () => ({}), useContext: () => new Set(),
+    useTaskFollowers: () => [], useRunningSideChatIds: () => [], useHomeRowDisplay: () => ({}), resolveMobileRowIdentity: () => ({}), useContext: () => new Set(),
     resolveMobileSessionRowStatus: (item: unknown) => ({ status: 'time', target: item }), resolveMobileSessionRowRightSlots: () => ({}),
   };
   const scope = new Proxy(known, { has: (_target, name) => !(name in globalThis), get: (target, name: string) => name in target ? target[name] : () => null });
