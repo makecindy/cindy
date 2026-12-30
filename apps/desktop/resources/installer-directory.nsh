@@ -116,7 +116,9 @@ Var cindyDirectoryInput
       Push $1
       Push $2
       Push $3
+      Push $4
 
+      StrCpy $cindyDirectoryError 0
       StrCpy $0 ""
       StrLen $1 $cindyDirectoryInput
       StrCpy $2 0
@@ -140,37 +142,55 @@ Var cindyDirectoryInput
 
       ${If} $0 == ""
         StrCpy $INSTDIR ""
+        StrCpy $cindyDirectoryError 3
+        SetErrors
         Goto cindy_norm_done
       ${EndIf}
 
-      ${GetRoot} "$0" $1
-      ${If} $0 != $1
-        ${GetFileName} "$0" $1
-        ${If} $1 == "${APP_FILENAME}"
+      StrCpy $4 0
+      cindy_norm_loop:
+        ${GetRoot} "$0" $1
+        ${If} $0 != $1
           ${IfNot} ${FileExists} "$0\*.*"
-            ${IfNot} ${FileExists} "$0"
-              StrCpy $INSTDIR $0
-              Goto cindy_norm_done
-            ${EndIf}
-          ${Else}
-            ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
-            ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
-              StrCpy $INSTDIR $0
-              Goto cindy_norm_done
-            ${EndIf}
-            ${DirState} "$0" $2
-            ${If} $2 == 0
-              StrCpy $INSTDIR $0
+            ${If} ${FileExists} "$0"
+              StrCpy $cindyDirectoryError 267
+              SetErrors
               Goto cindy_norm_done
             ${EndIf}
           ${EndIf}
+          ${GetFileName} "$0" $1
+          ${If} $1 == "${APP_FILENAME}"
+            ${IfNot} ${FileExists} "$0\*.*"
+              Goto cindy_norm_accept
+            ${Else}
+              ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+              ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
+                Goto cindy_norm_accept
+              ${EndIf}
+              ${DirState} "$0" $2
+              ${If} $2 == 0
+                Goto cindy_norm_accept
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
         ${EndIf}
-      ${EndIf}
 
-      StrCpy $INSTDIR "$0\${APP_FILENAME}"
+        ${If} $4 >= 4
+          StrCpy $cindyDirectoryError 183
+          SetErrors
+          Goto cindy_norm_done
+        ${EndIf}
+        StrCpy $0 "$0\${APP_FILENAME}"
+        IntOp $4 $4 + 1
+        Goto cindy_norm_loop
+
+      cindy_norm_accept:
+      StrCpy $INSTDIR $0
+      StrCpy $cindyDirectoryError 0
+      ClearErrors
 
       cindy_norm_done:
-      ClearErrors
+      Pop $4
       Pop $3
       Pop $2
       Pop $1
@@ -190,10 +210,13 @@ Var cindyDirectoryInput
     FunctionEnd
 
     Function CindyDirectoryLeave
-      ; Read into a normal variable first: writing raw edit text directly to
-      ; $INSTDIR triggers NSIS filename validation, which strips forward slashes.
       ${NSD_GetText} $mui.DirectoryPage.Directory $cindyDirectoryInput
       Call CindyNormalizeDirectory
+      ${If} ${Errors}
+        !insertmacro cindyDirectoryMessage cindyDirectoryNotWritable
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$cindyDirectoryMessage$\r$\n$\r$\n$cindyDirectoryInput$\r$\n($cindyDirectoryError)" /SD IDOK
+        Abort
+      ${EndIf}
       ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
       Call CindyEnsureDirectoryWritable
       ${If} ${Errors}
@@ -205,6 +228,12 @@ Var cindyDirectoryInput
       ${IfNot} ${isUpdated}
         StrCpy $cindyDirectoryInput $INSTDIR
         Call CindyNormalizeDirectory
+        ${If} ${Errors}
+          !insertmacro cindyDirectoryMessage cindyDirectoryNotWritable
+          MessageBox MB_OK|MB_ICONEXCLAMATION "$cindyDirectoryMessage$\r$\n$\r$\n$cindyDirectoryInput$\r$\n($cindyDirectoryError)" /SD IDOK
+          SetErrorLevel 5
+          Quit
+        ${EndIf}
       ${EndIf}
       Call CindyEnsureDirectoryWritable
       ${If} ${Errors}
