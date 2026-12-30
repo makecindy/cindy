@@ -317,7 +317,15 @@ export function createHostToolService(options: Options) {
               ...options.subscriptionUsage,
               current,
               deviceId: options.deviceId,
-              isCallerBlocked: options.isSessionCallerBlocked,
+              isCallerBlocked: (sessionId: string) => {
+                if (options.subscriptionUsage!.isCallerBlocked) {
+                  if (options.subscriptionUsage!.isCallerBlocked(sessionId)) return true;
+                } else if (options.isSessionCallerBlocked?.(sessionId)) {
+                  return true;
+                }
+                const sessionInstanceId = options.getSession(sessionId)?.instanceId;
+                return readChannelToolScope({ sessionId, sessionInstanceId })?.requesterIsOwner === false;
+              },
               withAccountDataAccess,
             }),
           }

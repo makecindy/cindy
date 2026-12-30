@@ -193,6 +193,7 @@ export function createInteractionBroker(deps) {
     respond(sessionId, requestId, decision, options) {
       const replyClientId = typeof options === 'string' ? options : options?.replyClientId;
       const allowPersistedAttachments = typeof options === 'object' && options?.allowPersistedAttachments === true;
+      const forceAsyncSettle = typeof options === 'object' && options?.force === true;
       const entry = pending.get(String(requestId ?? ''));
       if (!entry || (sessionId && entry.binding.sessionId !== sessionId)) return false;
       if (!isCurrent(entry)) {
@@ -206,7 +207,7 @@ export function createInteractionBroker(deps) {
         if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
         return entry.sharedPermission.decide({ ...decision, kind });
       }
-      if (entry.binding.isPaused() || entry.deferredDecision) return false;
+      if ((!forceAsyncSettle || !isAsyncQuestion(entry.request)) && (entry.binding.isPaused() || entry.deferredDecision)) return false;
       if (kind === 'ask_user_question') {
         if (decision.inProgress === true) return entry.request.isBlocking === false;
         if (!decision.answers || typeof decision.answers !== 'object' || Array.isArray(decision.answers)

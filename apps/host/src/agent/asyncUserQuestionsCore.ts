@@ -1,14 +1,35 @@
 import { createHash } from 'node:crypto';
-import type { AskUserQuestionImageAttachment, InteractionDecision, InteractionRequest, Session } from '@cindy/maker-core';
+import type { AskUserQuestionImageAttachment, InteractionDecision, InteractionRequest, SendOrigin, Session } from '@cindy/maker-core';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import {
   persistAskUserQuestionAttachments,
   validateAskUserQuestionAttachments,
   type AskUserQuestionImageIngestDeps,
 } from '../../../desktop/src/main/maker-ipc/askUserQuestionAttachments.js';
+import { stampSharedTaskInput } from '../../../desktop/src/main/maker-ipc/sharedTaskInput.js';
+import {
+  hasChannelQuestionRoute,
+  isGuestChannelQuestionOrigin,
+  isOwnerDirectImOrigin,
+  questionSourceTurn,
+} from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+
+export interface HostAsyncQuestionInputItem {
+  clientId: string;
+  content: string;
+  persistedContent: string;
+  chatMessage: { content: string };
+  files?: AskUserQuestionImageAttachment[];
+  inheritTargetPlanMode?: true;
+  channelQuestionOrigin?: SendOrigin;
+  channelGuestInput?: true;
+  sharedTask?: Parameters<typeof stampSharedTaskInput>[1];
+}
 
 export interface HostAsyncQuestionPendingEntry {
   sessionId: string;
@@ -26,13 +47,7 @@ export interface HostAsyncQuestionPorts {
   getProjection(sessionId: string): { queuePaused?: boolean };
   steer(
     sessionId: string,
-    item: {
-      clientId: string;
-      content: string;
-      persistedContent: string;
-      chatMessage: { content: string };
-      files?: AskUserQuestionImageAttachment[];
-    },
+    item: HostAsyncQuestionInputItem,
     control: {
       expectedTurn: { session: Session; turnGeneration: number };
       beforeMutation(): Promise<void>;
@@ -40,13 +55,7 @@ export interface HostAsyncQuestionPorts {
   ): Promise<boolean>;
   enqueue(
     sessionId: string,
-    item: {
-      clientId: string;
-      content: string;
-      persistedContent: string;
-      chatMessage: { content: string };
-      files?: AskUserQuestionImageAttachment[];
-    },
+    item: HostAsyncQuestionInputItem,
   ): Promise<unknown>;
   resume(sessionId: string): Promise<unknown>;
   getPending(requestId: string): HostAsyncQuestionPendingEntry | undefined;
@@ -112,7 +121,8 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
 
   const bindSession = (session: Session | null | undefined): void => {
     if (!session || typeof session.setAsyncQuestionAnswerDispatcher !== 'function') return;
-    session.setAsyncQuestionAnswerDispatcher(async (text, signal, requestId, displayText, _origin, attachments) => {
+    session.setAsyncQuestionAnswerDispatcher(async (text, signal, requestId, displayText, origin, attachments) => {
+      const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
       const pausedBeforeAnswer = ports.getProjection(session.id).queuePaused === true;
       const assertCurrent = () => {
         if (signal.aborted || !ports.isCurrent() || ports.isBoundaryPending() || ports.isProfileHeld() || ports.getSession(session.id) !== session) {
@@ -121,18 +131,33 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
         if (ports.isExecutionPaused(session.id)) {
           throw new Error('Question session is paused');
         }
+        if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) {
+          throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
+        }
       };
       assertCurrent();
       const digest = hashQuestionAnswer(text, attachments);
       const clientId = `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`;
-      const item = {
+      const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
+      const guestChannel = channelAnswer && isGuestChannelQuestionOrigin(origin);
+      const guestIm = !sharedTask && !channelAnswer && origin?.surface === 'im' && !isOwnerDirectImOrigin(origin);
+      const item: HostAsyncQuestionInputItem = {
         clientId,
         content: text,
         persistedContent: displayText,
         chatMessage: { content: displayText },
+        inheritTargetPlanMode: true,
         ...(attachments?.length ? { files: attachments } : {}),
+        ...(channelAnswer ? { channelQuestionOrigin: origin } : {}),
+        ...(guestChannel || guestIm ? { channelGuestInput: true } : {}),
+        ...(sharedTask ? { sharedTask } : {}),
       };
-      if (!pausedBeforeAnswer && session.isTurnRunning()) {
+      const currentTurnOrigin = typeof session.getCurrentTurnOrigin === 'function' ? session.getCurrentTurnOrigin() : undefined;
+      const canSteer = !pausedBeforeAnswer
+        && session.isTurnRunning()
+        && (!channelAnswer || currentTurnOrigin === questionSourceTurn(origin))
+        && (!guestIm || currentTurnOrigin === origin);
+      if (canSteer) {
         const steered = await ports.steer(session.id, item, {
           expectedTurn: { session, turnGeneration: session.getTurnGeneration() },
           beforeMutation: async () => assertCurrent(),
@@ -222,11 +247,11 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
         return { accepted: false };
       }
       if (!submitted) return { accepted: false };
-      if (canAnswerSession(pending.sessionId) !== session || ports.getPending(input.requestId)?.request !== pending.request) {
-        return { accepted: false };
-      }
       const replyClientId = replyClientIds.get(input.requestId);
-      return { accepted: ports.settleInteraction(pending.sessionId, input.requestId, normalized, replyClientId) };
+      if (ports.getPending(input.requestId)?.request === pending.request) {
+        ports.settleInteraction(pending.sessionId, input.requestId, normalized, replyClientId);
+      }
+      return { accepted: true };
     } finally {
       replyClientIds.delete(input.requestId);
     }
@@ -242,6 +267,7 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
       || ports.isBoundaryPending()
       || ports.isProfileHeld()
       || ports.isCallerBlocked?.(context.sessionId)
+      || readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId })?.requesterIsOwner === false
     ) {
       throw new Error('Question caller is no longer active');
     }

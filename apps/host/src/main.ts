@@ -2153,6 +2153,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     asyncQuestions: asyncQuestions.tools,
     subscriptionUsage: {
+      isCallerBlocked: id => isSharedGuestTurnActive(id) || isSessionSharedTaskActive(id) || inputQueue.isActiveInputGuestScoped(id),
       readLocal: readDefaultSubscriptionUsage,
       readSessionAccount: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
       scriptUsage: () => createHostSchedulerScriptUsage({
@@ -3189,7 +3190,7 @@ const asyncQuestions = createHostAsyncQuestionController({
   resume: id => inputQueue.resume(id),
   getPending: requestId => interactionBroker.getPending(requestId),
   settleInteraction: (sessionId, requestId, decision, replyClientId) =>
-    interactionBroker.respond(sessionId, requestId, decision, { replyClientId, allowPersistedAttachments: true }),
+    interactionBroker.respond(sessionId, requestId, decision, { replyClientId, allowPersistedAttachments: true, force: true }),
   reconcilePending: (sessionId, requestId) =>
     interactionBroker.reconcilePendingAsyncQuestionNotPending(sessionId, requestId),
   reconcileHistory: (sessionId, requestId) =>

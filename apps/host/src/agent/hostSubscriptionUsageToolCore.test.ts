@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { InvokeResultPayload } from '@cindy/device-link';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { beginChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
@@ -143,6 +144,30 @@ async function setupUsageFixture(context: test.TestContext, options?: { wireSubs
       createdAt: nowMs,
       updatedAt: nowMs,
     },
+    {
+      id: 'owner-im-direct',
+      title: 'Owner Direct IM Session',
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      workingDir: root,
+      projectDir: root,
+      status: 'active',
+      source: 'feishu',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+    {
+      id: 'guest-im-direct',
+      title: 'Guest Direct IM Session',
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      workingDir: root,
+      projectDir: root,
+      status: 'active',
+      source: 'feishu',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
   ]);
 
   const state = {
@@ -167,6 +192,11 @@ async function setupUsageFixture(context: test.TestContext, options?: { wireSubs
     },
   };
 
+  const liveSessions = new Map<string, { instanceId: string }>([
+    ['owner-im-direct', { instanceId: 'inst-owner-im' }],
+    ['guest-im-direct', { instanceId: 'inst-guest-im' }],
+  ]);
+
   const toolService = createHostToolService({
     profileDir: profile,
     ownerId: OWNER,
@@ -174,14 +204,15 @@ async function setupUsageFixture(context: test.TestContext, options?: { wireSubs
     current: () => state.current,
     deviceId: () => 'host-self',
     getGhost: () => null,
-    getSession: () => undefined,
+    getSession: id => liveSessions.get(id) as never,
     confirmations: createHostConfirmations({ current: () => state.current }),
-    isSessionCallerBlocked: id => id === 'guest-session',
-    taskActions: { input: id => ({ key: 'input', ownerInput: id !== 'guest-session', boundary: 'input' }) },
+    isSessionCallerBlocked: id => id === 'guest-session' || id === 'owner-im-direct' || id === 'guest-im-direct',
+    taskActions: { input: id => ({ key: 'input', ownerInput: id !== 'guest-session' && id !== 'guest-im-direct', boundary: 'input' }) },
     ...(options?.wireSubscriptionUsage === false
       ? {}
       : {
           subscriptionUsage: {
+            isCallerBlocked: id => id === 'guest-session',
             readLocal: async providerId => {
               state.localCalls.push(providerId);
               return { scope: 'local', accounts: [makeAccount(providerId ?? 'anthropic')] };
@@ -257,10 +288,51 @@ test('get_subscription_usage and get_session_quota work for local and remote dev
   assert.equal(deletedQuota.status, 'unavailable');
 });
 
-test('restricted guest caller is denied subscription usage and unwired service rejects tool calls', async context => {
+test('owner direct IM turns can read subscription usage while guest direct IM turns and shared/guest callers are denied', async context => {
   const f = await setupUsageFixture(context);
-  const guestCall = f.openRuntime('guest-session');
+  const t = lifoCleanup(context);
 
+  const releaseOwnerIm = beginChannelToolScope({
+    sessionId: 'owner-im-direct',
+    sessionInstanceId: 'inst-owner-im',
+    scope: {
+      channel: 'telegram',
+      botId: 'bot-1',
+      laneUserId: 'owner-1',
+      chatId: 'chat-owner',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: false,
+    },
+  });
+  t.after(releaseOwnerIm);
+  const ownerImCall = f.openRuntime('owner-im-direct');
+  const ownerImUsage = await ownerImCall('get_subscription_usage', {});
+  assert.equal(ownerImUsage.ok, true, JSON.stringify(ownerImUsage));
+  const ownerImQuota = await ownerImCall('get_session_quota', { sessionId: 'caller-local' });
+  assert.equal(ownerImQuota.ok, true, JSON.stringify(ownerImQuota));
+
+  const releaseGuestIm = beginChannelToolScope({
+    sessionId: 'guest-im-direct',
+    sessionInstanceId: 'inst-guest-im',
+    scope: {
+      channel: 'telegram',
+      botId: 'bot-1',
+      laneUserId: 'guest-1',
+      chatId: 'chat-guest',
+      chatKind: 'group',
+      requesterIsOwner: false,
+      companion: false,
+    },
+  });
+  t.after(releaseGuestIm);
+  const guestImCall = f.openRuntime('guest-im-direct');
+  const guestImUsage = await guestImCall('get_subscription_usage', {});
+  assert.equal(guestImUsage.ok, false, JSON.stringify(guestImUsage));
+  const guestImQuota = await guestImCall('get_session_quota', { sessionId: 'caller-local' });
+  assert.equal(guestImQuota.ok, false, JSON.stringify(guestImQuota));
+
+  const guestCall = f.openRuntime('guest-session');
   const guestUsage = await guestCall('get_subscription_usage', {});
   assert.equal(guestUsage.ok, false);
   const guestQuota = await guestCall('get_session_quota', { sessionId: 'caller-local' });

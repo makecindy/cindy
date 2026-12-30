@@ -7,7 +7,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { AsyncUserQuestions } from '../../../../packages/maker-core/src/agents/shared/async-user-questions.ts';
-import type { InteractionDecision, InteractionRequest, Session } from '@cindy/maker-core';
+import type { InteractionDecision, InteractionRequest, SendOrigin, Session } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -19,6 +19,11 @@ import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import {
+  guestImQuestionOrigin,
+  telegramQuestionAnswerOrigin,
+  telegramQuestionOrigin,
+} from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -26,6 +31,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAsyncQuestionController } from './asyncUserQuestionsCore.js';
 import { createHostEventPersistence } from './event-persistence.js';
 import { createHostToolService } from './host-tools.js';
+import { createInputQueue } from './input-queue.mjs';
 import { createInteractionBroker } from './interactions.mjs';
 
 const OWNER = 'host-async-q-owner';
@@ -128,6 +134,9 @@ async function setupFixture(context: test.TestContext) {
     steerReturns: true,
     enqueueError: null as Error | null,
     remoteHostId: null as string | null,
+    currentOrigin: null as SendOrigin | null,
+    currentTurnOrigin: null as SendOrigin | null,
+    onAfterEnqueue: null as (() => void) | null,
   };
 
   const history = createHostEventPersistence({
@@ -146,7 +155,7 @@ async function setupFixture(context: test.TestContext) {
   let answerDispatcher: Parameters<Session['setAsyncQuestionAnswerDispatcher']>[0] | null = null;
 
   const asyncQuestionsEngine = new AsyncUserQuestions({
-    currentOrigin: () => null,
+    currentOrigin: () => state.currentOrigin,
     isActive: () => true,
     isLateAnswer: () => false,
     resolve: request => {
@@ -180,7 +189,10 @@ async function setupFixture(context: test.TestContext) {
     agentKind: 'claude-code',
     get remoteHostId() { return state.remoteHostId; },
     isTurnRunning: () => state.turnRunning,
+    getCurrentTurnOrigin: () => state.currentTurnOrigin ?? undefined,
     getTurnGeneration: () => 1,
+    abort: async () => {},
+    onEvent: () => () => {},
     setInteractionListener(fn: ((req: InteractionRequest) => Promise<InteractionDecision>) | null) {
       interactionListener = fn;
     },
@@ -217,11 +229,12 @@ async function setupFixture(context: test.TestContext) {
     enqueue: async (id, item) => {
       if (state.enqueueError) throw state.enqueueError;
       enqueued.push({ id, ...item });
+      state.onAfterEnqueue?.();
     },
     resume: async id => { resumed.push(id); },
     getPending: requestId => broker.getPending(requestId),
     settleInteraction: (sessionId, requestId, decision, replyClientId) =>
-      broker.respond(sessionId, requestId, decision, { replyClientId, allowPersistedAttachments: true }),
+      broker.respond(sessionId, requestId, decision, { replyClientId, allowPersistedAttachments: true, force: true }),
     reconcilePending: (sessionId, requestId) =>
       broker.reconcilePendingAsyncQuestionNotPending(sessionId, requestId),
     reconcileHistory: (sessionId, requestId) =>
@@ -607,4 +620,156 @@ test('async questions do not block dispatch or channel takeover, clear on sessio
   assert.equal(syncResolved?.images, undefined);
   assert.equal(syncResolved?.attachments, undefined);
   assert.equal(f.broker.hasPendingBlocking(SESSION_ID), false);
+});
+
+test('channel and guest question origins do not steer unrelated turns, preserve guest/origin stamps in input-queue, and settle after post-dispatch pause', async context => {
+  const f = await setupFixture(context);
+  const unrelatedOrigin: SendOrigin = { kind: 'user' };
+  const guestOrigin = guestImQuestionOrigin();
+  const ownerTgOrigin = telegramQuestionOrigin(() => {});
+
+  f.state.currentOrigin = guestOrigin;
+  const guestAsked = await f.callTool('ask_user_question_async', {
+    questions: [{ question: '访客渠道问题？', options: [{ label: '继续' }, { label: '取消' }] }],
+  });
+  assert.equal(guestAsked.ok, true);
+  const guestReqId = guestAsked.questions[0].request_id as string;
+
+  f.state.turnRunning = true;
+  f.state.currentTurnOrigin = unrelatedOrigin;
+  const guestRes = await f.controller.respondIfAsyncQuestion({
+    sessionId: SESSION_ID,
+    requestId: guestReqId,
+    decision: { kind: 'ask_user_question', answers: { '访客渠道问题？': '继续' } },
+    trustedLocalRenderer: true,
+    remote: false,
+  });
+  assert.deepEqual(guestRes, { accepted: true });
+  assert.equal(f.steered.length, 0);
+  assert.equal(f.enqueued.length, 1);
+  assert.equal(f.enqueued[0].channelGuestInput, true);
+  assert.equal(f.enqueued[0].channelQuestionOrigin, guestOrigin);
+
+  f.state.currentOrigin = ownerTgOrigin;
+  const tgAsked = await f.callTool('ask_user_question_async', {
+    questions: [{ question: '同轮 Telegram 问题？', options: [{ label: '好' }] }],
+  });
+  assert.equal(tgAsked.ok, true);
+  const tgReqId = tgAsked.questions[0].request_id as string;
+
+  f.state.currentTurnOrigin = ownerTgOrigin;
+  const tgRes = await f.controller.respondIfAsyncQuestion({
+    sessionId: SESSION_ID,
+    requestId: tgReqId,
+    decision: { kind: 'ask_user_question', answers: { '同轮 Telegram 问题？': '好' } },
+    trustedLocalRenderer: true,
+    remote: false,
+  });
+  assert.deepEqual(tgRes, { accepted: true });
+  assert.equal(f.steered.length, 1);
+  assert.equal(f.steered[0].channelQuestionOrigin, ownerTgOrigin);
+  assert.equal(f.steered[0].channelGuestInput, undefined);
+
+  f.state.turnRunning = false;
+  f.state.currentOrigin = null;
+  const pauseAsked = await f.callTool('ask_user_question_async', {
+    questions: [{ question: '提交后立即暂停？', options: [{ label: '确认' }] }],
+  });
+  assert.equal(pauseAsked.ok, true);
+  const pauseReqId = pauseAsked.questions[0].request_id as string;
+  await f.history.drain();
+  assert.equal(f.broker.pending(SESSION_ID).length, 1);
+
+  f.state.onAfterEnqueue = () => { f.state.paused = true; };
+  const pauseRes = await f.controller.respondIfAsyncQuestion({
+    sessionId: SESSION_ID,
+    requestId: pauseReqId,
+    decision: { kind: 'ask_user_question', answers: { '提交后立即暂停？': '确认' } },
+    trustedLocalRenderer: true,
+    remote: false,
+  });
+  f.state.onAfterEnqueue = null;
+  assert.deepEqual(pauseRes, { accepted: true });
+  assert.equal(f.broker.pending(SESSION_ID).length, 0);
+  f.state.paused = false;
+
+  const savedSnapshots: Array<Record<string, unknown>> = [];
+  const makeQueue = () => {
+    const q = createInputQueue({
+      isCurrent: () => true,
+      getMaker: () => ({ getSession: (id: string) => (id === SESSION_ID ? f.session : undefined) }),
+      interactions: f.broker,
+      readSession: async () => ({
+        id: SESSION_ID,
+        status: 'active',
+        source: 'desktop',
+        agentKind: 'cc',
+        model: 'claude-sonnet-4-5',
+        workingDir: process.cwd(),
+        effort: null,
+        permissionMode: 'default',
+        providerId: null,
+        fastMode: null,
+        planModeEnabled: false,
+        sdkSessionId: null,
+        remoteHostId: null,
+        agentDeviceId: null,
+        groupLane: null,
+      }),
+      loadQueueSnapshot: async () => [],
+      persistQueueSnapshot: async (_id: string, items: Array<Record<string, unknown>>) => {
+        savedSnapshots.push(...items);
+      },
+      hub: { publish: () => {} },
+    });
+    lifoCleanup(context).after(() => q.dispose());
+    return q;
+  };
+
+  const pausedQueue = makeQueue();
+  await pausedQueue.stop(SESSION_ID, { keepQueue: true, pauseQueue: true });
+  await pausedQueue.enqueue(SESSION_ID, {
+    clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-q-1:deadbeef`,
+    content: 'guest answer',
+    persistedContent: 'guest answer',
+    chatMessage: { content: 'guest answer' },
+    inheritTargetPlanMode: true,
+    channelQuestionOrigin: guestOrigin,
+    channelGuestInput: true,
+  });
+  assert.equal(savedSnapshots.length >= 1, true);
+  const queuedGuest = savedSnapshots[savedSnapshots.length - 1] as Record<string, unknown>;
+  assert.equal(queuedGuest.channelGuestInput, true);
+  assert.ok(telegramQuestionAnswerOrigin(queuedGuest as never));
+
+  const exclusiveQueue = makeQueue();
+  const asyncOnly = await f.callTool('ask_user_question_async', {
+    questions: [{ question: '不阻断独占轮次？', options: [{ label: '是' }] }],
+  });
+  assert.equal(asyncOnly.ok, true);
+  assert.equal(f.broker.pending(SESSION_ID).length, 1);
+  assert.equal(f.broker.hasPendingBlocking(SESSION_ID), false);
+
+  let goalDispatched = false;
+  await exclusiveQueue.withGoalTurn(SESSION_ID, new AbortController().signal, () => {}, async () => {
+    goalDispatched = true;
+    return { accepted: true };
+  });
+  assert.equal(goalDispatched, true);
+
+  let blockingGoalDispatched = false;
+  const blockingAc = new AbortController();
+  const blockingPromise = f.broker.requestHost(
+    SESSION_ID,
+    { kind: 'ask_user_question', requestId: 'sync-block-goal', questions: [{ question: 'Block?' }] },
+    blockingAc.signal,
+    { isCurrent: () => true, session: f.session },
+  );
+  await exclusiveQueue.withGoalTurn(SESSION_ID, new AbortController().signal, () => {}, async () => {
+    blockingGoalDispatched = true;
+    return { accepted: true };
+  });
+  assert.equal(blockingGoalDispatched, false);
+  blockingAc.abort();
+  await blockingPromise.catch(() => {});
 });
