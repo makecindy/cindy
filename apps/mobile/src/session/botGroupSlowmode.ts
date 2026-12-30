@@ -15,13 +15,18 @@ import {
 } from '@/auth/authOwnerGeneration';
 
 const buckets = new Map<string, BotGroupSlowmodeBucket>();
-const detachedIntervals = new WeakMap<BotGroupSlowmodeBucket, number>();
+const detachedIntervals = new Map<string, number>();
 const enabledComposers = new Map<string, number>();
 const listeners = new Set<() => void>();
 let version = 0;
 
 function keyOf(accountKey: string, groupId: string, scope: BotGroupSlowmodeScope): string {
   return `${accountKey}:${groupId}:${scope}`;
+}
+
+function deleteBucket(key: string): boolean {
+  detachedIntervals.delete(key);
+  return buckets.delete(key);
 }
 
 function notify(): void {
@@ -72,17 +77,18 @@ export function clearMobileBotGroupSlowmodeCooldown(groupId?: string, scope?: Bo
   if (!groupId) {
     if (buckets.size === 0) return;
     buckets.clear();
+    detachedIntervals.clear();
     notify();
     return;
   }
   const { accountKey } = getMobileAuthOwner();
   if (scope) {
-    if (buckets.delete(keyOf(accountKey, groupId, scope))) notify();
+    if (deleteBucket(keyOf(accountKey, groupId, scope))) notify();
     return;
   }
   let changed = false;
   for (const s of ['topic_post', 'message'] as const) {
-    if (buckets.delete(keyOf(accountKey, groupId, s))) changed = true;
+    if (deleteBucket(keyOf(accountKey, groupId, s))) changed = true;
   }
   if (changed) notify();
 }
@@ -106,13 +112,17 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
   const bucket = buckets.get(key);
   const previous = useRef<{ key: string; interval: number } | null>(null);
   useEffect(() => {
+    if (!interval && previous.current?.key !== key && enabledComposers.has(key)) {
+      previous.current = null;
+      return;
+    }
     const current = buckets.get(key);
     const previousInterval = previous.current?.key === key
       ? previous.current.interval
-      : current && detachedIntervals.get(current);
+      : detachedIntervals.get(key);
     previous.current = { key, interval };
     if (current) {
-      detachedIntervals.delete(current);
+      detachedIntervals.delete(key);
       if (previousInterval !== undefined && interval < previousInterval) {
         const next = reconcileBotGroupSlowmodeInterval(current, interval);
         if (next !== current) {
@@ -124,14 +134,13 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
     if (!interval) return;
     enabledComposers.set(key, (enabledComposers.get(key) ?? 0) + 1);
     return () => {
+      if (buckets.get(key)?.serverRetryAt !== undefined) detachedIntervals.set(key, interval);
       const count = enabledComposers.get(key) ?? 0;
       if (count > 1) {
         enabledComposers.set(key, count - 1);
         return;
       }
       enabledComposers.delete(key);
-      const cached = buckets.get(key);
-      if (cached?.serverRetryAt !== undefined) detachedIntervals.set(cached, interval);
     };
   }, [key, interval]);
 

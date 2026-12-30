@@ -116,16 +116,24 @@ describe('botGroupSlowmode per-account isolation', () => {
     expect(remaining).toBe(0);
   });
 
-  it.each([0, 10])('reconciles a cached deadline when remounted at %i seconds', interval => {
+  it.each([
+    { interval: 0, background: false, lateLimit: false },
+    { interval: 10, background: false, lateLimit: false },
+    { interval: 10, background: true, lateLimit: false },
+    { interval: 0, background: false, lateLimit: true },
+  ])('reconciles a cached deadline on remount %o', ({ interval, background, lateLimit }) => {
     setMobileAuthOwner('account-a', 'global');
     let remaining = -1;
     const probe = (seconds: number) => (
       <SlowmodeProbe groupId="g" scope="message" intervalSeconds={seconds}
         onResult={result => { remaining = result.remainingSeconds; }} />
     );
+    if (background) render(probe(3600));
     const page = render(probe(3600));
-    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 3_600_000));
+    const retryAt = Date.now() + 3_600_000;
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', retryAt));
     page.unmount();
+    if (lateLimit) act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', retryAt));
     act(() => { vi.advanceTimersByTime(4_000); });
     const restored = render(probe(interval));
     restored.rerender(probe(10));
