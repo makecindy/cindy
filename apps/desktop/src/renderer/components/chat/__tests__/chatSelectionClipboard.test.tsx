@@ -16,6 +16,7 @@ import { ChatVideoView } from '../ChatVideoView';
 import { ChatAudioCard } from '../ChatAudioCard';
 import { ChatSoundEffectCard } from '../ChatSoundEffectCard';
 import { ChatImageView } from '../ChatImageView';
+import { ChatLoadingImage } from '../ChatLoadingImage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { MarkdownMermaidBlock } from '../MarkdownMermaidBlock';
 import { UserMessageImageLink } from '../UserMessageImageLink';
@@ -24,6 +25,11 @@ import { SystemCard } from '../SystemCard';
 import { BotAvatar } from '../../../features/bots/BotAvatar';
 import { VideoSitePreview } from '../VideoSitePreview';
 import { GhostSummonCard } from '../GhostSummonCard';
+import {
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
+  SHARE_EXCLUDE_ATTR,
+  SHARE_PENDING_IMAGE_ATTR,
+} from '@/lib/shareConversationImage';
 
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
@@ -629,7 +635,7 @@ describe('chat selection clipboard', () => {
     expect(target.style.aspectRatio).toBe('1 / 1');
     expect(target.style.objectFit).toBe('cover');
     expect(target.style.objectPosition).toBe('top');
-    expect(target.src).toBe(image.src);
+    expect(target.src).toBe('https://example.com/tall.png');
     expect(pasted.textContent).toContain('before tall image');
     expect(pasted.textContent).toContain('after tall image');
   });
@@ -1130,5 +1136,140 @@ describe('chat selection clipboard', () => {
     root.firstElementChild!.addEventListener('copy', (event) => event.preventDefault());
     select();
     expect(copy(root.firstElementChild!).clipboardData.setData).not.toHaveBeenCalled();
+  });
+
+  it('restores deferred inline data raster and SVG images in selection copy without loading live DOM images', () => {
+    const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const svgBase64DataUrl = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
+    const svgUtf8DataUrl = 'data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E';
+    const svgRawDataUrl = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+
+    const { root, select, copy } = setup(<>
+      <p>before deferred images</p>
+      <button data-chat-image-preview type="button">
+        <ChatLoadingImage src={pngDataUrl} alt="deferred-png" style={{ maxWidth: '480px', height: 'auto' }} />
+      </button>
+      <ChatLoadingImage src={svgBase64DataUrl} alt="deferred-svg-b64" />
+      <ChatLoadingImage src={svgUtf8DataUrl} alt="deferred-svg-utf8" />
+      <ChatLoadingImage src={svgRawDataUrl} alt="deferred-svg-raw" />
+      <div style={{ display: 'none' }}>
+        <ChatLoadingImage src="data:image/png;base64,hidden-ancestor" alt="hidden-ancestor" />
+      </div>
+      <p>after deferred images</p>
+    </>);
+
+    const liveImages = Array.from(root.querySelectorAll('img'));
+    expect(liveImages).toHaveLength(5);
+    for (const liveImage of liveImages) {
+      expect(liveImage.getAttribute('src')).toBeNull();
+      expect(liveImage.style.display).toBe('none');
+      expect(liveImage.hasAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR)).toBe(true);
+      expect(liveImage.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(true);
+    }
+    expect(root.querySelectorAll('[role="status"]')).toHaveLength(5);
+
+    select();
+    const { event, clipboardData } = copy();
+    expect(event.defaultPrevented).toBe(true);
+
+    const html = clipboardData.setData.mock.calls.find(([type]) => type === 'text/html')?.[1] as string;
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html;
+
+    expect(pasted.querySelector('[role="status"]')).toBeNull();
+    expect(pasted.querySelector('svg')).toBeNull();
+    expect(pasted.querySelector('button')).toBeNull();
+    expect(pasted.querySelector('img[alt="hidden-ancestor"]')).toBeNull();
+
+    const pngImg = pasted.querySelector('img[alt="deferred-png"]') as HTMLImageElement | null;
+    expect(pngImg).toBeTruthy();
+    expect(pngImg?.getAttribute('src')).toBe(pngDataUrl);
+    expect(pngImg?.style.display).not.toBe('none');
+    expect(pngImg?.style.maxWidth).toBe('480px');
+    expect(pngImg?.style.height).toBe('auto');
+    expect(pngImg?.hasAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR)).toBe(false);
+    expect(pngImg?.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(false);
+
+    const svgB64Img = pasted.querySelector('img[alt="deferred-svg-b64"]') as HTMLImageElement | null;
+    expect(svgB64Img?.getAttribute('src')).toBe(svgBase64DataUrl);
+    expect(svgB64Img?.style.display).not.toBe('none');
+    expect(svgB64Img?.hasAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR)).toBe(false);
+
+    const svgUtf8Img = pasted.querySelector('img[alt="deferred-svg-utf8"]') as HTMLImageElement | null;
+    expect(svgUtf8Img?.getAttribute('src')).toBe(svgUtf8DataUrl);
+    expect(svgUtf8Img?.style.display).not.toBe('none');
+
+    const svgRawImg = pasted.querySelector('img[alt="deferred-svg-raw"]') as HTMLImageElement | null;
+    expect(svgRawImg?.getAttribute('src')).toBe('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E');
+    expect(svgRawImg?.style.display).not.toBe('none');
+
+    expect(pasted.textContent).toContain('before deferred images');
+    expect(pasted.textContent).toContain('after deferred images');
+
+    for (const liveImage of liveImages) {
+      expect(liveImage.getAttribute('src')).toBeNull();
+      expect(liveImage.style.display).toBe('none');
+      expect(liveImage.hasAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR)).toBe(true);
+      expect(liveImage.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(true);
+    }
+    expect(root.querySelectorAll('[role="status"]')).toHaveLength(5);
+  });
+
+  it('rejects non-image data and javascript deferred sources during selection copy', () => {
+    const { root, select, copy } = setup(<>
+      <p>before unsafe deferred</p>
+      <ChatLoadingImage src="data:image/png;base64,safe-png" alt="safe-png" />
+      <ChatLoadingImage src="data:text/html,<script>alert(1)</script>" alt="unsafe-html" />
+      <ChatLoadingImage src="javascript:alert(1)" alt="unsafe-js" />
+      <p>after unsafe deferred</p>
+    </>);
+
+    select();
+    const { event, clipboardData } = copy();
+    expect(event.defaultPrevented).toBe(true);
+
+    const html = clipboardData.setData.mock.calls.find(([type]) => type === 'text/html')?.[1] as string;
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html;
+
+    expect(pasted.querySelector('img[alt="safe-png"]')?.getAttribute('src')).toBe('data:image/png;base64,safe-png');
+    expect(pasted.querySelector('img[alt="unsafe-html"]')).toBeNull();
+    expect(pasted.querySelector('img[alt="unsafe-js"]')).toBeNull();
+    expect(pasted.querySelector('[role="status"]')).toBeNull();
+    expect(html).not.toContain('data:text/html');
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+
+    for (const liveImage of root.querySelectorAll('img')) {
+      expect(liveImage.getAttribute('src')).toBeNull();
+      expect(liveImage.style.display).toBe('none');
+    }
+  });
+
+  it('preserves pending near-viewport images whose src is already set without copying their loading placeholder', () => {
+    const pendingSrc = 'data:image/png;base64,near-pending';
+    const { root, select, copy } = setup(
+      `<p>before pending</p><span data-chat-copy-exclude ${SHARE_EXCLUDE_ATTR} role="status"><svg><circle r="4"/></svg></span><img ${SHARE_PENDING_IMAGE_ATTR}="" src="${pendingSrc}" alt="near-pending" style="max-width: 320px; display: none;" /><p>after pending</p>`,
+    );
+
+    select();
+    const { event, clipboardData } = copy();
+    expect(event.defaultPrevented).toBe(true);
+
+    const html = clipboardData.setData.mock.calls.find(([type]) => type === 'text/html')?.[1] as string;
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html;
+
+    expect(pasted.querySelector('[role="status"]')).toBeNull();
+    expect(pasted.querySelector('svg')).toBeNull();
+    const pendingImg = pasted.querySelector('img[alt="near-pending"]') as HTMLImageElement | null;
+    expect(pendingImg?.getAttribute('src')).toBe(pendingSrc);
+    expect(pendingImg?.style.display).not.toBe('none');
+    expect(pendingImg?.style.maxWidth).toBe('320px');
+    expect(pendingImg?.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(false);
+
+    const liveImg = root.querySelector('img[alt="near-pending"]') as HTMLImageElement;
+    expect(liveImg.style.display).toBe('none');
+    expect(liveImg.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(true);
   });
 });

@@ -85,6 +85,9 @@ export function stripMessageSources(root: HTMLElement): void {
   root.querySelectorAll(`[${SHARE_SOURCE_ATTR}]`).forEach((el) => el.remove());
 }
 
+const SAFE_DEFERRED_DATA_IMAGE_RE =
+  /^data:image\/(?:(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|svg\+xml)(?:;charset=utf-?8)?;base64,|svg\+xml(?:;(?:charset=)?utf-?8)?,)/i;
+
 function isSafeDeferredImageSrc(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -104,7 +107,7 @@ function isSafeDeferredImageSrc(value: string): boolean {
       return true;
     }
     if (protocol === 'data:') {
-      return /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed);
+      return SAFE_DEFERRED_DATA_IMAGE_RE.test(trimmed);
     }
     return false;
   } catch {
@@ -118,23 +121,31 @@ const DEFERRED_IMAGE_SRC_META_MAP: Record<string, string> = {
   '"': '%22',
 };
 
-function sanitizeDeferredImageSrc(value: string): string | null {
+export function sanitizeDeferredImageSrc(value: string): string | null {
   const trimmed = value.trim();
   if (!isSafeDeferredImageSrc(trimmed)) return null;
   return trimmed.replace(/[<">]/g, (ch) => DEFERRED_IMAGE_SRC_META_MAP[ch] ?? ch);
 }
 
 export function revealPendingImages(root: HTMLElement): void {
-  root.querySelectorAll<HTMLImageElement>(`img[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
-    el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
-    el.style.removeProperty('display');
-    const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-    if (deferredSrc) {
-      el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-      const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
-      if (safeSrc) el.setAttribute('src', safeSrc);
-    }
-  });
+  root
+    .querySelectorAll<HTMLImageElement>(
+      `img[${SHARE_PENDING_IMAGE_ATTR}], img[${SHARE_DEFERRED_IMAGE_SRC_ATTR}]`,
+    )
+    .forEach((el) => {
+      el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
+      const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+      if (deferredSrc !== null) {
+        el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+        const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+        if (!safeSrc) return;
+        el.setAttribute('src', safeSrc);
+      }
+      if (el.getAttribute('src')) {
+        el.style.removeProperty('display');
+        el.setAttribute('loading', 'eager');
+      }
+    });
 }
 
 export function stripCloneAnchors(root: HTMLElement): void {

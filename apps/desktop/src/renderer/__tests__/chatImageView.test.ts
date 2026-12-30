@@ -33,6 +33,7 @@ vi.mock('../components/chat/ImageMissingPlaceholder', async (importOriginal) => 
 });
 
 import { ChatImageView } from '../components/chat/ChatImageView';
+import { ChatLoadingImage } from '../components/chat/ChatLoadingImage';
 import { prepareShareMessageClone } from '../lib/shareConversationImage';
 import { activateInlineLinkFromKeyboard } from '../components/chat/linkInteraction';
 import {
@@ -49,6 +50,46 @@ afterEach(() => {
 });
 
 describe('ChatImageView', () => {
+  it.each(['data:image/png;base64,inline', 'blob:local-image'])('defers %s until it enters the preload viewport', async (src) => {
+    let trigger!: (isIntersecting: boolean) => void;
+    class TestIntersectionObserver {
+      constructor(callback: IntersectionObserverCallback) {
+        trigger = (isIntersecting) => callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('IntersectionObserver', TestIntersectionObserver);
+    render(React.createElement(ChatLoadingImage, { src, alt: 'sample' }));
+    const image = screen.getByAltText('sample') as HTMLImageElement;
+    await waitFor(() => expect(trigger).toBeTypeOf('function'));
+    expect(image.getAttribute('src')).toBeNull();
+    act(() => trigger(true));
+    await waitFor(() => expect(image.getAttribute('src')).toBe(src));
+  });
+
+  it('loads inline images immediately when IntersectionObserver is unavailable', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    render(React.createElement(ChatLoadingImage, { src: 'data:image/png;base64,inline', alt: 'sample' }));
+    await waitFor(() => expect(screen.getByAltText('sample').getAttribute('src')).toBe('data:image/png;base64,inline'));
+  });
+
+  it.each([
+    'data:image/svg+xml;base64,PHN2Zy8+',
+    'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E',
+  ])('keeps deferred %s out of live src until near viewport while restoring it for share export', (src) => {
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const { container } = render(React.createElement(ChatLoadingImage, { src, alt: 'inline-svg' }));
+    expect(screen.getByAltText('inline-svg').hasAttribute('src')).toBe(false);
+    const clone = prepareShareMessageClone(container);
+    const clonedImg = clone?.querySelector('img');
+    expect(clonedImg?.getAttribute('src')).toBe(src);
+    expect(clonedImg?.style.display).toBe('');
+  });
+
   it('omits the interactive long-image hint from the static share clone', () => {
     const { container } = render(React.createElement(ChatImageView, {
       src: 'data:image/png;base64,test', filename: 'long.png', variant: 'user-attached',
@@ -298,7 +339,7 @@ describe('ChatImageView', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('requests remote and local images only near the scroll viewport, keeps them for share, and leaves data URLs eager', () => {
+  it('requests all image sources only near the scroll viewport and keeps them for share', () => {
     const observers: { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; disconnect: ReturnType<typeof vi.fn> }[] = [];
     vi.stubGlobal('IntersectionObserver', class {
       readonly disconnect = vi.fn();
@@ -323,8 +364,8 @@ describe('ChatImageView', () => {
     );
     expect(screen.getByAltText('far.png').hasAttribute('src')).toBe(false);
     expect(screen.getByAltText('local.png').hasAttribute('src')).toBe(false);
-    expect(screen.getByAltText('inline.png').getAttribute('src')).toBe(inlineData);
-    expect(observers).toHaveLength(2);
+    expect(screen.getByAltText('inline.png').hasAttribute('src')).toBe(false);
+    expect(observers).toHaveLength(3);
     for (const observer of observers) {
       expect(observer.options?.root).toBe(scroller);
       expect(observer.options?.rootMargin).toBe('2700px 0px');
@@ -342,7 +383,10 @@ describe('ChatImageView', () => {
     act(() => observers[1].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
     expect(screen.getByAltText('local.png').getAttribute('src')).toBe(localBlob);
     expect(observers[1].disconnect).toHaveBeenCalled();
-    expect(observers).toHaveLength(2);
+    act(() => observers[2].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(screen.getByAltText('inline.png').getAttribute('src')).toBe(inlineData);
+    expect(observers[2].disconnect).toHaveBeenCalled();
+    expect(observers).toHaveLength(3);
     scroller.remove();
   });
 

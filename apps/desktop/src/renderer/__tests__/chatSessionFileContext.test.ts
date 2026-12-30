@@ -171,6 +171,19 @@ describe('ChatSessionFileContext', () => {
 });
 
 describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
+  it('reuses an inline data URL for the same base64 image object across gallery scans', () => {
+    const image = { mimeType: 'image/png', base64: 'aW1hZ2U=' };
+    const item: RenderItem = {
+      type: 'message',
+      key: 'inline-1',
+      message: { clientId: 'inline-1', role: 'user', content: '', images: [image] } as never,
+    };
+    const first = collectSessionImageSrcs([item]);
+    const second = collectSessionImageSrcs([item]);
+    expect(first[0]?.src).toBe('data:image/png;base64,aW1hZ2U=');
+    expect(second[0]?.src).toBe(first[0]?.src);
+  });
+
   const items: RenderItem[] = [
     {
       type: 'tool_media',
