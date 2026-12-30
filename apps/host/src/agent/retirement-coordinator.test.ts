@@ -1643,7 +1643,7 @@ const PROFILE_LINKS: Array<[string, number, (profile: LinkProfile) => unknown]> 
 ];
 
 for (const [label, count, prepare] of PROFILE_LINKS) {
-  test(`the handover keeps ${label} as links without reading their targets`, async t => {
+  test(`the handover keeps ${label} as links and leaves their targets alone`, async t => {
     const paths = linkProfile(t);
     await prepare(paths);
     const links = linksBelow(paths.profile).map(link => [link, readlinkSync(link)]);
@@ -1669,10 +1669,12 @@ test('links left by agents, installers and downloaded programs are kept only bel
     'owners/owner-a/chat-workspaces/route', 'owners/owner-a/bot-groups/group/files',
     'owners/owner-a/im-working-dir/telegram-1', 'owners/owner-a/task-copies/projects/site',
     'owners/owner-a/task-copies/project-abc', 'owners/owner-a/learn/staging/run', 'owners/owner-a/learn/backups/skill',
-    'owners/owner-a/plugin-market/sources/market', 'dialogues/2026-01-01', 'im-working-dir/telegram-1',
+    'owners/owner-a/plugin-market/sources/market', 'owners/owner-a/libraries/canvas',
+    'owners/owner-a/libraries-trash/canvas-1', 'dialogues/2026-01-01', 'im-working-dir/telegram-1',
     'bots/bot-a/workspace', 'bots/bot-a/skills/notes', 'skillhub/backups/notes/token', 'cindy-make/source',
-    'cindy-make/worktrees/run', 'cindy-make/merge-worktrees/run', 'cindy-make/tools/node', 'managed-tools/tools/gh',
-    'llamacpp-runtime/b1-stage', 'ollama-runtime/0.1', 'pi-package-home/npm', 'pi-package-home/git',
+    'cindy-make/worktrees/run', 'cindy-make/merge-worktrees/run', 'cindy-make/tools/node/generation',
+    'managed-tools/tools/gh/generation', 'llamacpp-runtime/b1-stage', 'llamacpp-runtime/cache', 'ollama-runtime/0.1',
+    'pi-package-home/npm/node_modules', 'pi-package-home/git',
     'pi-agent-home/run-tmp/run', 'codex-home/tmp', `codex-accounts/${'a'.repeat(64)}/openai/tmp`,
   ];
   const entries = [
@@ -1687,7 +1689,7 @@ test('links left by agents, installers and downloaded programs are kept only bel
   assert.equal(await sharedProfileFingerprint(profile), fingerprint);
   for (const link of [
     ...folders.filter(folder => !/\/(?:workspace|\.workspace-return-1)$/.test(folder)),
-    ...entries.map(entry => entry + '-other').filter(entry => !entry.includes('/.workspace-') && !entry.includes('/claude-1/')),
+    ...entries.map(entry => entry + '-other').filter(entry => !entry.includes('/.workspace-')),
   ]) {
     const refused = linkProfile(t);
     linkAt(join(refused.profile, ...link.split('/')), join(refused.outside, 'gone'), directoryLinkType);
@@ -1708,6 +1710,22 @@ test('links where Cindy keeps accounts, databases, settings and plugin files are
     ['account settings', ({ owner, outside }) => linkAt(join(owner, 'settings.json'), join(outside, 'file'))],
     ['old conversation record', ({ profile, outside }) => linkAt(join(profile, 'dialogues', 'worktree-markers', 'task.json'), join(outside, 'file'))],
     ['worktree record', ({ owner, outside }) => linkAt(join(owner, 'dialogues', 'worktree-markers', 'task.json'), join(outside, 'file'))],
+    ['worktree record on a disk that ignores case', ({ owner, outside }) =>
+      linkAt(join(owner, 'dialogues', 'Worktree-Markers', 'task.json'), join(outside, 'file'))],
+    ['guest settings', ({ profile, outside }) =>
+      linkAt(join(profile, 'remote-agent', 'guest-homes', 'guest', 'claude-1', 'settings.json'), join(outside, 'file'))],
+    ['installed tool record', ({ profile, outside }) =>
+      linkAt(join(profile, 'managed-tools', 'tools', 'gh', 'current.json'), join(outside, 'file'))],
+    ['Cindy Make tool record', ({ profile, outside }) =>
+      linkAt(join(profile, 'cindy-make', 'tools', 'node', 'current.json'), join(outside, 'file'))],
+    ['local model record', ({ profile, outside }) =>
+      linkAt(join(profile, 'llamacpp-runtime', 'models', 'model', 'model.json'), join(outside, 'file'))],
+    ['plugin library record', ({ owner, outside }) =>
+      linkAt(join(owner, 'libraries', 'canvas', '.cindy-library', 'meta.json'), join(outside, 'file'))],
+    ['skill change record', ({ owner, outside }) =>
+      linkAt(join(owner, 'bots', 'bot-a', 'skills', '.cindy-skill-touches-v1', 'notes'), outside, directoryLinkType)],
+    ['repository data of a plugin source', ({ owner, outside }) =>
+      linkAt(join(owner, 'plugin-market', 'sources', 'market', '.git'), outside, directoryLinkType)],
     ['conversation-like folder elsewhere', ({ profile, outside }) =>
       linkAt(join(profile, 'other', 'owner-a', 'dialogues', 'site', 'node_modules', 'tool'), outside, directoryLinkType)],
     ['conversation-like folder nested deeper', ({ owner, outside }) =>
@@ -1718,6 +1736,16 @@ test('links where Cindy keeps accounts, databases, settings and plugin files are
       const other = join(profile, 'owners', 'owner-b', 'ghost-install-state', 'skill-snapshots', 'helper');
       mkdirSync(other, { recursive: true });
       linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), other, directoryLinkType);
+    }],
+    ['plugin skill that climbs out through another link', ({ owner, outside }) => {
+      const jump = join(owner, 'bots', 'bot-a', 'workspace', 'jump');
+      const far = join(outside, 'a', 'b', 'c', 'd');
+      mkdirSync(far, { recursive: true });
+      mkdirSync(join(outside, 'cindy-brain', 'helper'), { recursive: true });
+      mkdirSync(join(owner, 'cindy-brain', 'helper'), { recursive: true });
+      linkAt(jump, far, directoryLinkType);
+      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'),
+        jump + '/../../../../cindy-brain/helper', directoryLinkType);
     }],
     ['missing plugin skill outside the profile', ({ owner, outside }) =>
       linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), join(outside, 'gone'), directoryLinkType)],

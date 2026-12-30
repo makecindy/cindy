@@ -22,6 +22,8 @@ const LINK_DIRECTORIES: ReadonlyArray<readonly string[]> = [
   ['owners', EACH, 'learn', 'staging', EACH],
   ['owners', EACH, 'learn', 'backups', EACH],
   ['owners', EACH, 'plugin-market', 'sources', EACH],
+  ['owners', EACH, 'libraries', EACH],
+  ['owners', EACH, 'libraries-trash', EACH],
   ['dialogues', EACH],
   ['im-working-dir', EACH],
   ['bots', EACH, 'workspace'],
@@ -30,21 +32,23 @@ const LINK_DIRECTORIES: ReadonlyArray<readonly string[]> = [
   ['cindy-make', 'source'],
   ['cindy-make', 'worktrees', EACH],
   ['cindy-make', 'merge-worktrees', EACH],
-  ['cindy-make', 'tools', EACH],
-  ['managed-tools', 'tools', EACH],
+  ['cindy-make', 'tools', EACH, EACH],
+  ['managed-tools', 'tools', EACH, EACH],
   ['llamacpp-runtime', EACH],
   ['ollama-runtime', EACH],
-  ['pi-package-home', 'npm'],
+  ['pi-package-home', 'npm', 'node_modules'],
   ['pi-package-home', 'git'],
   ['pi-agent-home', 'run-tmp', EACH],
   ['codex-home', 'tmp'],
   ['codex-accounts', EACH, EACH, 'tmp'],
 ];
 
+const GUEST_SESSION_FOLDERS = ['projects', 'todos', 'tasks', 'plans', 'session-env', 'file-history', 'debug'];
+
 const LINK_ENTRIES: ReadonlyArray<readonly string[]> = [
   ['owners', EACH, 'bots', EACH, 'workspace'],
   ['owners', EACH, 'bots', EACH, '.workspace-*'],
-  ['remote-agent', 'guest-homes', EACH, 'claude-*', EACH],
+  ...GUEST_SESSION_FOLDERS.map(name => ['remote-agent', 'guest-homes', EACH, 'claude-*', name]),
   ['browser-runtime', 'browser', EACH, 'user-data', 'SingletonLock'],
   ['browser-runtime', 'browser', EACH, 'user-data', 'SingletonCookie'],
   ['browser-runtime', 'browser', EACH, 'user-data', 'SingletonSocket'],
@@ -55,7 +59,14 @@ const LINK_ENTRIES: ReadonlyArray<readonly string[]> = [
 
 const RECORD_DIRECTORIES: ReadonlyArray<readonly string[]> = [
   ['owners', EACH, 'dialogues', 'worktree-markers'],
+  ['owners', EACH, 'bots', EACH, 'skills', '.cindy-skill-touches-v1'],
+  ['owners', EACH, 'bots', EACH, 'disabled-skills', '.cindy-skill-touches-v1'],
+  ['owners', EACH, 'plugin-market', 'sources', EACH, '.git'],
+  ['owners', EACH, 'libraries', EACH, '.cindy-library'],
+  ['owners', EACH, 'libraries-trash', EACH, '.cindy-library'],
   ['dialogues', 'worktree-markers'],
+  ['bots', EACH, 'skills', '.cindy-skill-touches-v1'],
+  ['llamacpp-runtime', 'models'],
 ];
 
 const PLUGIN_SKILL_LINKS: readonly string[] = ['owners', EACH, 'ghost-install-state', 'agent-skills', 'skills', EACH];
@@ -78,7 +89,7 @@ function within(patterns: ReadonlyArray<readonly string[]>, segments: readonly s
 export function profileLinkKind(profile: string, path: string): ProfileLinkKind | null {
   const segments = relative(profile, path).split(sep);
   if (segments.length === PLUGIN_SKILL_LINKS.length && covers(PLUGIN_SKILL_LINKS, segments)) return 'plugin-skill';
-  if (within(RECORD_DIRECTORIES, segments)) return null;
+  if (RECORD_DIRECTORIES.some(pattern => covers(pattern, segments.map(name => name.toLowerCase())))) return null;
   const listed = within(LINK_DIRECTORIES, segments) ||
     LINK_ENTRIES.some(pattern => segments.length === pattern.length && covers(pattern, segments));
   return listed ? 'recorded' : null;
@@ -100,6 +111,7 @@ function strictlyInside(directory: string, path: string) {
 }
 
 async function assertPluginSkillTarget(profile: string, path: string, target: string) {
+  if (target.split(/[\\/]/).includes('..')) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const ownerRoot = join(profile, ...relative(profile, path).split(sep).slice(0, 2));
   const destination = await physicalPath(resolve(dirname(path), target));
   if (!PLUGIN_SKILL_SOURCES.some(source => strictlyInside(join(ownerRoot, ...source), destination)))
