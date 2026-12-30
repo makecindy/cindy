@@ -689,8 +689,8 @@ const LATEX_COMMAND_RENDERERS: Record<string, LatexCommandRenderer> = {
   binom: { arity: 2, skip: 0, render: ([a = '', b = '']) => (b ? `C(${a},${b})` : `C(${a})`) },
   dbinom: { arity: 2, skip: 0, render: ([a = '', b = '']) => (b ? `C(${a},${b})` : `C(${a})`) },
   tbinom: { arity: 2, skip: 0, render: ([a = '', b = '']) => (b ? `C(${a},${b})` : `C(${a})`) },
-  overrightarrow: { arity: 1, skip: 0, render: ([a = '']) => `→${a}` },
-  overleftarrow: { arity: 1, skip: 0, render: ([a = '']) => `←${a}` },
+  overrightarrow: { arity: 1, skip: 0, render: ([a = '']) => `→${groupLatexArrowArgument(a)}` },
+  overleftarrow: { arity: 1, skip: 0, render: ([a = '']) => `←${groupLatexArrowArgument(a)}` },
   boxed: { arity: 1, skip: 0, render: ([a = '']) => `[${a}]` },
   overset: { arity: 2, skip: 0, render: ([a = '', b = '']) => latexScriptAbove(b, a) },
   stackrel: { arity: 2, skip: 0, render: ([a = '', b = '']) => latexScriptAbove(b, a) },
@@ -732,6 +732,11 @@ function groupLatexScriptBase(base: string): string {
   if (LATEX_FUNCTION_NAMES.has(base)) return base;
   if (isAlreadyWrappedAtom(base)) return base;
   return `(${base})`;
+}
+
+function groupLatexArrowArgument(argument: string): string {
+  if (/^[\p{L}\p{N}\p{M}]*$/u.test(argument.trim()) || isAlreadyWrappedAtom(argument)) return argument;
+  return `(${argument})`;
 }
 
 function latexScriptAbove(base: string, script: string): string {
@@ -1194,16 +1199,6 @@ function formatScriptBoundaryText(segments: readonly InlineMathSegment[]): strin
   return out;
 }
 
-function pushCoalesced(out: InlineMathSegment[], seg: InlineMathSegment): void {
-  if (!seg.text) return;
-  const prev = out[out.length - 1];
-  if (prev && prev.kind === seg.kind && (prev.kind !== 'sub' && prev.kind !== 'sup' || prev.italic === (seg as { italic?: boolean }).italic)) {
-    prev.text += seg.text;
-    return;
-  }
-  out.push({ ...seg });
-}
-
 function tokenizeInlineMathRange(source: string, upright: boolean, depth: number): InlineMathSegment[] {
   if (depth >= 32 || !source) {
     return source ? [{ kind: 'text', text: source }] : [];
@@ -1357,6 +1352,17 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
   };
 
   const out: InlineMathSegment[] = [];
+  let trailingTextSpace = false;
+  const pushCoalesced = (seg: InlineMathSegment): void => {
+    if (!seg.text) return;
+    trailingTextSpace = seg.kind === 'text' && seg.text.endsWith(' ');
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === seg.kind && (prev.kind !== 'sub' && prev.kind !== 'sup' || prev.italic === (seg as { italic?: boolean }).italic)) {
+      prev.text += seg.text;
+      return;
+    }
+    out.push({ ...seg });
+  };
   const wrapBody = (segs: InlineMathSegment[], allowDelimitedAtom: boolean): InlineMathSegment[] => {
     const plain = segmentsPlainText(segs);
     if (Array.from(plain).length <= 1) return segs;
@@ -1371,12 +1377,12 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     if (ch === '\\') {
       const nextCh = source[i + 1];
       if (nextCh && /[{}$%&#_^]/.test(nextCh)) {
-        pushCoalesced(out, { kind: 'text', text: nextCh });
+        pushCoalesced({ kind: 'text', text: nextCh });
         i += 2;
         continue;
       }
       if (nextCh === '|') {
-        pushCoalesced(out, { kind: 'text', text: '‖' });
+        pushCoalesced({ kind: 'text', text: '‖' });
         i += 2;
         continue;
       }
@@ -1385,13 +1391,13 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         continue;
       }
       if (nextCh && LATEX_SPACE_COMMANDS.has(nextCh)) {
-        pushCoalesced(out, { kind: 'text', text: ' ' });
+        pushCoalesced({ kind: 'text', text: ' ' });
         i += 2;
         continue;
       }
       if (nextCh === '\\') {
         i = skipLatexRowBreakOptions(source, i + 2, groupEnds);
-        pushCoalesced(out, { kind: 'text', text: '; ' });
+        pushCoalesced({ kind: 'text', text: '; ' });
         continue;
       }
       let end = i + 1;
@@ -1409,7 +1415,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         continue;
       }
       if (LATEX_SPACE_COMMANDS.has(name)) {
-        pushCoalesced(out, { kind: 'text', text: ' ' });
+        pushCoalesced({ kind: 'text', text: ' ' });
         i = end;
         continue;
       }
@@ -1432,7 +1438,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
           const passthrough = renderer.arity === 2 && renderer.skip === 1 && rendered === args[1] && args[1] != null;
           if (passthrough && isSingleFractionOrSqrtLatex(rawArgs[1] ?? '')
             && needsOuterGrouping(source, peekAfterTransparent(cursor))) rendered = `(${rendered})`;
-          if (rendered) pushCoalesced(out, { kind: 'text', text: rendered });
+          if (rendered) pushCoalesced({ kind: 'text', text: rendered });
         }
         i = cursor;
         continue;
@@ -1445,7 +1451,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         if (name === 'begin') cursor = skipLatexEnvironmentOptions(source, cursor, env, groupEnds);
         const delimiters = latexEnvironmentDelimiters(env);
         if (delimiters) {
-          pushCoalesced(out, { kind: 'text', text: name === 'begin' ? delimiters[0] : delimiters[1] });
+          pushCoalesced({ kind: 'text', text: name === 'begin' ? delimiters[0] : delimiters[1] });
         }
         i = cursor;
         continue;
@@ -1453,7 +1459,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
 
       if (name === 'not') {
         const symbol = readLatexNegatedSymbol(source, end, groupEnds, depth);
-        if (symbol.text) pushCoalesced(out, { kind: 'text', text: symbol.text });
+        if (symbol.text) pushCoalesced({ kind: 'text', text: symbol.text });
         i = symbol.end;
         continue;
       }
@@ -1481,9 +1487,9 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const innerSegs = tokenizeInlineMathRange(first.text, innerUpright, depth + 1);
             const group = isSingleFractionOrSqrtLatex(first.text)
               && needsOuterGrouping(source, peekAfterTransparent(resultEnd));
-            if (group) pushCoalesced(out, { kind: 'text', text: '(' });
-            for (const seg of innerSegs) pushCoalesced(out, seg);
-            if (group) pushCoalesced(out, { kind: 'text', text: ')' });
+            if (group) pushCoalesced({ kind: 'text', text: '(' });
+            for (const seg of innerSegs) pushCoalesced(seg);
+            if (group) pushCoalesced({ kind: 'text', text: ')' });
           } else if (second) {
             const num = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const den = wrapBody(tokenizeInlineMathRange(second.text, upright, depth + 1), true);
@@ -1492,7 +1498,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const wrapped = /[a-zA-Z0-9\\(^_]/.test(nextInfo.char) && !isLatexRelationFollower(source, nextInfo.index)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
-            for (const seg of wrapped) pushCoalesced(out, seg);
+            for (const seg of wrapped) pushCoalesced(seg);
           } else if (name === 'sqrt') {
             const rootIdx = rootIndexSource === undefined
               ? undefined
@@ -1504,17 +1510,17 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const wrapped = /[\^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
-            for (const seg of wrapped) pushCoalesced(out, seg);
+            for (const seg of wrapped) pushCoalesced(seg);
           } else {
             const inner = tokenizeInlineMathRange(first.text, upright, depth + 1);
             const plain = segmentsPlainText(inner);
             if (Array.from(plain).length === 1) {
               const baseKind = inner[0]?.kind === 'var' ? 'var' : 'text';
-              pushCoalesced(out, { kind: baseKind, text: plain + accent! });
+              pushCoalesced({ kind: baseKind, text: plain + accent! });
             } else {
-              pushCoalesced(out, { kind: 'text', text: `${name}(` });
-              for (const seg of inner) pushCoalesced(out, seg);
-              pushCoalesced(out, { kind: 'text', text: ')' });
+              pushCoalesced({ kind: 'text', text: `${name}(` });
+              for (const seg of inner) pushCoalesced(seg);
+              pushCoalesced({ kind: 'text', text: ')' });
             }
           }
           i = resultEnd;
@@ -1523,7 +1529,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       }
 
       if (LATEX_FUNCTION_NAMES.has(name)) {
-        pushCoalesced(out, { kind: 'text', text: name });
+        pushCoalesced({ kind: 'text', text: name });
         const after = source[end] ?? '';
         let needsSpace = /[a-zA-Z0-9]/.test(after);
         if (after === '\\') {
@@ -1531,7 +1537,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
           needsSpace = nextCommand == null || !LATEX_STYLE_MODIFIERS.has(nextCommand);
         }
         if (needsSpace) {
-          pushCoalesced(out, { kind: 'text', text: ' ' });
+          pushCoalesced({ kind: 'text', text: ' ' });
         }
         i = end;
         continue;
@@ -1540,12 +1546,12 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       const symbol = getOwnRecordValue(LATEX_SYMBOL_MAP, name);
       if (symbol != null) {
         const isLowerGreek = LOWERCASE_GREEK_RE.test(symbol);
-        pushCoalesced(out, { kind: !upright && isLowerGreek ? 'var' : 'text', text: symbol });
+        pushCoalesced({ kind: !upright && isLowerGreek ? 'var' : 'text', text: symbol });
         i = end;
         continue;
       }
 
-      pushCoalesced(out, { kind: 'text', text: name });
+      pushCoalesced({ kind: 'text', text: name });
       i = end;
       continue;
     }
@@ -1556,7 +1562,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         const innerSegs = tokenizeInlineMathRange(arg.text, upright, depth + 1);
         if (ch === '_') {
           for (const seg of innerSegs) {
-            pushCoalesced(out, {
+            pushCoalesced({
               kind: 'sub',
               text: seg.text,
               italic: seg.kind === 'var' || (seg.kind === 'sub' && seg.italic),
@@ -1566,7 +1572,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
           const hasNestedScript = innerSegs.some((seg) => seg.kind === 'sub' || seg.kind === 'sup');
           if (hasNestedScript) {
             const nested = formatScriptBoundaryText(innerSegs);
-            pushCoalesced(out, {
+            pushCoalesced({
               kind: 'sup',
               text: Array.from(nested).length === 1 ? `^${nested}` : `^(${nested})`,
               italic: false,
@@ -1575,9 +1581,9 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const plain = segmentsPlainText(innerSegs);
             const mapped = plain ? mapAllChars(plain, INLINE_SUPERSCRIPT_MAP) : null;
             if (mapped != null) {
-              pushCoalesced(out, { kind: 'sup', text: mapped, italic: false });
+              pushCoalesced({ kind: 'sup', text: mapped, italic: false });
             } else {
-              pushCoalesced(out, {
+              pushCoalesced({
                 kind: 'sup',
                 text: plain.length === 1 ? `^${plain}` : `^(${plain})`,
                 italic: false,
@@ -1588,7 +1594,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         i = arg.end;
         continue;
       }
-      pushCoalesced(out, { kind: 'text', text: ch });
+      pushCoalesced({ kind: 'text', text: ch });
       i += 1;
       continue;
     }
@@ -1599,18 +1605,16 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     }
 
     if (ch === '&') {
-      const prev = out[out.length - 1];
-      if (prev && prev.kind === 'text' && prev.text.endsWith(' ')) prev.text = prev.text.slice(0, -1);
       i += 1;
       while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i += 1;
-      pushCoalesced(out, { kind: 'text', text: ' ' });
+      if (!trailingTextSpace) pushCoalesced({ kind: 'text', text: ' ' });
       continue;
     }
 
     if (/[a-zA-Z]/.test(ch)) {
       let end = i + 1;
       while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
-      pushCoalesced(out, { kind: upright ? 'text' : 'var', text: source.slice(i, end) });
+      pushCoalesced({ kind: upright ? 'text' : 'var', text: source.slice(i, end) });
       i = end;
       continue;
     }
@@ -1618,12 +1622,12 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     if (ch === ' ' || ch === '\t') {
       let end = i + 1;
       while (end < source.length && (source[end] === ' ' || source[end] === '\t')) end += 1;
-      pushCoalesced(out, { kind: 'text', text: ' ' });
+      pushCoalesced({ kind: 'text', text: ' ' });
       i = end;
       continue;
     }
 
-    pushCoalesced(out, { kind: 'text', text: ch });
+    pushCoalesced({ kind: 'text', text: ch });
     i += 1;
   }
 

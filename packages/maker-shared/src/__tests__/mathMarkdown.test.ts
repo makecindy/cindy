@@ -1020,6 +1020,52 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ['u+v', '(u+v)'],
+    ['u-v', '(u-v)'],
+    ['u\\cdot{}v', '(u·v)'],
+    ['\\frac{u}{v}', '(u/v)'],
+    ['u_N', '(u_N)'],
+    ['(u+v)', '(u+v)'],
+    ['[u+v]', '[u+v]'],
+    ['(u)+(v)', '((u)+(v))'],
+    ['AB', 'AB'],
+    ['\\alpha', 'α'],
+    ['u_i', 'uᵢ'],
+    ['', ''],
+  ])('preserves arrow argument boundaries: %s', (argument, grouped) => {
+    for (const [command, arrow] of [['overrightarrow', '→'], ['overleftarrow', '←']]) {
+      const source = `\\${command}{${argument}}`;
+      expect(inline(source)).toBe(`${arrow}${grouped}`);
+      expect(latexToUnicodeApproximation(source)).toBe(`${arrow}${grouped}`);
+    }
+  });
+
+  it.each([
+    ['1 & 2', '1 2'],
+    ['1\\quad& 2', '1 2'],
+    ['\\textcolor{red}{1\\ }&2', '1 2'],
+    ['1 & \\quad{}2', '1  2', '1 2'],
+    ['1\\ \\ &2', '1  2', '1 2'],
+    ['x & 2 & y', 'x 2 y'],
+    ['1&\\color{red}&2', '1 2'],
+  ])('keeps alignment whitespace across fragment kinds: %s', (source, expected, shared = expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(shared);
+  });
+
+  it('keeps numeric matrix alignment work bounded', () => {
+    const rows = 48000;
+    const source = '\\begin{matrix}' + '1 & 2 \\\\ '.repeat(rows) + '\\end{matrix}';
+    for (const convert of [inline, latexToUnicodeApproximation]) {
+      const started = Date.now();
+      const output = convert(source);
+      const elapsed = Date.now() - started;
+      expect(output.replace(/\s/g, '')).toBe('12;'.repeat(rows));
+      expect(elapsed).toBeLessThan(500);
+    }
+  });
+
   it('renders each grouped negation subtree once', () => {
     let source = '=';
     for (let n = 0; n < 20; n += 1) source = "\\not{{" + source + '}+x}';
