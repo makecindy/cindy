@@ -1234,3 +1234,95 @@ it("keeps selected awaited tab from falling back to an unselected tab while stil
     expect(output).toContain("同行可见内容");
   }
 });
+
+it("keeps outer document $width when laying out width-dependent charts inside multi-column rows and grids", () => {
+  const narrow = { op: "lt", args: [{ ref: "$width" }, 600] };
+  const ops = [
+    { id: "columns", kind: "row", props: { columns: 2 } },
+    {
+      id: "seriesChart",
+      kind: "chart",
+      parent: "columns",
+      props: {
+        variant: "bar",
+        data: {
+          op: "if",
+          args: [
+            narrow,
+            [{ label: "窄屏系列", value: 11 }],
+            [{ label: "宽屏系列", value: 88 }],
+          ],
+        },
+      },
+    },
+    { id: "nestedGrid", kind: "grid", parent: "columns", props: { columns: 1 } },
+    {
+      id: "metricChart",
+      kind: "chart",
+      parent: "nestedGrid",
+      props: {
+        variant: "bar",
+        data: [
+          {
+            label: "指标值",
+            value: { op: "if", args: [narrow, 22, 77] },
+          },
+        ],
+      },
+    },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const messages = [{ clientId: "row-width-chart", kind: "assistant" as const, body }];
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const renderOutputs = (width: number) => {
+    const html = buildConversationShareHtml({
+      allShareableIds: ["row-width-chart"],
+      colors,
+      contentWidth: width,
+      selectedMessages: messages,
+    });
+    const svg = buildConversationShareSvgLayout({
+      allShareableIds: ["row-width-chart"],
+      colors,
+      width,
+      messages,
+    })
+      .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join("");
+    return [html, svg] as const;
+  };
+  const [wideHtml, wideSvg] = renderOutputs(720);
+  expect(wideHtml).toContain('width="340"');
+  for (const output of [wideHtml, wideSvg]) {
+    expect(output).toContain("宽屏系列");
+    expect(output).toContain("88");
+    expect(output).toContain("指标值");
+    expect(output).toContain("77");
+    expect(output).not.toContain("窄屏系列");
+  }
+  for (const output of renderOutputs(390)) {
+    expect(output).toContain("窄屏系列");
+    expect(output).toContain("11");
+    expect(output).toContain("指标值");
+    expect(output).toContain("22");
+    expect(output).not.toContain("宽屏系列");
+  }
+});

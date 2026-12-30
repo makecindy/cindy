@@ -419,8 +419,13 @@ export function layoutConversationShareRichAnswer(
   width: number,
   markdown: ShareMarkdownLayout,
   images?: ConversationShareMessage["images"],
+  documentWidth: number = width,
 ): ShareRichLayout {
-  const { doc, values, children } = shareRichDocument(source, edited, width);
+  const { doc, values, children } = shareRichDocument(
+    source,
+    edited,
+    documentWidth,
+  );
   const palette = sharePalette(colors);
   const result: ShareRichLayout = {
     textBlocks: [],
@@ -996,6 +1001,8 @@ export function conversationShareRichHtml(
           0,
           available,
           layoutMarkdown,
+          images,
+          width,
         ),
         available,
       );
