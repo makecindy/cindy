@@ -77,7 +77,7 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -134,6 +134,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
+import { handleRemotePreviewPush } from '@/cindy-brain/remoteComputerPreview';
 import {
   clearSilentTurnArchivePending,
   markSilentTurnArchivePending,
@@ -147,6 +148,7 @@ import {
   type MessageSourceGroup,
   type MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
+import { carriesSilentTurnMark, isProblemReport } from '@cindy/maker-shared/silent-turn-fold';
 import {
   type AttachedFile,
   type MentionedResource,
@@ -605,6 +607,8 @@ export interface ChatMessage {
   blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
   ghostReplyPending?: boolean;
   automationOrigin?: MessageAutomationOrigin;
+  turnSilenced?: boolean;
+  problemReport?: boolean;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
@@ -10280,6 +10284,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           }
         : {};
       if (!isCurrentLiveIngress(remoteIngress)) return;
+      if (push.channel === PLUGIN_PREVIEW_OPEN_CHANNEL) {
+        if (!isSidebarWindow() && !isSecondaryWindow()) handleRemotePreviewPush(raw, localOwnerStamp);
+        return;
+      }
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
@@ -10899,6 +10907,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
@@ -10909,6 +10918,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}),
             ...(isValidPluginPreviewSlot(p.slot) ? { slot: p.slot } : {}),
             ...(p.reload === true ? { reload: true as const } : {}),
+            ...(p.pauseWhenHidden === true ? { pauseWhenHidden: true as const } : {}),
           }
         : undefined;
       void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {
@@ -12392,6 +12402,7 @@ type RemoteOptimisticDispatchResult =
   | { kind: 'failed'; error: unknown };
 
 type RemoteOptimisticPreparationResult =
+  | { kind: 'waiting-for-write' }
   | { kind: 'ready' }
   | { kind: 'deferred' }
   | { kind: 'cancelled' }
@@ -12419,7 +12430,7 @@ async function prepareRemoteOptimisticSend(
   }
   if (record.outboxPersistence || record.materializationPending) {
     record.phase = 'preflight';
-    return { kind: 'deferred' };
+    return record.outboxPersistence ? { kind: 'waiting-for-write' } : { kind: 'deferred' };
   }
   if (!record.preflightCompleted && record.beforeEnqueue) {
     record.phase = 'preflight';
@@ -13122,6 +13133,11 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   }));
 }
 
+function pumpAfterRemoteOutboxHeadRemoval(sessionId: string): void {
+  if (remoteOptimisticRetryTimers.has(sessionId) || !remoteOptimisticSendRecords(sessionId)?.size) return;
+  void pumpRemoteOptimisticSends(sessionId);
+}
+
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   if (isRemoteCreationBlockingSend(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
@@ -13139,6 +13155,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
     }
     return;
   }
+  let waitingForWrite: RemoteOptimisticSendRecord | undefined;
   let run!: Promise<void>;
   // eslint-disable-next-line prefer-const
   run = (async () => {
@@ -13147,6 +13164,10 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery || record.timeoutRecovery === 'stopped') return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
+      if (prepared.kind === 'waiting-for-write') {
+        waitingForWrite = record;
+        return;
+      }
       if (prepared.kind === 'deferred') return;
       if (prepared.kind === 'cancelled') {
         if (remoteOptimisticPumps.get(sessionId) !== run) return;
@@ -13169,7 +13190,15 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
       }
     }
   })().finally(() => {
-    if (remoteOptimisticPumps.get(sessionId) === run) remoteOptimisticPumps.delete(sessionId);
+    if (remoteOptimisticPumps.get(sessionId) !== run) return;
+    remoteOptimisticPumps.delete(sessionId);
+    if (!waitingForWrite) return;
+    if (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite)) {
+      pumpAfterRemoteOutboxHeadRemoval(sessionId);
+    } else if (!waitingForWrite.outboxPersistence &&
+        firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite) {
+      void pumpRemoteOptimisticSends(sessionId);
+    }
   });
   remoteOptimisticPumps.set(sessionId, run);
   return run;
@@ -16783,8 +16812,10 @@ async function sendMessageCore(
         !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
       if (!persisted) opts?.onRemoteOutboxPersistenceFailed?.();
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }
@@ -17224,8 +17255,10 @@ async function steerMessageCore(
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
         !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }
@@ -21277,6 +21310,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
+        ...(carriesSilentTurnMark(m.agentMeta) ? { turnSilenced: true } : {}),
+        ...(isProblemReport(m.agentMeta?.origin) ? { problemReport: true } : {}),
         ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),

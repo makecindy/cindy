@@ -12,6 +12,7 @@ import { RichAnswer, type RichMediaRenderOptions } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useFilePreviewLightbox } from './FilePreviewLightboxHost';
 import { Spinner } from '@/components/ui/spinner';
 import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
@@ -1895,11 +1896,34 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     [remoteMediaOriginProp, currentSessionId, sessionFileCtx],
   );
   const resolveMediaInWorkspace = Boolean(currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
-  const [textLightboxFile, setTextLightboxFile] = useState<{
+  const [textLightboxFile, setLocalTextLightboxFile] = useState<{
     path: string;
     name: string;
     line?: number;
   } | null>(null);
+  const previewHost = useFilePreviewLightbox();
+  const sharedPreviewHost = currentSessionId && currentSessionId === sessionFileCtx.sessionId
+    && sessionFileCtx.localConfirmed && sessionFileCtx.origin.kind === 'local'
+    && workingDir === sessionFileCtx.workingDir && !remoteMediaOrigin && !onPreviewOpenChange
+    ? previewHost : null;
+  const activeFileOpener = useRef<((file: typeof textLightboxFile) => void) | null>(null);
+  const sessionFileCtxRef = useRef(sessionFileCtx);
+  sessionFileCtxRef.current = sessionFileCtx;
+  const setTextLightboxFile = useCallback((file: typeof textLightboxFile): void => {
+    if (activeFileOpener.current !== setTextLightboxFile) return;
+    if (file && sharedPreviewHost && toWorkdirRel(workingDir ?? '', file.path)) {
+      sharedPreviewHost.open({
+        kind: 'document', sessionId: currentSessionId, filePath: file.path,
+        fileName: file.name, initialLine: file.line, file: sessionFileCtxRef.current,
+      });
+    } else {
+      setLocalTextLightboxFile(file);
+    }
+  }, [sharedPreviewHost, currentSessionId, workingDir]);
+  useLayoutEffect(() => {
+    activeFileOpener.current = setTextLightboxFile;
+    return () => { activeFileOpener.current = null; };
+  }, [setTextLightboxFile]);
   const [modelLightboxPath, setModelLightboxPath] = useState<string | null>(null);
   const previewOpen = Boolean(lightbox || textLightboxFile || modelLightboxPath);
   useEffect(() => {
@@ -2233,6 +2257,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
       onPreviewOpenChange,
       clickedOccurrence,
       setLightboxSrc,
+      setTextLightboxFile,
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
       messageLayout,
@@ -2307,7 +2332,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
           filePath={textLightboxFile.path}
           fileName={textLightboxFile.name}
           initialLine={textLightboxFile.line}
-          onClose={() => setTextLightboxFile(null)}
+          onClose={() => setLocalTextLightboxFile(null)}
         />
       )}
       {modelLightboxPath && (
