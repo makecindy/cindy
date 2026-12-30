@@ -591,7 +591,9 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((provider.imageModels ?? []).map(m => m.id)).toEqual(phase === 'timeout' ? ['fixture/prism'] : []);
     const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
     expect(prism.defaultEnabled).toBe(false);
-    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : undefined);
+    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : 'chat');
+    expect(provider.models.pi!.find(model => model.id === prism.id)?.mode)
+      .toBe(phase === 'timeout' ? 'image_generation' : 'chat');
     expect(prism.discoveredMetadata?.modalities?.output).toEqual(phase === 'timeout' ? ['text', 'image'] : ['text']);
   });
 
