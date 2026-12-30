@@ -79,6 +79,9 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
   adapter: WorkRunGroupingAdapter<TItem, TChild>,
 ): TItem[] {
   const out: TItem[] = [];
+  const emit = (rows: readonly TItem[]) => {
+    for (const row of rows) out.push(row);
+  };
   let turn: TItem[] = [];
   let turnStart: number | null = null;
   let previousEnd: number | null = null;
@@ -98,12 +101,10 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
           : turnStart;
       if (completedIndex >= 0) {
         const completed = turn.slice(0, completedIndex + 1);
-        out.push(
-          ...(groupAnsweredTurn(completed, turnStart, adapter) ?? completed),
-        );
+        emit(groupAnsweredTurn(completed, turnStart, adapter) ?? completed);
       }
-      out.push(
-        ...groupActivityRuns(
+      emit(
+        groupActivityRuns(
           turn.slice(completedIndex + 1),
           activeStart,
           true,
@@ -113,9 +114,9 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
       turn = [];
       return;
     }
-    out.push(
-      ...(groupAnsweredTurn(turn, turnStart, adapter, resumed) ??
-        groupActivityRuns(turn, turnStart, false, adapter)),
+    emit(
+      groupAnsweredTurn(turn, turnStart, adapter, resumed) ??
+        groupActivityRuns(turn, turnStart, false, adapter),
     );
     turn = [];
   };
@@ -239,7 +240,7 @@ function foldProcessPhases<TItem, TChild extends TItem>(
       }
     }
     if (children.length < 2 || openTail >= children.length || !children.some((child) => groups.has(child))) {
-      out.push(...children);
+      for (const child of children) out.push(child);
       return;
     }
     const boundary = start === 0 ? turnStart : adapter.boundaryTimestamp(items[start - 1]);
@@ -430,10 +431,9 @@ export function groupTeammateProcess<T extends { key: string }>(
     if (!pending.length) return;
     const starts = pending.map(adapter.start).filter((v): v is number => v !== null);
     const hasLeadingGroupStart = Boolean(adapter.children(pending[0]!)) && adapter.start(pending[0]!) !== null;
-    if (!hasLeadingGroupStart && boundaryStart !== null && (!starts.length || boundaryStart <= Math.min(...starts))) {
-      starts.push(boundaryStart);
-    }
-    const minStart = starts.length ? Math.min(...starts) : null;
+    const earliestStart = starts.length ? starts.reduce((a, b) => Math.min(a, b)) : null;
+    const minStart = !hasLeadingGroupStart && boundaryStart !== null
+      && (earliestStart === null || boundaryStart <= earliestStart) ? boundaryStart : earliestStart;
     const ends = pending.map(adapter.end).filter((v): v is number => v !== null);
     if (nextReplyStart !== null && (minStart === null || nextReplyStart >= minStart)) {
       ends.push(nextReplyStart);
@@ -443,7 +443,7 @@ export function groupTeammateProcess<T extends { key: string }>(
       `work-journal-${anchor ?? firstKey(pending[0]!)}`,
       pending.some(adapter.streaming),
       minStart,
-      ends.length ? Math.max(...ends) : null,
+      ends.length ? ends.reduce((a, b) => Math.max(a, b)) : null,
     ));
     pending = [];
     boundaryStart = null;
