@@ -1,274 +1,148 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type Ref } from 'react';
-import {
-  StyleSheet,
-  type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  type ScrollViewInstance,
-  type ScrollViewProps,
-  type ViewInstance,
-} from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, type Ref } from 'react';
+import { StyleSheet, type ScrollViewInstance, type ScrollViewProps, type ViewInstance } from 'react-native';
 import Reanimated, {
-  measure, runOnJS, runOnUI, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset,
-  useSharedValue, withTiming,
+  measure, runOnJS, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset,
+  useSharedValue,
 } from 'react-native-reanimated';
-import { motionDuration } from '@/theme/tokens';
 import type { ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
 import { ComposerPullThroughScrollView, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
-import { MOBILE_ANCHOR_VERIFY_TOLERANCE } from '@/session/messageScroll';
-import { keyboardListLift, leaveKeyboardList, seekKeyboardList } from '@/session/keyboardListPosition';
+import { keyboardListLift, liftAfterKeyboardLeaves } from '@/session/keyboardListPosition';
 
-type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
-type ScrollHandler = ((event: ScrollEvent) => void) | undefined;
+const SCROLL_FRAMES = 4;
 
-const PADDING_COMMIT_FRAMES = 12;
-const SCROLL_COMMIT_FRAMES = 4;
-
-export function KeyboardFollowScrollView({ keyboard, bridge, ref, ...props }: ScrollViewProps & {
+export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...props }: ScrollViewProps & {
   keyboard: ChatKeyboardFollow;
   bridge: ComposerPullThroughBridge;
   ref?: Ref<ScrollViewInstance>;
 }) {
-  const { height: keyboardHeight, settled, followsLatest, bottomAligned, emptyBelow, contentTop, listResized } = keyboard;
+  const { height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, coveredHeight } = keyboard;
   const scrollRef = useAnimatedRef<ScrollViewInstance>();
   const contentRef = useAnimatedRef<ViewInstance>();
-  const nativeOffset = useScrollOffset(scrollRef);
+  const offset = useScrollOffset(scrollRef);
   const lift = useSharedValue(0);
-  const cap = useSharedValue(0);
-  const open = useSharedValue(0);
-  const trimmed = useSharedValue(0);
-  const leaving = useSharedValue(false);
+  const liftLimit = useSharedValue(0);
+  const covered = useSharedValue(0);
+  const takeOverAt = useSharedValue<number | null>(null);
+  const mounted = useSharedValue(true);
   const contentPadding = Number(StyleSheet.flatten(props.contentContainerStyle)?.paddingTop ?? 0);
   const paddingTop = useSharedValue(contentPadding);
   useLayoutEffect(() => { paddingTop.value = contentPadding; }, [contentPadding, paddingTop]);
-  const latest = useRef(props);
-  latest.current = props;
-  const forwardedRef = useRef(ref);
-  forwardedRef.current = ref;
-  const seen = useRef({ width: 0, height: 0, contentWidth: 0, contentHeight: 0, offset: 0, open: 0, shift: 0 });
-
-  const reported = (event: ScrollEvent): ScrollEvent => {
-    const { height, open: covered, shift } = seen.current;
-    const { nativeEvent } = event;
-    seen.current.offset = nativeEvent.contentOffset.y;
-    if (covered === 0 && Math.abs(nativeEvent.layoutMeasurement.height - height) <= 1) return event;
-    return {
-      ...event,
-      nativeEvent: {
-        ...nativeEvent,
-        contentOffset: { ...nativeEvent.contentOffset, y: nativeEvent.contentOffset.y + shift },
-        layoutMeasurement: { ...nativeEvent.layoutMeasurement, height: height - covered },
-      },
+  const reportCovered = useCallback((value: number) => { coveredHeight.current = value; }, [coveredHeight]);
+  useEffect(() => {
+    mounted.value = true;
+    return () => {
+      mounted.value = false;
+      coveredHeight.current = 0;
     };
-  };
-  const forward = (handler: 'onScroll' | 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd') =>
-    (event: ScrollEvent) => (latest.current[handler] as ScrollHandler)?.(reported(event));
+  }, [coveredHeight, mounted]);
 
-  const reportLayout = useCallback(() => {
-    const { width, height, open: covered } = seen.current;
-    latest.current.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: height - covered } } } as LayoutChangeEvent);
-  }, []);
-  const reportPosition = useCallback((offset: number, shift: number) => {
-    const view = seen.current;
-    view.offset = offset;
-    view.shift = shift;
-    (latest.current.onScroll as ScrollHandler)?.({
-      nativeEvent: {
-        contentInset: { top: 0, left: 0, bottom: 0, right: 0 },
-        contentOffset: { x: 0, y: offset + shift },
-        contentSize: { width: view.contentWidth, height: view.contentHeight },
-        layoutMeasurement: { width: view.width, height: view.height - view.open },
-        zoomScale: 1,
-      },
-    } as ScrollEvent);
-  }, []);
-  const reportKeyboard = useCallback((covered: number, offset: number, shift: number) => {
-    const view = seen.current;
-    const resized = view.open !== covered;
-    view.open = covered;
-    view.shift = shift;
-    listResized.current = covered > 0;
-    if (view.height <= 0) return;
-    if (resized) reportLayout();
-    reportPosition(offset, shift);
-  }, [listResized, reportLayout, reportPosition]);
-  const moveShift = useCallback((shift: number) => { seen.current.shift = shift; }, []);
-  useEffect(() => () => { listResized.current = false; }, [listResized]);
-
-  const read = useCallback(() => {
+  const measureList = useCallback(() => {
     'worklet';
     const view = measure(scrollRef);
     const content = measure(contentRef);
     if (!view || !content || view.height <= 0) return null;
     const top = bottomAligned.value ? measure(contentTop) : null;
     return {
-      offset: Math.max(0, view.pageY - content.pageY),
+      viewport: view.height,
       content: content.height,
-      viewport: view.height + trimmed.value,
       gap: top ? Math.max(0, top.pageY - content.pageY - paddingTop.value) : 0,
     };
-  }, [bottomAligned, contentRef, contentTop, paddingTop, scrollRef, trimmed]);
+  }, [bottomAligned, contentRef, contentTop, paddingTop, scrollRef]);
 
-  const trim = useCallback((height: number) => {
+  const shrinkList = useCallback(() => {
     'worklet';
-    const at = read();
-    if (!at || open.value !== height) return;
-    lift.value = Math.max(0, lift.value - at.gap);
-    cap.value = lift.value;
-    trimmed.value = height;
-    runOnJS(reportKeyboard)(height, at.offset, lift.value);
-  }, [cap, lift, open, read, reportKeyboard, trimmed]);
-
-  const follow = useCallback(() => {
-    'worklet';
-    const height = keyboardHeight.value;
-    lift.value = keyboardListLift(height, cap.value, emptyBelow.value);
-    if (!settled.value || height <= 0) return;
-    const at = read();
-    if (!at) return;
-    open.value = height;
-    runOnJS(reportKeyboard)(height, at.offset, lift.value);
-    if (at.content > at.viewport + 1) return;
-    const waitForPadding = (frame: number) => {
+    const target = height.value;
+    const scrollIntoPlace = (viewport: number, position: number, frame: number) => {
       requestAnimationFrame(() => {
-        if (open.value !== height) return;
-        const current = read();
-        if (bottomAligned.value && current && current.gap - at.gap < 1 && frame < PADDING_COMMIT_FRAMES) waitForPadding(frame + 1);
-        else trim(height);
+        if (!mounted.value || takeOverAt.value !== position) return;
+        const list = measureList();
+        const resized = list !== null && list.viewport <= viewport + 1;
+        if (resized) scrollTo(scrollRef, 0, position, false);
+        if (!resized || frame < SCROLL_FRAMES) {
+          scrollIntoPlace(viewport, position, resized ? frame + 1 : frame);
+          return;
+        }
+        takeOverAt.value = null;
+        lift.value = 0;
       });
     };
-    waitForPadding(0);
-  }, [bottomAligned, cap, emptyBelow, keyboardHeight, lift, open, read, reportKeyboard, settled, trim]);
-
-  const leave = useCallback((offset: number, nextCap: number) => {
-    'worklet';
-    leaving.value = false;
-    open.value = 0;
-    trimmed.value = 0;
-    cap.value = nextCap;
-    follow();
-    if (keyboardHeight.value <= 0) runOnJS(reportKeyboard)(0, offset, 0);
-  }, [cap, follow, keyboardHeight, leaving, open, reportKeyboard, trimmed]);
-
-  useAnimatedReaction(
-    () => ({ height: keyboardHeight.value, settled: settled.value }),
-    (now, before) => {
-      const previous = before?.height ?? 0;
-      if ((before && now.height === previous && now.settled === before.settled) || leaving.value) return;
-      const covered = open.value;
-      if (covered > 0) {
-        if (now.height === covered) return;
-        const at = read();
-        const next = at && leaveKeyboardList({ ...at, lift: lift.value, covered, bottomAligned: bottomAligned.value,
-          emptyBelow: emptyBelow.value });
-        if (!at || !next) {
-          leave(0, cap.value);
-          return;
-        }
-        runOnJS(moveShift)(next.lift);
-        const scrolls = Math.abs(next.offset - at.offset) >= 1;
-        if (!scrolls && trimmed.value <= 0) {
-          leave(next.offset, next.cap);
-          return;
-        }
-        leaving.value = true;
-        if (scrolls) scrollTo(scrollRef, 0, next.offset, false);
-        const leaveAfterScroll = (frame: number) => {
-          requestAnimationFrame(() => {
-            if (scrolls && frame < SCROLL_COMMIT_FRAMES && Math.abs(nativeOffset.value - next.offset) > 1) leaveAfterScroll(frame + 1);
-            else leave(next.offset, next.cap);
-          });
-        };
-        leaveAfterScroll(0);
+    const waitForList = () => {
+      if (!mounted.value || covered.value > 0 || !settled.value || height.value !== target) return;
+      const list = measureList();
+      if (!list) {
+        requestAnimationFrame(waitForList);
         return;
       }
-      if (previous <= 0 && now.height > 0) {
-        const at = read();
-        cap.value = followsLatest.value || (at !== null && at.content <= at.viewport + 1) ? Infinity : 0;
+      const viewport = list.viewport - target;
+      const gap = bottomAligned.value ? Math.max(0, viewport - list.content + list.gap) : 0;
+      const position = offset.value + lift.value - list.gap + gap;
+      covered.value = target;
+      runOnJS(reportCovered)(target);
+      lift.value = Math.max(0, position - offset.value);
+      if (lift.value <= 1) {
+        lift.value = 0;
+        return;
       }
-      follow();
-      if (previous > 0 && now.height <= 0) runOnJS(reportKeyboard)(0, read()?.offset ?? 0, 0);
+      takeOverAt.value = position;
+      scrollIntoPlace(viewport, position, 1);
+    };
+    requestAnimationFrame(waitForList);
+  }, [bottomAligned, covered, height, lift, measureList, mounted, offset, reportCovered, scrollRef, settled, takeOverAt]);
+
+  const restoreList = useCallback(() => {
+    'worklet';
+    const list = measureList();
+    if (list) {
+      const next = liftAfterKeyboardLeaves({
+        ...list, viewport: list.viewport + covered.value, offset: offset.value, lift: lift.value,
+        bottomAligned: bottomAligned.value,
+      });
+      liftLimit.value = next >= covered.value - emptyBelow.value - 1 ? Infinity : next;
+    }
+    takeOverAt.value = null;
+    covered.value = 0;
+    runOnJS(reportCovered)(0);
+  }, [bottomAligned, covered, emptyBelow, lift, liftLimit, measureList, offset, reportCovered, takeOverAt]);
+
+  useAnimatedReaction(
+    () => ({ height: height.value, settled: settled.value }),
+    (now, before) => {
+      if (covered.value > 0) {
+        if (now.height === covered.value) return;
+        restoreList();
+      } else if ((before?.height ?? 0) <= 0 && now.height > 0) {
+        const list = measureList();
+        liftLimit.value = followsLatest.value || (list !== null && list.content <= list.viewport + 1) ? Infinity : 0;
+      }
+      lift.value = keyboardListLift(now.height, liftLimit.value, emptyBelow.value);
+      if (now.settled) shrinkList();
     },
-    [follow, leave, moveShift, read, reportKeyboard],
+    [measureList, restoreList, shrinkList],
   );
 
-  const seek = useCallback((offset: number, animated: boolean) => {
-    'worklet';
-    const at = read();
-    if (!at || open.value <= 0) {
-      scrollTo(scrollRef, 0, Number.isFinite(offset) ? offset : at ? Math.max(0, at.content - at.viewport) : 0, animated);
-      return;
-    }
-    const next = seekKeyboardList({ target: offset, content: at.content, viewport: at.viewport, trimmed: trimmed.value,
-      covered: open.value, lift: lift.value });
-    if (next.lift !== lift.value) {
-      cap.value = next.lift >= open.value - 1 ? Infinity : next.lift;
-      lift.value = animated ? withTiming(next.lift, { duration: motionDuration.base }) : next.lift;
-    }
-    scrollTo(scrollRef, 0, next.offset, animated);
-    if (animated && Math.abs(next.offset - at.offset) >= 1) runOnJS(moveShift)(next.lift);
-    else runOnJS(reportPosition)(next.offset, next.lift);
-  }, [cap, lift, moveShift, open, read, reportPosition, scrollRef, trimmed]);
+  useAnimatedReaction(
+    () => offset.value,
+    (reached) => {
+      if (takeOverAt.value === null) return;
+      const left = takeOverAt.value - reached;
+      lift.value = left > 1 ? left : 0;
+      if (left <= 1) takeOverAt.value = null;
+    },
+  );
 
   const setRef = useCallback((node: ScrollViewInstance | null) => {
     scrollRef(node);
-    if (node) {
-      const direct = { scrollTo: node.scrollTo, scrollToEnd: node.scrollToEnd, measureInWindow: node.measureInWindow };
-      Object.assign(node, {
-        scrollTo: (...args: Parameters<ScrollViewInstance['scrollTo']>) => {
-          const [options] = args;
-          if (seen.current.open > 0 && typeof options === 'object' && typeof options?.y === 'number') {
-            runOnUI(seek)(options.y, options.animated !== false);
-          } else direct.scrollTo.apply(node, args);
-        },
-        scrollToEnd: (options?: { animated?: boolean }) => {
-          if (seen.current.open > 0) runOnUI(seek)(Infinity, options?.animated !== false);
-          else direct.scrollToEnd.call(node, options);
-        },
-        measureInWindow: (callback: Parameters<ScrollViewInstance['measureInWindow']>[0]) =>
-          direct.measureInWindow.call(node, (x: number, y: number, width: number, height: number) => {
-            const { height: full, open: covered, shift } = seen.current;
-            callback(x, y + shift, width, covered > 0 ? full - covered : height);
-          }),
-      });
-    }
-    const target = forwardedRef.current;
-    if (typeof target === 'function') target(node);
-    else if (target) (target as { current: ScrollViewInstance | null }).current = node;
-  }, [scrollRef, seek]);
-
+    if (typeof ref === 'function') ref(node);
+    else if (ref) (ref as { current: ScrollViewInstance | null }).current = node;
+  }, [ref, scrollRef]);
   const raised = useAnimatedStyle(() => ({ transform: [{ translateY: -lift.value }] }));
-  const shortened = useAnimatedStyle(() => ({ marginBottom: trimmed.value }));
+  const shortened = useAnimatedStyle(() => ({ marginBottom: covered.value }));
 
   return (
     <Reanimated.View collapsable={false} style={[styles.fill, shortened, raised]}>
-      <ComposerPullThroughScrollView
-        {...props}
-        bridge={bridge}
-        innerViewRef={contentRef}
-        ref={setRef}
-        onLayout={(event: LayoutChangeEvent) => {
-          const view = seen.current;
-          const { width, height } = event.nativeEvent.layout;
-          view.width = width;
-          if (view.open > 0 && Math.abs(height - (view.height - view.open)) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
-          view.height = height;
-          if (view.open > 0) reportLayout();
-          else latest.current.onLayout?.(event);
-        }}
-        onContentSizeChange={(width: number, height: number) => {
-          seen.current.contentWidth = width;
-          seen.current.contentHeight = height;
-          latest.current.onContentSizeChange?.(width, height);
-        }}
-        onScroll={forward('onScroll')}
-        onScrollBeginDrag={forward('onScrollBeginDrag')}
-        onScrollEndDrag={forward('onScrollEndDrag')}
-        onMomentumScrollBegin={forward('onMomentumScrollBegin')}
-        onMomentumScrollEnd={forward('onMomentumScrollEnd')}
-      />
+      <ComposerPullThroughScrollView {...props} bridge={bridge} innerViewRef={contentRef} ref={setRef} style={[style, styles.unclipped]} />
     </Reanimated.View>
   );
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({ fill: { flex: 1 }, unclipped: { overflow: 'visible' } });

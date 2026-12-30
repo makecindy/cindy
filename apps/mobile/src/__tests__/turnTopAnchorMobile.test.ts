@@ -664,7 +664,7 @@ const callbackNames = [
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd', 'handleHistoryTouchCancel',
   'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
-  'handleContentSize', 'handleListLayout', 'handleItemSizeChanged', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
+  'handleContentSize', 'handleListLayout', 'handleMessageListLayout', 'handleItemSizeChanged', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
 ] as const;
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
@@ -846,9 +846,14 @@ function productionHarness(options: {
     for (const run of scheduledFrames.splice(0)) run();
   };
 
+  const coveredHeight = ref(0);
+
   const environment: Record<string, any> = {
     ...scrollModel,
     Platform: { OS: 'android' },
+    chatKeyboard: { coveredHeight },
+    keyboardCoverRef: ref(0),
+    measureSpaceBelowMessages: vi.fn(),
     spacing,
     requestAnimationFrame: scheduleFrame,
     cancelAnimationFrame: vi.fn(),
@@ -1020,6 +1025,7 @@ function productionHarness(options: {
 
   return {
     callbacks,
+    coveredHeight,
     bottomOverlayHeightRef,
     listBottomPaddingRef,
     listDataRef,
@@ -1089,6 +1095,28 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
+    });
+
+    it('keeps following through a keyboard open and close, then stops at the question once the same reply fills the screen', () => {
+      const sizes = new Map([['u1', 60], ['a1', 420]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      const layout = (covered: number) => {
+        h.coveredHeight.current = covered;
+        h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 800 - covered } } });
+      };
+      h.callbacks.handleContentSize(400, 1200);
+      layout(300);
+      h.callbacks.handleContentSize(400, 1220);
+      expect([h.nearBottomRef.current, h.anchoredTurnTopKeyRef.current]).toEqual([true, null]);
+      layout(0);
+      h.callbacks.handleContentSize(400, 1240);
+      expect([h.nearBottomRef.current, h.anchoredTurnTopKeyRef.current]).toEqual([true, null]);
+      expect(h.mockListRef.current.scrollToIndex).not.toHaveBeenCalled();
+      sizes.set('a1', 900);
+      h.callbacks.handleContentSize(400, 1700);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
     });
 
     describe('when the native list starts moving long after the task opened', () => {

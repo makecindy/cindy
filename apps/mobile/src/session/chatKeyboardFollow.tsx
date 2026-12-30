@@ -26,7 +26,7 @@ export interface ChatKeyboardFollow {
   bottomAligned: SharedValue<boolean>;
   emptyBelow: SharedValue<number>;
   contentTop: AnimatedRef<ViewInstance>;
-  listResized: RefObject<boolean>;
+  coveredHeight: RefObject<number>;
 }
 
 export const ChatKeyboardContext = createContext<ChatKeyboardFollow | null>(null);
@@ -79,8 +79,8 @@ function useAndroidChatKeyboardFollow(enabled: boolean, bottomInset: number): Ch
   const bottomAligned = useSharedValue(true);
   const emptyBelow = useSharedValue(0);
   const contentTop = useAnimatedRef<ViewInstance>();
-  const listResized = useRef(false);
-  return useMemo(() => ({ height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, listResized }),
+  const coveredHeight = useRef(0);
+  return useMemo(() => ({ height, settled, followsLatest, bottomAligned, emptyBelow, contentTop, coveredHeight }),
     [height, settled, followsLatest, bottomAligned, emptyBelow, contentTop]);
 }
 

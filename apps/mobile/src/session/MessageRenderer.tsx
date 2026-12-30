@@ -2951,9 +2951,10 @@ export function MessageRenderer(incomingProps: {
   const inlineEditing = inlineEditorCount > 0;
   useLayoutEffect(() => { onInlineEditingChange?.(inlineEditing); }, [inlineEditing, onInlineEditingChange]);
   const chatKeyboard = useContext(ChatKeyboardContext);
+  const keyboardCoverRef = useRef(0);
   const bottomAligned = !conversationHeader && processLeadingSpace === null;
   const measureSpaceBelowMessages = useCallback(() => {
-    if (!chatKeyboard || chatKeyboard.listResized.current) return;
+    if (!chatKeyboard || chatKeyboard.coveredHeight.current > 0) return;
     const state = bottomAligned ? undefined : listRef.current?.getState();
     chatKeyboard.emptyBelow.value = state && state.scrollLength > 0 && state.contentLength > 0
       ? Math.max(0, state.scrollLength - state.contentLength + spacing.lg) : 0;
@@ -3176,9 +3177,11 @@ export function MessageRenderer(incomingProps: {
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
     const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
+    const viewportHeight = scrollMetricsRef.current.viewportHeight
+      + (typeof keyboardCoverRef !== 'undefined' ? keyboardCoverRef.current : 0);
     const unobscuredViewportHeight = Math.max(
       0,
-      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+      viewportHeight - topOverlayInset - bottomOverlayInset,
     );
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
@@ -3207,7 +3210,7 @@ export function MessageRenderer(incomingProps: {
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
@@ -3225,7 +3228,7 @@ export function MessageRenderer(incomingProps: {
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight: effectiveContentHeight,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
       isOverflowingViewport,
@@ -4153,11 +4156,10 @@ export function MessageRenderer(incomingProps: {
   ]);
 
   const handleMessageListLayout = useCallback((event: LayoutChangeEvent) => {
-    if (chatKeyboard?.listResized.current && nearBottomRef.current && !anchoredTurnTopKeyRef.current) {
-      explicitBottomOverrideKeyRef.current = findMobileLatestTurnReply(listDataRef.current)?.key ?? null;
-    }
+    keyboardCoverRef.current = chatKeyboard?.coveredHeight.current ?? 0;
+    measureSpaceBelowMessages();
     handleListLayout(event);
-  }, [chatKeyboard, handleListLayout]);
+  }, [chatKeyboard, handleListLayout, measureSpaceBelowMessages]);
 
   const { restore: restoreSidebarPosition, settle: settleSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
     paneEdge: detachedReading ? undefined : paneEdge,
@@ -5039,7 +5041,7 @@ export function MessageRenderer(incomingProps: {
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
-          bottomAligned ? undefined : styles.messagesWithRoot,
+          bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -12182,6 +12184,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
+  messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {
     flexGrow: 1,
     justifyContent: Platform.OS === 'android' ? 'flex-start' : 'flex-end',
