@@ -1246,6 +1246,7 @@ export class TurnDispatchRejectedError extends Error {
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
     | 'pi-retry-context-unavailable'
+    | 'pi-retry-context-compaction-noop'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';

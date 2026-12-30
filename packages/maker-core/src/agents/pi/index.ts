@@ -8379,9 +8379,14 @@ export class PiAgent extends BaseAgent {
                       });
                     });
                     rejectIfCancelled(sendOpts, 'send');
+                    if (result.noop) {
+                      throw new TurnDispatchRejectedError('Pi had no history it could compact before retrying', {
+                        diagnostic: 'pi-retry-context-compaction-noop',
+                      });
+                    }
                     const after = await readUsage();
                     const remaining = after?.tokens ?? result.estimatedTokensAfter;
-                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                    if (typeof remaining !== 'number' || !Number.isFinite(remaining)
                         || remaining < 0 || remaining >= tokens || remaining >= threshold) {
                       throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
                         diagnostic: 'pi-retry-context-unavailable',

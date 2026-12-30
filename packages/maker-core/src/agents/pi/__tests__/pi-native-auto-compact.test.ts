@@ -600,7 +600,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         for (let attempt = 0; attempt < 2; attempt++) {
           const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
           expect(error).toMatchObject({
-            diagnostic: 'pi-retry-context-unavailable',
+            diagnostic: mode === 'noop' ? 'pi-retry-context-compaction-noop' : 'pi-retry-context-unavailable',
           });
           expect(error).not.toHaveProperty('cause');
           expect(String(error)).not.toContain('compaction provider unavailable');

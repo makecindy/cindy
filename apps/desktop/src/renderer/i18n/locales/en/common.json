@@ -20931,6 +20931,7 @@
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
       "piRetryContextUnavailable": "Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the session or continue in a new session.",
+      "piRetryContextCompactionNoop": "Your message was not sent. Pi found no history it could compact to make room. Continue in a new session.",
       "claudeSessionLoginMismatch": "Claude Code can’t resume this session with the current sign-in. Use the original account or API key, or start a new session.",
       "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
