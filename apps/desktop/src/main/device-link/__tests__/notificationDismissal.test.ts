@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { createNotificationDismissalLedger, type NotificationDismissalState } from '../notificationDismissal';
+import { createNotificationDismissalLedger, trackedNotification, type NotificationDismissalState } from '../notificationDismissal';
 
 describe('notification retirement', () => {
+  it('binds an issue alert only to its request when two requests are already pending', () => {
+    const ledger = createNotificationDismissalLedger({ pending: [], retired: [] }, () => {});
+    const pending = () => ['a', 'b'];
+    const payload = { sessionId: 'task', kind: 'needs-reply' as const };
+    expect(trackedNotification('legacy', payload, pending).requestIds).toEqual(['a', 'b']);
+    ledger.record(trackedNotification('first', { ...payload, requestId: 'a' }, pending));
+    ledger.record(trackedNotification('second', { ...payload, requestId: 'b' }, pending));
+    ledger.resolve('task', 'b');
+    expect(ledger.batch()).toEqual(['second']);
+  });
+
   it('keeps unanswered questions and later results, and resumes unacknowledged retirement', () => {
     let stored: NotificationDismissalState = { pending: [], retired: [] };
     const save = (state: NotificationDismissalState) => { stored = structuredClone(state); };

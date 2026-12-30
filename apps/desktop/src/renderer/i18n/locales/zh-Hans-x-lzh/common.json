@@ -12062,6 +12062,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之请待决，俟其毕后再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提审结果未定。请先于发布之录察其已入审核否，或少待再试。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提审未定结果。请先于发布之录察明或待前事了结，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
           "PLUGIN_REVIEW_REQUIRED": "尚无审核通过之版本，暂不可上架。",
           "PLUGIN_REVIEW_FINAL": "此版本审核已毕，不可撤其提审。",
@@ -20782,6 +20784,7 @@
       "inputItemLimit": "所传条目过多。可另起一事，惟录所需。",
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21423,6 +21426,10 @@
           "freeSpace": "余地"
         },
         "estimate": {
+          "acpNote": "仅估 Cindy 所发及所见之文。不计引擎内置诸令及器具、内压之旧事与实分词。与实报输入及上下文总数分列。",
+          "engineUsageUnavailable": "引擎未报上下文用量",
+          "mcpTrimmed": "约 {{tokens}} tokens（已依 12 KB 裁节）",
+          "mcpUntrimmed": "约 {{tokens}} tokens（全声明）",
           "title": "文字估数",
           "delivery": "答复呈式",
           "host": "Cindy 规约",
@@ -23877,6 +23884,11 @@
     "persistent": "恒久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型之擇須確認，以其目標上下文窗更小",
+      "highContextUsage": "Pi 模型之擇受阻，因此務已用其上下文窗之大半。請壓縮上下文而後重試。",
+      "windowUnconfirmed": "Pi 模型之擇須確認，以未能核實上下文窗。請於務中確認所擇而後重試。"
+    },
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
@@ -26368,7 +26380,7 @@
       "ccBinaryMissingTitle": "Claude Code 组件未备",
       "ccBinaryMissingDescription": "Claude Code 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "codexBinaryMissingTitle": "Codex 组件未备",
-      "codexBinaryMissingDescription": "Codex 组件尚未备妥，此功暂不可用。请稍后再试，或往「模型供方」察 Codex 相通之状。",
+      "codexBinaryMissingDescription": "Codex 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "piBinaryMissingTitle": "Pi 组件未备",
       "piBinaryMissingDescription": "Pi 组件尚未备妥，此功暂不可用。请稍后再试，或往「规制 → 关于」管理或复原 Pi。",
       "goToSettings": "往规制",

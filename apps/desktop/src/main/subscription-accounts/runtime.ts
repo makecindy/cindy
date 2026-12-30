@@ -177,6 +177,7 @@ const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
 const NEAR_RESERVE_USAGE_TTL_MS = 30_000;
 const NEAR_RESERVE_BUFFER_PERCENT = 10;
+const PASSIVE_ACCOUNT_TTL_MS = 2 * SUBSCRIPTION_USAGE_TTL_MS;
 const ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS = 10 * 60_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
 const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
@@ -245,6 +246,7 @@ interface AccountSnapshot {
   at: number;
   usageAt?: number;
   quotaPending?: true;
+  stableLogin?: boolean;
 }
 interface CodexModelSnapshot {
   auth: AccountSnapshot['auth'];
@@ -1450,6 +1452,17 @@ function claudeUsageRefreshHeld(throttle: ClaudeUsageThrottle, passive: PassiveU
     });
 }
 
+function claudeQuotaDue(current: AccountSnapshot | undefined, throttle: ClaudeUsageThrottle): boolean {
+  return shouldRefreshAdaptiveQuota({
+    now: Date.now(),
+    lastRefreshAt: current?.usageAt ?? 0,
+    hasActivitySinceRefresh: throttle.activitySeq > throttle.refreshedActivitySeq,
+    resetsAtMs: claudeUsageResetTimesMs(current?.usage?.claudeUsage),
+    backoffUntil: claudeUsageEffectiveBackoffUntil(throttle),
+    timing: jitterClaudeUsageTiming(ADAPTIVE_QUOTA_TIERS.claudeCli, throttle.jitterSample),
+  });
+}
+
 function deferredSnapshot() {
   let resolve!: (value: AccountSnapshot | null) => void;
   const promise = new Promise<AccountSnapshot | null>((done) => { resolve = done; });
@@ -1475,7 +1488,14 @@ async function snapshot(
   const passiveOpenAiUsageFresh = passiveUsage && provider === 'openai' && cached?.auth.authenticated === true
     && !cached.unavailable && !cached.quotaPending && cached.usageAt !== undefined
     && now - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
+  const throttle = state.claudeUsageThrottle.get(key);
+  const passiveLogin = (passiveUsage === 'background' || staleWhileRevalidate)
+    && cached?.stableLogin && cached.auth.authenticated && !cached.quotaPending
+    && (provider === 'openai'
+      ? cached.usageAt !== undefined && now - cached.usageAt < PASSIVE_ACCOUNT_TTL_MS
+      : throttle && (!claudeQuotaDue(cached, throttle) || claudeUsageRefreshHeld(throttle, passiveUsage ?? 'attended')));
   const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
+    : passiveLogin ? PASSIVE_ACCOUNT_TTL_MS
     : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
   if (!force && !forceUsage && !recheckUsage && cached && now - cached.at < ttl
     && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
@@ -1662,14 +1682,7 @@ async function snapshot(
             ? resetDueUsage
               ? false
               : passiveUsage
-                ? !shouldRefreshAdaptiveQuota({
-                    now: Date.now(),
-                    lastRefreshAt: current?.usageAt ?? 0,
-                    hasActivitySinceRefresh: claudeThrottle.activitySeq > claudeThrottle.refreshedActivitySeq,
-                    resetsAtMs: claudeUsageResetTimesMs(current?.usage?.claudeUsage),
-                    backoffUntil: claudeUsageEffectiveBackoffUntil(claudeThrottle),
-                    timing: jitterClaudeUsageTiming(ADAPTIVE_QUOTA_TIERS.claudeCli, claudeThrottle.jitterSample),
-                  })
+                ? !claudeQuotaDue(current, claudeThrottle)
                 : (claudeUsageEffectiveFailedRetryAt(claudeThrottle) > Date.now()
                   || (current?.usageAt !== undefined && Date.now() - current.usageAt < claudeUsageReuseTtlMs))
             : !resetDueUsage &&
@@ -1812,6 +1825,8 @@ async function snapshot(
           ...(accountKey ? { accountKey } : {}),
           ...(codexImageAuth ? { codexImageAuth } : {}),
           ...(codexErrorReason ? { codexErrorReason } : {}),
+          stableLogin: !!auth.identity && !!cached?.auth.authenticated && sameAccount(cached)
+            && (provider === 'anthropic' || ((readSucceeded || reuseUsage) && !codexErrorReason)),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
           usage: provider === 'openai' && usage ? { ...usage, codexPlan: planType } : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
@@ -2203,7 +2218,8 @@ export function resetDefaultSubscriptionClaudeDiscovery(authenticated: boolean):
   noteSignInEvidence(state, 'anthropic', previous, state.cache.get(keyOf('anthropic', 'default')));
 }
 
-export async function refreshSubscriptionPoolClaudeModels(force = false, providerId?: string): Promise<boolean> {
+export async function refreshSubscriptionPoolClaudeModels(mode: boolean | 'background' = false, providerId?: string): Promise<boolean> {
+  const force = mode === true;
   const state = currentRuntime();
   const probe = claudeModelProbe;
   const pool = readPool('anthropic');
@@ -2217,7 +2233,7 @@ export async function refreshSubscriptionPoolClaudeModels(force = false, provide
   const refreshAccount = async (id: string): Promise<void> => {
     const loggingIn = () => [...state.logins].some(([key, login]) => key.startsWith('anthropic:') && login.accountId === id);
     if (loggingIn()) return;
-    const info = await snapshot(state, 'anthropic', id);
+    const info = await snapshot(state, 'anthropic', id, false, false, 'read', mode === 'background' ? mode : undefined);
     assertOwner(state);
     if (!info.auth.authenticated || loggingIn()) {
       if (!info.unavailable) state.claudeModels.delete(id);
@@ -2764,8 +2780,9 @@ export async function disconnectSubscriptionPool(provider: SubscriptionProvider)
 }
 export function refreshSubscriptionPool(
   providerId: string,
-  forceUsage: ForceUsageMode = false,
+  forceUsage: ForceUsageMode | 'background' = false,
 ): Promise<SubscriptionPoolView> {
+  if (forceUsage === 'background') return readSubscriptionPoolInBackground(providerId);
   return readSubscriptionPoolView(providerId, false, undefined, forceUsage);
 }
 export function readSubscriptionPoolInBackground(
@@ -3500,7 +3517,7 @@ async function readSubscriptionPoolView(
     (account) => (previewDefault && account.id === 'default')
       || accountProviderId(provider, account.id) === ref.providerId || account.id === bound,
   );
-  const passiveUsage: PassiveUsageRead | undefined = background && provider === 'anthropic' ? 'background'
+  const passiveUsage: PassiveUsageRead | undefined = background ? 'background'
     : staleWhileRevalidate ? 'attended' : undefined;
   const accounts = await Promise.all(
     listed.map(async (account) => {
