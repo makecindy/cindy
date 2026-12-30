@@ -140,7 +140,8 @@ export function RemoteBotDmThreadHost({
   const openNativeThread = useCallback((rootClientId: string, topic?: BotDmThreadIndexRow) => {
     const isCurrent = beginDmThreadOpen(rootSessionId);
     void (async () => {
-      const root = topicTabTitle(topic?.title) ? undefined : await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
+      const listedTitle = getConfirmedDmTopicTitle(topic?.sessionId, deviceId, topic?.title);
+      const root = listedTitle ? undefined : await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
       if (!isCurrent()) return;
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
@@ -151,8 +152,8 @@ export function RemoteBotDmThreadHost({
         rootSessionId,
         rootClientId,
         threadSessionId: knownSessionId,
-        title: topicTabTitle(getConfirmedDmTopicTitle(knownSessionId, deviceId) ?? topic?.title
-          ?? remoteProjectsStore.getDeviceSessions(deviceId).find((session) => session.id === knownSessionId)?.title)
+        title: topicTabTitle(getConfirmedDmTopicTitle(knownSessionId, deviceId, topic?.title
+          ?? remoteProjectsStore.getDeviceSessions(deviceId).find((session) => session.id === knownSessionId)?.title))
           ?? newTopicTitle(root?.content),
         deviceId,
         ...(deviceName ? { deviceName } : {}),

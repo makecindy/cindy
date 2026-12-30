@@ -181,9 +181,8 @@ describe('plugin engine account background status cadence', () => {
       vi.setSystemTime(t0 + minute * 60_000);
       readPluginEnginePoolModels(PROVIDER, undefined, { allowStale: true });
       await readPluginEnginePoolAccountUsages(PROVIDER);
-      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER }, { staleWhileRevalidate: true });
       if (minute % 5 === 0) {
-        await readPluginEnginePoolView(PROVIDER, undefined, { background: true });
+        await readPluginEnginePoolView(PROVIDER, undefined, minute % 10 === 0 ? 'background' : { background: true });
         await warmPluginEnginePoolAccounts(PROVIDER, { background: true });
       }
       await Promise.resolve();
@@ -193,6 +192,20 @@ describe('plugin engine account background status cadence', () => {
     expect(h.workerStarts).toBe(1);
     expect(readStatusSpy.mock.calls.every(([, dir]) => dir === undefined)).toBe(true);
     expect(readPluginEnginePoolModels(PROVIDER, undefined, { allowStale: true }).map(model => model.id)).toEqual(['gemini-4-neon']);
+
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    readStatusSpy.mockClear();
+    const swrStart = t0 + 60 * 60_000;
+    vi.setSystemTime(swrStart);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    readStatusSpy.mockClear();
+    for (let minute = 1; minute <= 59; minute += 1) {
+      vi.setSystemTime(swrStart + minute * 60_000);
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER }, { staleWhileRevalidate: true });
+      await Promise.resolve();
+    }
+    expect(readStatusSpy).toHaveBeenCalledTimes(5);
+    expect(readStatusSpy.mock.calls.every(([, dir]) => dir === undefined)).toBe(true);
   });
 
   it('uses the 3-minute active cadence while an account is running or had recent task activity', async () => {

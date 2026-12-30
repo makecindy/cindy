@@ -86,6 +86,7 @@ import {
   collectQueuedAttachmentRefs,
 } from '../maker-ipc/normalizeAttachments.desktop';
 import { QueuedAttachmentOwnershipRegistry } from '../maker-ipc/queuedAttachmentOwnership';
+import { agentNetMediaBackendError } from '../device-link/agentNetMediaFailure.js';
 import { buildAttachmentOssRef, buildLegacyAttachmentOssRef } from '../../shared/attachmentOssRef';
 import { buildPeerAttachmentRef } from '@cindy/device-link';
 import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment';
@@ -255,6 +256,41 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
     await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject(failure);
     expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it('limits media backend warnings per reason across attachment send paths', async () => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    const file = { type: 'file', path: ref };
+    const message = { type: 'user', content: [file] };
+    const failure = {
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (media_backend_unavailable)',
+    };
+    const send = () => materializeDirectSendOssAttachments('sess-1', message, undefined);
+    const backendWarnings = () => warn.mock.calls.filter(([event]) => event === 'media_backend_unavailable');
+    const identityWarning = ['media_backend_unavailable', 'identity_unavailable'];
+    const certWarning = ['media_backend_unavailable', 'cert_expired'];
+
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      downloadToFile.mockRejectedValue(agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'identity_unavailable'));
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning]);
+
+      vi.advanceTimersByTime(59_999);
+      await expect(materializeQueuedOssAttachmentsDeferred('sess-2', { files: [file] })).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning]);
+
+      downloadToFile.mockRejectedValueOnce(agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'cert_expired'));
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning, certWarning]);
+
+      vi.advanceTimersByTime(1);
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning, certWarning, identityWarning]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
