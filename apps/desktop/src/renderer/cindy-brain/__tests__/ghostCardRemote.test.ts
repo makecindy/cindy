@@ -125,6 +125,22 @@ describe('remote plugin cards', () => {
     expect(parseRemoteMediaUrl(remoteImage)).toEqual({ origin: { kind: 'device', deviceId: 'host' }, origUrl: image });
   });
 
+  it('leaves text, form values and style-looking text of a remote card alone', async () => {
+    const { api } = stubApi();
+    const image = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const form = `{&quot;note&quot;:&quot;background: url(${image})&quot;,&quot;src&quot;:&quot; src=\\&quot;${image}\\&quot;&quot;}`;
+    const untouched = `<div data-ghost-form="${form}" title="url(${image})"></div><p>background: url(${image})</p><code>src="${image}"</code>`;
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'xd-mivo', height: 120, revision: 'rev', externalLinks: false,
+      html: `<style>.a{background:url('${image}')}</style><img src="${image}" alt=""/>${untouched}` } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'text');
+    await flush();
+    const entry = getGhostCardEntry('text');
+    const html = entry?.status === 'ready' ? entry.html : '';
+    const remoteImage = toRemoteMediaPreviewUrl(rewriteToRemoteMedia(image, 'host'));
+    expect(html).toBe(`<style>.a{background:url('${remoteImage}')}</style><img src="${remoteImage}" alt=""/>${untouched}`);
+  });
+
   it.each(['draft', 'sent'] as const)('keeps the pictures, attachments and text of a remote %s mail unchanged', async (state) => {
     const { api } = stubApi();
     const url = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
