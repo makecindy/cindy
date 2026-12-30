@@ -157,10 +157,19 @@ describe('position of the last reply the home computer has saved', () => {
 
 describe('companion reply that arrives while the topic is collapsed', () => {
   const viewportHeight = 600;
+  const nativeScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
   let panelWidth = 440;
+  let rowsSettled = true;
   let replyHeight = 40;
+  let earlierHeight = 40;
   let observers: Set<() => void>;
-  const rowHeight = (row: Element) => (panelWidth === 0 ? 3_000 : row.textContent?.includes('Late') ? replyHeight : 40);
+  const rowHeight = (row: Element) => {
+    if (panelWidth === 0) return 3_000;
+    if (!rowsSettled) return 700;
+    const key = row.getAttribute('data-render-item-key');
+    if (key?.includes('late')) return replyHeight;
+    return key?.includes('reply') ? earlierHeight : 40;
+  };
   const rows = (root: ParentNode) => [...root.querySelectorAll('[data-render-item-key]')];
   const contentHeight = (root: ParentNode) => rows(root).reduce((sum, row) => sum + rowHeight(row), 0);
   const isScroller = (node: Element) => node.hasAttribute('data-scroll-container');
@@ -174,7 +183,9 @@ describe('companion reply that arrives while the topic is collapsed', () => {
 
   beforeEach(() => {
     panelWidth = 440;
+    rowsSettled = true;
     replyHeight = 40;
+    earlierHeight = 40;
     observers = new Set();
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     vi.stubGlobal('ResizeObserver', class {
@@ -191,55 +202,170 @@ describe('companion reply that arrives while the topic is collapsed', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return Math.max(isScroller(this) ? viewportHeight : 0, contentHeight(this));
     });
+    vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(function (this: Element, top: number) {
+      nativeScrollTop.set!.call(this, isScroller(this) ? Math.max(0, Math.min(top, this.scrollHeight - viewportHeight)) : top);
+    });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const scroller = this.closest('[data-scroll-container]');
       if (!scroller || isScroller(this)) return new DOMRect(0, 0, panelWidth, viewportHeight);
       const all = rows(scroller);
-      const index = all.indexOf(this);
+      const row = this.closest('[data-render-item-key]') ?? this;
+      const index = all.indexOf(row);
       const top = all.slice(0, Math.max(0, index)).reduce((sum, row) => sum + rowHeight(row), 0);
-      return new DOMRect(0, top - scroller.scrollTop, panelWidth, index < 0 ? contentHeight(this) : rowHeight(this));
+      return new DOMRect(0, top - scroller.scrollTop, panelWidth, index < 0 ? contentHeight(this) : rowHeight(row));
     });
   });
 
-  const reopenAfterReply = async (sessionId: string) => {
-    const view = render(stream({ sessionId, messages: asked }));
-    await resize();
+  const scrollerOf = (view: ReturnType<typeof render>) => view.container.querySelector<HTMLElement>('[data-scroll-container]')!;
+  const lowest = (scroller: HTMLElement) => scroller.scrollHeight - viewportHeight;
+  const browserScroll = async (scroller: HTMLElement, top: number) => {
+    nativeScrollTop.set!.call(scroller, Math.max(0, Math.min(top, lowest(scroller))));
+    fireEvent.scroll(scroller);
+    await nextFrame();
+  };
+  const orders = ['width callback', 'scroll event before rows settle'] as const;
+  type First = typeof orders[number];
+  const collapse = async (view: ReturnType<typeof render>, props: Parameters<typeof stream>[0]) => {
     panelWidth = 0;
-    view.rerender(stream({ sessionId, messages: asked, onBotReadThrough: undefined }));
+    view.rerender(stream({ ...props, onBotReadThrough: undefined }));
     await resize();
     onRead.mockClear();
-    view.rerender(stream({ sessionId, messages: answered, onBotReadThrough: undefined }));
-    await resize();
-    panelWidth = 440;
-    view.rerender(stream({ sessionId, messages: answered }));
-    await nextFrame();
-    await resize();
-    return view.container.querySelector<HTMLElement>('[data-scroll-container]')!;
   };
+  const reopen = async (view: ReturnType<typeof render>, props: Parameters<typeof stream>[0], first: First, widthCallback = true) => {
+    const scroller = scrollerOf(view);
+    panelWidth = 440;
+    if (first === 'scroll event before rows settle') {
+      rowsSettled = false;
+      await browserScroll(scroller, scroller.scrollTop);
+      rowsSettled = true;
+      await browserScroll(scroller, scroller.scrollTop);
+    }
+    view.rerender(stream(props));
+    await nextFrame();
+    if (widthCallback) await resize();
+    return scroller;
+  };
+  const receiveWhileCollapsed = async (props: Parameters<typeof stream>[0]) => {
+    const view = render(stream({ ...props, messages: asked }));
+    await resize();
+    await collapse(view, { ...props, messages: asked });
+    view.rerender(stream({ ...props, messages: answered, onBotReadThrough: undefined }));
+    await resize();
+    return view;
+  };
+  const reopenAfterReply = async (sessionId: string, first: First, widthCallback = true) =>
+    reopen(await receiveWhileCollapsed({ sessionId }), { sessionId, messages: answered }, first, widthCallback);
 
-  it('is read once the topic is open again and the whole reply is on screen', async () => {
-    await reopenAfterReply('short-reply');
+  it.each(orders)('is read once the topic is open again and the whole reply is on screen, %s first', async (first) => {
+    await reopenAfterReply(`short-reply-${first}`, first);
     expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
   });
 
-  it('stays unread in a background window until the window is focused', async () => {
+  it('is read once the reader scrolls down even if no width callback ever comes', async () => {
+    const scroller = await reopenAfterReply('no-width-callback', 'scroll event before rows settle', false);
+    fireEvent.wheel(scroller, { deltaY: 200 });
+    await browserScroll(scroller, lowest(scroller));
+    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+
+  it('is read once it is open again when the list also moved by itself while collapsed', async () => {
+    const view = await receiveWhileCollapsed({ sessionId: 'moved-while-collapsed' });
+    await browserScroll(scrollerOf(view), 5_000);
+    await reopen(view, { sessionId: 'moved-while-collapsed', messages: answered }, 'width callback');
+    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+
+  it.each(orders)('stays unread in a background window until the window is focused, %s first', async (first) => {
     focused = false;
-    await reopenAfterReply('background-window');
+    await reopenAfterReply(`background-window-${first}`, first);
     expect(onRead).not.toHaveBeenCalled();
     focused = true;
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
   });
 
-  it('stays unread while the end of a long reply is below the screen', async () => {
+  it.each(orders)('stays unread while the end of a long reply is below the screen, %s first', async (first) => {
     replyHeight = 2_000;
-    const scroller = await reopenAfterReply('long-reply');
+    const scroller = await reopenAfterReply(`long-reply-${first}`, first);
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(onRead).not.toHaveBeenCalled();
-    scroller.scrollTop = scroller.scrollHeight - viewportHeight;
     fireEvent.wheel(scroller, { deltaY: 200 });
-    fireEvent.scroll(scroller);
-    await nextFrame();
+    await browserScroll(scroller, lowest(scroller));
     expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+
+  it.each([
+    ['short', 40, true, 1_520],
+    ['long', 2_000, false, 2_024],
+  ])('comes back to a %s reply after leaving the page while collapsed', async (label, height, read, top) => {
+    replyHeight = height;
+    earlierHeight = 2_000;
+    const sessionId = `left-${label}`;
+    const view = await receiveWhileCollapsed({ sessionId });
+    view.unmount();
+    panelWidth = 440;
+    const scroller = scrollerOf(render(stream({ sessionId, messages: answered })));
+    await resize();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    if (read) expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+    else expect(onRead).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(top);
+  });
+
+  it.each(orders.flatMap(first => [[40, first], [2_000, first]] as const))(
+    'lets the reader scroll up after a reply %i high was measured again, %s first', async (height, first) => {
+      replyHeight = height;
+      earlierHeight = 2_000;
+      const scroller = await reopenAfterReply(`scroll-up-${height}-${first}`, first);
+      onRead.mockClear();
+      fireEvent.wheel(scroller, { deltaY: -900 });
+      await browserScroll(scroller, 900);
+      await resize();
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect(scroller.scrollTop).toBe(900);
+      expect(onRead).not.toHaveBeenCalled();
+    });
+
+  it('lets the reader drag the scrollbar up before the reply is measured again', async () => {
+    earlierHeight = 2_000;
+    const props = { sessionId: 'drag-first', messages: answered };
+    const view = await receiveWhileCollapsed(props);
+    const scroller = scrollerOf(view);
+    panelWidth = 440;
+    fireEvent.mouseDown(scroller, { clientX: panelWidth + 5 });
+    await browserScroll(scroller, 900);
+    fireEvent.mouseUp(window);
+    view.rerender(stream(props));
+    await resize();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(scroller.scrollTop).toBe(900);
+    expect(onRead).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['the main chat of a companion', { simplifiedBotConversation: true }],
+    ['an ordinary session', { onBotReadThrough: undefined }],
+  ])('%s that is collapsed and opened again', (label, props) => {
+    it.each([
+      ['at the latest reply', undefined, asked, 1_480, orders[0]],
+      ['at the latest reply', undefined, asked, 1_480, orders[1]],
+      ['at the latest reply, with a new one', undefined, answered, 1_520, orders[0]],
+      ['at the latest reply, with a new one', undefined, answered, 1_520, orders[1]],
+      ['in the middle', 900, asked, 900, orders[0]],
+      ['in the middle, with a new reply', 900, answered, 900, orders[0]],
+    ] as const)('keeps the place of a reader %s', async (place, top, messages, expected, first) => {
+      earlierHeight = 2_000;
+      const session = { ...props, sessionId: `${label}-${place}-${first}` };
+      const view = render(stream({ ...session, messages: asked }));
+      await resize();
+      if (top !== undefined) {
+        fireEvent.wheel(scrollerOf(view), { deltaY: top - 1_480 });
+        await browserScroll(scrollerOf(view), top);
+      }
+      await collapse(view, { ...session, messages: asked });
+      view.rerender(stream({ ...session, messages, onBotReadThrough: undefined }));
+      await resize();
+      expect((await reopen(view, { ...session, messages }, first)).scrollTop).toBe(expected);
+    });
   });
 });

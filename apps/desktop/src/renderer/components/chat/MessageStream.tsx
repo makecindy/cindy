@@ -5006,6 +5006,10 @@ export function MessageStream({
         refreshViewportAnchor(true);
         return;
       }
+      if (turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
+        resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       const items = itemsRef.current;
       const container = scrollRef.current;
       const fastBottomOnLeave =
@@ -6830,8 +6834,8 @@ export function MessageStream({
         const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
         const rect = target?.getBoundingClientRect();
         if (
-          draggingScrollbar || !rect?.height ||
-          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+          draggingScrollbar || (!turnTopAnchoredWhileCollapsedRef.current && (!rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0))
         ) {
           turnTopAnchoredKeyRef.current = null;
           setIsTurnTopAnchored(false);
