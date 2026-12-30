@@ -91,7 +91,6 @@ import {
 import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSettings';
 import {
   getDraft,
-  getDraftForOwnerPreferenceSync,
   applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
@@ -108,8 +107,13 @@ import {
 import {
   applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
-  buildNewMakerDraftMirrorPayload,
 } from '@/state/appDefaultModelMirror';
+import {
+  canSendHostDefaultsSync,
+  hydrateHostNewMakerDefaults,
+  syncHostDefaultsRecordingForOwner,
+  syncNewMakerPrefs,
+} from '@/state/hostNewMakerDefaultsSync';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
@@ -177,28 +181,6 @@ function applyRemoteWorkerRolesMutation(payload: {
   );
 }
 
-function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
-  const owner = getDataOwnerGeneration();
-  const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
-  if (!draft) return;
-  const built = buildNewMakerDraftMirrorPayload({
-    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    draft,
-    appDefaultModelRequestId,
-  });
-  if (!built) return;
-  const { payload } = built;
-  const cc = draft.lastByVendor.cc;
-  window.electronAPI.syncDesktopCcPrefs({
-    model: cc.model,
-    effort: cc.effort,
-    permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
-    fastMode: (draft.fastModeByModel[cc.model] ?? false),
-    providerId: cc.providerId ?? null,
-  }, payload.ownerStamp);
-  window.electronAPI.syncNewMakerDraft(payload);
-}
-
 function MakerBootstrap() {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch, canEnterApp, mode, dataOwnerGeneration } = useAuth();
   const { effectiveLocale } = useLocale();
@@ -242,6 +224,8 @@ function MakerBootstrap() {
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
   useEffect(() => {
     if (window.electronAPI?.hostClientMode !== true) return;
+    syncHostDefaultsRecordingForOwner();
+    void hydrateHostNewMakerDefaults(true);
     void syncHostModelFavoritesForActiveOwner(true);
   }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
@@ -285,7 +269,7 @@ export function App() {
     makerChatStore.initGlobalListeners();
 
     syncNewMakerPrefs();
-    return subscribeDraft(syncNewMakerPrefs);
+    return subscribeDraft(() => syncNewMakerPrefs(undefined, true));
   }, []);
 
   useEffect(() => {
@@ -328,13 +312,35 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const sync = () => {
-      window.electronAPI.syncProviderModelMemory(snapshotForSeed());
-      syncNewMakerPrefs();
+    const hostApi = window.electronAPI?.hostClientMode === true ? window.electronAPI.hostNewMakerDefaults : undefined;
+    if (!hostApi) return;
+    syncHostDefaultsRecordingForOwner();
+    queueMicrotask(() => {
+      void hydrateHostNewMakerDefaults(true);
+    });
+    const offChanged = hostApi.onChanged((_defaults, stamp) => {
+      if (stamp && !isDataOwnerPushStampCurrent(stamp)) return;
+      void hydrateHostNewMakerDefaults(false);
+    });
+    const offConnection = window.electronAPI?.hostConnection?.onStateChanged((state) => {
+      if (state.status === 'connected') void hydrateHostNewMakerDefaults(false);
+    });
+    return () => {
+      offChanged();
+      offConnection?.();
     };
-    sync();
-    const offLocal = subscribeProviderModelMemory(sync);
-    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs());
+  }, []);
+
+  useEffect(() => {
+    const sync = (fromLocalEdit = false) => {
+      if (canSendHostDefaultsSync(getDataOwnerGeneration())) {
+        window.electronAPI.syncProviderModelMemory(snapshotForSeed());
+      }
+      syncNewMakerPrefs(undefined, fromLocalEdit);
+    };
+    sync(false);
+    const offLocal = subscribeProviderModelMemory(() => sync(true));
+    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs(undefined, true));
     return () => {
       offLocal();
       offRemote();
