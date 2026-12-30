@@ -15,6 +15,7 @@ type HttpServersTask = Pick<StartSessionOptions,
 interface HttpServersInput {
   codexPath: string;
   cwd: string;
+  timeoutMs?: number;
   onLocalProcess?(child: ChildProcess): void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
@@ -55,11 +56,11 @@ async function readHttpServers(input: HttpServersInput): Promise<ConfiguredHttpS
     const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`);
     const finish = (settle: () => void) => {
       clearTimeout(timer);
-      child.kill();
+      child.kill('SIGKILL');
       settle();
     };
     const fail = (code: ReadFailureCode, failedStage = stage) => finish(() => reject(new HttpServersReadError(failedStage, code)));
-    const timer = setTimeout(() => fail('timeout'), READ_TIMEOUT_MS);
+    const timer = setTimeout(() => fail('timeout'), input.timeoutMs ?? READ_TIMEOUT_MS);
     child.on('error', () => fail('start-failed', 'start'));
     child.on('close', () => fail('exited'));
     child.stdin.on('error', () => fail('exited'));

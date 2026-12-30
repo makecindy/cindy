@@ -16,7 +16,13 @@ vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: () => {
     const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { spawned.killed += 1; },
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      pid: 1, exitCode: null, signalCode: null as string | null,
+      kill: () => {
+        spawned.killed += 1;
+        child.signalCode = 'SIGTERM';
+        child.emit('exit', null, 'SIGTERM');
+      },
     });
     spawned.children.push(child);
     child.stdin.on('data', (chunk: Buffer) => {

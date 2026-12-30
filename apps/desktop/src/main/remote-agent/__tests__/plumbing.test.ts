@@ -583,7 +583,9 @@ describe('remote AgentSessionHandle close', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it.each(['close', 'detach'] as const)('releases local resources before account-boundary %s notification settles', async (mode) => {
+  it.each([
+    ['close', 'account-boundary'], ['detach', 'account-boundary'], ['close', 'app-quit'], ['detach', 'app-quit'],
+  ] as const)('releases local resources before the %s notification settles (%s)', async (mode, reason) => {
     let failRemote!: (error: Error) => void;
     const remote = new Promise<void>((_resolve, reject) => { failRemote = reject; });
     const close = vi.fn(() => remote);
@@ -595,17 +597,17 @@ describe('remote AgentSessionHandle close', () => {
       workspace: new ExecutorWorkspace({ workingDir: root }),
       recordApproval: () => undefined, newId: () => 'req', dispose, log: { warn },
     });
-    const closing = controller.handle[mode]!({ reason: 'account-boundary' });
+    const closing = controller.handle[mode]!({ reason });
     const outcome = Promise.allSettled([closing]);
     const remoteError = new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(close).toHaveBeenCalledWith(mode, 'account-boundary');
+      expect(close).toHaveBeenCalledWith(mode, reason);
       expect(dispose).toHaveBeenCalledOnce();
       expect(await controller.handle.events()[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
       failRemote(remoteError);
       expect(await outcome).toEqual([{ status: 'fulfilled', value: undefined }]);
-      expect(warn).toHaveBeenCalledWith(expect.any(String), { error: String(remoteError) });
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { reason, error: String(remoteError) });
     } finally {
       failRemote(remoteError);
       await outcome;

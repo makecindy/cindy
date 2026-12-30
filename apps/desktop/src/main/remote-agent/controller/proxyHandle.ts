@@ -496,15 +496,13 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     deps.cancelPendingConfirmations?.();
     const reason = opts?.reason ?? 'navigation';
     const wireReason: RemoteAgentTeardownReason = reason;
-    if (reason === 'account-boundary') {
+    if (reason === 'account-boundary' || reason === 'app-quit') {
       const [remote, local] = await Promise.allSettled([
         Promise.resolve().then(() => link.close(mode, wireReason)),
         dispose(finalEvent),
       ]);
       if (remote.status === 'rejected') {
-        deps.log?.warn('remote agent: account-boundary close notification failed', {
-          error: String(remote.reason),
-        });
+        deps.log?.warn('remote agent: close notification failed', { reason, error: String(remote.reason) });
       }
       if (local.status === 'rejected') throw local.reason;
       return;

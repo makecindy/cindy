@@ -2105,6 +2105,33 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.closes).toBe(closes);
   });
 
+  it('stops the local command process on app quit even when the other computer does not answer', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    intercept = (request) => (request.op === 'close' ? answered.then(() => host.handle(CONTROLLER, request)) : undefined);
+    let stopped!: () => void;
+    const stopping = new Promise<void>((resolve) => { stopped = resolve; });
+    const closeRelay = vi.spyOn(ExecServerRelay.prototype, 'close').mockReturnValue(stopping);
+    try {
+      const handle = await startRemoteAgentSession('codex', { sessionId: randomUUID(), workingDir: project, model: 'm1' }, {
+        ...deps(newPool()), codexPath: () => path.join(root, 'unused-codex'),
+      });
+      opened.push(handle);
+      let finished = false;
+      const quitting = handle.detach!({ reason: 'app-quit' }).then(() => { finished = true; });
+      await vi.waitFor(() => expect(closeRelay).toHaveBeenCalledOnce());
+      answer();
+      await vi.waitFor(() => expect(host.activeControllers()).toEqual([]));
+      expect(finished).toBe(false);
+      stopped();
+      await quitting;
+    } finally {
+      answer();
+      stopped();
+      closeRelay.mockRestore();
+    }
+  });
+
   it('closing during a release waits for it and stays quiet', async () => {
     const pool = newPool();
     const a = await start(pool);

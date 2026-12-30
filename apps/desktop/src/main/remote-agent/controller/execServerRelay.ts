@@ -35,6 +35,7 @@ import { localStartEnvironment } from './execServerEnvironment';
 import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 import { execServerInvocation } from './execServerInvocation';
+import { stopExecServer } from './execServerProcess';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
@@ -493,6 +494,7 @@ export class ExecServerRelay {
   private flushing: Promise<void> | null = null;
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
+  private readonly stopping = new Set<Promise<void>>();
   private readonly unsupportedMethods = new Set<string>();
   private configReadFailure?: 'unreadable' | 'error-reply';
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
@@ -543,8 +545,12 @@ export class ExecServerRelay {
     for (const connId of [...this.connections.keys()]) this.dropConnection(connId, false);
   }
 
-  close(): void {
-    if (this.closed) return;
+  async close(): Promise<void> {
+    if (!this.closed) this.closeConnections();
+    await Promise.all(this.stopping);
+  }
+
+  private closeConnections(): void {
     this.closed = true;
     for (const connId of [...this.connections.keys()]) this.dropConnection(connId, false);
     const stats = this.stats();
@@ -624,7 +630,7 @@ export class ExecServerRelay {
     child.stdin.on('error', (error) => {
       if (connection.closed) return;
       this.deps.log?.warn('remote agent: exec-server input closed', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
-      child.kill();
+      this.stop(child);
     });
     child.on('error', (error) => {
       if (this.connections.get(connId) !== connection) return;
@@ -1029,13 +1035,15 @@ export class ExecServerRelay {
     connection.configReads.clear();
     connection.abort.abort();
     this.connections.delete(connId);
-    try {
-      connection.child.stdin.end();
-      connection.child.kill();
-    } catch {
-    }
+    this.stop(connection.child);
     if (notifyRemote) this.send({ connId, kind: 'close' });
     this.settleWork(hadWork);
+  }
+
+  private stop(child: ChildProcessWithoutNullStreams): void {
+    const stopped = stopExecServer(child);
+    this.stopping.add(stopped);
+    void stopped.then(() => this.stopping.delete(stopped));
   }
 
   private sendMessage(connId: string, data: string, onDelivered?: () => void): void {
