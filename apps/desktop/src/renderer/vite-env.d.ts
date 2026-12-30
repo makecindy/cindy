@@ -1366,8 +1366,8 @@ interface ElectronAPI {
     openAssistant(): Promise<'opened' | 'unavailable'>;
   };
   hostSwitch?: {
-    get(): Promise<boolean>;
-    set(enabled: boolean): Promise<boolean>;
+    get(): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
     relaunch(): Promise<boolean>;
   };
   readonly mcpAppRetentionV2?: boolean;

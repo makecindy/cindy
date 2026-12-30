@@ -5972,6 +5972,7 @@
       "confirmTitle": "转由 Cindy 后台服务乎？",
       "confirmDescription": "Cindy 将先重启而后转，其间请重启电脑一次。既转，则不可复归旧版 Cindy，此机诸账号皆同转。",
       "confirmAction": "启之并重启 Cindy",
+      "notStarted": "前次未能始转，此设已自闭，Cindy 如常可用。可再试之。",
       "disabled": "已闭，此机不转",
       "failed": "此设未能存，请再试"
     },

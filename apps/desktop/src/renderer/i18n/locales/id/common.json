@@ -6019,6 +6019,7 @@
       "confirmTitle": "Beralih ke layanan latar belakang Cindy?",
       "confirmDescription": "Cindy dimulai ulang dan memulai peralihan, lalu meminta Anda memulai ulang komputer satu kali. Setelah itu, Anda tidak bisa kembali ke versi lama Cindy. Semua akun di komputer ini beralih bersamaan.",
       "confirmAction": "Aktifkan dan mulai ulang Cindy",
+      "notStarted": "Peralihan tidak dapat dimulai terakhir kali, jadi pengaturan ini dinonaktifkan. Anda tetap dapat menggunakan Cindy seperti biasa atau mencoba lagi.",
       "disabled": "Dinonaktifkan. Komputer ini tidak akan beralih",
       "failed": "Pengaturan ini tidak dapat disimpan. Coba lagi"
     },

@@ -147,7 +147,7 @@ if (scenario === 'open-url') {
   };
 }
 if (scenario === 'handover-switch') {
-  const { packaged, argv = [], unused = false } = JSON.parse(process.env.HANDOVER_SWITCH);
+  const { packaged, argv = [], unused = false, broken = false } = JSON.parse(process.env.HANDOVER_SWITCH);
   process.argv.push(...argv);
   if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
   const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));
@@ -162,13 +162,22 @@ if (scenario === 'handover-switch') {
     managedHandoverStarted: launcher.managedHandoverStarted,
     async enterManagedDesktop(_input, _resources, verify, result) {
       await verify();
+      if (broken) {
+        steps.push('refused');
+        throw new (require('@cindy/maker-core/handover-gate').AdmissionError)('HANDOVER_UNVERIFIED');
+      }
       steps.push(result ?? 'entered');
       return 'retire';
     },
   };
-  boundaries['./cindy-make/versionStartup.js'].prepareCindyVersionStartup = () => {
+  const finish = () => {
     writeFileSync(receipt, JSON.stringify({ steps, argv: process.argv.slice(2) }), { flag: 'wx' });
     process.exit(0);
+  };
+  boundaries['./cindy-make/versionStartup.js'].prepareCindyVersionStartup = finish;
+  boundaries.electron.dialog.showErrorBox = () => {
+    steps.push('told');
+    finish();
   };
 }
 require(entry);

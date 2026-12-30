@@ -9,17 +9,18 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: (name: string, run: () => unknown) => { mocks.handlers.set(name, run); } } }));
 vi.mock('../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: mocks.installed }));
 vi.mock('../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.trusted }));
-vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), error: vi.fn() }) }));
+vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
-import { registerHandoverSwitchIpc } from '../hostHandoverSwitchIpc.js';
+import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from '../hostHandoverSwitchIpc.js';
 
 let open: boolean;
-const current = (offered = true) => ({ offered, open: () => open, withdrawn: () => false,
+let failed: boolean;
+const current = (offered = true) => ({ offered, open: () => open, withdrawn: () => false, failed: () => failed, abandon: vi.fn(),
   choose: vi.fn((next: boolean) => { open = next; }) });
 const call = (name: string, value?: unknown) => mocks.handlers.get(`update-host-switch-${name}`)!({}, value);
 
 beforeEach(() => {
-  open = false;
+  open = failed = false;
   mocks.handlers.clear();
   mocks.app.isPackaged = true;
   vi.clearAllMocks();
@@ -45,8 +46,11 @@ it('reads and saves the choice, and restarts only when asked', () => {
   const choice = current();
   mocks.installed.mockReturnValue(choice);
   registerHandoverSwitchIpc(true);
-  expect(call('get')).toBe(false);
-  expect(call('set', true)).toBe(true);
+  expect(call('get')).toEqual({ enabled: false, failed: false });
+  failed = true;
+  expect(call('get')).toEqual({ enabled: false, failed: true });
+  failed = false;
+  expect(call('set', true)).toEqual({ enabled: true, failed: false });
   expect(mocks.app.relaunch).not.toHaveBeenCalled();
   call('relaunch');
   expect(mocks.app.relaunch).toHaveBeenCalledExactlyOnceWith({ args: process.argv.slice(1) });
@@ -66,5 +70,14 @@ it('answers only the app window', () => {
     expect(() => call(name, value)).toThrow('PERMISSION_DENIED');
   }
   expect(choice.choose).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+});
+
+it.each([['off', 1], ['unsaved', 0], ['refused', 0]] as const)('reopens Cindy after a switch that could not begin only when the switch is off again (%s)', (outcome, times) => {
+  const choice = current();
+  choice.abandon.mockReturnValue(outcome);
+  mocks.installed.mockReturnValue(choice);
+  reopenAfterFailedSwitch();
+  expect(mocks.app.relaunch).toHaveBeenCalledTimes(times);
   expect(mocks.app.quit).not.toHaveBeenCalled();
 });

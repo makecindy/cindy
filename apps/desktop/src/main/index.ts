@@ -173,6 +173,7 @@ async function startDesktop(): Promise<void> {
     const handoverSwitch = installHandoverSwitch({
       packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
       appData, region: CURRENT_CINDY_REGION, argv: process.argv,
+      started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
     });
     const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
@@ -183,9 +184,11 @@ async function startDesktop(): Promise<void> {
     handover.checking('service-registration-stat');
     service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
-    if (!service && verify && CURRENT_CINDY_REGION !== 'dev' && (result !== undefined || managedHandoverStarted({
+    const switchable = !service && verify && CURRENT_CINDY_REGION !== 'dev';
+    const switching = switchable && (result !== undefined || managedHandoverStarted({
       source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
-    }, handover.record) || handoverSwitch.open())) {
+    }, handover.record));
+    if (switching || (switchable && handoverSwitch.open())) {
       handover.select('managed');
       handover.checking('managed-route');
       const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
@@ -196,7 +199,11 @@ async function startDesktop(): Promise<void> {
       }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
         await app.whenReady();
         safeStorage.isEncryptionAvailable();
-      }));
+      })).catch((error: unknown) => {
+        if (switching || handoverSwitch.abandon() === 'refused') throw error;
+        handover.reject(error);
+        return 'legacy' as const;
+      });
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }

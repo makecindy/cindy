@@ -5972,6 +5972,7 @@
       "confirmTitle": "轉由 Cindy 背景服務乎？",
       "confirmDescription": "Cindy 將先重啟而後轉，其間請重啟電腦一次。既轉，則不可復歸舊版 Cindy，此機諸帳號皆同轉。",
       "confirmAction": "啟之並重啟 Cindy",
+      "notStarted": "前次未能始轉，此設已自閉，Cindy 如常可用。可再試之。",
       "disabled": "已閉，此機不轉",
       "failed": "此設未能存，請再試"
     },

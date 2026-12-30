@@ -22,8 +22,8 @@ const busy = vi.fn();
 const control = () => screen.getByRole('switch');
 const checked = () => control().getAttribute('aria-checked');
 
-async function open(value: boolean) {
-  hostSwitch.get.mockResolvedValue(value);
+async function open(enabled: boolean, failed = false) {
+  hostSwitch.get.mockResolvedValue({ enabled, failed });
   render(<I18nextProvider i18n={i18n}><MemoryRouter><ConfirmDialogProvider><HostSwitchCell /></ConfirmDialogProvider></MemoryRouter></I18nextProvider>);
   await waitFor(() => expect(control().hasAttribute('disabled')).toBe(false));
 }
@@ -37,7 +37,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
-  hostSwitch.set.mockImplementation(async (value: boolean) => value);
+  hostSwitch.set.mockImplementation(async (enabled: boolean) => ({ enabled, failed: false }));
   busy.mockResolvedValue(false);
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { hostSwitch, anyActivityBlockingRelaunch: busy } });
 });
@@ -76,6 +76,16 @@ it.each([true, 'unknown'] as const)('asks before restarting over running work (%
   expect(hostSwitch.set).toHaveBeenCalledExactlyOnceWith(true);
   expect(hostSwitch.relaunch).not.toHaveBeenCalled();
   expect(checked()).toBe('true');
+});
+
+it('says why it turned itself off until the user tries again', async () => {
+  await open(false, true);
+  expect(screen.getByText(copy.notStarted)).toBeTruthy();
+  expect(screen.queryByText(copy.description)).toBeNull();
+  fireEvent.click(control());
+  await click(copy.confirmAction);
+  await screen.findByText(copy.description);
+  expect(screen.queryByText(copy.notStarted)).toBeNull();
 });
 
 it('turns off right away without a restart', async () => {

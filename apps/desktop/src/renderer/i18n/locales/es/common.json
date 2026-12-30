@@ -6111,6 +6111,7 @@
       "confirmTitle": "¿Cambiar al servicio en segundo plano de Cindy?",
       "confirmDescription": "Cindy se reinicia y empieza el cambio; después te pedirá reiniciar el equipo una vez. Luego no podrás volver a una versión anterior de Cindy. Todas las cuentas de este equipo cambian a la vez.",
       "confirmAction": "Activar y reiniciar Cindy",
+      "notStarted": "La última vez no se pudo iniciar el cambio, por lo que se desactivó. Puedes seguir usando Cindy con normalidad o intentarlo de nuevo.",
       "disabled": "Desactivado. Este equipo no cambiará",
       "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo"
     },

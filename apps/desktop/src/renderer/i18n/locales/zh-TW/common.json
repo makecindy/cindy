@@ -5972,6 +5972,7 @@
       "confirmTitle": "切換到 Cindy 背景服務？",
       "confirmDescription": "Cindy 會先重新啟動，然後開始切換，過程中會提示你重新啟動一次電腦。切換後無法退回舊版 Cindy，這台電腦上的所有帳號會一起切換。",
       "confirmAction": "開啟並重新啟動 Cindy",
+      "notStarted": "上次未能開始切換，開關已自動關閉，Cindy 可以照常使用。你可以再試一次。",
       "disabled": "已關閉，這台電腦不會切換",
       "failed": "無法儲存這項設定，請再試一次"
     },

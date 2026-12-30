@@ -13,7 +13,7 @@ let root: string;
 beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; switching?: boolean; adopted?: boolean };
+type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: boolean; switching?: boolean; adopted?: boolean };
 
 async function launch(name: string, { saved, switching, adopted, ...start }: Start) {
   const appData = path.join(root, name);
@@ -29,20 +29,22 @@ async function launch(name: string, { saved, switching, adopted, ...start }: Sta
     path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'handover-switch',
   ], { env: { ...process.env, HANDOVER_SWITCH: JSON.stringify(start), CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
     XDT_USER_DATA_DIR: '', XDT_DEVICE_ID_OVERRIDE: '', XDT_ISOLATED_NAME: '', XDT_ISOLATED: '' } });
-  return { ...JSON.parse(readFileSync(receipt, 'utf8')), kept: readdirSync(appData).filter(entry => entry.startsWith('.cindy')) };
+  const kept = readdirSync(appData).includes('.cindy-handover-switch-global.json') ? JSON.parse(readFileSync(file, 'utf8')) : null;
+  return { ...JSON.parse(readFileSync(receipt, 'utf8')), kept };
 }
 
-const FILE = ['.cindy-handover-switch-global.json'];
-const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: string[] }]> = [
+const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: object }]> = [
   ['a package that is off never looks at its Host', { packaged: 'off' }, { steps: [] }],
-  ['a package that is off starts switching once this computer opted in', { packaged: 'off', saved: true }, { steps: ['checked', 'entered'], kept: FILE }],
-  ['a package that is on respects a computer that opted out', { packaged: 'on', saved: false }, { steps: [], kept: FILE }],
+  ['a package that is off starts switching once this computer opted in', { packaged: 'off', saved: true }, { steps: ['checked', 'entered'], kept: { enabled: true } }],
+  ['a package that is on respects a computer that opted out', { packaged: 'on', saved: false }, { steps: [], kept: { enabled: false } }],
   ['a package that is on starts switching', { packaged: 'on' }, { steps: ['checked', 'entered'] }],
-  ['a stop package ignores a computer that opted in but has not begun', { packaged: 'stop', saved: true }, { steps: [], kept: FILE }],
+  ['a stop package ignores a computer that opted in but has not begun', { packaged: 'stop', saved: true }, { steps: [], kept: { enabled: true } }],
   ['a stop package lets a half-switched computer finish', { packaged: 'stop', switching: true }, { steps: ['checked', 'entered'] }],
   ['a stop package keeps a switched computer on its Host', { packaged: 'stop', adopted: true }, { steps: ['checked', 'entered', 'attached'] }],
   ['the outcome of a switch is always read', { packaged: 'off', argv: ['--profile-handover-result=CLIENT'] },
     { steps: ['checked', 'CLIENT'], argv: ['--profile-handover-result=CLIENT'] }],
+  ['a switch that cannot begin leaves Cindy open and turns itself off', { packaged: 'off', saved: true, broken: true }, { steps: ['checked', 'refused'], kept: { enabled: false, failed: true } }],
+  ['a half-switched computer that cannot go on is told instead', { packaged: 'off', switching: true, broken: true }, { steps: ['checked', 'refused', 'told'] }],
   ['the launch argument switches once and is not kept', { packaged: 'off', argv: [ARGUMENT, '--quiet'] }, { steps: ['checked', 'entered'], argv: ['--quiet'] }],
   ['the launch argument does nothing on a profile that was never used', { packaged: 'off', argv: [ARGUMENT], unused: true }, { steps: [] }],
   ['a package without a Host keeps its arguments', { packaged: null, argv: [ARGUMENT], unused: true }, { steps: [], argv: [ARGUMENT] }],
@@ -51,5 +53,5 @@ const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: st
 it('decides on every start whether this computer may touch its Host', async () => {
   const seen = await Promise.all(cases.map(([name, start]) => launch(name.replaceAll(' ', '-'), start)));
   expect(Object.fromEntries(cases.map(([name], index) => [name, seen[index]])))
-    .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: [], ...expected }])));
+    .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: null, ...expected }])));
 }, 60_000);

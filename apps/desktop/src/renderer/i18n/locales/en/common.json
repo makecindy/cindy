@@ -6033,6 +6033,7 @@
       "confirmTitle": "Switch to the Cindy background service?",
       "confirmDescription": "Cindy restarts and begins switching, then asks you to restart your computer once. After that, you can’t go back to an older version of Cindy. All accounts on this computer switch together.",
       "confirmAction": "Turn on and restart Cindy",
+      "notStarted": "Cindy couldn’t start switching last time, so this was turned off. You can keep using Cindy as usual, or try again.",
       "disabled": "Turned off. This computer won’t switch.",
       "failed": "Couldn’t save this setting. Try again."
     },

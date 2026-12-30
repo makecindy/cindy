@@ -5972,6 +5972,7 @@
       "confirmTitle": "切换到 Cindy 后台服务？",
       "confirmDescription": "Cindy 会先重启，然后开始切换，中途会提示你重启一次电脑。切换后不能退回旧版 Cindy，这台电脑上的所有账号会一起切换。",
       "confirmAction": "开启并重启 Cindy",
+      "notStarted": "上次没能开始切换，开关已自动关闭，Cindy 可以照常使用。你可以再试一次。",
       "disabled": "已关闭，这台电脑不会切换",
       "failed": "没能保存这项设置，请重试"
     },

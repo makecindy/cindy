@@ -6,12 +6,14 @@ export type PackagedHandover = 'off' | 'on' | 'stop';
 
 const ARGUMENT = '--handover-to-host';
 
-function readChoice(file: string): boolean | undefined {
+function readSaved(file: string): { enabled?: boolean; failed: boolean } {
   try {
-    const saved = readAtomicFileSync(file, { repair: false });
-    return saved === null ? undefined : JSON.parse(saved)?.enabled === true;
+    const text = readAtomicFileSync(file, { repair: false });
+    if (text === null) return { failed: false };
+    const saved = JSON.parse(text);
+    return { enabled: saved?.enabled === true, failed: saved?.failed === true };
   } catch {
-    return false;
+    return { enabled: false, failed: false };
   }
 }
 
@@ -30,20 +32,35 @@ export function createHandoverSwitch(input: {
   appData: string;
   region: string;
   argv: string[];
+  started: () => boolean;
 }) {
   const { packaged } = input;
   const file = join(input.appData, `.cindy-handover-switch-${input.region}.json`);
   const requested = packaged !== null && takeArgument(input.argv);
   let withdrawn = false;
+  const save = (state: { enabled: boolean; failed?: true }) => atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
   const open = () => packaged !== null && !withdrawn &&
-    (requested || (packaged !== 'stop' && (readChoice(file) ?? packaged === 'on')));
+    (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? packaged === 'on')));
   return {
     open,
     offered: packaged === 'off' || packaged === 'on',
     withdrawn: () => withdrawn,
+    failed: () => readSaved(file).failed,
     choose(enabled: boolean) {
-      atomicWriteFileSync(file, `${JSON.stringify({ enabled })}\n`);
+      if (!enabled && input.started()) throw new Error('this computer has already begun switching');
+      save({ enabled });
       withdrawn = !enabled;
+    },
+    abandon(): 'refused' | 'off' | 'unsaved' {
+      if (packaged === null || input.started()) return 'refused';
+      if (withdrawn) return 'off';
+      withdrawn = true;
+      try {
+        save({ enabled: false, failed: true });
+        return 'off';
+      } catch {
+        return 'unsaved';
+      }
     },
   };
 }

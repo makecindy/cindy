@@ -7,7 +7,8 @@ import {
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement } from './profileHandoverLauncher.js';
-import { registerHandoverSwitchIpc } from './hostHandoverSwitchIpc.js';
+import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
 import { createDesktopRoutineHandover } from './maker-ipc/v1RoutineHandover.js';
 import { authenticatedHostAttachment } from './host-cutover-launch.js';
@@ -13015,11 +13016,13 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', async () => {
+  const switchWithdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   const profileDir = resolveBusinessUserDataDir(app.getPath('userData'));
   let proceed: ReturnType<typeof pendingManagedRetirement>;
   try {
-    proceed = pendingManagedRetirement(profileDir, getActiveAppSession());
+    proceed = switchWithdrawn() ? undefined : pendingManagedRetirement(profileDir, getActiveAppSession());
   } catch (error) {
+    reopenAfterFailedSwitch();
     try { await stopImConnection('quit'); }
     catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
     throw error;
@@ -13032,11 +13035,12 @@ onQuit('im', async () => {
   const linuxPaths = process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined;
   const receiptPath = linuxPaths ? linuxPaths.receipt : path.join(profileDir, 'handover-reboot.sqlite');
   return retireDesktopTransports(profileDir, getActiveAppSession,
-    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
+    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !switchWithdrawn(), () => stopImConnection('profile-handover'),
     linuxPaths, !!proceed).then(proceed, error => {
       if (!fs.existsSync(receiptPath)) {
         proceed?.restoreCustomVersionSelection?.();
         customVersion?.restoreIfAborted();
+        if (proceed) reopenAfterFailedSwitch();
       }
       throw error;
     });

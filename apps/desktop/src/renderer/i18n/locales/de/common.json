@@ -6034,6 +6034,7 @@
       "confirmTitle": "Zum Cindy-Hintergrunddienst wechseln?",
       "confirmDescription": "Cindy startet neu und beginnt mit dem Wechsel. Danach wirst du gebeten, den Computer einmal neu zu starten. Anschließend kannst du nicht zu einer älteren Cindy-Version zurück. Alle Konten auf diesem Computer wechseln gemeinsam.",
       "confirmAction": "Aktivieren und Cindy neu starten",
+      "notStarted": "Der Wechsel konnte beim letzten Mal nicht beginnen, daher wurde dies deaktiviert. Du kannst Cindy wie gewohnt nutzen oder es erneut versuchen.",
       "disabled": "Deaktiviert. Dieser Computer wechselt nicht",
       "failed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut"
     },
