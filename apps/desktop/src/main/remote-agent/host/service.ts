@@ -14,7 +14,7 @@ import { generateSharedSubscriptionImage } from '../../cindy-media/providerMedia
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
 import { decisionsNativeFirst, unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
-import { listRemoteHostedUtilityModels, type RemoteHostedUtilityModel } from '../../utility-model/remoteUtilityTextClient.js';
+import { listRemoteHostedUtilityModels, pickHostedUtilityModel, type RemoteHostedUtilityModel } from '../../utility-model/remoteUtilityTextClient.js';
 import { listHostedUtilityModels, runHostedUtilityText } from '../../utility-model/remoteUtilityTextHost.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
@@ -1204,8 +1204,10 @@ export function installRemoteAgentHost(options: {
         }
         return [...merged.values()];
       },
-      supportsLocalModel: (providerId, model) => listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true })
-        .some(item => unprefixDecisionModelId(item.id) === unprefixDecisionModelId(model)),
+      supportsLocalModel: (providerId, model, agentKind) => !!pickHostedUtilityModel(
+        listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true }),
+        { model, agentKind },
+      ),
       run: (request, assertAllowed, signal, onUsage, ownComputer) =>
         runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },

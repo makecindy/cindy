@@ -17,6 +17,7 @@ export interface WebBrowserPluginPreviewIdentity {
   instanceId: string;
   dataOwnerId: string;
   slot?: string;
+  pauseOrigin?: string;
 }
 
 export interface WebBrowserState {
@@ -120,6 +121,7 @@ const plugin: TabKindPlugin<WebBrowserState> = {
           instanceId: p.instanceId,
           dataOwnerId: p.dataOwnerId,
           ...(typeof p.slot === 'string' && p.slot ? { slot: p.slot } : {}),
+          ...(typeof p.pauseOrigin === 'string' && p.pauseOrigin ? { pauseOrigin: p.pauseOrigin } : {}),
         };
       }
     }
