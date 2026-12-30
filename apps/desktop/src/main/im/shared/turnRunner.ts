@@ -1950,12 +1950,12 @@ export function createTurnRunner(
     return persisted;
   }
 
-  function buildImAutoReviewSendOptions(
+  function buildImAutoReviewSendOptionsImpl(
     rowId: string,
     makerSession: MakerSession,
     item: QueuedSend,
     readHistory: ((sessionId: string) => Promise<AutoReviewHistory>) | undefined,
-    options?: { hadOutput?: boolean },
+    options?: { hadOutput?: boolean; typingTurn?: TurnState },
   ): {
     sendOptions: {
       readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -2025,6 +2025,13 @@ export function createTurnRunner(
         },
       },
     };
+  }
+
+  function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
+    const result = buildImAutoReviewSendOptionsImpl(...args);
+    const turn = args[4]?.typingTurn;
+    if (turn) startTypingFor(turn);
+    return result;
   }
 
   function companionGroupPermission(
@@ -4685,11 +4692,6 @@ export function createTurnRunner(
     void im.setTyping(turn.userId, true).catch(() => {});
   }
 
-  function startTypingAfterOptions<T>(turn: TurnState, options: T): T {
-    startTypingFor(turn);
-    return options;
-  }
-
   function stopTypingFor(turn: TurnState): void {
     if (!turn.typingStarted) return;
     turn.typingStarted = false;
@@ -5587,13 +5589,13 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
-      const retryAutoReviewSend = startTypingAfterOptions(turn, buildImAutoReviewSendOptions(
+      const retryAutoReviewSend = buildImAutoReviewSendOptions(
         rowId,
         state.makerSession,
         item,
         runtime.readAutoReviewHistory,
-        { hadOutput: useContinuationPrompt },
-      ));
+        { hadOutput: useContinuationPrompt, typingTurn: turn },
+      );
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
