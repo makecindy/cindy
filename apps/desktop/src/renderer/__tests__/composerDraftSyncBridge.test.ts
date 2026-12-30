@@ -17222,6 +17222,325 @@ describe('composerDraftSyncBridge', () => {
 
   it.each([
     {
+      label: 'legacy-later-direct-restart',
+      replayWatermarkDelta: 2,
+      replayGestureOffset: -200,
+      legacyWatermarkDelta: 1,
+      legacyGestureOffset: -100,
+      startMissingHandler: false,
+      expectedWinnerText: 'unequal-watermark legacy body',
+      expectedWinnerGestureOffset: -100,
+    },
+    {
+      label: 'legacy-later-missing-handler-reconnect',
+      replayWatermarkDelta: 2,
+      replayGestureOffset: -200,
+      legacyWatermarkDelta: 1,
+      legacyGestureOffset: -100,
+      startMissingHandler: true,
+      expectedWinnerText: 'unequal-watermark legacy body',
+      expectedWinnerGestureOffset: -100,
+    },
+    {
+      label: 'replay-later-direct-restart',
+      replayWatermarkDelta: 1,
+      replayGestureOffset: -100,
+      legacyWatermarkDelta: 2,
+      legacyGestureOffset: -200,
+      startMissingHandler: false,
+      expectedWinnerText: 'unequal-watermark replay body',
+      expectedWinnerGestureOffset: -100,
+    },
+    {
+      label: 'replay-later-missing-handler-reconnect',
+      replayWatermarkDelta: 1,
+      replayGestureOffset: -100,
+      legacyWatermarkDelta: 2,
+      legacyGestureOffset: -200,
+      startMissingHandler: true,
+      expectedWinnerText: 'unequal-watermark replay body',
+      expectedWinnerGestureOffset: -100,
+    },
+  ] as const)(
+    'compares unequal synthetic-watermark recovery candidates by effective edit time on restart: $label',
+    async ({
+      label,
+      replayWatermarkDelta,
+      replayGestureOffset,
+      legacyWatermarkDelta,
+      legacyGestureOffset,
+      startMissingHandler,
+      expectedWinnerText,
+      expectedWinnerGestureOffset,
+    }) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+
+      const sessionKey = `unequal-watermark-${label}`;
+      const key = `${ownerPrefix}${sessionKey}`;
+      const now = Date.now();
+      const futureBase = now + 60_000;
+      const replayGestureAt = now + replayGestureOffset;
+      const legacyGestureAt = now + legacyGestureOffset;
+      const expectedGestureAt = now + expectedWinnerGestureOffset;
+      const replayDoc = plainTextToComposerDocument('unequal-watermark replay body');
+      const legacyDoc = plainTextToComposerDocument('unequal-watermark legacy body');
+      const attachment = {
+        id: `att-unequal-${label}`,
+        name: 'unequal.txt',
+        mimeType: 'text/plain',
+        size: 16,
+        ext: '.txt',
+        category: 'file' as const,
+        addedAt: now - 500,
+      };
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: replayDoc,
+        updatedAt: futureBase + replayWatermarkDelta,
+        gestureAt: replayGestureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+      expect(writePersistedComposerDraft(key, legacyDoc, futureBase + legacyWatermarkDelta, true, {
+        gestureAt: legacyGestureAt,
+      })).toBe(true);
+
+      const hostState: { draft: ComposerDraftRecord } = {
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [attachment],
+          revision: 1,
+          updatedAt: now - 500,
+        },
+      };
+      let listMode: 'missing-handler' | 'attachment-only' = startMissingHandler
+        ? 'missing-handler'
+        : 'attachment-only';
+      localList.mockImplementation(async () => {
+        if (listMode === 'missing-handler') {
+          throw new Error("No handler registered for 'composer-draft:list'");
+        }
+        return {
+          revision: hostState.draft.revision,
+          drafts: [hostState.draft],
+          clearedBySessionKey: {},
+        };
+      });
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          if (listMode === 'missing-handler') {
+            throw new Error("No handler registered for 'composer-draft:mutate'");
+          }
+          return { applied: false, revision: hostState.draft.revision, draft: null };
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          hostState.draft = {
+            ...hostState.draft,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: hostState.draft.revision + 1,
+            updatedAt: mutation.updatedAt ?? now,
+          };
+          return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+        }
+        return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        if (startMissingHandler) {
+          expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedWinnerText);
+          listMode = 'attachment-only';
+          localMutate.mockClear();
+          setDataOwnerGeneration(ownerId, 2);
+        }
+        await vi.waitFor(() => {
+          expect(hostState.draft.text).toBe(expectedWinnerText);
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      } finally {
+        bridge.resetForTest();
+      }
+
+      expect(hostState.draft.text).toBe(expectedWinnerText);
+      expect(hostState.draft.updatedAt).toBe(expectedGestureAt);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(expectedWinnerText);
+      expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+    },
+  );
+
+  it('retains a later two-window legacy edit whose replay was blocked by an older F+2 marked replay on restart', async () => {
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    setDataOwnerGeneration(ownerId, 1);
+
+    const sessionKey = 'two-window-unequal-watermark-producer-restart';
+    const key = `${ownerPrefix}${sessionKey}`;
+    const baseNow = Date.now();
+    const futureAt = baseNow + 60_000;
+    const t10 = baseNow - 300;
+    const t20 = baseNow - 200;
+    const t30 = baseNow - 100;
+    const t40 = baseNow;
+    const futureDoc = plainTextToComposerDocument('future initial body');
+    const win1FirstDoc = plainTextToComposerDocument('window1 first edit');
+    const win1SecondDoc = plainTextToComposerDocument('window1 older edit at t20');
+    const win2LaterDoc = plainTextToComposerDocument('window2 later edit at t30');
+    const attachment = {
+      id: 'att-two-window-1',
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      size: 12,
+      ext: '.txt',
+      category: 'file' as const,
+      addedAt: baseNow - 500,
+    };
+
+    expect(writePersistedComposerDraft(key, futureDoc, futureAt)).toBe(true);
+    expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1,
+      text: futureDoc,
+      updatedAt: futureAt,
+      missingHostHandler: true,
+    })).toBe(true);
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(t10);
+    const window1Active = new Map<string, JSONContent | null>();
+    const window2Active = new Map<string, JSONContent | null>();
+    const createIsolatedBridge = (
+      stateMap: Map<string, JSONContent | null>,
+      knownLocal: boolean,
+    ) => createComposerDraftSyncBridge({
+      getActiveOwnerId: () => ownerId,
+      getOwnerPrefix: () => ownerPrefix,
+      isKnownLocalSession: (sid) => knownLocal && sid === sessionKey,
+      resolveRemoteSessionDeviceId: () => null,
+      getDraftSnapshot: (sid) => ({
+        text: stateMap.get(sid) ?? null,
+        attachments: [],
+        hasPendingLocalTextTimer: false,
+      }),
+      applySyncedState: (sid, update) => {
+        if (update.text !== undefined) stateMap.set(sid, update.text);
+      },
+      tagAttachmentMaterialized: () => {},
+      flushEditor: () => {},
+    });
+
+    const hostState: { draft: ComposerDraftRecord } = {
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [attachment],
+        revision: 1,
+        updatedAt: baseNow - 500,
+      },
+    };
+    let hostOnline = false;
+    localList.mockImplementation(async () => {
+      if (!hostOnline) throw new Error("No handler registered for 'composer-draft:list'");
+      return {
+        revision: hostState.draft.revision,
+        drafts: [hostState.draft],
+        clearedBySessionKey: {},
+      };
+    });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (!hostOnline) throw new Error("No handler registered for 'composer-draft:mutate'");
+      if (mutation.op === 'importLegacy') {
+        return { applied: false, revision: hostState.draft.revision, draft: null };
+      }
+      if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+        hostState.draft = {
+          ...hostState.draft,
+          text: mutation.text,
+          richDoc: mutation.richDoc ?? undefined,
+          richDocText: mutation.text,
+          revision: hostState.draft.revision + 1,
+          updatedAt: mutation.updatedAt ?? t40,
+        };
+        return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+      }
+      return { applied: true, revision: hostState.draft.revision, draft: hostState.draft };
+    });
+
+    const win1 = createIsolatedBridge(window1Active, true);
+    const win2 = createIsolatedBridge(window2Active, false);
+    try {
+      await win1.hydrateOwner(ownerId, ownerPrefix);
+      await win2.hydrateOwner(ownerId, ownerPrefix);
+
+      nowSpy.mockReturnValue(t10);
+      window1Active.set(sessionKey, win1FirstDoc);
+      win1.stageLocalTextEdit(sessionKey, win1FirstDoc);
+      await win1.pushText(sessionKey, win1FirstDoc);
+
+      nowSpy.mockReturnValue(t20);
+      window1Active.set(sessionKey, win1SecondDoc);
+      win1.stageLocalTextEdit(sessionKey, win1SecondDoc);
+      await win1.pushText(sessionKey, win1SecondDoc);
+
+      nowSpy.mockReturnValue(t30);
+      window2Active.set(sessionKey, win2LaterDoc);
+      win2.stageLocalTextEdit(sessionKey, win2LaterDoc);
+      await win2.pushText(sessionKey, win2LaterDoc);
+
+      const persistedLegacy = readPersistedComposerDrafts(ownerPrefix, t30).find(
+        (draft) => draft.sessionId === sessionKey,
+      );
+      const persistedReplay = readMissingHostDrafts(ownerPrefix).find(
+        (draft) => draft.sessionId === sessionKey,
+      );
+      expect(persistedLegacy).toMatchObject({
+        updatedAt: futureAt + 1,
+        gestureAt: t30,
+      });
+      expect(composerDocumentToPlainText(persistedLegacy?.text ?? null)).toBe('window2 later edit at t30');
+      expect(persistedReplay).toMatchObject({
+        updatedAt: futureAt + 2,
+        gestureAt: t20,
+      });
+      expect(composerDocumentToPlainText(persistedReplay?.text ?? null)).toBe('window1 older edit at t20');
+    } finally {
+      win1.resetForTest();
+      win2.resetForTest();
+    }
+
+    nowSpy.mockReturnValue(t40);
+    hostOnline = true;
+    const restarted = createBridge({
+      isKnownLocalSession: (sid) => sid === sessionKey,
+      resolveRemoteSessionDeviceId: () => null,
+    });
+    try {
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      await vi.waitFor(() => {
+        expect(hostState.draft.text).toBe('window2 later edit at t30');
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      restarted.resetForTest();
+      nowSpy.mockRestore();
+    }
+
+    expect(hostState.draft.text).toBe('window2 later edit at t30');
+    expect(hostState.draft.updatedAt).toBe(t30);
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('window2 later edit at t30');
+    expect(readPersistedComposerDrafts(ownerPrefix, t40).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+    expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+  });
+
+  it.each([
+    {
       label: 'missing-handler-after-empty-ack',
       stageBeforePush: true,
       importError: "No handler registered for 'composer-draft:mutate'",

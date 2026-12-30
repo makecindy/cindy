@@ -1124,10 +1124,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       pendingClear?: { clearedAt: number; gestureAt?: number };
     },
   ): boolean {
+    const candidateTime = effectiveDraftTime(candidate);
+    const baselineTime = effectiveDraftTime(baseline);
+    if (candidateTime < candidate.updatedAt && baselineTime < baseline.updatedAt) {
+      if (candidateTime !== baselineTime) {
+        return candidateTime > baselineTime;
+      }
+      return candidate.updatedAt > baseline.updatedAt;
+    }
     if (candidate.updatedAt !== baseline.updatedAt) {
       return candidate.updatedAt > baseline.updatedAt;
     }
-    return effectiveDraftTime(candidate) > effectiveDraftTime(baseline);
+    return candidateTime > baselineTime;
   }
 
   function recordRecoveryClear(key: string, clearedAt?: number): void {
@@ -3098,10 +3106,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const previous = legacy.get(sessionId);
       if (previous) {
         if (remoteSessionDeviceFor(sessionId, prefix + sessionId)) {
-          if (
-            item.updatedAt > previous.updatedAt ||
-            (item.updatedAt === previous.updatedAt && effectiveDraftTime(item) >= effectiveDraftTime(previous))
-          ) {
+          if (!isDraftNewer(previous, item)) {
             legacy.set(sessionId, item);
           } else if (
             item.pendingClear &&
@@ -3283,9 +3288,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           prevPending.textUpdatedAt !== undefined &&
           prevPending.textUpdatedAt > snapshotAt &&
           (!existingReplay ||
-            prevPending.textUpdatedAt > existingReplay.updatedAt ||
-            (prevPending.textUpdatedAt === existingReplay.updatedAt &&
-              (prevPending.textGestureAt ?? prevPending.textUpdatedAt) >= effectiveDraftTime(existingReplay))) &&
+            !isDraftNewer(existingReplay, {
+              updatedAt: prevPending.textUpdatedAt,
+              ...(prevPending.textGestureAt !== undefined ? { gestureAt: prevPending.textGestureAt } : {}),
+            })) &&
           (!nextPendingClear ||
             isDraftNewer(
               {
@@ -3789,16 +3795,25 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     onRemoteHandoff?: () => void;
   }
 
+  function retireSupersededMissingHostDraft(prefix: string, item: PersistedComposerDraft): void {
+    const key = prefix + item.sessionId;
+    const staged = readMissingHostDrafts(prefix).find((draft) => draft.sessionId === item.sessionId);
+    if (!staged) return;
+    if (isDraftNewer(item, staged)) {
+      captureLocalComposerDraftStaging(key, staged.text, staged.updatedAt, true)?.();
+    }
+  }
+
   function retireMarkedReplay(prefix: string, item: PersistedComposerDraft): void {
     const key = prefix + item.sessionId;
     const richKey = JSON.stringify(item.text);
     const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
-      draft && (draft.updatedAt < item.updatedAt || (draft.updatedAt === item.updatedAt && JSON.stringify(draft.text) === richKey)),
+      draft && (isDraftNewer(item, draft) || (!isDraftNewer(draft, item) && JSON.stringify(draft.text) === richKey)),
     );
     if (isSuperseded(restoredHostFallbacks.get(key))) restoredHostFallbacks.delete(key);
     if (isSuperseded(displayedRecoveryByKey.get(key))) displayedRecoveryByKey.delete(key);
     if (isSuperseded(initialReplayByKey.get(key))) initialReplayByKey.delete(key);
-    updateMissingHostDraft(key, undefined, item.updatedAt - 1);
+    retireSupersededMissingHostDraft(prefix, item);
     captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
   }
 
@@ -3806,7 +3821,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = prefix + item.sessionId;
     const richKey = JSON.stringify(item.text);
     const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
-      draft && (draft.updatedAt < item.updatedAt || (draft.updatedAt === item.updatedAt && JSON.stringify(draft.text) === richKey)),
+      draft && (isDraftNewer(item, draft) || (!isDraftNewer(draft, item) && JSON.stringify(draft.text) === richKey)),
     );
     retireMarkedReplay(prefix, item);
     if (isSuperseded(failedLocalImports.get(key))) failedLocalImports.delete(key);
@@ -3887,6 +3902,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       retireFailedLocalImport(key, item.sessionId, item);
       if (pendingLegacySessions.has(item.sessionId)) return;
       retireInitialReplay?.();
+      retireSupersededMissingHostDraft(prefix, item);
       if (initialReplay && !isDraftNewer(initialReplay, item)) {
         if (initialReplayByKey.get(key) === initialReplay) initialReplayByKey.delete(key);
         if (displayedRecoveryByKey.get(key) === initialReplay) displayedRecoveryByKey.delete(key);
@@ -4509,7 +4525,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const itemRichKey = JSON.stringify(entry.text);
           const currentRichKey = current ? JSON.stringify(current.text ?? null) : undefined;
           const restored = restoredHostFallbacks.get(key);
-          const untouchedFallback = restored && restored.updatedAt < entry.updatedAt &&
+          const untouchedFallback = restored && isDraftNewer(entry, restored) &&
             currentRichKey === JSON.stringify(restored.text);
           const untouchedHost = Boolean(
             currentRichKey &&
@@ -4617,7 +4633,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           queuedReconciliations.push({ entry, listedDraft: listedDraft!, plain });
         }
-        queuedReconciliations.sort((left, right) => right.entry.updatedAt - left.entry.updatedAt);
+        queuedReconciliations.sort((left, right) => (
+          isDraftNewer(right.entry, left.entry) ? 1 : isDraftNewer(left.entry, right.entry) ? -1 : 0
+        ));
         for (const { entry, listedDraft, plain } of queuedReconciliations) {
           if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
             notifyUnreconciled(unreconciledEntries(), 'other');
