@@ -20,7 +20,7 @@ import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDicta
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
-import { attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
+import { attachmentPreparationFailureMessage, attachmentSendFailureCode } from '@/session/attachmentUploadFailure';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -1460,7 +1460,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: vi.fn(),
     beginOutboxAttachmentHandoff: () => handoffPromise,
-    setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage,
+    setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage, attachmentSendFailureCode,
     formatRemoteError: (err: unknown) => String(err),
   });
   const running = editorKind === 'message-edit-resend'
@@ -1487,8 +1487,8 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   finishHandoff();
   await running;
   expect(setAttachmentError).toHaveBeenCalledWith('composer.upload.prepareFailed');
-  expect(mobileDebugLog).toHaveBeenCalledWith('warn', 'device-link', 'send attempt failed', {
-    client: 'cid-1', phase: 'attachment-prepare',
+  expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
+    client: 'cid-1', phase: 'attachment-prepare', reason: 'UPLOAD_FAILED',
   });
 });
 
