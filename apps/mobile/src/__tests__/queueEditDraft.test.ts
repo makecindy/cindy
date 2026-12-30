@@ -491,4 +491,95 @@ describe('queue edit drafts across task screens', () => {
     await Promise.resolve();
     expect(lockCalls3).toEqual([['q-cat-3', true]]);
   });
+
+  it('preserves suspended edits when a legacy truncated setDeviceSessions response omits the task', async () => {
+    setMobileAuthOwner('user-legacy');
+    const owner = getMobileAuthOwner();
+    const makeRow = (id: string, status: RemoteSession['status'] = 'active') => ({
+      id,
+      title: id,
+      status,
+      model: 'claude-sonnet',
+      workingDir: '/repo',
+    } as RemoteSession);
+
+    const sessionLegacy = makeRow('task-cat-legacy');
+    const itemLegacy = buildQueuedTextMessage(sessionLegacy, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-legacy');
+    const lockCalls: Array<[string, boolean]> = [];
+    const discarded: string[][] = [];
+    const lockOwner = acquireQueueEditLock(null, itemLegacy.clientId, (id, locked) => { lockCalls.push([id, locked]); });
+    await lockOwner.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-legacy', 'Mac', [sessionLegacy]);
+    const projection: InputProjection = {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: sessionLegacy.id,
+      pendingQueue: [itemLegacy],
+      queueEditLocks: [itemLegacy.clientId],
+    };
+    const scope = createQueueEditDraftScope(owner, 'device-cat-legacy', sessionLegacy.id);
+    expect(scope.begin(itemLegacy).suspend({
+      document: textComposerDocument('still active outside legacy window'),
+      attachments: [image('temp-legacy')],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(itemLegacy),
+      lockOwner,
+      projection,
+      discardTransientAttachments: (_editing, files) => { discarded.push(files.map((file) => file.id)); },
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-legacy',
+      'Mac',
+      [],
+      { status: 'active', subscription: 4 },
+      { filter: 'active', cursors: [], legacy: true },
+    );
+    await Promise.resolve();
+    expect(lockCalls).toEqual([['q-cat-legacy', true]]);
+    expect(discarded).toEqual([]);
+
+    const rows = buildPendingSendItems({
+      queue: [itemLegacy],
+      settling: [],
+      outbox: [],
+      editingClientId: null,
+      hiddenClientIds: new Set(),
+      sendingClientIds: new Set(),
+      steeringClientIds: new Set(),
+      presentationByClientId: new Map([[itemLegacy.clientId, buildQueueRowPresentation({
+        item: itemLegacy, projection, originalIndex: 0, queueLength: 1,
+      })]]),
+    });
+    const resumed = scope.take(projection, rows);
+    expect(resumed?.document).toEqual(textComposerDocument('still active outside legacy window'));
+    expect(resumed?.lockOwner).toBe(lockOwner);
+
+    const sessionLegacyArchived = makeRow('task-cat-legacy-archived');
+    const itemArchived = buildQueuedTextMessage(sessionLegacyArchived, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-legacy-archived');
+    const archivedLockCalls: Array<[string, boolean]> = [];
+    const archivedLock = acquireQueueEditLock(null, itemArchived.clientId, (id, locked) => { archivedLockCalls.push([id, locked]); });
+    await archivedLock.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-legacy-2', 'Mac', [sessionLegacyArchived]);
+    const archivedScope = createQueueEditDraftScope(owner, 'device-cat-legacy-2', sessionLegacyArchived.id);
+    expect(archivedScope.begin(itemArchived).suspend({
+      document: textComposerDocument('unsaved'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(itemArchived),
+      lockOwner: archivedLock,
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-legacy-2',
+      'Mac',
+      [makeRow('task-cat-legacy-archived', 'archived')],
+      { status: 'all', subscription: 5 },
+      { filter: 'all', cursors: [], legacy: true },
+    );
+    await vi.waitFor(() => {
+      expect(archivedLockCalls).toEqual([['q-cat-legacy-archived', true], ['q-cat-legacy-archived', false]]);
+    });
+  });
 });

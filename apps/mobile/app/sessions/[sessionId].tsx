@@ -10545,13 +10545,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [deviceId, exitQueueEdit, sessionId]);
 
   useEffect(() => {
+    if (currentSession?.status === 'active' && !currentSession.cacheSeeded) {
+      if (sessionRemovedKeyRef.current === sessionId) sessionRemovedKeyRef.current = null;
+      return;
+    }
     if (currentSession?.status !== 'archived' && currentSession?.status !== 'deleted') return;
     sessionRemovedKeyRef.current = sessionId;
     queueEditDraftScope?.discard();
     if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
       exitQueueEdit(false, { restoreStash: false });
     }
-  }, [currentSession?.status, exitQueueEdit, queueEditDraftScope, sessionId]);
+  }, [currentSession?.cacheSeeded, currentSession?.status, exitQueueEdit, queueEditDraftScope, sessionId]);
 
   useEffect(() => {
     const editing = queueEditing;

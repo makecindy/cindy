@@ -215,6 +215,7 @@ function sessionInvalidatedByCatalog(
   const pages = remoteSessionStore.getDeviceTaskPages?.(canonicalDeviceId)
     ?? remoteSessionStore.getDeviceTaskPages?.(entry.deviceId);
   if (pages?.filter === 'archived') return false;
+  if (pages?.legacy) return false;
   if (pages?.cursors.some((cursor) => cursor.status !== 'archived')) return false;
   return true;
 }

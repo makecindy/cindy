@@ -105,6 +105,8 @@ function collect(node: ts.Node): void {
       keep('resumeQueueEdit', node.arguments[0]!);
     } else if (text.includes('remoteSessionStore.onSessionRemoved?.(')) {
       keep('onSessionRemovedEffect', node.arguments[0]!);
+    } else if (text.includes('queueEditDraftScope?.discard()')) {
+      keep('sessionStatusEffect', node.arguments[0]!);
     }
   }
   ts.forEachChild(node, collect);
@@ -347,6 +349,11 @@ function mountScreen(opts: {
     },
     removeImage: (id: string) => (run('removeRemoteFileAttachment') as (value: string) => void)(id),
     cancel: () => (bindings.cancelQueueEdit as () => void)(),
+    syncSessionStatus: (nextSession: RemoteSession) => {
+      (bindings.currentSessionRef as { current: RemoteSession }).current = nextSession;
+      bindings.currentSession = nextSession;
+      run('sessionStatusEffect')();
+    },
     leave: (kind: 'back' | 'switch-drawer' = 'back') => {
       stopSessionRemoved?.();
       if (kind === 'switch-drawer') {
@@ -973,5 +980,49 @@ describe('mobile queued message edit preservation across navigation', () => {
     const reopened = mountScreen({ session, lockCalls, deletedUploads });
     reopened.resume();
     expect(reopened.draftRef.current).toBe('ordinary draft');
+  });
+
+  it('clears the removal marker after restoring an archived open task so later queue edits survive navigation', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const session = makeSession('task-restore');
+    const queued = makeQueued(session, 'q-restore', 'original', [image('orig-1')]);
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session]);
+    remoteSessionStore.setInputProjection(session.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [queued],
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session, lockCalls, deletedUploads });
+
+    remoteSessionStore.applySessionPatch('device-1', session.id, { status: 'archived' });
+    screen.syncSessionStatus({ ...session, status: 'archived' });
+    expect((screen.bindings.sessionRemovedKeyRef as { current: string | null }).current).toBe('task-restore');
+
+    screen.syncSessionStatus({ ...session, status: 'active', cacheSeeded: true });
+    expect((screen.bindings.sessionRemovedKeyRef as { current: string | null }).current).toBe('task-restore');
+
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [{ ...session, status: 'active' }]);
+    remoteSessionStore.setInputProjection(session.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [queued],
+    });
+    screen.syncSessionStatus({ ...session, status: 'active' });
+    expect((screen.bindings.sessionRemovedKeyRef as { current: string | null }).current).toBeNull();
+
+    screen.begin(queued);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('edited after restore'));
+    screen.leave('back');
+
+    expect(lockCalls).toEqual([['q-restore', true]]);
+
+    const reopened = mountScreen({ session, lockCalls, deletedUploads });
+    reopened.resume();
+    expect(reopened.draftRef.current).toBe('edited after restore');
   });
 });
