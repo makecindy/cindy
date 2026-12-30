@@ -46,6 +46,10 @@
       }
     }
   },
+  "silentTurns": {
+    "title_one": "バックグラウンドの連携を {{count}} 件処理しました",
+    "title_other": "バックグラウンドの連携を {{count}} 件処理しました"
+  },
   "imageDelivery": {
     "stored": "画像を受け取りました",
     "failed": "画像の転送に失敗しました。既存の画像の転送を再試行できます。",

@@ -68,6 +68,7 @@ import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-h
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
 import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
@@ -366,6 +367,7 @@ function botTaskDispatchHarness(
     serializeSessionCreatedBy,
     normalizeAutoTitle,
     checkWorktreeBaseRefArg,
+    checkWorktreeSparseProfileArg,
     isInSystemTemporaryDirectory,
     runCancellableHandoffWorktree,
     shouldRecycleHandoffWorktreeOnFailure,
@@ -458,6 +460,7 @@ function botTaskDispatchHarness(
     resolveHostExecutionSubject,
     evaluateMessageSourcePolicy,
     isSharedGuestTurnActive: () => false,
+    orcaPeerCollabHubForEvents: null,
   };
   Object.assign(stubs, overrides);
   const inputCoordinator = stubs.inputCoordinator as Record<string, unknown>;
@@ -4442,6 +4445,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       const res = await h.sendToSessionInternal({
         dispatcherSessionId: 'source',
         message: 'Slow explicit base_ref',
+        sparseProfile: 'docs',
         useWorktree: true,
         baseRef: 'origin/main',
         signal: caller.signal,
@@ -4450,10 +4454,12 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         ok: true,
         wakeKind: 'provisioning',
         worktreeStatus: 'provisioning',
+        worktreeSparseProfile: 'docs',
       });
       expect(prepareHandoffWorktree).not.toHaveBeenCalled();
       expect(beginProvisioning).toHaveBeenCalledWith(expect.objectContaining({
         sourceRef: 'origin/main',
+        sparseProfile: 'docs',
         callerSignal: caller.signal,
       }));
       caller.abort();

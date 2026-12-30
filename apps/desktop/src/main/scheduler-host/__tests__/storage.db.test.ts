@@ -14,7 +14,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
 import { buildDbWorkerBundle, createMigratedSmokeDb } from '../../localDb/__tests__/dbWorkerTestUtils';
-import { WorkerThreadTransport } from '../../localDb/client/WorkerThreadTransport';
+import { sanitizeSqlFingerprint, WorkerThreadTransport } from '../../localDb/client/WorkerThreadTransport';
 import { createDbClient } from '../../localDb/client/DbClient';
 import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
@@ -27,7 +27,7 @@ import {
   type ScheduleSidebarIndexRun,
 } from '../storage';
 import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib/schedulerTransport';
-import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
+import { createScheduleOperations, settleMovedSchedule } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
@@ -4085,6 +4085,168 @@ it('excludes internal routine rows in SQLite before materializing the public sid
   } finally {
     harness.close();
   }
+});
+
+it('distinguishes sidebar queries in the truncated worker diagnostics', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const h = createStorageHarness(queries);
+  try {
+    await h.storage.listSidebarIndexRuns();
+    await h.storage.listSidebarIndexRuns({ compact: true });
+    const targets = queries.filter(({ query }) => query.startsWith('select "schedule_runs"."id", "schedules"."id",'))
+      .map(({ query }) => sanitizeSqlFingerprint(query));
+    expect(targets).toHaveLength(9);
+    expect(new Set(targets).size).toBe(9);
+  } finally { h.close(); }
+});
+
+describe('batch read of schedule runs', () => {
+  function setup() {
+    const h = createStorageHarness();
+    const scheduler = new Scheduler({ storage: h.storage, runner: { fire: vi.fn() } });
+    const broadcast = vi.fn();
+    const warn = vi.fn();
+    const options: Parameters<typeof createScheduleOperations>[0] = {
+      withScheduler: run => run({ scheduler, storage: h.storage }),
+      isRemoteInvoke: () => false,
+      hookPathDeps: {
+        resolveSessionWorkDir: async () => undefined,
+        stabilizeCommand: async ({ command }) => command,
+      },
+      broadcast, warn,
+    };
+    const operations = createScheduleOperations(options);
+    h.sqlite.exec(`
+      INSERT INTO schedules (id, name, prompt, cron_expr, timezone, agent_kind, created_at, updated_at, source)
+      VALUES ('one', 'one', '', '', 'UTC', 'codex', 1, 1, 'user'),
+             ('two', 'two', '', '', 'UTC', 'codex', 1, 1, NULL),
+             ('hidden', 'hidden', '', '', 'UTC', 'codex', 1, 1, 'bot');
+      WITH RECURSIVE runs(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM runs WHERE n < 1100)
+      INSERT INTO schedule_runs (id, schedule_id, fired_at, status)
+      SELECT 'ok-' || n, 'one', 1, 'success' FROM runs;
+      INSERT INTO schedule_runs (id, schedule_id, fired_at, status, read_at) VALUES
+        ('other', 'two', 1, 'failed', NULL), ('bot', 'hidden', 1, 'success', NULL),
+        ('old', 'one', 1, 'aborted', 0), ('skip', 'one', 1, 'skipped', NULL),
+        ('stop', 'one', 1, 'aborted', NULL), ('broken', 'one', 1, 'interrupted', NULL),
+        ('active', 'one', 1, 'running', NULL);
+    `);
+    const mark = (global: boolean) => global
+      ? operations['maker:schedule:mark-all-runs-read']()
+      : operations['maker:schedule:mark-schedule-runs-read']('one');
+    const count = () => h.sqlite.prepare('SELECT count(*) FROM schedule_runs WHERE read_at > 0').pluck().get() as number;
+    return { ...h, options, mark, count, broadcast, warn };
+  }
+
+  it.each([true, false])('yields between commits and leaves new unread results alone (global=%s)', async (global) => {
+    const h = setup();
+    try {
+      const progress: number[] = [];
+      const observe = () => {
+        progress.push(h.count());
+        if (progress.length === 1) {
+          h.sqlite.exec(`
+            INSERT INTO schedule_runs (id, schedule_id, fired_at, status) VALUES ('new', 'one', 1, 'success');
+            UPDATE schedule_runs SET status = 'success' WHERE id = 'active';
+          `);
+        }
+        turn = setImmediate(observe);
+      };
+      let turn = setImmediate(observe);
+      const updated = await h.mark(global).finally(() => clearImmediate(turn));
+      expect(progress.length).toBeGreaterThan(0);
+      expect(Math.max(...progress.map((n, i) => n - (progress[i - 1] ?? 0)))).toBeLessThanOrEqual(256);
+      expect(updated).toBe(global ? 1103 : 1102);
+      expect(h.count()).toBe(updated);
+      expect(h.sqlite.prepare('SELECT id FROM schedule_runs WHERE read_at IS NULL ORDER BY id').pluck().all())
+        .toEqual(global ? ['active', 'bot', 'new', 'skip'] : ['active', 'bot', 'new', 'other', 'skip']);
+      expect(h.broadcast.mock.calls).toEqual([[global ? { type: 'all-read' } : { type: 'read', scheduleId: 'one' }]]);
+      expect(await h.mark(global)).toBe(2);
+      expect(await h.mark(global)).toBe(0);
+      expect(h.broadcast).toHaveBeenCalledTimes(2);
+    } finally { h.close(); }
+  });
+
+  it.each([true, false])('leaves a resumed run result unread when it completes between batches (global=%s)', async (global) => {
+    const h = setup();
+    const sessionId = 'continued-task';
+    const runId = 'resumed-run';
+    const scheduler = new Scheduler({
+      storage: h.storage, clock: { now: () => 50 },
+      runner: { fire: async () => ({ sessionId, resultText: 'continued' }) },
+    });
+    try {
+      h.sqlite.exec(`
+        UPDATE schedules SET cron_expr = '* * * * *' WHERE id = 'one';
+        UPDATE schedule_runs SET status = 'interrupted' WHERE schedule_id = 'one' AND status = 'success';
+        INSERT INTO sessions (id, title, active_turn_started_at) VALUES ('continued-task', 'task', 20);
+      `);
+      await h.storage.insertRun({ id: runId, scheduleId: 'one', sessionId,
+        firedAt: 10, finishedAt: 25, status: 'interrupted', errorMsg: 'app restarted' });
+      h.sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+        VALUES ('input', 'input', ?, 'user', 'continue', ?, 15)`)
+        .run(sessionId, JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'one', runId } }));
+      await scheduler.start();
+
+      const resume = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+        expect(h.count()).toBe(256);
+        expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'interrupted', readAt: undefined });
+        const resumed = await scheduler.resumeInterruptedRun(sessionId, undefined, runId);
+        await expect(resumed?.completion).resolves.toMatchObject({ runId });
+        expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'success', finishedAt: 50, readAt: undefined });
+      });
+      const [updated] = await Promise.all([h.mark(global), resume]);
+
+      expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'success', readAt: undefined });
+      expect(updated).toBe(global ? 1103 : 1102);
+      expect(await h.mark(global)).toBe(1);
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  });
+
+  it('skips restored failures and replacement runs that reuse a deleted rowid', async () => {
+    const h = setup();
+    try {
+      h.sqlite.exec(`
+        INSERT INTO schedule_runs (id, schedule_id, fired_at, status, read_at) VALUES
+          ('quiet', 'one', 1, 'failed', 1), ('tail', 'one', 1, 'success', NULL);
+      `);
+      const change = setImmediate(() => h.sqlite.exec(`
+        UPDATE schedule_runs SET read_at = NULL WHERE id = 'quiet';
+        DELETE FROM schedule_runs WHERE id = 'tail';
+        INSERT INTO schedule_runs (id, schedule_id, fired_at, status) VALUES ('replacement', 'one', 1, 'success');
+      `));
+      await h.mark(false).finally(() => clearImmediate(change));
+      expect(h.sqlite.prepare("SELECT id FROM schedule_runs WHERE id IN ('quiet', 'replacement') AND read_at IS NULL ORDER BY id")
+        .pluck().all()).toEqual(['quiet', 'replacement']);
+    } finally { h.close(); }
+  });
+
+  it.each(['global', 'single', 'pause', 'move'])('refreshes committed batches after a later write fails (%s)', async (entry) => {
+    const h = setup();
+    try {
+      const fail = setImmediate(() => h.sqlite.pragma('query_only = ON'));
+      try {
+        if (entry === 'pause') {
+          await createScheduleOperations(h.options)['maker:schedule:pause']('one');
+        } else if (entry === 'move') {
+          await settleMovedSchedule(h.options.withScheduler, h.options, 'one', () => 'pause');
+        } else {
+          await expect(h.mark(entry === 'global')).rejects.toThrow(/readonly/);
+        }
+      } finally {
+        clearImmediate(fail);
+        h.sqlite.pragma('query_only = OFF');
+      }
+      expect(h.count()).toBeGreaterThan(0);
+      expect(h.count()).toBeLessThanOrEqual(256);
+      expect(h.broadcast.mock.calls).toEqual([[entry === 'global' ? { type: 'all-read' } : { type: 'read', scheduleId: 'one' }]]);
+      if (entry === 'pause' || entry === 'move') expect(h.warn).toHaveBeenCalledTimes(1);
+      const remaining = (entry === 'global' ? 1103 : 1102) - h.count();
+      expect(await h.mark(entry === 'global')).toBe(remaining);
+    } finally { h.close(); }
+  });
 });
 
 it('excludes internal routine history from public indexes, unread counts and deletion', async () => {

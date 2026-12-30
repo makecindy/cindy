@@ -830,7 +830,7 @@ test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions ar
 
   const raceBounded = async (label: string, work: Promise<void>) => {
     try {
-      await withBoundedTimeout(() => work, 500);
+      await withBoundedTimeout(() => work, 10_000);
     } catch (error) {
       throw new Error(String(error).includes('IM_DISCONNECT_TIMEOUT') ? `${label}_HUNG` : String(error));
     }

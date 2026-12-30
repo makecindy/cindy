@@ -1,4 +1,5 @@
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
+import { isOpenRouterApiBaseUrl } from './modelDiscovery.js';
 import { previousModelGenerations } from './modelGeneration.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
@@ -275,6 +276,11 @@ export function isRetiredPresetCandidate(row: ProviderModelRecord): boolean {
     && (row.id === 'mimo-v2.5' || row.id === 'mimo-v2.5-pro');
 }
 
+export function isExcludedPresetCandidate(row: ProviderModelRecord): boolean {
+  return isRetiredPresetCandidate(row)
+    || (isOpenRouterApiBaseUrl(normalize(row.upstream)) && /:batch$/i.test(row.id));
+}
+
 export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
@@ -282,7 +288,7 @@ export function providerModelsForRoute(
   const { generationRows } = getCatalogState();
   const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
   const ids = new Set(generationRows
-    .filter(row => normalize(row.upstream) === catalogEndpoint && !isRetiredPresetCandidate(row))
+    .filter(row => normalize(row.upstream) === catalogEndpoint && !isExcludedPresetCandidate(row))
     .map(row => row.id));
   const models: ProviderModelRecord[] = [];
   for (const id of ids) {

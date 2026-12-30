@@ -77,6 +77,9 @@ const fields = {
   'maker:chat-server:reply': {
     'result|0': { ok: 'required', messageId: 'required' } satisfies Success<'reply'>, 'result|1': failure,
   },
+  'maker:chat-server:reply:v2': {
+    'result|0': { ok: 'required', messageId: 'required' } satisfies Success<'reply'>, 'result|1': failure,
+  },
   'maker:chat-server:shareToMain': {
     'result|0': { ok: 'required', messageId: 'required', alreadyShared: 'required' } satisfies Success<'shareToMain'>, 'result|1': failure,
   },

@@ -110,7 +110,7 @@ function locations(ownerRoot: string, botId: string, receipt?: Receipt) {
   };
 }
 
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === 'win32') return;
   const handle = await fs.open(dir, 'r');
   try {
