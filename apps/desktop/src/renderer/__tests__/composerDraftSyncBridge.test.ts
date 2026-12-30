@@ -3539,6 +3539,76 @@ describe('composerDraftSyncBridge', () => {
     ]);
   });
 
+  it('retires adopted scoped peer recovery after an acknowledged empty edit when post-import list fails', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'scoped-peer-empty-edit-before-list-fails';
+    const key = ownerPrefix + sessionKey;
+    const peerUpdatedAt = Date.now() - 4000;
+    const peerText = plainTextToComposerDocument('old scoped peer recovery');
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: sharedTaskHostPeer('shared-task-1', 'mac-mini'),
+      sessionKey,
+      text: peerText,
+      dirtyText: true,
+      revision: 1,
+      updatedAt: peerUpdatedAt,
+    })).toBe(true);
+
+    let hostRevision = 1;
+    let rejectList!: (err: Error) => void;
+    let listStarted!: () => void;
+    const listStartedPromise = new Promise<void>((resolve) => {
+      listStarted = resolve;
+    });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'importLegacy') {
+        return { applied: true, draft: null, revision: hostRevision };
+      }
+      if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+        hostRevision += 1;
+        if (!mutation.text.trim()) return { applied: true, draft: null, revision: hostRevision };
+        return {
+          applied: true,
+          draft: {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: [],
+            revision: hostRevision,
+            updatedAt: Date.now(),
+          },
+          revision: hostRevision,
+        };
+      }
+      return { applied: true, draft: null, revision: hostRevision };
+    });
+    localList.mockImplementation(() => {
+      listStarted();
+      return new Promise((_, reject) => {
+        rejectList = reject;
+      });
+    });
+
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    const hydratePromise = bridge.hydrateOwner(ownerId, ownerPrefix);
+    await listStartedPromise;
+
+    const typed = plainTextToComposerDocument('typed then deleted');
+    activeText.set(sessionKey, typed);
+    await bridge.pushText(sessionKey, typed);
+    const emptied = plainTextToComposerDocument('');
+    activeText.set(sessionKey, emptied);
+    await bridge.pushText(sessionKey, emptied);
+
+    rejectList(new Error('list offline'));
+    await hydratePromise;
+
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
   it.each(['resume', 'sync', 'pre-index-get'] as const)(
     'resumes a skipped dirty remote snapshot when a cached same-key local session resolves to its matching remote device: %s',
     async (mode) => {

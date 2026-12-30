@@ -587,9 +587,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
   const failedLocalImports = new Map<string, FailedLocalImport>();
   interface InFlightLocalImport {
-    kind: 'legacy' | 'replay';
+    kind: 'legacy' | 'replay' | 'scopedPeer';
     draft: FailedLocalImport;
     retired: boolean;
+    onRetire?: () => void;
   }
   const inFlightLocalImports = new Map<string, Set<InFlightLocalImport>>();
   interface PendingOwnershipDraft {
@@ -1345,7 +1346,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         retireMatchingInFlightLocalImports(
           key,
           localKey,
-          (entry) => (entry.kind === 'legacy' ? !pendingLegacySessions.has(localKey) : !pendingReplaySessions.has(localKey)),
+          (entry) => isInFlightImportUnowned(entry, localKey),
         );
       }
       return;
@@ -1417,7 +1418,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       retireMatchingInFlightLocalImports(
         key,
         localKey,
-        (entry) => (entry.kind === 'legacy' ? !pendingLegacySessions.has(localKey) : !pendingReplaySessions.has(localKey)),
+        (entry) => isInFlightImportUnowned(entry, localKey),
       );
     }
   }
@@ -3471,7 +3472,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
       if (scopedPeerSnapshots.length > 0) {
         pendingReconciliations.push(
-          ...(await adoptScopedPeerSnapshots(api, prefix, scopedPeerSnapshots, ownerId, generation, localOwner)),
+          ...(await adoptScopedPeerSnapshots(
+            api,
+            prefix,
+            scopedPeerSnapshots,
+            ownerId,
+            generation,
+            localOwner,
+            unregisterInFlightImports,
+          )),
         );
       }
       refreshOutcome = await refreshLocalProjection(ownerId, prefix, generation, pendingReconciliations);
@@ -3696,6 +3705,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ownerId: string,
     generation: number,
     localOwner: DataOwnerGeneration | undefined,
+    unregisterInFlightImports: Array<() => void>,
   ): Promise<PendingImportReconciliation[]> {
     if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return [];
     const retireScopedPeerSnapshot = (key: string, snapshot: PersistedRemoteComposerDraftSnapshot) => {
@@ -3711,6 +3721,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       text: JSONContent;
       updatedAt: number;
       snapshot: PersistedRemoteComposerDraftSnapshot;
+      tracked: InFlightLocalImport;
     }> = [];
     for (const { localKey, snapshot } of snapshots) {
       const key = `${prefix}${localKey}`;
@@ -3723,22 +3734,36 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (!snapshot.pendingClear || snapshot.dirtyText) &&
         isValidComposerDraftSessionKey(localKey)
       ) {
-        unsent.push({ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt, snapshot });
+        const tracked: InFlightLocalImport = {
+          kind: 'scopedPeer',
+          draft: {
+            sessionId: localKey,
+            text: snapshot.text,
+            updatedAt: snapshot.updatedAt,
+            ...(snapshot.gestureAt !== undefined ? { gestureAt: snapshot.gestureAt } : {}),
+          },
+          retired: false,
+          onRetire: () => retireScopedPeerSnapshot(key, snapshot),
+        };
+        unsent.push({ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt, snapshot, tracked });
       }
+    }
+    for (const { localKey, tracked } of unsent) {
+      unregisterInFlightImports.push(registerInFlightLocalImport(`${prefix}${localKey}`, tracked));
     }
     const showUnadopted = (items: typeof unsent) => {
       if (!isOwnerGenerationCurrent(ownerId, generation)) return;
       const requestCurrent = isRequestOwnerCurrent(ownerId, generation, localOwner);
-      for (const { localKey, text, snapshot } of items) {
+      for (const { localKey, text, snapshot, tracked } of items) {
         const key = `${prefix}${localKey}`;
-        if (isRecoveryCleared(key, effectiveDraftTime(snapshot))) {
+        if (tracked.retired || isRecoveryCleared(key, effectiveDraftTime(snapshot))) {
           retireScopedPeerSnapshot(key, snapshot);
           continue;
         }
         if (!requestCurrent || !isLocalProjection(localKey, key)) continue;
         const current = settledEditorSnapshot(localKey);
         if (!isOwnerGenerationCurrent(ownerId, generation)) return;
-        if (isRecoveryCleared(key, effectiveDraftTime(snapshot))) {
+        if (tracked.retired || isRecoveryCleared(key, effectiveDraftTime(snapshot))) {
           retireScopedPeerSnapshot(key, snapshot);
           continue;
         }
@@ -3772,7 +3797,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const reconciliations: PendingImportReconciliation[] = [];
       for (const item of unsent) {
         const key = `${prefix}${item.localKey}`;
-        if (isRecoveryCleared(key, effectiveDraftTime(item.snapshot))) {
+        if (item.tracked.retired || isRecoveryCleared(key, effectiveDraftTime(item.snapshot))) {
           retireScopedPeerSnapshot(key, item.snapshot);
           continue;
         }
@@ -3784,6 +3809,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           updatedAt: item.updatedAt,
           ...(gestureAt !== undefined ? { gestureAt } : {}),
           importEpoch: 0,
+          inFlightImport: item.tracked,
           retire: () => retireScopedPeerSnapshot(key, item.snapshot),
           onUnreconciled: () => showUnadopted([item]),
         });
@@ -3853,6 +3879,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (entry.kind === 'legacy') {
       retireFailedLocalImport(key, sessionId, entry.draft);
     }
+    entry.onRetire?.();
+  }
+
+  function isInFlightImportUnowned(entry: InFlightLocalImport, localKey: string): boolean {
+    if (entry.kind === 'legacy') return !pendingLegacySessions.has(localKey);
+    if (entry.kind === 'replay') return !pendingReplaySessions.has(localKey);
+    return true;
   }
 
   function retireMatchingInFlightLocalImports(
