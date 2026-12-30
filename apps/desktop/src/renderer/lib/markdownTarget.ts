@@ -264,7 +264,8 @@ export function classifyMarkdownLinkTarget(
     const hash = raw.indexOf('#');
     const documentHref = hash > 0 && hash < raw.length - 1 ? raw.slice(0, hash) : '';
     if (documentHref && detectRenderable(documentHref).kind === 'markdown') {
-      const target = classifyLocalCandidate(raw, raw, 'text', files);
+      const hasDirectory = /[\\/]|%2f|%5c/i.test(documentHref);
+      const target = classifyLocalCandidate(raw, raw, 'text', hasDirectory ? undefined : files);
       return target.kind === 'local-candidate' ? { ...target, documentHref } : target;
     }
   }

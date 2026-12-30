@@ -261,6 +261,7 @@ import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.j
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
 import { createStartupResumeDispatcher, startupResumeQueuePorts, type StartupResumeInputQueue } from './agent/startupResumeDispatcher.js';
+import { createHostPeerCollabRecovery } from './agent/orcaPeerCollabRecovery.js';
 import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/companionFailoverSnapshot.js';
 import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
@@ -964,6 +965,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
+      void peerCollabRecovery.runIfReady('release');
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -2783,7 +2785,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
-      void runner.run().catch((error: unknown) => {
+      void runner.run().then(async () => {
+        if (isCurrent()) {
+          await peerCollabRecovery.runIfReady('startup');
+        }
+      }).catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
         });
@@ -3822,6 +3828,26 @@ const declareStartupResume = (): void => {
   startupResumeDeclared = true;
   startupResume.start();
 };
+const peerCollabRecovery = createHostPeerCollabRecovery({
+  isCurrent: () =>
+    getCurrentDbClientSnapshot() !== null
+    && agentGraph !== null
+    && !isAppSessionBoundaryPending()
+    && isHostRuntimeLivenessOpen({
+      localOwner: activeOwner === LOCAL_PROFILE_DATA_OWNER_ID,
+      authClosed,
+      shuttingDown,
+    })
+    && orca !== null,
+  scopeKey: activeOwnerScopeKey,
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isHeld: () => inputQueue.isHeldForDesktop(),
+  isEnabled: () => orca?.peerCollabHub.isEnabled() === true,
+  recover: async () => {
+    await orca?.peerCollabHub.recoverPeerCollabOnStartup();
+  },
+  logWarn: (message, fields) => hostLog.warn(message, fields),
+});
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   liveRuntime.retire(); stopWave4Ingress();
@@ -3834,6 +3860,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   startupResume.cancel();
+  peerCollabRecovery.reset();
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -5554,6 +5581,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
     startupResume.cancel();
+    peerCollabRecovery.reset();
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
     await attempt(() => hostRegionalIm.closeOwner());
@@ -6139,6 +6167,7 @@ function initHostUsageRuntime(ownerScope: string): void {
   let lastDefaultXaiToken: string | null | undefined;
   let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    hasCredentials: () => !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin('xai')),
     readCredentials: async () => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
@@ -6210,6 +6239,8 @@ function initHostUsageRuntime(ownerScope: string): void {
       broadcastSubscriptionAccountUsage(providerId, value);
     };
     const reader = createXaiSubscriptionUsageReader({
+      hasCredentials: () =>
+        isCurrentOwner() && !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin(providerId)),
       readCredentials: async () => {
         if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
           return null;
@@ -6255,6 +6286,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     const entry = {
       reader,
       peekCached: () => {
+        if (!providerConfig?.grok.hasGrokOAuthLogin(providerId)) return null;
         const currentToken = peekXaiAccessToken(providerId);
         if (!isCurrentOwner() || currentToken !== cachedToken) return null;
         return cached;
@@ -6389,6 +6421,22 @@ function initHostUsageRuntime(ownerScope: string): void {
             lastDefaultXaiOwner = currentOwner;
             lastDefaultXaiToken = currentToken;
           }
+          if (options?.cacheOnly === true) {
+            if (
+              !providerConfig?.grok.hasGrokOAuthLogin('xai')
+              || defaultXaiInvalidationPending
+              || currentOwner !== lastDefaultXaiOwner
+              || currentToken !== lastDefaultXaiToken
+            ) {
+              if (currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+                defaultXaiInvalidationPending = true;
+              }
+              return null;
+            }
+            return inputQueue.isHeldForDesktop()
+              ? readXaiSubscriptionUsageSnapshot()
+              : xaiSubscriptionReader.read({ cacheOnly: true });
+          }
           if (inputQueue.isHeldForDesktop()) {
             if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
               defaultXaiInvalidationPending = true;
@@ -6403,6 +6451,9 @@ function initHostUsageRuntime(ownerScope: string): void {
           return null;
         }
         const entry = getIndependentXaiReader(providerId);
+        if (options?.cacheOnly === true) {
+          return entry.peekCached();
+        }
         if (inputQueue.isHeldForDesktop()) {
           return options?.fresh === true ? null : entry.peekCached();
         }
@@ -6899,6 +6950,12 @@ function startDeviceLink(): void {
     },
   });
   const remoteAgentBuiltinHosting = createHostBuiltinRemoteHosting({
+    getOneShot: () => agentGraph?.autoReview.oneShot,
+    textAdmission: {
+      holdGeneration: inputQueue.profileHoldGeneration,
+      assertAccepting: () => maintenance.assertAccepting(),
+      assertWritable: assertHostIpcWritable,
+    },
     getMaker: () => agentGraph?.maker ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,

@@ -1639,17 +1639,23 @@ describe('collapsed group unread badge edge cases', () => {
     const single = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(single.textContent).toBe('7');
     expect(single.className).toContain('teammate-unread-pill-single');
+    expect(single.className).not.toContain('teammate-unread-pill-overflow');
     expect(single.className).not.toContain('teammate-unread-pill-mention');
+    expect(single.querySelector('.teammate-unread-pill-plus')).toBeNull();
 
     view.rerender(<TeammateStatusDot status="unread" group unreadCount={12} />);
     const multi = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(multi.textContent).toBe('12');
     expect(multi.className).not.toContain('teammate-unread-pill-single');
+    expect(multi.className).not.toContain('teammate-unread-pill-overflow');
+    expect(multi.querySelector('.teammate-unread-pill-plus')).toBeNull();
 
     view.rerender(<TeammateStatusDot status="unread" group unreadCount={100} mentioned />);
     const cappedMention = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(cappedMention.textContent).toBe('99+');
+    expect(cappedMention.className).toContain('teammate-unread-pill-overflow');
     expect(cappedMention.className).toContain('teammate-unread-pill-mention');
+    expect(cappedMention.querySelector('.teammate-unread-pill-plus')?.textContent).toBe('+');
     expect(cappedMention.getAttribute('data-teammate-mention')).toBe('true');
 
     view.rerender(<TeammateStatusDot status="idle" group mutedUnread />);

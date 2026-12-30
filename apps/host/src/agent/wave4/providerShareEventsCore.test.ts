@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ProviderShareOwned, ProviderShareReceived, ProviderShareRequestItem, ProviderShareRequestState } from '@cindy/device-link';
+import type { ProviderShareInvitation, ProviderShareOwned, ProviderShareReceived, ProviderShareRequestItem, ProviderShareRequestState } from '@cindy/device-link';
 import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.ts';
 import type { ProviderShareApprovalWindows } from '../../../../desktop/src/main/device-link/providerShareApprovalWindows.ts';
 import type { ProviderShareReshareRecord } from '../../../../desktop/src/main/device-link/providerShareReshareStore.ts';
@@ -319,4 +319,72 @@ test('seen sets are bounded and stopping detaches every subscription', () => {
   assert.equal(h.events.reshare.changed(), false);
   h.events.guestEventsFor(() => true).settled({ requestId: 'q', status: 'rejected', pairingCode: '1', expiresAt: '' }, null);
   assert.equal(h.pushes.length, 0);
+});
+
+test('invitation-only changes emit RECEIVED_CHANGED with single or aggregated notices, deduplicate across reconnects and propagate revocations', () => {
+  const h = harness();
+  const invite = (memberId: string, ownerName: string, providerLabel: string, invitedAt = '2026-12-29T00:00:00.000Z'): ProviderShareInvitation => ({
+    shareId: `share-${memberId}`,
+    memberId,
+    providerId: 'anthropic',
+    providerLabel,
+    hostDeviceId: 'device-9',
+    deviceName: 'Studio',
+    owner: person(ownerName),
+    invitedAt,
+    ownerPaused: false,
+  });
+  h.events.start();
+  h.state.received = { list: [], invitations: [invite('m-1', 'Ada', 'Claude')], confirmed: true, sequence: 1 };
+  h.state.failPublish = 1;
+  h.fireReceived();
+  assert.deepEqual(h.take(), [], 'failed publish does not mark invitation seen');
+
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], { kind: 'invitation', name: 'Ada', provider: 'Claude' }],
+  ]);
+
+  h.state.received = { list: [], invitations: [invite('m-1', 'Ada', 'Claude')], confirmed: true, sequence: 2 };
+  h.fireReceived();
+  assert.deepEqual(h.take(), [], 'unchanged invitations do not re-emit or re-notify');
+
+  h.state.received = {
+    list: [],
+    invitations: [invite('m-1', 'Ada', 'Claude'), invite('m-2', 'Bob', 'GPT'), invite('m-3', 'Cara', 'Gemini')],
+    confirmed: true,
+    sequence: 3,
+  };
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], { kind: 'invitation-multiple', name: '', provider: '', count: 2 }],
+  ]);
+
+  h.state.generation = 'share-runtime:2';
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.OWNED_CHANGED, null, null],
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], null],
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], null],
+  ], 'reconnect refreshes the received view without re-notifying seen invitations');
+
+  h.state.received = { list: [], invitations: [invite('m-1', 'Ada', 'Claude', '2026-12-29T01:00:00.000Z')], confirmed: true, sequence: 4 };
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], { kind: 'invitation', name: 'Ada', provider: 'Claude' }],
+  ], 'a re-invitation with a newer invitedAt notifies again');
+
+  h.state.received = { list: [], invitations: [], confirmed: true, sequence: 5 };
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], null],
+  ], 'revoking the last invitation still propagates RECEIVED_CHANGED without a notice');
+
+  h.state.owner = OWNER_B;
+  h.state.generation = 'share-runtime:3';
+  h.state.received = { list: [], invitations: [invite('m-1', 'Ada', 'Claude', '2026-12-29T01:00:00.000Z')], confirmed: true, sequence: 6 };
+  h.fireReceived();
+  assert.deepEqual(h.take(), [
+    [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, [], { kind: 'invitation', name: 'Ada', provider: 'Claude' }],
+  ], 'account switch clears seen invitation memory');
 });
