@@ -154,6 +154,7 @@ import {
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   byteLength,
   DeviceLinkError,
@@ -4407,7 +4408,11 @@ function handleLinkOpen(
     try {
       client.sendLinkAccept(src, requestId, {
         appVersion: app.getVersion(), allowlistHash: computeAllowlistHash(),
-        capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, SHARED_TASK_CAPABILITY],
+        capabilities: [
+          DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+          SHARED_TASK_CAPABILITY,
+          DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+        ],
       });
     } catch {
       scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
@@ -6960,6 +6965,7 @@ function sameAccountCapabilities(embeddedLink = true): string[] {
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+    DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
     CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   ];
 }

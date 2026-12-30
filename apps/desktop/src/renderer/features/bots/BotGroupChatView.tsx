@@ -366,7 +366,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
       mentions: { all: false, botIds: [] }, attachments: [], quote: null, createdAt: Date.now(), afterSequence: 0 }),
       threadShare: { messageId: source.id, threadRootId: source.threadRootId!, status: 'available',
         authorKind: source.authorKind, authorBotId: source.authorBotId, authorName: source.authorName,
-        sharedByAuthor: source.authorKind === 'user' && source.isSelf !== false, content: source.content,
+        sharedByAuthor: source.authorKind === 'user' && source.isSelf !== false, content: source.content, pluginCard: source.pluginCard,
         attachments: source.attachments ?? [], createdAt: source.createdAt, edited: false } };
     setPendingShares(previous => [...previous.filter(item => item.sourceId !== source.id),
       { sourceId: source.id, row, revision: shown.group.historyRevision, owner }]);
@@ -1170,7 +1170,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
-          clientId: entry.input.clientId, text: entry.input.text, mentions: entry.input.mentions,
+          clientId: entry.input.clientId, text: entry.input.text, pluginCard: entry.input.pluginCard, mentions: entry.input.mentions,
           attachments: [...entry.attachments], quote: entry.quote ?? null,
           createdAt: entry.createdAt, afterSequence: entry.after,
           messageId: entry.status === 'sent' ? entry.messageId : undefined,

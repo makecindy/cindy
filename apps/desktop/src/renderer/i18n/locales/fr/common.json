@@ -12520,6 +12520,7 @@
         "server": "Erreur du serveur. Réessayez plus tard.",
         "network": "Échec de connexion. Vérifiez le réseau et l’URL."
       },
+      "headersUnreadable": "Les en-têtes enregistrés sont illisibles sur cet appareil. Modifiez le serveur pour les saisir à nouveau ou supprimez-le.",
       "editAria": "Modifier",
       "deleteAria": "Supprimer",
       "addCustom": {
@@ -12545,6 +12546,7 @@
         "tokenSaved": "Enregistré",
         "tokenHelp": "Utilisé pour l'authentification : Claude l'envoie dans un en-tête Authorization: Bearer ; Codex ne prend en charge que l'authentification Bearer.",
         "headers": "En-têtes (facultatif)",
+        "headersUnreadableHelp": "Les en-têtes enregistrés sont illisibles sur cet appareil. Saisissez de nouveaux en-têtes et enregistrez pour les remplacer, ou laissez vide pour conserver les données chiffrées existantes.",
         "headerNamePlaceholder": "Nom de l'en-tête",
         "headerValuePlaceholder": "Valeur",
         "addHeader": "Ajouter un en-tête",
@@ -19890,6 +19892,15 @@
       "progressCheckout": "Extraction des fichiers",
       "progressRefreshingIndex": "Actualisation de l'index"
     },
+    "repositoryTrust": {
+      "title": "Faire confiance à ce dépôt git ?",
+      "description": "Ce dossier se trouve dans un dépôt git qui appartient à un autre compte système. C’est courant pour les dossiers créés par un administrateur ou situés sur un disque externe ou réseau.",
+      "effect": "Les réglages d’un dépôt de confiance peuvent exécuter des programmes sur cet ordinateur. Votre choix est enregistré dans la configuration git globale : les terminaux et autres outils feront aussi confiance à ce dépôt. N’acceptez que si vous savez d’où il vient.",
+      "declineHint": "Sinon, vous pouvez l’utiliser comme un dossier ordinaire, sans les fonctions git.",
+      "confirm": "Faire confiance au dépôt",
+      "decline": "Ne pas faire confiance",
+      "failed": "Impossible d’enregistrer votre choix. Le dossier s’ouvrira comme un dossier ordinaire."
+    },
     "worktree": {
       "detecting": "Détection de l'environnement…",
       "detectFailed": "Échec de la détection de l'environnement ; worktree indisponible pour le moment",
@@ -20126,6 +20137,7 @@
       "credentialSwitchDeferred": "Fournisseur de modèles changé : la modification prendra effet à la fin de la tâche en cours.",
       "effortRuntimeDirty": "L'effort de raisonnement est encore en cours de mise à jour. Patientez un instant, puis renvoyez.",
       "steerNotSent": "Message non envoyé. La réorientation est temporairement indisponible ; votre brouillon a été conservé.",
+      "clearNotDelivered": "La conversation n’a pas été effacée. Relancez /clear.",
       "credentialSwitchApplied": "Le changement de fournisseur de modèles est désormais effectif.",
       "credentialSwitchFailed": "Échec du changement de fournisseur de modèles. Choisissez à nouveau le modèle.",
       "credentialSwitchKeptSettings": "Le changement n’a pas abouti. La tâche continuera d’utiliser ses paramètres précédents.",
@@ -21533,6 +21545,7 @@
       "openModelFailed": "Impossible d'ouvrir le modèle",
       "modelLoading": "Chargement du modèle 3D…",
       "modelLoadFailed": "Échec du chargement du modèle 3D",
+      "modelRemoteOnly": "Pour l’instant, les modèles 3D ne peuvent être tournés que sur l’ordinateur de la tâche.",
       "videoCopied": "Vidéo copiée",
       "copyVideo": "Copier la vidéo",
       "revealVideo": "Afficher la vidéo dans le dossier",
@@ -21542,6 +21555,11 @@
       "audioDescriptionCopied": "Description copiée",
       "revealAudio": "Afficher l'audio dans le dossier",
       "audioUnavailable": "Audio indisponible",
+      "audioLoading": "Chargement de l’audio. Cliquez pour annuler",
+      "audioSlow": "Le réseau est lent. Chargement en cours…",
+      "audioUnreachable": "L’ordinateur de la tâche est injoignable. Réessayez une fois qu’il est en ligne.",
+      "audioMissing": "Ce fichier audio n’est plus sur l’ordinateur de la tâche.",
+      "audioLoadFailed": "Impossible de charger l’audio.",
       "audioUntitled": "Sans titre",
       "soundEffectUntitled": "Effet sonore sans titre",
       "revealSoundEffect": "Afficher l'effet sonore dans le dossier"
@@ -27044,7 +27062,7 @@
       "title": {
         "permissionDenied": "Impossible d'accéder au répertoire du worktree",
         "gitCryptLocked": "Le dépôt git-crypt n'est pas déverrouillé",
-        "dubiousOwnership": "Propriété du dépôt git douteuse",
+        "dubiousOwnership": "Ce dépôt git appartient à un autre compte système",
         "lfsError": "Échec de la synchronisation git-lfs",
         "notAGitRepo": "Le répertoire actuel n'est pas un dépôt git",
         "gitNotInstalled": "git non détecté",
@@ -27053,7 +27071,7 @@
       "hint": {
         "permissionDenied": "Vérifiez les autorisations du répertoire ou choisissez un autre répertoire de travail, puis réessayez.",
         "gitCryptLocked": "Exécutez `git-crypt unlock` dans un terminal et réessayez.",
-        "dubiousOwnership": "L'ajout automatique de safe.directory a tout de même échoué ; vérifiez manuellement votre configuration git globale.",
+        "dubiousOwnership": "Ouvrez Cindy sur l’ordinateur où se trouve le dépôt, choisissez à nouveau ce dossier et confirmez que vous lui faites confiance.",
         "lfsError": "Assurez-vous que git-lfs est installé et peut joindre le dépôt distant, ou exécutez `git lfs pull`.",
         "notAGitRepo": "Définissez comme répertoire de travail la racine d'un dépôt git.",
         "gitNotInstalled": "Installez git et assurez-vous qu'il figure dans le PATH du système.",

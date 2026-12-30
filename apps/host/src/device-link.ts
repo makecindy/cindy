@@ -36,6 +36,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  MODEL_FAVORITES_CHANGED,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
@@ -186,6 +187,7 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { readAgentSparseProfiles } from '../../desktop/src/main/worktree/agentSparseProfiles.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
 import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
+import { readRemoteTitle } from '../../desktop/src/main/localDb/remoteTitleCore.ts';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
@@ -219,6 +221,7 @@ import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
+import { detectCwdReply } from '../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -1096,7 +1099,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try {
       const result = await worktrees.detect(requireString(body.cwd, 'cwd'));
       assertCurrent();
-      return result;
+      return detectCwdReply(result);
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
@@ -1969,7 +1972,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   });
-  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch]) => {
+  registry.register('local-db:sessions:patch-meta', async ([id, rawPatch, titleOptions]) => {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
@@ -2030,7 +2033,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (patch.title !== undefined && typeof patch.title !== 'string') {
       throwIpcError('INVALID_PARAMS', 'title must be a string');
     }
-    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}) });
+    const remoteTitle = readRemoteTitle(patch, titleOptions);
+    const update = () => call('/api/sessions/update', { sessionId, patch, ...(deleteTarget ? { deleteTarget } : {}), ...(remoteTitle ? { remoteTitle } : {}) });
     if (patch.status !== 'deleted') return update();
     const caller = getDeviceLinkInvokeContext();
     if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
@@ -2639,6 +2643,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
+    onModelFavoritesChanged: () => {
+      deps.publish?.({
+        type: 'plugin_push',
+        channel: MODEL_FAVORITES_CHANGED,
+        payload: {},
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
     composerPlugins: deps.composerPlugins,
     pluginList: deps.pluginList,
     answerPluginCall: deps.mcpApps?.answerPluginCall,
@@ -2864,7 +2876,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } as WebSocket.ClientOptions)),
   };
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
-    enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
+    enabled: () => current() && deps.canRegister() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
   const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
   let canStartOnSession: (peer: string) => boolean = () => false;
@@ -3843,7 +3855,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off');
-      if (!setupWindows.size) client.stop();
+      if (!setupWindows.size) {
+        client.stop();
+        agentNet?.close();
+      }
       releaseAppsInBackground();
     } else {
       client.start();
@@ -4605,6 +4620,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           handlePeerPresence(snap);
         }
       }
+    },
+    syncRegistrationState() {
+      sync();
     },
     setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
       const previousConnectionIssue = effectiveConnectionIssue();

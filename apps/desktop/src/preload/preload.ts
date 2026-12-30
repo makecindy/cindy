@@ -36,6 +36,7 @@ import {
   FAVORITE_HOST_REQUEST,
   FAVORITE_HOST_REPLY,
   FAVORITE_HOST_CHANGED,
+  type HostModelFavoritesApi,
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
@@ -1044,6 +1045,7 @@ const appDisplayVersionInfo = ipcRenderer.sendSync('get-app-display-version-info
 
 const clientEndpointsInfo = ipcRenderer.sendSync('client-endpoints:get-sync') as {
   websiteUrl: string;
+  shareBaseUrl: string;
 };
 
 let appearanceSettingsInfo = ipcRenderer.sendSync(
@@ -1190,6 +1192,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
     },
   } satisfies ModelFavoritesHostApi,
+  hostModelFavorites: {
+    get: () => ipcRenderer.invoke('maker:model-favorites:get'),
+    apply: (mutation) => ipcRenderer.invoke('maker:model-favorites:apply', mutation),
+    importFromWindow: (items) => ipcRenderer.invoke('maker:model-favorites:import-window', items),
+    onChanged: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        _payload?: unknown,
+        stamp?: Parameters<typeof listener>[0],
+      ) => listener(stamp);
+      ipcRenderer.on('maker:model-favorites:changed', receive);
+      return () => {
+        ipcRenderer.removeListener('maker:model-favorites:changed', receive);
+      };
+    },
+  } satisfies HostModelFavoritesApi,
   setupMigration: {
     sources: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.SOURCES),
     preview: (deviceId, options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId, options),
@@ -1255,7 +1273,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   macPermissionAppName: macPermissionAppPath(process.platform, process.execPath)?.split('/').pop(),
   appVersion: ipcRenderer.sendSync('get-app-version') as string,
   getArm64Translation: (): Promise<boolean> => ipcRenderer.invoke('app:get-arm64-translation'),
-  clientEndpoints: { websiteUrl: clientEndpointsInfo?.websiteUrl ?? '' },
+  clientEndpoints: { websiteUrl: clientEndpointsInfo?.websiteUrl ?? '', shareBaseUrl: clientEndpointsInfo?.shareBaseUrl ?? '' },
   preferredSystemLocale: readInitialPreferredSystemLocale(),
   restoreDisplayLanguage: async (legacy: LocalePreference | null): Promise<LocalePreference | null> => {
     const saved: unknown = await ipcRenderer.invoke('app-locale:preference', 'restore', legacy);
@@ -1905,8 +1923,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
-    organizationPreviews: (ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> =>
-      ipcRenderer.invoke('plugin-market:organization-previews', ids),
+    groupPreviews: (ids: string[], scope?: 'public' | 'organization'): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> =>
+      scope === 'public' ? ipcRenderer.invoke('plugin-market:public-previews', ids) : ipcRenderer.invoke('plugin-market:organization-previews', ids),
     publicSharePreview: (url: string): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null> =>
       ipcRenderer.invoke('plugin-market:public-share-preview', url),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
@@ -4938,6 +4956,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<{ url: string; filename: string }> =>
     ipcRenderer.invoke('image-cache:from-buffer', params),
 
+  readImagePreviewSize: (params: { url: string }): Promise<{ width: number; height: number }> =>
+    ipcRenderer.invoke('image-cache:preview-size', params),
   readCachedImageAsBase64: (params: {
     url: string;
   }): Promise<{ base64: string; mimeType: string }> =>
@@ -5792,6 +5812,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),
+  worktreeRepositoryTrust: (req: import('../shared/repositoryTrust').RepositoryTrustRequest): Promise<import('../shared/repositoryTrust').RepositoryTrustReply> =>
+    ipcRenderer.invoke('worktree:repository-trust', req),
   worktreeGetForSession: (sessionId: string): Promise<unknown> =>
     ipcRenderer.invoke('worktree:get-for-session', sessionId),
   worktreeListAll: (): Promise<unknown> => ipcRenderer.invoke('worktree:list-all'),
@@ -7009,7 +7031,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       followThread: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['followThread']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['followThread']> =>
         ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reply']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reply']> =>
-        ipcRenderer.invoke('maker:chat-server:reply', input),
+        input.pluginCard ? ipcRenderer.invoke('maker:chat-server:reply:v2', input) : ipcRenderer.invoke('maker:chat-server:reply', input),
       editMessage: (input: Parameters<NonNullable<import('../shared/botGroupChat').ChatServerApi['editMessage']>>[0]): ReturnType<NonNullable<import('../shared/botGroupChat').ChatServerApi['editMessage']>> =>
         ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['shareToMain']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['shareToMain']> =>
@@ -7072,7 +7094,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       input: import('../shared/botGroupChat').BotGroupSendInput,
       execution?: import('../shared/botGroupOutboxStorage').BotGroupOutboxExecution,
     ): Promise<import('../shared/botGroupChat').BotGroupSendResult> =>
-      ipcRenderer.invoke('maker:bot-group:send', input, execution),
+      input.pluginCard ? ipcRenderer.invoke('maker:bot-group:send:v2', input, execution) : ipcRenderer.invoke('maker:bot-group:send', input, execution),
     chatDisplayCache: (request: import('../shared/chatDisplayCache').ChatDisplayCacheRequest): Promise<unknown> =>
       ipcRenderer.invoke('maker:chat:display-cache', request),
     botGroupOutbox: (input: import('../shared/botGroupOutboxStorage').BotGroupOutboxStorageRequest): Promise<import('../shared/botGroupOutboxStorage').BotGroupOutboxStoredEntry[]> =>

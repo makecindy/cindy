@@ -16,6 +16,7 @@ import {
   syncDecisionChecks,
   type DecisionCheckTarget,
 } from '../companionDecisionStore';
+import { projectCompanionDecisions } from '../companionDecisions';
 
 const owner = Symbol('list');
 const other = Symbol('chat');
@@ -50,12 +51,22 @@ describe('decision checks', () => {
   });
 
   it('hides a just answered session until the lagging flag drops, then shows it again if it persists', () => {
+    const waitingSource = {
+      sessionId: 's', contentSessionId: 's', deviceId: null, deviceName: null, title: 's', waiting: true,
+    };
     syncDecisionChecks(owner, [target({ hasContent: true })]);
     expect(isDecisionSettling(':s')).toBe(false);
+    expect(isDecisionSettling(':s', true)).toBe(false);
+    expect(isDecisionSettling(':s', false)).toBe(true);
+    expect(projectCompanionDecisions([waitingSource], () => null, isDecisionSettling).decisions).toEqual([]);
     syncDecisionChecks(owner, [target()]);
     expect(isDecisionSettling(':s')).toBe(true);
+    expect(isDecisionSettling(':s', false)).toBe(true);
+    expect(projectCompanionDecisions([waitingSource], () => null, isDecisionSettling).decisions).toEqual([]);
     vi.advanceTimersByTime(DECISION_SETTLE_MS);
     expect(isDecisionSettling(':s')).toBe(false);
+    expect(isDecisionSettling(':s', false)).toBe(false);
+    expect(projectCompanionDecisions([waitingSource], () => null, isDecisionSettling).decisions).toHaveLength(1);
   });
 
   it('forgets a session only when nobody watches it any more', () => {
