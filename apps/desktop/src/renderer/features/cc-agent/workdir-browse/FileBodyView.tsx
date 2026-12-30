@@ -233,7 +233,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     return value != null && normalizeBaseline(value) !== initialContentNormalizedRef.current;
   }, []);
 
-  const writeToDiskRef = useRef<((opts?: { silent?: boolean; guardExternalChange?: boolean }) => Promise<boolean>) | null>(null);
+  const writeToDiskRef = useRef<((opts?: { silent?: boolean; guardExternalChange?: boolean; skipHiddenRead?: boolean }) => Promise<boolean>) | null>(null);
+  const hiddenReadRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
   const autosaveRef = useRef<MarkdownAutosaveHandle | null>(null);
   if (autosaveRef.current === null) {
     autosaveRef.current = createMarkdownAutosave({
@@ -512,6 +513,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const writeToDisk = useCallback(async (opts?: {
     silent?: boolean;
     guardExternalChange?: boolean;
+    skipHiddenRead?: boolean;
   }): Promise<boolean> => {
     if (!allowEdit) return true;
     if (!relPath) return true;
@@ -536,6 +538,22 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       const stillDirty = hasUnsavedEdits();
       setDirty(stillDirty);
       return !stillDirty;
+    }
+    if (!opts?.silent && !visible && !opts?.skipHiddenRead) {
+      if (hiddenReadRef.current?.target === target) return hiddenReadRef.current.promise;
+      const promise = (async () => {
+        const diskBeforeRead = latestDiskRef.current;
+        const res = await fileBrowserApiFor(deviceId).readFile({ workdir, relPath, remoteHostId }).catch(() => null);
+        if (saveTargetRef.current !== target || latestDiskRef.current !== diskBeforeRead) return false;
+        if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
+          latestDiskRef.current = { ...res.data, kind: 'text' };
+        }
+        return await (writeToDiskRef.current?.({ ...opts, skipHiddenRead: true }) ?? false);
+      })();
+      hiddenReadRef.current = { target, promise };
+      return promise.finally(() => {
+        if (hiddenReadRef.current?.promise === promise) hiddenReadRef.current = null;
+      });
     }
     const diskAtStart = latestDiskRef.current;
     const targetChanged =
@@ -656,7 +674,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     } finally {
       if (saveInFlightRef.current?.promise === run) saveInFlightRef.current = null;
     }
-  }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
+  }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits, visible]);
 
   useLayoutEffect(() => {
     writeToDiskRef.current = writeToDisk;
