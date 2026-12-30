@@ -511,7 +511,7 @@ function rewriteCodexErrorResponse(
       return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
     }
     if (localCustomResponse && error.type === 'usage_limit_reached'
-      && error.resets_at == null && error.resets_in_seconds == null) {
+      && error.resets_at == null) {
       const now = Date.now();
       const resetAtMs = extractUsageLimitRecoveryHint(
         { ...error, errorStatus: 429 }, now, { localTimeZoneTrusted: true },

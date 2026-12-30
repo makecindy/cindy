@@ -32,7 +32,10 @@ it.skipIf(!binary).each([
   { routeKind: 'hosted', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: true },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'message' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds_zero' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at_priority' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'none' },
 ])('diagnoses Responses lifecycle on $routeKind (output-limit=$truncationOnly, failures=$failures, quota-hint=$quotaHint)', async ({ routeKind, truncationOnly, failures, quotaHint }) => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4509-'));
@@ -48,6 +51,7 @@ it.skipIf(!binary).each([
   const resetTime = new Date(recoveryNow + 15 * 60_000);
   resetTime.setSeconds(0, 0);
   const resetClock = resetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  const absoluteResetTime = new Date(resetTime.getTime() + 7 * 60_000);
   let testCase = '';
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
@@ -58,10 +62,17 @@ it.skipIf(!binary).each([
     }
     requests.push(testCase);
     if (testCase === 'quota-limit') {
+      const withTextHint = quotaHint === 'message' || quotaHint === 'resets_in_seconds'
+        || quotaHint === 'resets_in_seconds_zero' || quotaHint === 'resets_at_priority';
+      const resetsInSeconds = quotaHint === 'resets_in_seconds'
+        ? Math.round((resetTime.getTime() - recoveryNow) / 1000)
+        : quotaHint === 'resets_in_seconds_zero' ? 0 : undefined;
       res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
         type: 'usage_limit_reached',
-        message: quotaHint === 'message' ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
+        message: withTextHint ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
         ...(quotaHint === 'resets_at' ? { resets_at: resetTime.getTime() / 1000 } : {}),
+        ...(quotaHint === 'resets_at_priority' ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
+        ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
       } }));
       return;
     }
@@ -200,7 +211,8 @@ it.skipIf(!binary).each([
               expect(armWait).not.toHaveBeenCalled();
               expect(setTimer).not.toHaveBeenCalled();
             } else {
-              const resumeAt = resetTime.getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
+              const expectedResetTime = quotaHint === 'resets_at_priority' ? absoluteResetTime : resetTime;
+              const resumeAt = expectedResetTime.getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
               expect(armWait, message).toHaveBeenCalledExactlyOnceWith(sessionId, 1, resumeAt);
               expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), resumeAt - recoveryNow);
             }
