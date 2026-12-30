@@ -12682,12 +12682,7 @@ assertRouteCurrent();
       const inFlightPlanStartSeqs: number[] = [];
       if (keepPlanGate) {
         for (const [seq, entry] of inFlightStarts) {
-          if (
-            entry.sendGen === state.sendGen
-            && !entry.quarantined
-            && !entry.terminalSettled
-            && seq !== activeStartSeq
-          ) {
+          if (entry.sendGen === state.sendGen && seq !== activeStartSeq) {
             inFlightPlanStartSeqs.push(seq);
           }
         }
@@ -13990,16 +13985,49 @@ assertRouteCurrent();
               Date.now(),
             );
             if (decision.escalate) {
-              if (params.threadId && params.turnId) {
-                host.request(Method.TurnInterrupt, {
-                  threadId: params.threadId,
-                  turnId: params.turnId,
-                }).catch((e: unknown) => {
-                  log.warn('escalated turn interrupt failed (best-effort)', {
-                    turnId: params.turnId,
-                    error: e instanceof Error ? e.message : String(e),
+              const escalatedTurnId = params.turnId || currentTurnId;
+              const escalatedOrigin = escalatedTurnId ? turnOriginByTurnId.get(escalatedTurnId) : undefined;
+              const escalatedMatchesCurrentSend =
+                escalatedOrigin !== undefined
+                  ? (!escalatedOrigin.inferredFromOverlappingStarts && escalatedOrigin.sendGen === sendGeneration)
+                  : ((currentTurnId !== null && (params.turnId === currentTurnId || params.turnId === ''))
+                    || isSoleCurrentPendingStart());
+              const isEscalatedPlanTurn =
+                escalatedMatchesCurrentSend
+                && (
+                  currentTurnId !== null && escalatedTurnId === currentTurnId
+                    ? currentTurnPlanModeActive
+                    : (pendingTurnStartPlanMode ?? planCycleActive)
+                );
+              if (escalatedTurnId) {
+                const interruptThreadId = params.threadId || threadId;
+                if (interruptThreadId && !skipIfStaleHost('turn/interrupt')) {
+                  const interruptPromise = host.request(Method.TurnInterrupt, {
+                    threadId: interruptThreadId,
+                    turnId: escalatedTurnId,
                   });
-                });
+                  if (isEscalatedPlanTurn) {
+                    trackStoppedPlanTurnUntilInterrupted(escalatedTurnId, interruptPromise);
+                  }
+                  interruptPromise.catch((e: unknown) => {
+                    log.warn('escalated turn interrupt failed (best-effort)', {
+                      turnId: escalatedTurnId,
+                      error: e instanceof Error ? e.message : String(e),
+                    });
+                  });
+                }
+              } else if (isEscalatedPlanTurn && !subscriptionInvalidatedByTransport) {
+                let addedEscalatedStart = false;
+                for (const [seq, entry] of inFlightStarts) {
+                  if (entry.sendGen === sendGeneration) {
+                    unconfirmedStoppedPlanStartSeqs.set(seq, null);
+                    addedEscalatedStart = true;
+                  }
+                }
+                if (addedEscalatedStart) {
+                  markInFlightStartsTerminallySettled();
+                  quarantineAllInFlightStarts();
+                }
               }
               let outboundPath = null as OutboundPathFact | null;
               if (!opts.remoteHostId && this.deps.getOutboundPathFact) {

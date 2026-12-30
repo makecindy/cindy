@@ -38995,6 +38995,207 @@ describe('CodexAgent plan mode', () => {
       await session.close();
     }
   });
+
+  it('preserves quarantined plan start gate when stopped after id-less capacity error, releasing on receipt+interrupt or definite rejection', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['turn-started-then-receipt-interrupt', 'definite-rejection'] as const) {
+      const initialTurnStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      let interruptCalls = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return initialTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-quarantined-idless-capacity-stop-${outcome}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-quarantined-idless-capacity-stop-${outcome}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      const firstSend = session.send('make a plan', { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      if (outcome === 'turn-started-then-receipt-interrupt') {
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        initialTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await firstSend;
+        expect(interruptCalls).toBe(1);
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        interruptPending.resolve({});
+        await Promise.resolve();
+        await Promise.resolve();
+      } else {
+        initialTurnStart.reject(
+          new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+        );
+        await firstSend.catch(() => {});
+        await Promise.resolve();
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up after quarantined capacity stop' });
+      const [, ordinaryParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    }
+  });
+
+  it('keeps execution plan mode gated on retry-loop escalation until interrupt or turnCompleted confirms, without gating ordinary turns', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const scenario of ['plan-interrupt-resolve', 'plan-interrupt-reject', 'plan-empty-turn-id', 'ordinary-interrupt-reject'] as const) {
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnSeq = 0;
+      let interruptCalls = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return { turn: { id: `turn-${turnSeq}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-retry-escalation-plan-gate-${scenario}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-retry-escalation-plan-gate-${scenario}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      const isPlan = scenario !== 'ordinary-interrupt-reject';
+      await session.send(isPlan ? 'make a plan' : 'ordinary task', { planMode: isPlan });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      expect(handle.getExecutionPlanMode?.()).toBe(isPlan);
+
+      const retryError = {
+        threadId: 'start-thread-id',
+        turnId: scenario === 'plan-empty-turn-id' ? '' : 'turn-1',
+        willRetry: true,
+        error: { message: 'connection reset by peer' },
+      } as const;
+      for (let i = 0; i < 30; i += 1) {
+        handlers.error?.(retryError);
+      }
+
+      expect(interruptCalls).toBe(1);
+
+      if (!isPlan) {
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        await session.close();
+        continue;
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      if (scenario === 'plan-interrupt-resolve') {
+        await handle.send({ type: 'user', content: 'ordinary follow-up during unconfirmed escalation' });
+        const [, ordinaryParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+        expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        interruptPending.resolve({});
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+      } else {
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'interrupted' },
+        });
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+      }
+
+      await session.close();
+    }
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {
