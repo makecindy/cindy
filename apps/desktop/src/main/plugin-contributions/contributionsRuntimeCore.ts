@@ -16,6 +16,7 @@ import type {
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
+import { createLogger } from '../logger.js';
 import type { createPutLocalFile } from '../plugin-publisher/putObjectCore.js';
 import { PluginMarketLedger } from '../plugin-market/ledger.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
@@ -23,6 +24,8 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AuthorReply, AuthorReplyApproval, ContributionApiCore, ReviewMarkReadInput, ReviewReadQuery } from './apiCore.js';
 import type { PreparedContributionStore, PreparedEntry } from './preparedCore.js';
 import type { ContributionWriterGate } from './contributionWriterHandoffCore.js';
+
+const uploadLog = createLogger('plugin-contributions:upload');
 
 export interface ContributionRuntimeScope extends ContributionRequestScope {
   assertDeliveryCurrent?(): void;
@@ -48,7 +51,6 @@ export interface ContributionsRuntimePorts {
   putLocalFile: ReturnType<typeof createPutLocalFile>;
   isServerApiError(error: unknown): error is { code: string; statusCode: number };
   clientVersion(): string;
-  uploadLog: Pick<ContributionQueryPorts['transport']['log'], 'warn'>;
   queryTransport: Omit<ContributionQueryPorts['transport'], 'outboundFetch'>;
   outboundFetch(url: Parameters<typeof fetch>[0], init: RequestInit | undefined): Promise<Response>;
   watch?(handlers: { authChanged(): void; quit(): void }): void;
@@ -185,7 +187,7 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
             status: error.status,
             reason: error.diagnosticCode,
           };
-          ports.uploadLog.warn(`Plugin contribution upload did not complete ${JSON.stringify(diagnostic)}`);
+          uploadLog.warn(`Plugin contribution upload did not complete ${JSON.stringify(diagnostic)}`);
         },
         track: trackSubmissions,
         execute(value) {
