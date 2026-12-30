@@ -129,7 +129,7 @@ describe('ClaudeCodeAgent.forkSdkSession', () => {
     sdkMock.forkSession.mockImplementation(sdk.forkSession);
 
     const { newSdkSessionId } = await new ClaudeCodeAgent(createDeps()).forkSdkSession({
-      sourceSdkSessionId,
+      sourceSdkSessionId: sourceSessionId,
       workingDir: currentDir,
       upToMessageId: hasCurrentTranscript ? replyUuid : userUuid,
       title: 'Side chat',
