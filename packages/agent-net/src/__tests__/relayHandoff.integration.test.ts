@@ -18,7 +18,7 @@ import type { TransportOptions } from '../types.js';
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-it('keeps both directions live while one device is delayed between relay owners', async () => {
+async function beginStaggeredHandoff() {
   const dir = await mkdtemp(path.join(tmpdir(), 'cindy-handoff-'));
   cleanup.push(async () => {
     if (!path.resolve(dir).startsWith(path.join(tmpdir(), 'cindy-handoff-'))) throw new Error('UNSAFE_TEST_DIRECTORY');
@@ -27,7 +27,7 @@ it('keeps both directions live while one device is delayed between relay owners'
   const backend = createMemoryRelayCluster(), secret = randomBytes(32).toString('base64url');
   const networkId = 'account:handoff', subject = 'handoff';
   const root = generateKeyPairSync('ed25519').privateKey, rootPublicKey = publicBytes(root);
-  const identities = [generateIdentity('first'), generateIdentity('second')];
+  const identities = [generateIdentity('first'), generateIdentity('second'), generateIdentity('third')];
   const certificates = identities.map(identity => issueCertificate(root, { networkId, subject, role: 'owner', identity }));
   const replicas: RelayHandle[] = [];
   cleanup.push(async () => { for (const replica of replicas.reverse()) await replica.close(); });
@@ -42,7 +42,7 @@ it('keeps both directions live while one device is delayed between relay owners'
     return relay;
   };
   const entry = await start('entry');
-  for (const index of [0, 1]) expect((await fetch(entry.url + API + '/enroll', {
+  for (const index of [0, 1, 2]) expect((await fetch(entry.url + API + '/enroll', {
     method: 'POST', headers: { 'x-test-device': String(index) }, body: '{}',
   })).status).toBe(200);
   let allowSecond!: () => void;
@@ -58,11 +58,12 @@ it('keeps both directions live while one device is delayed between relay owners'
         return ws;
       },
     });
-    let relay!: NonNullable<TransportOptions['relay']>;
+    let transport!: TransportOptions, relay!: NonNullable<TransportOptions['relay']>;
     const socket = await AgentNetSocket.openWithBindings({
       client, userId: subject, onRelayClosed: closed, onRelayReplaced: replaced,
       onDirectory(devices) { online.push(devices.find(view => view.certificate.deviceId === identities[1 - index].deviceId)?.online === true); },
       bindings: { verifyCertificate, verifyDelegation, async createTransport(options) {
+        transport = options;
         relay = options.relay!;
         relay.uplink.onDatagram((_id, data) => packets.push(data[0]));
         return { id: identities[index].deviceId, dial: {}, async close() {}, async connect() { throw new Error('NO_DIRECT_PATH'); } };
@@ -72,7 +73,7 @@ it('keeps both directions live while one device is delayed between relay owners'
     socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
       deviceName: identities[index].deviceId, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false,
     } }));
-    return { socket, connections, online, packets, relay, send: (n: number) => relay.uplink.send(identities[1 - index].deviceId, Uint8Array.of(n)) };
+    return { client, socket, connections, online, packets, relay, transport, send: (n: number) => relay.uplink.send(identities[1 - index].deviceId, Uint8Array.of(n)) };
   };
   const first = await open(0), second = await open(1);
   cleanup.push(allowSecond);
@@ -93,6 +94,30 @@ it('keeps both directions live while one device is delayed between relay owners'
   expect(first.connections.map(ws => ws.readyState)).toEqual([WebSocket.OPEN, WebSocket.OPEN]);
   expect(second.connections).toHaveLength(1);
   await exchange(2);
+  return { first, second, allowSecond, exchange, previousUdp, closed, replaced, third: identities[2] };
+}
+
+it('drops a revoked direct peer while the candidate is pending without losing a migrated peer', async () => {
+  const { first, second, third } = await beginStaggeredHandoff();
+  const remoteId = Buffer.from(third.transportKey, 'base64url').toString('hex');
+  const close = vi.fn();
+  expect(second.transport.admit(remoteId)).toBe(true);
+  second.transport.onIncoming({ remoteId, close, send() {}, onData() {}, onClose() {}, path: () => 'direct' });
+  expect(second.socket.pathTo(third.deviceId)).toBe('direct');
+  const retired = once(first.connections[0], 'close');
+  first.connections[0].close();
+  await retired;
+  await first.client.request('DELETE', '/devices/' + third.deviceId);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledWith({ drain: false }));
+  expect(second.transport.admit(remoteId)).toBe(false);
+  expect(second.socket.certificateFor(third.deviceId)).toBeUndefined();
+  expect(second.connections).toHaveLength(1);
+  expect(second.connections[0].readyState).toBe(WebSocket.OPEN);
+  expect(second.online.at(-1)).toBe(true);
+});
+
+it('keeps both directions live while one device is delayed between relay owners', async () => {
+  const { first, second, allowSecond, exchange, previousUdp, closed, replaced } = await beginStaggeredHandoff();
   allowSecond();
   await vi.waitFor(() => expect(second.connections[1]?.readyState).toBe(WebSocket.OPEN));
   await exchange(3);

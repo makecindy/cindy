@@ -513,7 +513,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (active(session.principal)) { present = true; continue; }
       sessions.delete(id); session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
     }
-    if (present && owns(networkId)) announce(networkId);
+    if (present) announce(networkId);
   }
   function permitted(sender: Principal, targetId: string): boolean {
     const n = peekNetwork(sender.networkId);

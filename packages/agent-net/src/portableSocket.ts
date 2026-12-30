@@ -1064,8 +1064,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
   }
   private applyRelayDirectory(uplink: SocketUplink): void {
-    const old = this.retiringRelay();
-    const devices = !old ? uplink.devices : uplink.devices.map(view => {
+    const devices = !this.handoff ? uplink.devices : uplink.devices.map(view => {
       const prior = this.roster.get(view.certificate.deviceId);
       if (view.online || !prior?.online || prior.certificate.signingKey !== view.certificate.signingKey
         || prior.certificate.transportKey !== view.certificate.transportKey) return view;

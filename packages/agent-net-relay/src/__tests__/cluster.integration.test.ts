@@ -471,8 +471,9 @@ describe('replicated official relay', () => {
       { guest: visitor, kind: 'provider-share', resourceId: 'resource' });
     await host.request('POST', '/grants', { delegation });
     const guest = new AgentNetClient(entry.url, visitor, set.certificates.owner, set.rootPublicKey, delegation);
-    const old = await guest.connect({ goaway: true });
-    set.uplinks.push(old);
+    const old = await guest.connect({ goaway: true }), retainedHost = await host.connect({ goaway: true });
+    set.uplinks.push(old, retainedHost);
+    expect(retainedHost.delegations.map(d => d.id)).toContain(delegation.id);
     const moved = new Promise<number>(resolve => old.goaway.listen(resolve));
     await set.start(set.joinerTakingOver('next'));
     await moved;
@@ -482,6 +483,7 @@ describe('replicated official relay', () => {
     const closed = [once(old, 'close'), once(fresh, 'close')];
     await host.request('DELETE', '/grants/' + delegation.id);
     expect((await Promise.all(closed)).map(([code]) => code)).toEqual([4410, 4410]);
+    await vi.waitFor(() => expect(retainedHost.delegations).toHaveLength(0));
     await expect(guest.connect({ goaway: true })).rejects.toThrow('AGENT_NET_UPGRADE_401');
   });
 
