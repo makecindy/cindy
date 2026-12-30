@@ -40,6 +40,7 @@
     "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
     "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
     "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
+    "KEYCHAIN_UNREADABLE": "Cindy 未能读此 Mac 所存登录之信，故未启。登录与资料皆如旧。请解锁 Mac，重开 Cindy。若系统问可否用钥匙串，请允之。若仍见此示，以下码告客服。",
     "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
@@ -702,6 +703,8 @@
       "loadFailed": "分享信息未载，请稍后再试。",
       "gateRemoteControl": "此机尚未许远程控制，既有分享暂不可用，亦不能生新链接。",
       "gateInvocation": "此供方尚未启「允许远程调用」，既有分享暂不可用，亦不能生新链接。",
+      "unavailable": "此供方今不可远程用之，亦不可分享。若未连或已停用，请先返详情处之。",
+      "unavailableReceived": "此供方乃他人分享于君，分享之设由其人掌之。",
       "pending": {
         "title": "待理",
         "applying": "请用",

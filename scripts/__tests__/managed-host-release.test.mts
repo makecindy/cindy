@@ -15,7 +15,7 @@ import { build as viteBuild } from 'vite';
 import { signAndPackMacApp } from '../../apps/desktop/scripts/ci/lib.mjs';
 import { packWithManagedHost } from '../../apps/desktop/scripts/ci/managed-host-digest.mjs';
 import { buildBuildInfo, fillArtifactDir, parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { coldStartVerifier, checksumPin, treeObserverHeaderMatches } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
+import { coldStartVerifier, checksumPin, treeObserverHeaderMatches, verifyHostRelease } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
 import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
@@ -90,6 +90,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   fs.writeFileSync(join(root, 'bin', 'host.mjs'), 'throw Error("fixture must not run")');
   fs.writeFileSync(join(root, 'release.json'), JSON.stringify(release));
   const observer = join(root, 'resources', 'native', 'cindy-tree-observer');
+  if (platform !== 'linux') fs.writeFileSync(join(root, 'bin', 'electron-codec.cjs'), 'credential helper fixture');
   if (platform !== 'win32') {
     fs.mkdirSync(path.dirname(observer), { recursive: true });
     fs.writeFileSync(observer, observerHeader(platform, arch), { mode: 0o755 });
@@ -167,6 +168,26 @@ for (const platform of ['darwin', 'win32', 'linux'] as const) {
     await assert.rejects(f.verify());
   });
 }
+
+test('the Mac app carries the Host without its credential helper while the release keeps it', async t => {
+  const mac = await fixture(t, 'darwin', 'arm64');
+  await mac.stage();
+  const helper = join('bin', 'electron-codec.cjs');
+  assert.ok(fs.existsSync(join(mac.root, helper)));
+  assert.equal(fs.existsSync(join(mac.installed, helper)), false);
+  assert.deepEqual(fs.readFileSync(join(mac.installed, 'SHA256SUMS.json')), fs.readFileSync(join(mac.root, 'SHA256SUMS.json')));
+  (await mac.verify())();
+  await verifyHostRelease(fs, mac.root, mac.target, mac.build.pin);
+  await assert.rejects(verifyHostRelease(fs, mac.installed, mac.target, mac.build.pin));
+  fs.copyFileSync(join(mac.root, helper), join(mac.installed, helper));
+  await assert.rejects(mac.verify());
+
+  const windows = await fixture(t, 'win32', 'x64');
+  await windows.stage();
+  assert.ok(fs.existsSync(join(windows.installed, helper)));
+  fs.unlinkSync(join(windows.installed, helper));
+  await assert.rejects(windows.verify());
+});
 
 test('unselected, new, remote, development, custom and reset launches cannot start retirement', async t => {
   const f = await fixture(t);

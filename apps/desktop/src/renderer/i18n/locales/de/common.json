@@ -40,6 +40,7 @@
     "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
     "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
     "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
+    "KEYCHAIN_UNREADABLE": "Cindy konnte deine Anmeldung auf diesem Mac nicht lesen und wurde deshalb nicht geöffnet. Anmeldung und Daten sind unverändert. Entsperre den Mac und öffne Cindy erneut. Fragt macOS, ob Cindy den Schlüsselbund verwenden darf, wähle „Erlauben“. Erscheint die Meldung wieder, sende den Code unten an den Support.",
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
     "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
@@ -703,6 +704,8 @@
       "loadFailed": "Die Freigabedetails konnten nicht geladen werden. Versuche es gleich erneut.",
       "gateRemoteControl": "Dieser Computer erlaubt keine Fernsteuerung. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
       "gateInvocation": "„Remote-Nutzung erlauben“ ist für diesen Anbieter deaktiviert. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
+      "unavailable": "Dieser Anbieter kann derzeit weder remote genutzt noch geteilt werden. Falls er nicht verbunden oder deaktiviert ist, behebe das zuerst in den Details.",
+      "unavailableReceived": "Dieser Anbieter wurde von einer anderen Person mit dir geteilt. Sie verwaltet die Freigabeeinstellungen.",
       "pending": {
         "title": "Ausstehend",
         "applying": "hat Zugriff angefragt",

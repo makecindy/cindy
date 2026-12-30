@@ -40,6 +40,7 @@
     "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
+    "KEYCHAIN_UNREADABLE": "Cindy could not read your sign-in from this Mac, so it has not opened. Your sign-in and data are unchanged. Unlock your Mac, then open Cindy again. If macOS asks whether Cindy can use the keychain, choose Allow. If this message returns, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
@@ -703,6 +704,8 @@
       "loadFailed": "Couldn’t load sharing details. Try again in a moment.",
       "gateRemoteControl": "This computer doesn’t allow remote control, so existing shares are paused and you can’t create new links.",
       "gateInvocation": "“Allow remote use” is off for this provider, so existing shares are paused and you can’t create new links.",
+      "unavailable": "This provider can’t be used remotely or shared right now. If it’s disconnected or turned off, go back to its details to fix that first.",
+      "unavailableReceived": "Someone else shared this provider with you, so they manage its sharing settings.",
       "pending": {
         "title": "Pending",
         "applying": "requested access",
