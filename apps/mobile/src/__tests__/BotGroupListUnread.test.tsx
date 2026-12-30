@@ -10,8 +10,16 @@ vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupDuoAvatar: () => null, use
 vi.mock('@/session/messageMarkdown', () => ({ parseMobileMarkdownInlines: () => [], mobileMarkdownPreviewText: (value: string) => value }));
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => 'now' }));
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}) }));
+const prefetchChatMessagesMock = vi.hoisted(() => vi.fn());
+vi.mock('@/chat/chatMessageCache', () => ({ prefetchChatMessages: prefetchChatMessagesMock }));
 vi.mock('@/session/CompanionListRow', async () => { const { createElement } = await import('react'); return {
-  CompanionListRow: ({ unread, unreadCount, accessibilityLabel }: any) => createElement('button', { 'data-unread': String(unread), 'data-unread-count': unreadCount === undefined ? '' : String(unreadCount), 'aria-label': accessibilityLabel }),
+  CompanionListRow: ({ unread, unreadCount, accessibilityLabel, onPressIn }: any) => createElement('button', {
+    'data-unread': String(unread),
+    'data-unread-count': unreadCount === undefined ? '' : String(unreadCount),
+    'data-has-press-in': String(typeof onPressIn === 'function'),
+    'aria-label': accessibilityLabel,
+    onMouseDown: onPressIn,
+  }),
 }; });
 import { chatRoomRow, chatReadAt, chatReadSequence, type ChatSnapshot } from '@/chat/chatServerClient';
 import { markRemoteResourceRead } from '@/device-link/remoteResourceCache';
@@ -52,5 +60,26 @@ it('shows a neutral count for an unread legacy group row without server unread m
     const button = node.querySelector('[data-unread]');
     expect(button?.getAttribute('data-unread')).toBe('true');
     expect(button?.getAttribute('data-unread-count')).toBe('1');
+    expect(button?.getAttribute('data-has-press-in')).toBe('false');
+  } finally { act(() => root.unmount()); }
+});
+
+it('prefetches cached chat messages on press-in only for online server groups', async () => {
+  prefetchChatMessagesMock.mockClear();
+  const snapshot: ChatSnapshot = { room: { id: 'server-room-1', name: 'Cloud Group', kind: 'group', archived: false, revision: 1,
+    created_at: '2026-10-09', updated_at: '2026-10-09', response_mode: 'all', speaking_mode: 'auto' }, cursor: '1',
+    reads: [], members: [], messages: [] };
+  const row = chatRoomRow(snapshot.room, snapshot, 'self');
+  const node = document.createElement('div'), root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(BotGroupListRow, { row, online: false, onPress: () => {} })));
+    expect(node.querySelector('[data-has-press-in]')?.getAttribute('data-has-press-in')).toBe('false');
+
+    await act(async () => root.render(createElement(BotGroupListRow, { row, online: true, onPress: () => {} })));
+    const button = node.querySelector('[data-has-press-in]') as HTMLButtonElement;
+    expect(button.getAttribute('data-has-press-in')).toBe('true');
+    await act(async () => { button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+    expect(prefetchChatMessagesMock).toHaveBeenCalledTimes(1);
+    expect(prefetchChatMessagesMock).toHaveBeenCalledWith('server-room-1');
   } finally { act(() => root.unmount()); }
 });

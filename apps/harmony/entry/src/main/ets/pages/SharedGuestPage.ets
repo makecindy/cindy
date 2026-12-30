@@ -6,7 +6,7 @@ import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { titleTypography } from './titleTypography';
 import { managementText } from '../services/homeManagement';
 import { questionHistoryLinks } from '../services/taskQuestions';
-import { Attachment, FollowUpAnswer, GuestApproval, GuestDetail, GuestMember, Workspace, Row as GuestRow } from '../services/workspace';
+import { Attachment, FollowUpAnswer, GuestApproval, GuestDetail, GuestMember, GuestTarget, Workspace, Row as GuestRow } from '../services/workspace';
 
 @Component
 export struct SharedGuestPage {
@@ -37,12 +37,14 @@ export struct SharedGuestPage {
   @State private focused: string = '';
   private focusTimer: number = -1;
   private pendingRefresh: boolean = false;
+  private pendingLink?: GuestTarget = undefined;
+  private linkRevision: number = 0;
   private loadedEarlier: boolean = false;
   private generation: number = 0;
 
   aboutToAppear(): void {
     this.receive();
-    this.refreshList();
+    if (!this.busy && !this.taskId) this.refreshList();
   }
 
   aboutToDisappear(): void {
@@ -51,6 +53,7 @@ export struct SharedGuestPage {
   }
 
   private resetTask(): void {
+    this.pendingLink = undefined;
     this.generation++; clearTimeout(this.focusTimer); this.focused = ''; this.armedApprovalKey = '';
     this.workspace?.guestTasks.close();
     this.taskId = '';
@@ -70,6 +73,33 @@ export struct SharedGuestPage {
   }
 
   private receive(): void {
+    if (this.workspace?.guestTarget) {
+      const target = this.workspace.guestTarget;
+      this.workspace.guestTarget = undefined;
+      this.linkRevision++;
+      if (this.taskId === target.id) {
+        this.pendingLink = target.message ? target : undefined;
+        this.followLink();
+        return;
+      }
+      const generation = this.generation;
+      const revision = this.linkRevision;
+      const open = (): void => {
+        if (generation !== this.generation || revision !== this.linkRevision) return;
+        if (this.busy || this.taskId) this.resetTask();
+        this.openTask(target.id, target);
+      };
+      if (this.taskId && (this.draft.length || this.attachments.length)) {
+        this.getUIContext().showAlertDialog({
+          message: $r('app.string.guest_switch_discard'),
+          primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+          secondaryButton: { value: $r('app.string.guest_open'), action: open }
+        });
+      } else {
+        open();
+      }
+      return;
+    }
     if (!this.workspace?.invitation) return;
     if (this.taskId || this.busy) this.resetTask();
     this.invite = this.workspace.invitation;
@@ -94,7 +124,9 @@ export struct SharedGuestPage {
     } finally {
       if (generation === this.generation) {
         this.busy = false;
-        if (this.pendingRefresh) {
+        if (this.pendingLink) {
+          this.followLink();
+        } else if (this.pendingRefresh) {
           this.pendingRefresh = false;
           this.refreshLive();
         }
@@ -109,17 +141,53 @@ export struct SharedGuestPage {
     });
   }
 
-  private openTask(id?: string): void {
+  private followLink(): void {
+    if (this.busy || !this.pendingLink) return;
+    const target = this.pendingLink;
+    this.pendingLink = undefined;
+    if (!target.message) return;
+    const revision = this.linkRevision;
+    this.run(async generation => {
+      const page = await this.workspace!.guestTasks.historyForLink(target, {
+        title: this.title, rows: this.rows, before: this.before
+      }, () => generation === this.generation && revision === this.linkRevision);
+      if (generation !== this.generation || revision !== this.linkRevision) return;
+      this.loadedEarlier = true;
+      this.rows = questionHistoryLinks(page.rows);
+      this.before = page.before || '';
+      this.focusLink(target);
+    });
+  }
+
+  private focusLink(target: GuestTarget): void {
+    if (!target.message) return;
+    const hit = this.rows.find((row: GuestRow) => row.clientId === target.message || row.id === target.message);
+    if (!hit) {
+      this.problem = this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('feedback_action_unavailable');
+      return;
+    }
+    const generation = this.generation;
+    const revision = this.linkRevision;
+    setTimeout(() => {
+      if (this.generation === generation && this.linkRevision === revision && this.taskId === target.id) this.jumpTo(hit.id);
+    }, 0);
+  }
+
+  private openTask(id?: string, expected?: GuestTarget): void {
     this.run(async generation => {
       const target = id || await this.workspace!.guestTasks.join(this.invite);
       if (generation !== this.generation) return;
-      const page = await this.workspace!.guestTasks.open(target);
+      const page = await this.workspace!.guestTasks.open(target, expected);
       if (generation !== this.generation) return;
       this.taskId = target;
       this.title = page.title;
       this.isGuest = page.guest !== false;
       this.rows = questionHistoryLinks(page.rows);
       this.before = page.before || '';
+      if (expected?.message) {
+        this.loadedEarlier = true;
+        this.focusLink(expected);
+      }
       this.invite = '';
       this.attachments = [];
       const pending = await this.workspace!.guestTasks.pendingApprovals();

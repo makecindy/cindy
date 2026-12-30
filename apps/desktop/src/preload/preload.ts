@@ -5277,7 +5277,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onChanged: fanOutProviderGroupChanged,
   },
   deviceLink: {
-    openWebPage: (target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }> =>
+    openWebPage: (target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<import('../shared/remoteWebPage').RemoteWebPage> =>
       ipcRenderer.invoke('device-link:web-page:open', target),
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
     cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>

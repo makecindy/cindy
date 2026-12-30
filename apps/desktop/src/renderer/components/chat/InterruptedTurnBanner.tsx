@@ -92,6 +92,8 @@ export function ErrorTailErrorBanner({
   modelId,
   pendingModelId,
   providerId,
+  contextTokens,
+  contextWindow,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
@@ -135,6 +137,8 @@ export function ErrorTailErrorBanner({
   modelId?: string;
   pendingModelId?: string;
   providerId?: string | null;
+  contextTokens?: number;
+  contextWindow?: number;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
@@ -211,6 +215,8 @@ export function ErrorTailErrorBanner({
       modelId={modelId}
       pendingModelId={pendingModelId}
       providerId={providerId}
+      contextTokens={contextTokens}
+      contextWindow={contextWindow}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}

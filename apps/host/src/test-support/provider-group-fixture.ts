@@ -257,7 +257,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     listDevices: async () => devices, deviceLinkEndpoint: () => 'https://device-link.invalid',
     prepareGroup: async () => {},
     readGroup: providerId => desktopGroupView.readProviderGroup(providerId), listBindings: bindings.listProviderGroupBindings,
-    readCooling: readProviderGroupCooling, writeCooling: value => { void writeProviderGroupCooling(value); },
+    readCooling: readProviderGroupCooling, writeCooling: (value, recovered) => { void writeProviderGroupCooling(value, undefined, recovered); },
   }));
   function withDesktopReaders(desktop: ReturnType<typeof createProviderGroupRuntime>) {
     desktop.setClaudeUsageReader(usage.claude);

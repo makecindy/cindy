@@ -205,6 +205,7 @@ import {
   isUncertainPeerDeliveryItem,
   isUncertainPeerSteerItem,
   normalizeAgentInputClearBoundaryMs,
+  resolveOrcaPeerHostNoticeClientId,
   stripUncertainPeerSteerState,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
@@ -778,6 +779,7 @@ interface ActiveTurn {
   pendingSteerAcceptance?: Promise<boolean>;
   replyInputClientIds?: string[];
   deliveredInputs?: DeliveredTurnInput[];
+  completeSilentHandoffOnAcceptance?: (items: readonly AgentInputQueuedMessage[]) => void;
   provenanceComplete?: boolean;
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -815,8 +817,11 @@ interface ActiveTurn {
   schedulerAccepted?: boolean;
   stopped?: boolean;
   stoppedByUser?: boolean;
+  stopPreservedQueue?: boolean;
   stopFailed?: boolean;
   stopOutcome?: Promise<boolean>;
+  discardUnpersistedOnStopSettle?: SessionInputState;
+  unpersistedStoppedDiscarded?: boolean;
 }
 
 interface PendingCompactRequest {
@@ -1869,6 +1874,30 @@ export class AgentInputCoordinator {
     return null;
   }
 
+  capturePendingSilentHandoff(
+    sessionId: string,
+    meta: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): ((persist: (clientId: string) => void) => void) | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!active?.persisted || active.dispatchLifecycle !== 'sending' || active.stopped ||
+        this.isFencedStaleTerminal(sessionId, meta) ||
+        this.shouldIgnoreUnownedTerminal(active, meta, this.readObservedCurrentTurnTerminal(sessionId))) return;
+    const generation = active.vendorTurnGeneration ?? this.deps.getTurnGeneration?.(sessionId);
+    if (typeof generation === 'number' && typeof meta.sessionTurnGeneration === 'number' &&
+        meta.sessionTurnGeneration !== generation) return;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const instanceId = readSessionInstanceId(runtime);
+    if (meta.sessionInstanceId && instanceId && meta.sessionInstanceId !== instanceId) return;
+    return persist => {
+      active.completeSilentHandoffOnAcceptance ??= items => {
+        if (runtime && this.deps.getTurnSessionIdentity?.(sessionId) !== runtime) return;
+        for (const item of items) {
+          if (classifyDeliveredTurnInputSource(item) === 'session') persist(item.clientId);
+        }
+      };
+    };
+  }
+
   getActiveTurnDeliveredInputs(
     sessionId: string,
     opts?: { vendorTurnGeneration?: number; sessionInstanceId?: string },
@@ -1937,9 +1966,9 @@ export class AgentInputCoordinator {
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
-  getActiveOwnerInputDevice(sessionId: string) {
+  getActiveOwnerInputDevice(sessionId: string, allowContinuation = false) {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return this.inputHasOwnerAuthor(item, false) ? item?.sourceDevice : undefined;
+    return this.inputHasOwnerAuthor(item, allowContinuation) ? item?.sourceDevice : undefined;
   }
 
   getPhoneDiagnosticInputSource(sessionId: string) {
@@ -2213,7 +2242,7 @@ export class AgentInputCoordinator {
   }
 
   private isIsolatableUncertainItem(item: AgentInputQueuedMessage | null | undefined): boolean {
-    return isOrcaPeerDeliveryItem(item);
+    return isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null;
   }
 
   private collectIsolatableUncertainClientIds(
@@ -2221,6 +2250,12 @@ export class AgentInputCoordinator {
     out: Set<string>,
   ): void {
     this.collectPeerItemClientIds(item, out);
+    if (!item) return;
+    const reviewClientId = resolveOrcaPeerHostNoticeClientId(item);
+    if (reviewClientId) {
+      out.add(item.clientId);
+      out.add(reviewClientId);
+    }
   }
 
   private async finishSteerRetraction(sessionId: string, item: AgentInputQueuedMessage): Promise<void> {
@@ -2233,7 +2268,10 @@ export class AgentInputCoordinator {
     });
   }
 
-  private isUncertainPeerDeliveryRecovery(state: SessionInputState, recovery: NonNullable<AgentInputRecovery>): boolean {
+  private isUncertainPeerDeliveryRecovery(
+    state: SessionInputState,
+    recovery: NonNullable<AgentInputRecovery>,
+  ): boolean {
     if (recovery.kind === 'active-turn') {
       if (!this.deliveryUncertainRecoveries.has(recovery)) return false;
       const batch = this.persistedBatchFollowers.get(recovery.item);
@@ -5328,12 +5366,16 @@ export class AgentInputCoordinator {
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
-    state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
+    const stopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
+    state.lastStopPreservedQueue = stopPreservedQueue;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') {
       this.blockAutomaticOrcaReports(state);
-      if (state.activeTurn) state.activeTurn.stoppedByUser = true;
+      if (state.activeTurn) {
+        state.activeTurn.stoppedByUser = true;
+        state.activeTurn.stopPreservedQueue = stopPreservedQueue;
+      }
     }
     this.supersedePendingAutoResumeRecoveries(sessionId);
     this.cancelRemoteStartupLease(state, { clearProjection: true });
@@ -5366,6 +5408,7 @@ export class AgentInputCoordinator {
           });
         }
         this.discardQueuedMessage(sessionId, item);
+        this.rememberQueueWithdrawal(state, item.clientId);
       }
       const droppedIds = new Set(droppedQueue.map((q) => q.clientId));
       state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
@@ -5385,6 +5428,7 @@ export class AgentInputCoordinator {
         state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
         for (const item of droppedWakeups) {
           this.discardQueuedMessage(sessionId, item);
+          this.rememberQueueWithdrawal(state, item.clientId);
         }
       }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
@@ -6377,6 +6421,10 @@ export class AgentInputCoordinator {
   }
 
   private rememberQueueWithdrawal(state: SessionInputState, clientId: string): void {
+    if (!clientId) return;
+    if (state.withdrawnQueueClientIds.includes(clientId)) {
+      state.withdrawnQueueClientIds = state.withdrawnQueueClientIds.filter((id) => id !== clientId);
+    }
     state.withdrawnQueueClientIds.push(clientId);
     if (state.withdrawnQueueClientIds.length > AgentInputCoordinator.RECENT_ENQUEUED_CLIENT_IDS_LIMIT) {
       state.withdrawnQueueClientIds.shift();
@@ -9784,7 +9832,8 @@ export class AgentInputCoordinator {
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
-          shouldBroadcast: () => this.isTurnGenerationCurrent(sessionId, active),
+          shouldBroadcast: () =>
+            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
           onPersisting: () => {
             this.notifyUserMessagePersisting(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
@@ -10004,9 +10053,28 @@ export class AgentInputCoordinator {
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetryIdentity, send));
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
+      const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
+      delete active.completeSilentHandoffOnAcceptance;
+      if (completeSilentHandoff && isSendDispatched(result) && !active.stopped &&
+          this.states.get(sessionId) === state && state.generation === active.generation &&
+          active.pendingTerminalEvent?.type !== 'error' && !this.boundObservedTerminalError(sessionId, active)) {
+        completeSilentHandoff(items);
+      }
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
-      if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) {
+      const stoppedBeforePersist =
+        !isSendDispatched(result) &&
+        active.stoppedByUser === true &&
+        !active.persisted &&
+        !active.batchPersistedClientIds?.size &&
+        !(active.stopPreservedQueue === true && isSchedulerOriginItem(head)) &&
+        result.kind === 'session-dispatch' &&
+        result.reason === 'cancelled-before-dispatch';
+      if (
+        this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result), {
+          cancelledBeforeDispatch: stoppedBeforePersist,
+        })
+      ) {
         if (isSendDispatched(result) && active.persisted && !active.stopped &&
             this.states.get(sessionId) === state && state.generation === active.generation) {
           await this.supersedeRetriedUserTurns(sessionId, items);
@@ -10019,6 +10087,7 @@ export class AgentInputCoordinator {
         for (const item of items) this.rememberCodexAccountReadRetry(item, retryIdentity);
       }
       active.persisting = false;
+      active.persistingClientId = undefined;
       if (!isSendDispatched(result)) {
         if (!appMessageGuardRejected && queuedBatchDeliveryUncertain(batchAttempt, result)) {
           if (items.some((member) => this.isIsolatableUncertainItem(member))) {
@@ -10032,7 +10101,7 @@ export class AgentInputCoordinator {
             return;
           }
         }
-        if (items.length > 1 && !appMessageGuardRejected) {
+        if (items.length > 1 && !appMessageGuardRejected && !stoppedBeforePersist) {
           if (!state.orcaReportsStopped && (isSessionRunningSendFailure(result) || isCredentialSwitchBusySendFailure(result))) {
             for (const item of items) if (item.orcaReportDelivery) delete item.orcaReportDelivery.recoveryBlocked;
           }
@@ -10044,7 +10113,7 @@ export class AgentInputCoordinator {
           return;
         }
         const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, result);
-        if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+        if (this.discardOnStaleActiveTurn(sessionId, active, false, { cancelledBeforeDispatch: stoppedBeforePersist })) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
           routeAtSend === state.queuedRoute, localCodexProviderId, sendDiagnostic.rejection,
@@ -10309,7 +10378,9 @@ export class AgentInputCoordinator {
         }
         if (!active.stoppedByUser) this.recoverOrcaReportPreparation(sessionId, latest, head, err);
         this.emit(sessionId);
-        const uncertainPeerHead = deliveryUncertain && items.some((member) => isOrcaPeerDeliveryItem(member));
+        const uncertainPeerHead =
+          deliveryUncertain
+          && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
         if (
           !uncertainPeerHead &&
           !stopRequested &&
@@ -10337,7 +10408,7 @@ export class AgentInputCoordinator {
           }
         } else {
           for (const member of items) {
-            if (isOrcaPeerDeliveryItem(member)) {
+            if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
               await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
             }
           }
@@ -10392,7 +10463,9 @@ export class AgentInputCoordinator {
         this.notifyPersistedSendRejected(sessionId, errorMessage(err), head, recovering || switchingProvider);
       }
       this.emit(sessionId);
-      const uncertainPeerTurn = deliveryUncertain && items.some((member) => isOrcaPeerDeliveryItem(member));
+      const uncertainPeerTurn =
+        deliveryUncertain
+        && items.some((member) => isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null);
       if (switchingProvider) {
         this.notifyUsageLimitedTurnError(sessionId, head, errorMessage(err), { waitForSharedProvider: true });
       }
@@ -10421,7 +10494,7 @@ export class AgentInputCoordinator {
       }
       if (uncertainPeerTurn) {
         for (const member of items) {
-          if (isOrcaPeerDeliveryItem(member)) {
+          if (isOrcaPeerDeliveryItem(member) || resolveOrcaPeerHostNoticeClientId(member) !== null) {
             await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
           }
         }
@@ -10735,6 +10808,38 @@ export class AgentInputCoordinator {
         const failureReason = result.kind === 'host-send' ? result.code : result.reason;
         this.failAutoResumeBeforeDispatch(sessionId, item, noAutomaticReplay ? undefined : { message, code: failureCode, reason: failureReason });
         this.emit(sessionId);
+        this.deps.onQueueEmptied?.(sessionId);
+        return;
+      }
+      if (
+        active.stoppedByUser === true &&
+        !active.persisting &&
+        !active.batchPersistedClientIds?.size &&
+        !(active.stopPreservedQueue === true && isSchedulerOriginItem(item)) &&
+        result.kind === 'session-dispatch' &&
+        result.reason === 'cancelled-before-dispatch'
+      ) {
+        if (!active.stopFailed) {
+          this.deps.onStoppedTurnRelease?.(sessionId);
+          const instanceId = active.dispatchedInstanceId
+            ?? readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+          if (active.vendorTurnGeneration !== null && instanceId) {
+            latest.settledStop = { instanceId, generation: active.vendorTurnGeneration };
+          }
+        }
+        latest.activeTurn = null;
+        this.clearCredentialSwitchWait(latest);
+        if (latest.remoteStartupLease?.clientId === item.clientId) {
+          this.cancelRemoteStartupLease(latest, { clearProjection: true });
+        }
+        if (latest.queueAbortPending && latest.abortBoundaryToken === null) {
+          latest.queueAbortPending = false;
+        }
+        this.discardUnpersistedStoppedActiveTurn(sessionId, latest, active, item);
+        this.emit(sessionId);
+        if (latest.abortBoundaryToken === null) {
+          this.scheduleDrain(sessionId, 'stopped-unpersisted-cancelled');
+        }
         this.deps.onQueueEmptied?.(sessionId);
         return;
       }
@@ -12106,7 +12211,15 @@ export class AgentInputCoordinator {
         for (const member of active.batchItems) {
           if (active.batchPersistedClientIds?.has(member.clientId)) {
             this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
-          } else this.discardQueuedMessage(sessionId, member);
+          } else {
+            this.discardQueuedMessage(sessionId, member);
+            if (active.persistingClientId !== member.clientId) {
+              state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
+                (id) => id !== member.clientId,
+              );
+              this.rememberQueueWithdrawal(state, member.clientId);
+            }
+          }
         }
         return;
       }
@@ -12125,7 +12238,18 @@ export class AgentInputCoordinator {
       return;
     }
     if (!preserveQueue) {
-      for (const member of active.batchItems ?? [item]) this.discardQueuedMessage(sessionId, member);
+      for (const member of active.batchItems ?? [item]) {
+        this.discardQueuedMessage(sessionId, member);
+        if (
+          !active.persisting ||
+          (active.persistingClientId !== undefined && active.persistingClientId !== member.clientId)
+        ) {
+          state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
+            (id) => id !== member.clientId,
+          );
+          this.rememberQueueWithdrawal(state, member.clientId);
+        }
+      }
       return;
     }
     this.restoreBatchRows(state, active.batchItems ?? [item], active.queueOrderAtPickup);
@@ -12372,6 +12496,30 @@ export class AgentInputCoordinator {
     state.pendingQueue.unshift(item);
   }
 
+  private discardUnpersistedStoppedActiveTurn(
+    sessionId: string,
+    state: SessionInputState,
+    active: ActiveTurn,
+    fallbackItem: AgentInputQueuedMessage,
+  ): void {
+    if (active.unpersistedStoppedDiscarded) return;
+    active.unpersistedStoppedDiscarded = true;
+    for (const member of active.batchItems ?? [fallbackItem]) {
+      if (state.pendingQueue.some((q) => q.clientId === member.clientId)) continue;
+      if (active.batchPersistedClientIds?.has(member.clientId)) {
+        this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
+      } else {
+        this.discardQueuedMessage(sessionId, member);
+        if (!active.persisting || active.persistingClientId !== member.clientId) {
+          state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
+            (id) => id !== member.clientId,
+          );
+          this.rememberQueueWithdrawal(state, member.clientId);
+        }
+      }
+    }
+  }
+
   private releaseAbortLockAndDrain(
     sessionId: string,
     reason: string,
@@ -12380,6 +12528,24 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (opts?.clearActiveTurn) {
       const stopped = state.activeTurn;
+      const canDeferUnpersistedStopSettle = Boolean(
+        (reason === 'abort-idle-reconciled' || reason === 'abort-promise') &&
+          stopped &&
+          stopped.stoppedByUser === true &&
+          !isActiveTurnDispatched(stopped) &&
+          !stopped.persisted &&
+          stopped.item !== null &&
+          stopped.item.autoResume !== true &&
+          !(stopped.stopPreservedQueue === true && isSchedulerOriginItem(stopped.item)),
+      );
+      const discardUnpersistedStoppedImmediately = Boolean(
+        reason === 'abort-idle-reconciled' &&
+          canDeferUnpersistedStopSettle &&
+          stopped &&
+          !stopped.stopFailed &&
+          !stopped.persisting &&
+          stopped.vendorTurnGeneration === null,
+      );
       if (stopped?.stoppedByUser && !stopped.stopFailed) {
         this.deps.onStoppedTurnRelease?.(sessionId);
         const instanceId = stopped.dispatchedInstanceId
@@ -12389,6 +12555,11 @@ export class AgentInputCoordinator {
         }
       }
       state.activeTurn = null;
+      if (discardUnpersistedStoppedImmediately && stopped?.item) {
+        this.discardUnpersistedStoppedActiveTurn(sessionId, state, stopped, stopped.item);
+      } else if (canDeferUnpersistedStopSettle && stopped) {
+        stopped.discardUnpersistedOnStopSettle = state;
+      }
     }
     if (!state.queueAbortPending && !opts?.clearActiveTurn) return;
     state.queueAbortPending = false;
@@ -13224,6 +13395,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     active: ActiveTurn,
     dispatchAccepted = false,
+    options?: { cancelledBeforeDispatch?: boolean },
   ): boolean {
     if (this.isActiveTurnCurrent(sessionId, active)) return false;
     if (active.item?.autoResume) {
@@ -13232,6 +13404,29 @@ export class AgentInputCoordinator {
         this.removeQueuedAutoResumeDuplicate(sessionId, active.item);
       } else if (!this.hasQueuedAutoResume(sessionId)) {
         this.discardAutoResumeBeforeDispatch(sessionId, active.item);
+      }
+    } else if (
+      !dispatchAccepted &&
+      options?.cancelledBeforeDispatch === true &&
+      active.discardUnpersistedOnStopSettle &&
+      !active.unpersistedStoppedDiscarded &&
+      !active.persisted &&
+      !active.persisting &&
+      !active.batchPersistedClientIds?.size &&
+      active.item
+    ) {
+      const latest = this.states.get(sessionId);
+      if (
+        latest &&
+        latest === active.discardUnpersistedOnStopSettle &&
+        latest.generation === active.generation
+      ) {
+        this.discardUnpersistedStoppedActiveTurn(sessionId, latest, active, active.item);
+        this.emit(sessionId);
+        if (latest.abortBoundaryToken === null) {
+          this.scheduleDrain(sessionId, 'stopped-unpersisted-cancelled');
+        }
+        this.deps.onQueueEmptied?.(sessionId);
       }
     }
     this.discardDeferredResumableCandidate(sessionId, active, { surfaceError: false });
@@ -14443,7 +14638,8 @@ export class AgentInputCoordinator {
           } as never,
         },
         {
-          shouldBroadcast: () => this.isTurnGenerationCurrent(sessionId, active),
+          shouldBroadcast: () =>
+            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
           expectedClearBoundaryMs: active.clearBoundaryMs,
         },
       );

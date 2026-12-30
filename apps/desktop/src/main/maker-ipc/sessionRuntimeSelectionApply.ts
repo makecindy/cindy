@@ -229,6 +229,28 @@ export function isUserCodexSourceSwitch(input: {
     && (input.nextProviderId ?? null) !== (input.currentProviderId ?? null);
 }
 
+export async function refreshPiModelSettingsUnderLock(
+  handleSetModel: ReturnType<typeof createHandleSetModel>,
+  sessionId: string,
+  model: string,
+  providerId: string | null,
+): Promise<void> {
+  const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+    source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+    expectedGeneration: getSessionRuntimeControlSnapshot(sessionId).generation, refreshPiConfiguration: true,
+  });
+  const target = result.contextWindowConfirmationRequired;
+  if (!target) return;
+  const current = result.currentContextWindowForConfirmation;
+  if (current && target < current) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'A task needs confirmation for a smaller context window');
+  }
+  if (result.contextTokensForConfirmation && result.contextTokensForConfirmation > 0) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_HIGH_USAGE', 'A task needs confirmation due to high context usage');
+  }
+  throwIpcError('PRECONDITION_FAILED', 'Model settings refresh requires context window confirmation');
+}
+
 export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPorts) {
   const handleSetModel = async (
     sessionId: unknown,

@@ -824,10 +824,11 @@ describe('materializeDirectSendOssAttachments â€” message + persistUserMessage ä
     assert.equal(block.path, '/cache/sess-1/cached-setup.exe.bin');
     const pc = JSON.parse(
       (out.sendOpts as { persistUserMessage: { content: string } }).persistUserMessage.content,
-    ) as { files: Array<{ name: string; path: string }> };
+    ) as { files: Array<{ name: string; path: string; url?: string }> };
     assert.deepEqual(pc.files[0], {
       name: 'setup.exe',
       path: '/cache/sess-1/cached-setup.exe.bin',
+      url: 'xdt-image://sess-1/cached-setup.exe.bin',
       size: 15,
       sha256: ATTACHMENT_SHA256,
     });
