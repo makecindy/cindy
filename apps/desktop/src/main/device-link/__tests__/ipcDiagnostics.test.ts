@@ -341,4 +341,30 @@ describe('device-link IPC diagnostics', () => {
     await expect(diagnostics.forWindow(deps, 4).invoke('peer', CHANNEL, [])).rejects.toBe(error);
     diagnostics.flush();
   });
+
+  it('attaches dial evidence only to unconnected failures and survives a failing lookup', async () => {
+    const onFailure = vi.fn();
+    const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 3, relay: 'udp', otherPeerLinked: true } as const;
+    const lookup = vi.fn().mockReturnValueOnce(dial).mockImplementation(() => { throw new Error('lookup failed'); });
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, lookup);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 5);
+    const error = new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet');
+    invoke.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    await expect(observed.invoke('peer-a', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-b', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-c', CHANNEL, [])).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    diagnostics.flush();
+    expect(lookup.mock.calls).toEqual([['peer-a'], ['peer-b']]);
+    expect(emit.mock.calls.filter(([event]) => event === 'dial evidence unavailable'))
+      .toEqual([['dial evidence unavailable', { code: 'NOT_CONNECTED' }]]);
+    expect(onFailure).toHaveBeenCalledTimes(3);
+    expect(onFailure.mock.calls[0]?.[0]).toMatchObject({ dial });
+    expect(onFailure.mock.calls[1]?.[0]).not.toHaveProperty('dial');
+    expect(onFailure.mock.calls[2]?.[0]).not.toHaveProperty('dial');
+    expect(JSON.stringify(onFailure.mock.calls)).not.toMatch(/peer-[abc]/);
+  });
 });

@@ -30,7 +30,7 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
   officialAgentNetStatementIdentity: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
-  createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
+  createAgentNetAppSocket, agentNetDialEvidence, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
@@ -240,6 +240,49 @@ it('asks the official services whether this computer was removed: missing from t
   } finally { state.secrets = previous; useDeviceLinkDeviceList(async () => null); }
 });
 
+it('keeps dial evidence for the live socket only', async () => {
+  state.official = true; state.enabled = true; state.owner = 'dial-evidence';
+  state.officialEnsure.mockReset().mockResolvedValue({ base: 'https://agent-net.example.test', rootPublicKey: 'root',
+    identity: { deviceId: 'device-a' }, certificate: { deviceId: 'device-a', subject: 'dial-evidence', expiresAt: Date.now() + 86_400_000 * 7 } });
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  vi.mocked(outboundFetch).mockResolvedValue(Response.json({}));
+  const fakeSocket = () => {
+    const socket = Object.assign(new EventEmitter(), { close: vi.fn(), relayConnected: () => true, restrictPeers: vi.fn(),
+      relayRoute: () => ({ via: 'udp' as const, rttMs: null }), peerRoutes: () => [] });
+    socket.close.mockImplementation(() => socket.emit('close', 1000));
+    return socket;
+  };
+  const first = fakeSocket(), second = fakeSocket();
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockReset()
+    .mockResolvedValueOnce(first as unknown as AgentNetWorkerSocket).mockResolvedValueOnce(second as unknown as AgentNetWorkerSocket);
+  const failed = { outcome: 'failed', route: 'relay', lanTried: false, elapsedMs: 10_000, timeoutMs: 10_000,
+    timeoutBasis: 'default', rttMs: null, reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 2, listedOnline: true, relayConnected: true } as const;
+  try {
+    await createAgentNetAppSocket();
+    open.mock.calls[0]![0].onPeerDial!('peer', failed);
+    expect(agentNetDialEvidence('peer')).toEqual({ reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 2, relay: 'udp', otherPeerLinked: false });
+    const callbacks = open.mock.calls[0]![0];
+    callbacks.onPathChanged!('peer', null);
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: 'NATIVE_CONNECT_TIMEOUT' });
+    callbacks.onPathChanged!('peer', 'relay');
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: null, attempt: null });
+    const route = vi.spyOn(first, 'relayRoute').mockImplementation(() => { throw new Error('route unavailable'); });
+    expect(() => callbacks.onPeerDial!('peer', failed)).not.toThrow();
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: 'NATIVE_CONNECT_TIMEOUT', relay: null });
+    const unreadable = { get outcome(): 'failed' { throw new Error('report unavailable'); } } as unknown as typeof failed;
+    expect(() => callbacks.onPeerDial!('peer', unreadable)).not.toThrow();
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: null, relay: null });
+    route.mockRestore();
+    await createAgentNetAppSocket();
+    open.mock.calls[0]![0].onPeerDial!('peer', failed);
+    expect(agentNetDialEvidence('peer')).toEqual({ reason: null, attempt: null, relay: 'udp', otherPeerLinked: false });
+    second.close();
+    expect(agentNetDialEvidence('peer')).toBeNull();
+  } finally { first.close(); second.close(); open.mockRestore(); vi.mocked(outboundFetch).mockReset(); }
+});
+
 it('reports a removal instead of opening a connection every computer of the account refuses', async () => {
   const removed = vi.fn();
   const off = onAgentNetRemoved(removed);
@@ -387,6 +430,60 @@ it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network',
     expect(JSON.stringify(records)).not.toContain('PRIVATE_');
     expect(JSON.stringify(records)).not.toContain(request.id);
     expect(new Set(records.map(row => row.request)).size).toBe(1);
+  } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
+});
+it('folds repeated host authorize denied diagnostics per resource over 60s and resets after approval', async () => {
+  const host = generateIdentity('host-throttle'), guest = generateIdentity('guest-throttle');
+  const { bootstrap } = createPrivateNetwork('Throttle', host);
+  const api = new AgentNetClient('https://agent-net.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
+  let allow = false;
+  const commit = vi.spyOn(api, 'acceptDelegationRequest').mockImplementation(async (req) => createDelegation(host, bootstrap.ownerCertificate, {
+    kind: req.kind, resourceId: req.resourceId, guest, scope: req.scope, id: req.id, now: Date.now(),
+  }));
+  const uninstall = installAgentNetSharingPolicy(async () => allow);
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const socket = Object.assign(new EventEmitter(), { close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
+  vi.useFakeTimers();
+  try {
+    await openScopedAgentNetAppSocket(api, () => {});
+    const makeRequest = (): DelegationRequest => ({
+      id: randomUUID(), kind: 'provider-share', resourceId: 'share-denied-storm',
+      networkId: bootstrap.networkId, hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId,
+      guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
+      requestedAt: Date.now(), expiresAt: Date.now() + MAX_GRANT_LIFETIME_MS,
+      scope: { memberId: 'member-1', memberVersion: 1, guestSubject: 'guest-account' },
+    });
+    const readDiagnostics = () => state.diagnostics.mock.calls.map(([line]) => String(line))
+      .filter(line => line.startsWith('agent-net sharing diagnostic '))
+      .map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest(), makeRequest()]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    const deniedAfterWindow = readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied');
+    expect(deniedAfterWindow).toHaveLength(2);
+    expect(deniedAfterWindow[1]).toMatchObject({ failures: expect.any(Number), suppressed: expect.any(Number) });
+    expect(deniedAfterWindow[1].suppressed).toBeGreaterThanOrEqual(2);
+
+    allow = true;
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(readDiagnostics().some(r => r.stage === 'authorize' && r.outcome === 'ok')).toBe(true);
+    expect(readDiagnostics().some(r => r.stage === 'issue' && r.outcome === 'ok')).toBe(true);
   } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
 });
 it.each([true, false])('routes confirmed removal on a cached desktop identity (encrypted only=%s)', async (onlyEncrypted) => {
@@ -1035,6 +1132,34 @@ it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket whi
     officialSock.close();
     selfHostedSock.close();
     vi.mocked(outboundFetch).mockReset();
+  }
+});
+
+it.each([false, true])('reports untrusted enrollment without changing the connection policy (encrypted only: %s)', async (onlyEncrypted) => {
+  state.official = true;
+  state.onlyEncrypted = onlyEncrypted;
+  const changes = vi.fn();
+  const off = onAgentNetIdentityRefusedChange(changes);
+  const legacy = vi.fn();
+  state.officialEnsure.mockRejectedValue(new Error('UNTRUSTED_ENROLLMENT'));
+  try {
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('UNTRUSTED_ENROLLMENT');
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('UNTRUSTED_ENROLLMENT');
+    expect(changes).toHaveBeenCalledTimes(1);
+    expect(agentNetIdentityRefusalReason()).toBe('UNTRUSTED_ENROLLMENT');
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(legacy).not.toHaveBeenCalled();
+
+    state.owner = 'another-account';
+    expect(agentNetIdentityRefusalReason()).toBeNull();
+    state.owner = 'membership-a';
+
+    state.officialEnsure.mockResolvedValueOnce(state.officialApi);
+    await expect(rejoinOfficialAgentNet({ force: true })).resolves.toBe('rejoined');
+    expect(agentNetIdentityRefusalReason()).toBeNull();
+  } finally {
+    clearAgentNetLocalIdentityRefusal();
+    off();
   }
 });
 

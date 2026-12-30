@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Platform, View } from "react-native";
 import * as WebBrowser from "expo-web-browser";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,6 +13,11 @@ import {
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { beginBackgroundWork } from "@/notifications/backgroundWork";
+import {
+  beginBoundedConnectionWork,
+  OUTBOX_BACKGROUND_SEND_BUDGET_MS,
+} from "@/session/outboxBackgroundSend";
 import { spacing, useTheme } from "@/theme";
 import { PluginNotice } from "./PluginNotice";
 import { PluginSettingsCard } from "./PluginSettingsCard";
@@ -59,13 +64,28 @@ export function PluginOriginalSettings({
     alive.current = true;
     return () => {
       alive.current = false;
-      for (const cancel of pending.current) cancel();
+      for (const cancel of Array.from(pending.current)) cancel();
       pending.current.clear();
     };
   }, []);
   useEffect(() => {
-    if (!active) for (const cancel of Array.from(pending.current)) cancel();
-  }, [active]);
+    if (
+      !active ||
+      !isMobileAuthOwnerCurrent(owner) ||
+      link.connectionEpoch !== captured.epoch ||
+      identity.deviceId !== captured.deviceId ||
+      identity.instanceId !== captured.instanceId ||
+      identity.expectedInstalledApproval !== captured.expectedInstalledApproval
+    )
+      for (const cancel of Array.from(pending.current)) cancel();
+  }, [
+    active,
+    auth.accountGeneration,
+    link.connectionEpoch,
+    identity.deviceId,
+    identity.instanceId,
+    identity.expectedInstalledApproval,
+  ]);
   const assertIdentityCurrent = () => {
     const current = live.current;
     if (
@@ -145,6 +165,41 @@ export function PluginOriginalSettings({
     authorizationFailure.current = undefined;
     setLocalError(undefined);
     setFailed(false);
+    let releaseHold: (() => void) | undefined;
+    const hold = (expiresAt: number) => {
+      if (!link.holdBackgroundConnection) return;
+      const previous = releaseHold;
+      const end = beginBoundedConnectionWork(
+        link.holdBackgroundConnection,
+        beginBackgroundWork,
+        Math.max(0, expiresAt - Date.now()),
+      );
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      let subscription: { remove(): void } | undefined;
+      const release = () => {
+        if (releaseHold === release) releaseHold = undefined;
+        pending.current.delete(release);
+        clearTimeout(limit);
+        limit = undefined;
+        subscription?.remove();
+        subscription = undefined;
+        end();
+      };
+      if (Platform?.OS === "ios") {
+        if (AppState.currentState === "background")
+          limit = setTimeout(release, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
+        subscription = AppState.addEventListener?.("change", (state) => {
+          if (state !== "active" && state !== "background") return;
+          clearTimeout(limit);
+          limit = undefined;
+          if (state === "background")
+            limit = setTimeout(release, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
+        });
+      }
+      releaseHold = release;
+      pending.current.add(release);
+      previous?.();
+    };
     const session = await openSession(action);
     try {
       await runMobilePluginAuthorization({
@@ -167,6 +222,8 @@ export function PluginOriginalSettings({
           assertCurrent();
           if (!accepted)
             throw new Error("PLUGIN_SETTINGS_AUTHORIZATION_CANCELLED");
+          if (Date.now() >= expiresAt) throw new Error("PLUGIN_OAUTH_CLOSED");
+          hold(expiresAt);
           return receiveMobilePluginOauthLoopback(
             request,
             expiresAt,
@@ -194,6 +251,8 @@ export function PluginOriginalSettings({
           assertCurrent();
           if (!accepted)
             throw new Error("PLUGIN_SETTINGS_AUTHORIZATION_CANCELLED");
+          if (Date.now() >= expiresAt) throw new Error("PLUGIN_OAUTH_CLOSED");
+          hold(expiresAt);
           await WebBrowser.openBrowserAsync(url, { showTitle: true });
           assertCurrent();
         },
@@ -206,6 +265,7 @@ export function PluginOriginalSettings({
           : "PLUGIN_SETTINGS_UNAVAILABLE";
       throw error;
     } finally {
+      releaseHold?.();
       session.dispose();
     }
   };

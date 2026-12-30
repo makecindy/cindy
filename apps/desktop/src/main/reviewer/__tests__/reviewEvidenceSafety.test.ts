@@ -320,4 +320,39 @@ describe('review change set content paths', () => {
 
     expect(reviewChangeSetContentPaths(sanitized.value, '/repo').truncated).toBe(true);
   });
+
+  it.each([
+    '/repo/.claude/worktrees/topic',
+    '/home/user/.codex/worktrees/ab12/repo',
+  ])(
+    'keeps normal source paths inside %s while still refusing internal credential files',
+    (worktreeDir) => {
+      const result = reviewChangeSetContentPaths(
+        changeSet(
+          [
+            file('src/index.ts'),
+            file('.env'),
+            file('.claude/settings.json'),
+            file('.codex/auth.json'),
+          ],
+          worktreeDir,
+        ),
+        worktreeDir,
+      );
+
+      expect(result.paths).toEqual([abs(worktreeDir, 'src/index.ts')]);
+    },
+  );
+
+  it.each(['/home/user/.claude', '/home/user/.codex', '/home/user/.claude/worktrees'])(
+    'refuses files when cwd itself is a sensitive root %s',
+    (sensitiveRoot) => {
+      const result = reviewChangeSetContentPaths(
+        changeSet([file('settings.json')], sensitiveRoot),
+        sensitiveRoot,
+      );
+
+      expect(result.paths).toEqual([]);
+    },
+  );
 });

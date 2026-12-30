@@ -126,4 +126,15 @@ describe('evaluateAuxiliaryChainAvailability', () => {
     expect(statuses.map((status) => status.issue)).toEqual([issue, issue, issue]);
     expect(statuses[0]?.label).toBe('deepseek/deepseek-v4-flash · Cindy AI');
   });
+
+  it.each([
+    ['ready', null], ['unknown', null], ['offline', 'unavailable'], ['missing', 'unavailable'], ['provider_disabled', 'provider_disabled'],
+  ] as const)('reports a model on another computer that is %s', (status, issue) => {
+    const ref = 'remote-cat:share%3Aalpha:cat:team:codex:small';
+    const input = { ...base, overrides: undefined, refs: [ref] };
+    expect(evaluateAuxiliaryChainAvailability({
+      ...input, describeRemote: () => ({ status, modelName: 'Small', sourceName: 'Team AI · Alice' }),
+    })).toEqual([{ ref, label: 'Small · Team AI · Alice', issue }]);
+    expect(evaluateAuxiliaryChainAvailability(input)).toEqual([]);
+  });
 });

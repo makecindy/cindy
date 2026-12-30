@@ -90,6 +90,7 @@ export interface RunSessionActionOptions {
   prepareArchive?: (isCurrent: () => boolean) => Promise<TaskArchiveConfirmation>;
   activeSessionId: string | null | undefined;
   deleteRedirectRoute?: string | null;
+  discardFailedPreview?: () => Promise<boolean>;
   deleteTarget?: SessionDeleteTarget;
 }
 
@@ -135,10 +136,29 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
     async (
       sessionId: string,
       action: 'delete' | 'archive',
-      { activeSessionId, deleteRedirectRoute, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
+      { activeSessionId, deleteRedirectRoute, discardFailedPreview, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
     ) => {
       const actionStartedAt = performance.now();
       const owner = getDataOwnerGeneration();
+      const redirectAfterDelete = () => {
+        if (sessionId !== activeSessionId || !canRedirectAfterDelete()) return;
+        const route = deleteRedirectRoute ?? '/cc-agent';
+        if (route === '/cc-agent/new') {
+          navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
+        } else {
+          navigate(route);
+        }
+      };
+      if (action === 'delete' && discardFailedPreview) {
+        const discarded = await discardFailedPreview();
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!discarded) {
+          toast.error(t('ccAgent.sidebar.deleteFailed'));
+          return;
+        }
+        redirectAfterDelete();
+        return true;
+      }
       const targetStatus: SessionStatus = action === 'delete' ? 'deleted' : 'archived';
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
@@ -343,14 +363,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         });
       }
 
-      if (action === 'delete' && sessionId === activeSessionId && canRedirectAfterDelete()) {
-        const route = deleteRedirectRoute ?? '/cc-agent';
-        if (route === '/cc-agent/new') {
-          navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
-        } else {
-          navigate(route);
-        }
-      }
+      if (action === 'delete') redirectAfterDelete();
       return true;
     },
     [navigate, canRedirectAfterDelete, patchLocal, listFilter, beginRemoteArchive, archiveBlockedByRunning, t],

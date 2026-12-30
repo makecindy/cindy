@@ -66,6 +66,8 @@ export function countMobileRenderItemDiffs(items: readonly MobileMessageRenderIt
   for (const item of items) {
     if (item.type === 'subagent_group') {
       nested += countMobileRenderItemDiffs(item.childItems);
+    } else if (item.type === 'silent_turns') {
+      nested += countMobileRenderItemDiffs(item.turns.flatMap(turn => turn.items));
     } else if (item.type === 'fork_origin' || item.type === 'history_gap' || item.type === 'bot_started_tasks' || item.type === 'turn_changes') {
     } else if (item.type === 'pending_send') {
     } else {

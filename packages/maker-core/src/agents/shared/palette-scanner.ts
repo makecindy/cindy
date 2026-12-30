@@ -40,6 +40,7 @@ const IGNORE_DIRS = new Set([
   '.turbo',
   '.vite',
 ]);
+const UNITY_GENERATED_DIRS = new Set(['library', 'temp', 'obj', 'logs', 'usersettings']);
 
 function clampCap(cap: number | undefined): number {
   return Math.max(0, Math.min(cap ?? MAX_SCAN_ITEMS, MAX_SCAN_ITEMS));
@@ -323,6 +324,9 @@ export async function scanWorkspaceFileResources(
     signal?.throwIfAborted();
     opts?.current?.();
 
+    const unityRoot = cur === workingDir && ['assets', 'projectsettings'].every(marker =>
+      entries.some(entry => entry.isDirectory() && entry.name.toLowerCase() === marker),
+    );
     for (const ent of entries) {
       if (items.length >= max) {
         truncated = true;
@@ -333,6 +337,7 @@ export async function scanWorkspaceFileResources(
       const rel = prefix + ent.name;
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        if (unityRoot && UNITY_GENERATED_DIRS.has(ent.name.toLowerCase())) continue;
         const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });

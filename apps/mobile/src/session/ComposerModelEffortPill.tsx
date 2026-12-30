@@ -45,6 +45,7 @@ export interface ComposerEffortShortcut {
   recommendedLabel?: string;
   unselectedLabel?: string | null;
   labelOf(effort: string): string;
+  descriptionOf?(effort: string): string | null;
   onEffortChange(effort: string): WriteResult;
   speed?: ComposerEffortSpeed | null;
   hint?: string | null;
@@ -165,13 +166,17 @@ export function ComposerModelEffortPill({
                 state: shownEffort === null ? 'on' as const : 'off' as const,
               }]
             : []),
-          ...orderEffortsForDisplay(shortcut.efforts).map((effort) => ({
-            id: `${EFFORT_ACTION}${effort}`,
-            title: effort === shortcut.recommended && shortcut.recommendedLabel
-              ? `${shortcut.labelOf(effort)} · ${shortcut.recommendedLabel}`
-              : shortcut.labelOf(effort),
-            state: effort === shownEffort ? 'on' as const : 'off' as const,
-          })),
+          ...orderEffortsForDisplay(shortcut.efforts).map((effort) => {
+            const subtitle = shortcut.descriptionOf?.(effort) ?? undefined;
+            return {
+              id: `${EFFORT_ACTION}${effort}`,
+              title: effort === shortcut.recommended && shortcut.recommendedLabel
+                ? `${shortcut.labelOf(effort)} · ${shortcut.recommendedLabel}`
+                : shortcut.labelOf(effort),
+              ...(subtitle ? { subtitle } : {}),
+              state: effort === shownEffort ? 'on' as const : 'off' as const,
+            };
+          }),
         ],
       });
     }

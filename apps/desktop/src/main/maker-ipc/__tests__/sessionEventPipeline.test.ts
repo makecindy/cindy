@@ -210,7 +210,9 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   flushOrphanToolResults: effects.fn('flushOrphanToolResults'),
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
+  markSilentHandoffCompleted: effects.fn('markSilentHandoffCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
+  markTurnTriggersSilenced: effects.fn('markTurnTriggersSilenced'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
@@ -887,6 +889,32 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each([
+    { name: 'an explicitly silenced turn', mode: 'silent' as const, muted: false, held: false, end: event('done'), stamped: true },
+    { name: 'a turn in a muted project', mode: undefined, muted: true, held: false, end: event('done'), stamped: false },
+    { name: 'a turn that switched back to notify', mode: 'notify' as const, muted: false, held: false, end: event('done'), stamped: false },
+    { name: 'a silenced turn that failed', mode: 'silent' as const, muted: false, held: false,
+      end: event('error', { message: 'boom', isTerminal: true }), stamped: false },
+    { name: 'a silenced turn waiting to resume', mode: 'silent' as const, muted: false, held: true, end: event('done'), stamped: false },
+  ])('records silence on every trigger of $name: $stamped', async ({ mode, muted, held, end, stamped }) => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => muted });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('letter');
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['letter', 'steered-letter']);
+    current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(held);
+    const mark = effects.fn('markTurnTriggersSilenced');
+    mark.mockClear();
+    try {
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      if (mode) turnNotificationRegistry.setMode('task', mode);
+      current.emit({ ...end, sessionTurnGeneration: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mark.mock.calls.map(([id, ids]) => [id, [...new Set(ids as string[])]]))
+        .toEqual(stamped ? [['task', ['letter', 'steered-letter']]] : []);
+    } finally { await current.dispose(); }
+  });
   it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
     const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
     const onQuietSilentTurnArchive = vi.fn();
@@ -1011,6 +1039,39 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each(['success', 'error', 'temporary', 'notify'] as const)('records idle activity only for successful silent handoffs to existing tasks (%s)', async scenario => {
+    const current = harness();
+    const registry = createTurnNotificationRegistry();
+    Object.assign(current.deps, { turnNotificationRegistry: registry });
+    Object.assign(current.deps.agentInputCoordinatorHolder, {
+      getActiveTurnDeliveredInputs: () => ({ inputs: [{ clientId: 'handoff', delivery: 'turn', sourceKind: 'session' }] }),
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    const silent = scenario !== 'notify';
+    registry.beginTurn('task', {
+      mode: silent ? 'silent' : 'notify',
+      presetSilent: silent,
+      ...(scenario === 'temporary' ? { quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true } } : {}),
+    });
+    try {
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      current.emit(scenario === 'error'
+        ? event('error', { message: 'failed', isTerminal: true }, { sessionTurnGeneration: 1 })
+        : event('done', { result: 'finished' }, { sessionTurnGeneration: 1 }));
+      const mark = effects.fn('markSilentHandoffCompleted');
+      if (scenario === 'success') {
+        expect(mark).toHaveBeenCalledExactlyOnceWith('task', 'handoff', 10_000);
+        ordered('markSilentHandoffCompleted', 'turn-drain');
+        expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      } else {
+        expect(mark).not.toHaveBeenCalled();
+      }
+    } finally {
+      await current.dispose();
+    }
+  });
+
   it('delivers coordination progress and final text through the ordinary message pipeline', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
