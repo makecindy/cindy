@@ -1040,11 +1040,14 @@ export function chatDegradableMetadataError(error: unknown): boolean {
   return chatRateLimitDeadline(error) !== undefined;
 }
 
+type ChatMeRaw = { actor?: { id?: string; kind?: string }; groupAssistantActorId?: unknown; capabilities?: ChatMe['capabilities'] };
+
 export interface ChatAccountIdentity {
   request?: ChatRequest;
   known?: { id: string; at: number; capabilities: ChatMe['capabilities'] };
   readGeneration?: number;
   reading?: Promise<{ id: string; capabilities: ChatMe['capabilities'] }>;
+  readingRaw?: Promise<ChatMeRaw>;
   peekHistory?: (human: string) => ChatHistory | undefined;
   groupAssistant?: Map<string, { revision: number; assistant: boolean }>;
   groupAssistantListeners?: Set<() => void>;
@@ -1230,6 +1233,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     capabilitiesKnown = true;
   }
   if (account.known) adopt(account.known.capabilities);
+  function readRawMe() {
+    const raw = account.readingRaw ??= (account.request ?? request)<ChatMeRaw>('/me')
+      .finally(() => { if (account.readingRaw === raw) account.readingRaw = undefined; });
+    return raw;
+  }
   async function identity(options?: { allowStale?: boolean; signal?: AbortSignal }) {
     if (account.known && (options?.allowStale || (openHistory && Date.now() - account.known.at < 60_000))) {
       adopt(account.known.capabilities);
@@ -1237,9 +1245,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     }
     const generation = account.readGeneration;
     const reading = account.reading ??= (async () => {
-      const me = await (account.request ?? request)<ChatMe>('/me');
+      const me = await readRawMe();
       if (generation !== account.readGeneration) throw new Error('CHAT_READ_INTERRUPTED');
-      if (me.actor.kind !== 'human') throw new Error('INVALID_CHAT_IDENTITY');
+      if (me?.actor?.kind !== 'human' || typeof me.actor.id !== 'string') throw new Error('INVALID_CHAT_IDENTITY');
       const id = chatId(me.actor.id);
       const capabilities = me.capabilities?.groupAssistant === 1 && !(typeof me.groupAssistantActorId === 'string' && GROUP_ASSISTANT_ID.test(me.groupAssistantActorId))
         ? { ...me.capabilities, groupAssistant: undefined } : me.capabilities;
@@ -1538,7 +1546,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (shareId) await inviteShares!.revoked(shareId);
     },
     interruptPendingReads() {
-      if (account.reading) { account.readGeneration = (account.readGeneration ?? 0) + 1; account.reading = undefined; }
+      if (account.reading || account.readingRaw) {
+        account.readGeneration = (account.readGeneration ?? 0) + 1;
+        account.reading = undefined;
+        account.readingRaw = undefined;
+      }
       personalList.interruptPendingSync();
     },
     async syncListState(force = false, options?: { allowStaleIdentity?: boolean; signal?: AbortSignal }) {
@@ -1623,7 +1635,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       await request(`/conversations/${roomId}/members`, 'POST', { operationId, actorId: self, action: 'leave' });
     },
-    async list(): Promise<ChatRoom[]> {
+    async list(options?: { includeHidden?: boolean }): Promise<ChatRoom[]> {
+      const includeHidden = options?.includeHidden === true;
       const rooms = new Map<string, ChatRoom>();
       const cursors = new Set<string>();
       let after: string | undefined;
@@ -1633,7 +1646,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         for (const room of page) {
           chatId(room.id);
           if (!['direct', 'group', 'channel'].includes(room.kind)) throw new Error('INVALID_CHAT_LIST');
-          if (room.state === 'joined' && room.kind === 'group' && !personalList.hidden(room.id)) rooms.set(room.id, room);
+          if (room.state === 'joined' && room.kind === 'group' && (includeHidden || !personalList.hidden(room.id))) rooms.set(room.id, room);
         }
         const next = page.length === 100 ? chatId(page.at(-1)!.id) : undefined;
         if (next) {
@@ -1642,20 +1655,38 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         }
         after = next;
       } while (after);
-      return [...rooms.values()].filter(room => !personalList.hidden(room.id));
+      return includeHidden ? [...rooms.values()] : [...rooms.values()].filter(room => !personalList.hidden(room.id));
     },
     async me(options?: { allowStale?: boolean; signal?: AbortSignal }): Promise<string> {
       return identity(options);
     },
     async capabilities(): Promise<ChatCapabilities> {
-      const me = await request<{ actor?: { kind?: string }; capabilities?: ChatMe['capabilities'] }>('/me');
-      const human = me?.actor?.kind === 'human';
-      if (human) adopt(me.capabilities);
-      const companionHome = human && me.capabilities?.companionHome === true;
-      return {
-        companionHome,
-        ...(companionHome && me.capabilities?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
+      const toCapabilities = (human: boolean, caps?: ChatMe['capabilities']): ChatCapabilities => {
+        const companionHome = human && caps?.companionHome === true;
+        return {
+          companionHome,
+          ...(companionHome && caps?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
+        };
       };
+      if (openHistory && account.known && Date.now() - account.known.at < 60_000) {
+        adopt(account.known.capabilities);
+        return toCapabilities(true, account.known.capabilities);
+      }
+      const generation = account.readGeneration;
+      const me = await readRawMe();
+      const human = me?.actor?.kind === 'human';
+      if (human) {
+        const capabilities = me.capabilities?.groupAssistant === 1 && !(typeof me.groupAssistantActorId === 'string' && GROUP_ASSISTANT_ID.test(me.groupAssistantActorId))
+          ? { ...me.capabilities, groupAssistant: undefined } : me.capabilities;
+        adopt(capabilities);
+        if (generation === account.readGeneration && typeof me.actor?.id === 'string') {
+          try {
+            account.known = { id: chatId(me.actor.id), at: Date.now(), capabilities };
+            chatGroupAssistantChanged(account);
+          } catch {}
+        }
+      }
+      return toCapabilities(human, me?.capabilities);
     },
     async actors(options?: { includeRetiredCompanions?: boolean }): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');
@@ -1671,19 +1702,35 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       });
     },
     async cindyCompanionIds(actors: readonly ChatActor[], previous: readonly string[] = [], current = () => true): Promise<string[]> {
-      const ids: string[] = [];
-      for (const actor of actors) {
-        if (!current()) break;
+      const results: Array<string | null> = new Array(actors.length).fill(null);
+      const toProbe: Array<{ index: number; actor: ChatActor }> = [];
+      for (let index = 0; index < actors.length; index += 1) {
+        const actor = actors[index]!;
         if (actor.kind !== 'bot') continue;
-        if (actor.externalId === 'cindy-default') { ids.push(actor.externalId); continue; }
-        try {
-          const value = await companionProfile(actor.id);
-          if (value === PROFILE_IN_BUCKET) { if (previous.includes(actor.externalId)) ids.push(actor.externalId); continue; }
-          const profile = value as { templateId?: unknown; soul?: unknown } | undefined;
-          if (profile?.templateId === 'cindy' || (typeof profile?.soul === 'string' && inferBotTemplatePresetId(profile.soul) === 'cindy')) ids.push(actor.externalId);
-        } catch { if (previous.includes(actor.externalId)) ids.push(actor.externalId); }
+        if (actor.externalId === 'cindy-default') results[index] = actor.externalId;
+        else toProbe.push({ index, actor });
       }
-      return ids;
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, toProbe.length) }, async () => {
+        while (next < toProbe.length && current()) {
+          const item = toProbe[next++]!;
+          try {
+            const value = await companionProfile(item.actor.id);
+            if (!current()) break;
+            if (value === PROFILE_IN_BUCKET) {
+              if (previous.includes(item.actor.externalId)) results[item.index] = item.actor.externalId;
+              continue;
+            }
+            const profile = value as { templateId?: unknown; soul?: unknown } | undefined;
+            if (profile?.templateId === 'cindy' || (typeof profile?.soul === 'string' && inferBotTemplatePresetId(profile.soul) === 'cindy')) {
+              results[item.index] = item.actor.externalId;
+            }
+          } catch {
+            if (previous.includes(item.actor.externalId)) results[item.index] = item.actor.externalId;
+          }
+        }
+      }));
+      return results.filter((id): id is string => id !== null);
     },
     async hasProfileSnapshot(actorId: string): Promise<boolean> {
       const stored = await companionProfile(actorId);
@@ -1788,12 +1835,23 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return entry;
     },
-    async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<TeammateActivity | undefined> {
+    prefetchRosterActivity(roomId: string) {
       const room = chatId(roomId);
-      const results = await Promise.allSettled([
+      return Promise.allSettled([
         request<ChatExecution[]>(`/conversations/${room}/executions`),
         request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans`),
       ]);
+    },
+    async rosterActivity(
+      roomId: string,
+      snapshot: ChatSnapshot,
+      prefetched?: Promise<[PromiseSettledResult<ChatExecution[]>, PromiseSettledResult<Array<Partial<ChatPlan> & { id?: string; status: string }>>]>,
+    ): Promise<TeammateActivity | undefined> {
+      const room = chatId(roomId);
+      const results = await (prefetched ?? Promise.allSettled([
+        request<ChatExecution[]>(`/conversations/${room}/executions`),
+        request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans`),
+      ]));
       if (results.some(result => result.status === 'rejected')) return undefined;
       const executions = results[0].status === 'fulfilled' ? results[0].value : [];
       const plans = results[1].status === 'fulfilled' ? results[1].value : [];
@@ -1818,10 +1876,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         }),
       });
     },
-    async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {
+    async snapshot(roomId: string, metadata = false, knownHead?: string): Promise<ChatSnapshot> {
       const stored = await cache();
       let value: ChatSnapshot;
-      if (stored) { stored.invalidate(roomId, metadata); value = await stored.snapshot<ChatSnapshot>(chatId(roomId)); }
+      if (stored) { stored.invalidate(roomId, metadata); value = await stored.snapshot<ChatSnapshot>(chatId(roomId), knownHead); }
       else value = await request(`/conversations/${chatId(roomId)}/snapshot`);
       noteChatServerMediaAuthorized(roomId);
       return value;
