@@ -10,6 +10,7 @@ import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
 import { playVoiceInputStartCue } from '@/voice-input/startCue';
 import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
 import { toast } from '@/lib/toast';
+import { VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE } from '../../shared/voiceInputErrors';
 
 vi.mock('@/voice-input/startGuards', () => ({
   resolveVoiceInputStartGuards: vi.fn(async () => ({
@@ -119,6 +120,39 @@ describe('useAskUserDictation', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('explains a missing local model without starting recognition', async () => {
+    const readiness = { ok: false, auth: 'local', failureReason: 'local-asr-model-unavailable', error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' }, readiness,
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    const start = vi.fn();
+    installVoiceInputApi({ start });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith('voiceInputOverlay.localModelUnavailable'));
+    toastError.mockRestore();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original custom service setup error', async () => {
+    const rawMessage = '请配置 WebSocket URL、模型、协议和 API key';
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' },
+      readiness: { ok: false, auth: 'api-key', failureReason: 'custom-asr-config-missing', error: rawMessage },
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    installVoiceInputApi({ start: vi.fn() });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith(rawMessage));
+    toastError.mockRestore();
   });
 
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {

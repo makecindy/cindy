@@ -40,12 +40,13 @@ type Created = Pending & { started?: () => boolean; receipt: PluginTaskReceipt; 
 
 export function createPluginTaskOrigins() {
   let active: AbortController | undefined;
+  const calls = new Map<string, Pending>();
+  const tasks = new Map<string, Created>();
+  const seenTasks = new Map<string, string>();
   function reset(enabled: boolean) {
     active?.abort();
     active = enabled ? new AbortController() : undefined;
   }
-  const calls = new Map<string, Pending>();
-  const tasks = new Map<string, Created>();
   function sent(dispatcher: GhostPipeDispatcher, plugin: string, callId: string) {
     const dispatch = dispatches.getStore();
     if (!dispatch?.origin || dispatch.callId !== callId) return;
@@ -82,6 +83,9 @@ export function createPluginTaskOrigins() {
       consumed = true;
       const receipt = Object.freeze({ ...source });
       const taskId = receipt.id;
+      if (taskId && receipt.pluginId === plugin && receipt.operation === 'create') {
+        seenTasks.set(taskId, plugin);
+      }
       const { origin, lifetime } = pending;
       if (!taskId || receipt.pluginId !== plugin || receipt.operation !== 'create' ||
           receipt.targetId !== '' || receipt.requestKey !== requestKey || origin.sessionId === taskId ||
@@ -114,6 +118,15 @@ export function createPluginTaskOrigins() {
     };
   }
 
+  function hasOrigin(plugin: string, taskId: string) {
+    const task = tasks.get(taskId);
+    return !!task && task.origin.plugin === plugin;
+  }
+
+  function hadOrigin(plugin: string, taskId: string) {
+    return seenTasks.get(taskId) === plugin;
+  }
+
   function claimOrigin(plugin: string, taskId: string) {
     const task = tasks.get(taskId);
     if (!task || task.origin.plugin !== plugin) return null;
@@ -130,7 +143,7 @@ export function createPluginTaskOrigins() {
       throw error;
     }
   }
-  return { sent, begin, claimOrigin, reset };
+  return { sent, begin, hasOrigin, hadOrigin, claimOrigin, reset };
 }
 
 export type PluginTaskOrigins = ReturnType<typeof createPluginTaskOrigins>;

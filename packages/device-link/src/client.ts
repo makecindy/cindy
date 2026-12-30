@@ -350,6 +350,7 @@ interface ReliableRequestTiming {
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
+  waitUntilOnlineAllowed?(): boolean;
   transportAllowed?(): boolean;
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
@@ -519,6 +520,10 @@ export class DeviceLinkRegistrationRemovedError extends Error {}
 
 class RetiredUnwrittenRequest extends DeviceLinkError {}
 
+class TransportDisabledError extends DeviceLinkError {}
+
+class PresenceOwnerChangedError extends Error {}
+
 const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
 
 export { DeviceLinkUnsentInvokeError } from './protocol.js';
@@ -578,6 +583,7 @@ interface PendingRequest {
   hasWritten(): boolean;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
+  beforeDispatch?: () => void;
   preSend?: () => void;
   preSendAsync?: () => Promise<void>;
   relayLinkRetryVerifying?: boolean;
@@ -640,6 +646,8 @@ interface PendingReliableMessage {
   bytes: number;
   attempts: number;
   lastSentAt: number;
+  lastWriteMonotonicAt?: number;
+  overtakenByReopen?: boolean;
   sent: boolean;
   enqueuedAt: number;
   relaySigningSession?: object;
@@ -698,7 +706,8 @@ interface RecoveryTrace {
 }
 
 interface PeerTransportState {
-  controllerOpen?: { id: string; epoch: number; generation: number; offer: string; response: Promise<Envelope> };
+  controllerOpen?: { id: string; epoch: number; generation: number; offer: string; response: Promise<Envelope>;
+    dispatchChecks: Array<(() => void) | undefined> };
   streamId: string;
   remoteStreamId: string | null;
   remoteBaseSeq: number;
@@ -900,6 +909,7 @@ export class DeviceLinkClient {
   private legacyInboundGeneration = 0;
   private pendingPresence: PresenceSetPayload | null = null;
   private presenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBlockCode: 'CHANNEL_NOT_ALLOWED' | 'AGENT_NET_OWNER_CHANGED' | null = null;
 
   private statusHandlers = new Set<(s: DeviceLinkStatus) => void>();
   private staleLinkHandlers = new Set<(deviceId: string) => unknown>();
@@ -1323,8 +1333,8 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped) {
-      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
+    if (this.stopped || this.opts.waitUntilOnlineAllowed?.() === false) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'connect disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -1934,13 +1944,14 @@ export class DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; watchRecovery?: WatchLinkRecovery },
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; watchRecovery?: WatchLinkRecovery },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (options?.preSendAsync) {
       await options.preSendAsync();
       options?.preSend?.();
     }
+    options?.beforeDispatch?.();
     const peer = this.getPeerTransport(dst);
     peer.outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
@@ -1953,12 +1964,14 @@ export class DeviceLinkClient {
     if (offer && current?.offer === offer && current.epoch === this.connEpoch
       && current.generation === peer.linkGeneration && this.pending.has(current.id)
       && this.status === 'online' && !this.remoteControlDisabled.has(dst)) {
+      current.dispatchChecks.unshift(options?.beforeDispatch);
       return (await current.response).payload as LinkAcceptPayload;
     }
     peer.controllerOpen = undefined;
     const id = createRequestId();
     this.recordOutboundLinkOpen(dst, id);
     const attestation = this.opts.transportAttestation?.(dst, id);
+    const dispatchChecks = [options?.beforeDispatch];
     const response = this.request(
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
       'link-accept',
@@ -1966,16 +1979,21 @@ export class DeviceLinkClient {
       undefined,
       undefined,
       undefined,
-      options?.preSend || options?.preSendAsync
-        ? {
-            ...(options.preSend ? { preSend: options.preSend } : {}),
-            ...(options.preSendAsync ? { preSendAsync: options.preSendAsync } : {}),
+      {
+        beforeDispatch: () => {
+          let refusal: unknown;
+          for (const check of dispatchChecks) {
+            try { check?.(); return; } catch (error) { refusal = error; }
           }
-        : undefined,
+          throw refusal;
+        },
+        ...(options?.preSend ? { preSend: options.preSend } : {}),
+        ...(options?.preSendAsync ? { preSendAsync: options.preSendAsync } : {}),
+      },
     );
     const watch = options?.watchRecovery;
     if (offer && this.pending.has(id)) {
-      peer.controllerOpen = { id, epoch: this.connEpoch, generation: peer.linkGeneration, offer, response };
+      peer.controllerOpen = { id, epoch: this.connEpoch, generation: peer.linkGeneration, offer, response, dispatchChecks };
     }
     let stopWatching: (() => void) | undefined;
     try {
@@ -2778,6 +2796,7 @@ export class DeviceLinkClient {
       onFirstWrite?: () => void;
       onCreatedControls?: (controls: ListingUnderlyingControls) => void;
       canHandoffCatalogRead?: boolean;
+      beforeDispatch?: () => void;
       preSend?: () => void;
       preSendAsync?: () => Promise<void>;
       allowClosedTargetTransport?: boolean;
@@ -2977,6 +2996,7 @@ export class DeviceLinkClient {
           logFinished('error', failure);
           reject(failure);
         },
+        beforeDispatch: lifecycle?.beforeDispatch,
         preSend: lifecycle?.preSend,
         preSendAsync: lifecycle?.preSendAsync,
         canHandoffCatalogRead: lifecycle?.canHandoffCatalogRead,
@@ -3407,7 +3427,11 @@ export class DeviceLinkClient {
         this.markRegistrationRemoved();
         return;
       }
-      this.log.warn('createWebSocket failed', err);
+      if ((err as { quietBackoff?: unknown } | null | undefined)?.quietBackoff === true) {
+        this.log.debug('createWebSocket deferred by local backoff', err);
+      } else {
+        this.log.warn('createWebSocket failed', err);
+      }
       const wallNow = Date.now();
       const serverWaitMs = serverRetryWaitFromError(err, wallNow);
       this.serverRetryWallUntil = serverWaitMs > 0 ? wallNow + serverWaitMs : 0;
@@ -3863,7 +3887,20 @@ export class DeviceLinkClient {
     try {
       this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'presence-set', payload: patch });
       if (this.pendingPresence === patch) this.pendingPresence = null;
+      if (this.presenceBlockCode) {
+        this.log.info(`presence-set resumed after code=${this.presenceBlockCode}`);
+        this.presenceBlockCode = null;
+      }
     } catch (err) {
+      if (err instanceof TransportDisabledError || err instanceof PresenceOwnerChangedError) {
+        this.clearPendingPresence();
+        const code = err instanceof TransportDisabledError ? 'CHANNEL_NOT_ALLOWED' : 'AGENT_NET_OWNER_CHANGED';
+        if (this.presenceBlockCode !== code) {
+          this.presenceBlockCode = code;
+          this.log.warn(`presence-set dropped code=${code}`);
+        }
+        return;
+      }
       if (
         err instanceof DeviceLinkError
         && (err.code === 'BACKPRESSURE' || err.code === 'NOT_CONNECTED')
@@ -4271,6 +4308,9 @@ export class DeviceLinkClient {
               const resume = this.planReliableSendResume(peer);
               this.commitReliableReceiveReady(env.src, peer);
               this.commitReliableSendResume(env.src, peer, resume);
+              if (resume.duplicateOpen) {
+                this.markPendingOvertakenByReopen(peer, p.linkOpenRetry?.firstWriteMonotonicAt());
+              }
               if (
                 Array.isArray(accepted?.capabilities)
                 && accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM)
@@ -5693,6 +5733,7 @@ export class DeviceLinkClient {
     }
     pending.attempts++;
     pending.lastSentAt = Date.now();
+    pending.lastWriteMonotonicAt = this.monotonicNow();
     if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
       this.checkDirectAckProgress(pending.envelope.dst!, peer, pending);
     }
@@ -6464,6 +6505,10 @@ export class DeviceLinkClient {
         this.clearRelayChallenge(dst);
       }
     };
+    const checkBeforeWrite = (pending: PendingRequest) => {
+      if (!pending.hasWritten()) pending.beforeDispatch?.();
+      pending.preSend?.();
+    };
     for (const [key, entry] of queue.frames) {
       const { env, bytes, pending, sendGuard } = entry;
       if (this.relayChallenges.get(dst) !== queue) return;
@@ -6489,9 +6534,9 @@ export class DeviceLinkClient {
         }
         continue;
       }
-      if (pending?.preSend) {
+      if (pending) {
         try {
-          pending.preSend();
+          checkBeforeWrite(pending);
         } catch (error) {
           remove(key, bytes);
           if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
@@ -6534,15 +6579,13 @@ export class DeviceLinkClient {
             }
             return;
           }
-          if (pending.preSend) {
-            try {
-              pending.preSend();
-            } catch (error) {
-              remove(key, bytes);
-              cleanupQueueIfEmpty();
-              if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
-              return;
-            }
+          try {
+            checkBeforeWrite(pending);
+          } catch (error) {
+            remove(key, bytes);
+            cleanupQueueIfEmpty();
+            if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+            return;
           }
           try {
             if (this.sendEnvelope(env, true, sendGuard)) {
@@ -6596,7 +6639,7 @@ export class DeviceLinkClient {
 
   private assertTransportAllowed(): void {
     if (this.opts.transportAllowed?.() === false) {
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
+      throw new TransportDisabledError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
     }
   }
 
@@ -6723,6 +6766,10 @@ export class DeviceLinkClient {
     }
     catch (error) {
       if (legacyData) burstBudget?.refund(peerId, 1);
+      if (env.kind === 'presence-set' && error instanceof Error && error.constructor === Error
+        && error.message === 'AGENT_NET_OWNER_CHANGED') {
+        throw new PresenceOwnerChangedError('AGENT_NET_OWNER_CHANGED', { cause: error });
+      }
       throw error;
     }
     if (data) burstBudget?.noteWrite(peerId, this.monotonicNow());
@@ -7516,6 +7563,16 @@ export class DeviceLinkClient {
     this.sendConfirmedGapHead(dst, peer, repair.throughSeq);
   }
 
+  private markPendingOvertakenByReopen(peer: PeerTransportState, openWrittenAt: number | undefined): void {
+    if (openWrittenAt === undefined || this.timing.transportMaxRetryAttempts <= 1) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.sent && pending.path === 'relay' && pending.attempts === 1
+        && pending.lastWriteMonotonicAt !== undefined && pending.lastWriteMonotonicAt <= openWrittenAt) {
+        pending.overtakenByReopen = true;
+      }
+    }
+  }
+
   private sendConfirmedGapHead(dst: string, peer: PeerTransportState, throughSeq: number): void {
     peer.confirmedGapRepair = null;
     const head = peer.pending.values().next().value;
@@ -7902,9 +7959,10 @@ export class DeviceLinkClient {
   }
 
   private reliableMessageRetryDelayMs(peer: PeerTransportState, pending: PendingReliableMessage): number {
+    const scaledBytes = pending.overtakenByReopen && pending.attempts === 1 ? 1 : pending.bytes;
     const sizeIntervals = Math.min(
       RELIABLE_RETRY_MAX_SIZE_INTERVALS,
-      Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
+      Math.ceil(scaledBytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
     );
     return pending.path === 'direct'
       ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
@@ -7913,7 +7971,7 @@ export class DeviceLinkClient {
         this.timing.transportRetryIntervalMs,
         sizeIntervals,
         pending.attempts,
-        pending.bytes,
+        scaledBytes,
       );
   }
 
@@ -8775,6 +8833,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.attempts = 0;
   pending.lastSentAt = 0;
+  pending.overtakenByReopen = undefined;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
   pending.ackTimingUnusable = undefined;

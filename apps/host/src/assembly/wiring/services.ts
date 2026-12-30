@@ -51,6 +51,7 @@ import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
+import { readSharedTaskQueueItem } from '../../agent/sharedTaskInputCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
 import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -124,7 +125,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'selectMainPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'canSendToDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
@@ -137,6 +138,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
+  readonly resolveFallbackDeviceId?: () => string;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -612,12 +614,12 @@ export function batchOneSources(s: BatchSource, source: {
       profileHoldReason: () => originalQueue.profileHoldReason() },
     publish,
     idleUpgrade: {
-      readSyncGlobalBusy: () =>
+      readSyncGlobalBusy: activityOnly =>
         isAppSessionBoundaryPending()
         || s.taskWriteAdmission.isOwnerBoundaryPending()
         || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
-        || originalQueue.hasRunningTurns()
-        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+        || (!activityOnly && (originalQueue.hasRunningTurns()
+          || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())))),
     },
     ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
     hostLog: s.hostLog,
@@ -671,7 +673,8 @@ export function batchOneSources(s: BatchSource, source: {
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
-    getSelfDeviceId: () => s.currentDeviceId ?? (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir)),
+    getSelfDeviceId: () =>
+      s.currentDeviceId ?? (s.resolveFallbackDeviceId ? s.resolveFallbackDeviceId() : (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir))),
   });
   const topicExecutor = Object.freeze({
     autoResumeHistory: () => ({
@@ -789,6 +792,7 @@ export function batchOneSources(s: BatchSource, source: {
 }
 
 export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
+  readonly pendingHandoff?: { clear(sessionId: string): void };
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -825,13 +829,18 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     || !!getMaker().getSession(id)?.isTurnRunning();
   const engine: ReturnType<BatchTwoPorts['engine']> = graph && {
     getMaker,
-    assertWritable(session) {
+    assertWritable(session, id) {
       check();
       s.taskWriteAdmission.assertWritable();
-      if (busy(session.id) || getMaker().getSession(session.id) !== session) missing();
+      const live = getMaker().getSession(id);
+      if (queue.isTurnRunning(id) || live?.isTurnRunning() || queue.hasPendingQueuedWork(id) && !queue.isRewindActive(id))
+        throwIpcError('SESSION_RUNNING', 'Rewind requires an idle task');
+      if (live !== session && (live || session?.getStatus() !== 'closed')) missing();
     },
     drain: () => queue.drainHistories(),
     async publish(session, ids, deliver) {
+      s.pendingHandoff?.clear(session.id);
+      queue.pauseGoalForExplicitStop(session.id)?.catch(() => {});
       deliver();
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
@@ -952,11 +961,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
           serverApi: s.serverApi,
         }),
-        queue: (sessionId, clientId) => {
-          const items = queue?.projection?.(sessionId)?.items;
-          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
-          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
-        },
+        queue: (sessionId, clientId) => readSharedTaskQueueItem(queue?.projection?.(sessionId)?.pendingQueue, sessionId, clientId),
         interaction: requestId => {
           const match = s.interactionBroker?.findPending?.(requestId);
           if (!match) return undefined;
@@ -1265,7 +1270,7 @@ export function batchThreeSources(s: BatchSource, source: {
       profileDir: s.profileDir, lockRoot: ownerScopedUserDataPath('project-operation-locks'),
       probeEntry: source.layout.sessionImportProbe, pinImport: sessionImportPin(s.profileDir, source.current, s.taskWriteAdmission.assertWritable),
       hostWriteRefusal: s.hostWriteRefusal, profileHoldReason: s.inputQueue.profileHoldReason,
-      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders,
+      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders, maker,
       codexAuthInjection: source.codexAuthInjection, sessionCreated: source.sessionCreated,
       sendProgress: (payload, ownerStamp) => s.eventHub.publish({ type: 'plugin_push', channel: SESSION_IMPORT_PROGRESS_CHANNEL, payload, ownerStamp }),
     },

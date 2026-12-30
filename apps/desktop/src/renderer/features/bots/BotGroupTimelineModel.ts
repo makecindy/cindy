@@ -1,3 +1,4 @@
+import { groupPluginMessage } from '@cindy/maker-shared/botGroupChat';
 import {
   collectBotGroupTimelineMarks,
   isSameBotTimelineDay,
@@ -127,6 +128,7 @@ export function mergeBotGroupLatestPage(
 }
 
 export interface BotGroupPendingSend {
+  pluginCard?: BotGroupMessageView['pluginCard'];
   clientId: string;
   text: string;
   mentions: BotGroupMention;
@@ -150,7 +152,8 @@ export function pendingBotGroupMessage(send: BotGroupPendingSend): BotGroupTimel
     isSelf: true,
     authorBotId: null,
     authorName: '',
-    content: send.text,
+    content: groupPluginMessage(send.text, send.pluginCard?.fallback),
+    ...(send.pluginCard ? { pluginCard: send.pluginCard } : {}),
     mentions: send.mentions,
     noticeCode: null,
     planId: null,
@@ -186,10 +189,11 @@ export function matchBotGroupPendingSends(
   }
   for (const send of pending) {
     if (send.messageId) continue;
-    const text = send.text.trim();
+    const text = groupPluginMessage(send.text, send.pluginCard?.fallback).trim();
     const key = pendingBotGroupMessageId(send.clientId);
     const echo = displayed.find((message) => !claimed.has(message.id) && (adopted.get(message.id) ?? key) === key && isOwnMessage(message)
       && message.sequence > send.afterSequence && message.content.trim() === text
+      && message.pluginCard?.data.pluginId === send.pluginCard?.data.pluginId
       && message.attachments.length === send.attachments.length);
     if (!echo) continue;
     claimed.add(echo.id);

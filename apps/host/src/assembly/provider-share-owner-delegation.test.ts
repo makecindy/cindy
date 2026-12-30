@@ -32,6 +32,7 @@ import type { StandbyGuestsScope } from '../agent/wave4/providerShareStandbyGues
 import { HOST_DISPATCH_PORTS_WHILE_HELD } from '../device-link.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   DELEGATION_PARITY_ENDPOINT,
   attachDelegationHoldSync,
@@ -44,6 +45,7 @@ import {
   makeDelegationProviderView,
   pollUntil,
   readRecordedTurns,
+  runCleanupSteps,
   waitUntil,
 } from '../test-support/provider-share-owner-delegation.fixture.js';
 import { createHostPartyUsageGrant, createHostShareAttribution } from './provider-share-attribution.js';
@@ -91,10 +93,12 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   const owner = `deleg-factory-${++harnessSeq}`;
   const standbyMembersFile = path.join(dir, 'provider-share-standby-members.json');
   configureUserDataDir(dir);
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   commitVolatileAppSession('cloud', owner, true);
   t.after(() => {
     commitVolatileAppSession('signed-out', null, true);
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   const relay = await createDelegationLocalRelay(t);
@@ -513,7 +517,7 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   });
 
   t.after(async () => {
-    await domain.close().catch(() => undefined);
+    await domain.close();
   });
 
   remoteAgentHost = createRemoteAgentHost({
@@ -527,10 +531,10 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
     log: { info: () => {}, warn: (m: string, meta?: unknown) => { state.warnings.push(`host:${m}:${JSON.stringify(meta)}`); }, debug: () => {} },
   });
   domain.attachRunHost(remoteAgentHost);
-  t.after(async () => {
-    domain.attachRunHost(null);
-    await remoteAgentHost.dispose();
-  });
+  t.after(() => runCleanupSteps([
+    () => domain.attachRunHost(null),
+    () => remoteAgentHost.dispose(),
+  ]));
 
   const dispatch = createDelegationDispatch({
     dispatchDelegationPorts: domain.inbound.dispatchDelegationPorts as unknown as Record<string, unknown>,
@@ -542,10 +546,10 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
     isCurrent: () => state.current,
     isRemoteControlEnabled: () => state.remoteControlEnabled,
   });
-  t.after(() => {
-    dispatch.setRemoteAgentHandler(null);
-    dispatch.setProviderShareAccess(null);
-  });
+  t.after(() => runCleanupSteps([
+    () => dispatch.setRemoteAgentHandler(null),
+    () => dispatch.setProviderShareAccess(null),
+  ]));
 
   assert.equal(await domain.start(), true, 'owner domain with real delegation factory must start');
 
@@ -561,10 +565,10 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   const ownerClient = relay.spawnClient(OWNER_DEVICE);
   await waitUntil(() => ownerClient.getStatus() === 'online', 'owner client online');
   const unbind = dispatch.wireInboundDispatch(ownerClient);
-  t.after(() => {
-    unbind();
-    dispatch.dropAllControllers(ownerClient, 'shutdown', []);
-  });
+  t.after(() => runCleanupSteps([
+    () => unbind(),
+    () => dispatch.dropAllControllers(ownerClient, 'shutdown', []),
+  ]));
 
   return {
     dir,
@@ -581,7 +585,8 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   };
 }
 
-test('owner delegation factory stays dormant with zero production importers and creates no second writer', async t => {
+test('owner delegation factory stays dormant with zero production importers and creates no second writer', async context => {
+  const t = lifoCleanup(context);
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
@@ -609,7 +614,8 @@ test('owner delegation factory stays dormant with zero production importers and 
   assert.equal(h.state.delegationFactoryBuilds, 1);
 });
 
-test('real delegation factory reuses disk standby fence, proof, and authorization sources end to end', async t => {
+test('real delegation factory reuses disk standby fence, proof, and authorization sources end to end', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealDelegationFactoryHarness(t);
   const deleg = h.domain.currentDelegation();
   assert.ok(deleg);
@@ -680,7 +686,8 @@ test('real delegation factory reuses disk standby fence, proof, and authorizatio
   assert.equal(h.domain.inbound.providerShareAccess.denial?.(DELEG_PEER), 'provider-not-remote');
 });
 
-test('real standby availability prepare runs through single writer and profile hold allows read-only revocation with zero disk writes', async t => {
+test('real standby availability prepare runs through single writer and profile hold allows read-only revocation with zero disk writes', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealDelegationFactoryHarness(t);
   const deleg = h.domain.currentDelegation();
   assert.ok(deleg);
@@ -778,7 +785,8 @@ test('real standby availability prepare runs through single writer and profile h
   assert.equal(ports.delegatedProviderShareLeases().length, 1);
 });
 
-test('handover, owner/device rotation, and stop/start invalidate all old leases immediately with zero double writes', async t => {
+test('handover, owner/device rotation, and stop/start invalidate all old leases immediately with zero double writes', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealDelegationFactoryHarness(t);
   const d1 = h.domain.currentDelegation()!;
   const g1 = { current() {}, check() {}, signal: d1.signal };
@@ -875,7 +883,8 @@ test('handover, owner/device rotation, and stop/start invalidate all old leases 
   );
 });
 
-test('real owner domain: transient identity dip aborts derived handle signal and mid-grant hold bounce writes zero', async t => {
+test('real owner domain: transient identity dip aborts derived handle signal and mid-grant hold bounce writes zero', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealDelegationFactoryHarness(t);
   const d1 = h.domain.currentDelegation()!;
   const readGuard = { current() {}, check() {}, signal: d1.signal };
@@ -957,7 +966,8 @@ test('real owner domain: transient identity dip aborts derived handle signal and
   assert.equal(d1.port.guestAccess(DELEG_PEER), null);
 });
 
-test('cross-generation late release/revoke never harms new generation lease, while real guest disconnect and current revocation fail closed', async t => {
+test('cross-generation late release/revoke never harms new generation lease, while real guest disconnect and current revocation fail closed', async context => {
+  const t = lifoCleanup(context);
   const h = await createRealDelegationFactoryHarness(t);
   const sharedSessionId = 'df-cross-gen-same-session';
 

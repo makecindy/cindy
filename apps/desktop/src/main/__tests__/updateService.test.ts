@@ -42,7 +42,10 @@ const readBetaReleaseSchema = vi.fn();
 vi.mock('../downloader/http', () => ({ requestResponse }));
 vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
-vi.mock('../agent-binaries/index.js', () => ({ hotUpdate: hotUpdateAgentBinary }));
+vi.mock('../agent-binaries/index.js', () => ({
+  hotUpdate: hotUpdateAgentBinary,
+  isManagedCliDisabled: () => false,
+}));
 type TestAutoUpdateSettings = {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow?: { startHour: number; durationHours: number } | null;
@@ -558,6 +561,7 @@ describe('explicit Beta recovery to the official release', () => {
       const pending = service.prepareBetaRelease();
       await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
       expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('idle');
+      expect(await ipcHandlers.get('update-check-now')?.()).toEqual({ result: 'ready' });
       expect(await ipcHandlers.get('update-check-startup')?.()).toMatchObject({ hasUpdate: false });
       finishRequest(Response.json(manifest()));
       await pending;
@@ -1213,6 +1217,151 @@ describe('agent-facing managed app update check', () => {
       }
     });
 
+    it('kills a late-spawning Windows updater without calling forceQuit after the 5 s spawn timeout', async () => {
+      download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return { path: targetPath, size: 123 };
+      });
+      const service = await freshUpdateService('win32');
+      const resourcesPath = path.join(TEST_ROOT, 'resources');
+      fs.mkdirSync(resourcesPath, { recursive: true });
+      fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
+      const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+      Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
+      const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const unref = vi.fn();
+      const kill = vi.fn().mockImplementationOnce(() => { throw new Error('ESRCH'); });
+      spawnProcess.mockImplementationOnce(() => ({
+        unref,
+        kill,
+        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+      }));
+      try {
+        const pending = service.applyConfirmedAppUpdateForAgent({
+          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+        });
+        await vi.waitFor(() => { expect(childListeners.has('spawn')).toBe(true); });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
+        expect(kill).toHaveBeenCalledTimes(1);
+        expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
+        expect(service.getUpdateStatus()).toBe('error');
+
+        await vi.advanceTimersByTimeAsync(200);
+        childListeners.get('spawn')?.();
+        expect(unref).not.toHaveBeenCalled();
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(kill).toHaveBeenCalledTimes(2);
+      } finally {
+        service.stopUpdateService();
+        tmpdirSpy.mockRestore();
+        exitSpy.mockRestore();
+        if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+        else Reflect.deleteProperty(process, 'resourcesPath');
+      }
+    });
+
+    it('ignores a late Windows updater error after spawn timeout so a newly staged patch stays ready', async () => {
+      download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return { path: targetPath, size: 123 };
+      });
+      const service = await freshUpdateService('win32');
+      const resourcesPath = path.join(TEST_ROOT, 'resources');
+      fs.mkdirSync(resourcesPath, { recursive: true });
+      fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
+      const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+      Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
+      const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const kill = vi.fn();
+      spawnProcess.mockImplementationOnce(() => ({
+        unref: vi.fn(),
+        kill,
+        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+      }));
+      try {
+        const pending = service.applyConfirmedAppUpdateForAgent({
+          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+        });
+        await vi.waitFor(() => { expect(childListeners.has('error')).toBe(true); });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
+
+        fetchManifest.mockResolvedValue(updateManifest('0.0.66'));
+        expect(await service.checkForUpdate()).toBe('ready');
+        const patchInfoPath = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+        expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
+
+        await vi.advanceTimersByTimeAsync(200);
+        childListeners.get('error')?.(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+        expect(fs.existsSync(patchInfoPath)).toBe(true);
+        expect(JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')).version).toBe('0.0.66');
+        expect(service.getUpdateStatus()).toBe('ready');
+        expect(exitSpy).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+        tmpdirSpy.mockRestore();
+        exitSpy.mockRestore();
+        if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+        else Reflect.deleteProperty(process, 'resourcesPath');
+      }
+    });
+
+    it('clears the Windows spawn timeout and ignores late errors after a timely spawn', async () => {
+      download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return { path: targetPath, size: 123 };
+      });
+      const service = await freshUpdateService('win32');
+      const resourcesPath = path.join(TEST_ROOT, 'resources');
+      fs.mkdirSync(resourcesPath, { recursive: true });
+      fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
+      const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+      Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
+      const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const unref = vi.fn();
+      const kill = vi.fn();
+      spawnProcess.mockImplementationOnce(() => ({
+        unref,
+        kill,
+        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+      }));
+      try {
+        const pending = service.applyConfirmedAppUpdateForAgent({
+          expectedVersion: '0.0.65', beforeRelaunch: async () => true,
+        });
+        await vi.waitFor(() => { expect(childListeners.has('spawn')).toBe(true); });
+        await vi.advanceTimersByTimeAsync(200);
+        childListeners.get('spawn')?.();
+        expect(unref).toHaveBeenCalledTimes(1);
+        expect(exitSpy).toHaveBeenCalledTimes(1);
+        expect(kill).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(6_000);
+        childListeners.get('error')?.(Object.assign(new Error('late'), { code: 'EPIPE' }));
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(pending).resolves.toEqual({ status: 'relaunching', targetVersion: '0.0.65' });
+        expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(true);
+        expect(service.getUpdateStatus()).not.toBe('error');
+        expect(kill).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+        tmpdirSpy.mockRestore();
+        exitSpy.mockRestore();
+        if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+        else Reflect.deleteProperty(process, 'resourcesPath');
+      }
+    });
+
     it('re-checks the caller condition right before the updater spawns', async () => {
       download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -1523,6 +1672,29 @@ describe('binary version checks after an applied update', () => {
       expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(true);
       expect(fs.existsSync(resumeMarkerPath)).toBe(false);
       expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(false);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('asks the Host to continue interrupted tasks when attached, naming the version and account being updated', async () => {
+    const service = await freshUpdateService('darwin');
+    const { applyAttachedClientElectronPaths } = await import('../attachedClientDataCore');
+    const profileDir = path.join(TEST_ROOT, 'profile');
+    applyAttachedClientElectronPaths({ setPath: vi.fn() }, {
+      profileDir, scope: 'scope', root: TEST_USER_DATA, sessionDataDir: TEST_USER_DATA, crashDumpsDir: TEST_USER_DATA,
+    });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService({ hostClientMode: true, currentOwnerId: () => 'owner-a' });
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+      const marker = 'resume-interrupted-tasks-on-startup.json';
+      expect(JSON.parse(fs.readFileSync(path.join(profileDir, marker), 'utf8')))
+        .toMatchObject({ resume: true, version: '0.0.65', ownerId: 'owner-a' });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, marker))).toBe(false);
     } finally {
       service.stopUpdateService();
       exitSpy.mockRestore();
@@ -5892,6 +6064,120 @@ describe('scheduled forced relaunch', () => {
       expect(set?.(event, { scheduledRelaunch: { hour: 4, weekdays: [5, 1] } }))
         .toMatchObject({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
       expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+});
+
+describe('update-check-now when an update is already ready', () => {
+  it('checks the manifest and supersedes the staged update when a newer version is available', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    let finishSecond: (() => void) | undefined;
+    let secondStartedResolve: (() => void) | undefined;
+    const secondStarted = new Promise<void>((resolve) => {
+      secondStartedResolve = resolve;
+    });
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
+
+      fetchManifest.mockResolvedValueOnce(
+        updateManifest('0.0.66', 'app/darwin-arm64/xdt-maker-0.0.66-arm64.zip'),
+      );
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        secondStartedResolve?.();
+        await new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        });
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-66');
+        return { path: targetPath, size: 456 };
+      });
+
+      const checkNow = ipcHandlers.get('update-check-now');
+      expect(checkNow).toBeTypeOf('function');
+      const pending = checkNow?.();
+      await secondStarted;
+
+      expect(service.getUpdateStatus()).toBe('superseding');
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'superseding',
+        version: '0.0.65',
+        downloadingVersion: '0.0.66',
+      });
+      await expect(checkNow?.()).resolves.toEqual({ result: 'downloading' });
+
+      finishSecond?.();
+      await expect(pending).resolves.toEqual({ result: 'ready' });
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.66',
+      });
+    } finally {
+      finishSecond?.();
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns ready without re-downloading when the staged update still matches the manifest', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+      download.mockClear();
+
+      fetchManifest.mockResolvedValueOnce(updateManifest('0.0.65'));
+      await expect(ipcHandlers.get('update-check-now')?.()).resolves.toEqual({ result: 'ready' });
+      expect(fetchManifest).toHaveBeenCalledTimes(1);
+      expect(download).not.toHaveBeenCalled();
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('keeps the previous ready update when superseding download fails during update-check-now', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      download.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'patch-65');
+        return { path: targetPath, size: 123 };
+      });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('ready');
+
+      fetchManifest.mockResolvedValueOnce(
+        updateManifest('0.0.66', 'app/darwin-arm64/xdt-maker-0.0.66-arm64.zip'),
+      );
+      download.mockRejectedValueOnce(new Error('network_reset'));
+
+      await expect(ipcHandlers.get('update-check-now')?.()).resolves.toEqual({ result: 'ready' });
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+      });
     } finally {
       service.stopUpdateService();
     }

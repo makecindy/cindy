@@ -361,9 +361,10 @@ async function createFixture(
       hostLog: createLogger('bot-profiles-test'),
       captureWave4: owners.capture,
       captureMaintenance: () => null,
-      captureOfficialIm: () => null,
-      sessionControlAdmission: undefined,
-      telegram: null,
+      eventHub: createEventHub(),
+      servicePath: Promise.resolve(),
+      companionAssembly: null,
+      hostCompanionImCleanup: { assertCleanable: () => assert.fail('no companion is deleted here'), cleanupForBot: () => assert.fail('no companion is deleted here') },
     }),
   });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;

@@ -86,6 +86,10 @@ function fixture() {
   return {
     views, sent, reply, call, navigate: open,
     document: (id: number) => documents.get(id)!.id,
+    redeem: (id: number, input: unknown = { sessionId: 'task', ticket: 'a'.repeat(48) }) => {
+      const document = documents.get(id)!;
+      return views.redeemDrag({ sender: { id } } as never, [input], { id: document.id, signal: document.abort.signal });
+    },
     openCard: async (id = 1, sessionId = 'task') => await call(id, sessionId, { op: 'open', clientId: 'card', openId: `try-${id}`, context: {} }) as McpAppSandboxView,
     push: (id: number, message: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       views.receive('plugin-ui:action', { document: documents.get(id)!.id, streamId: stream.id, ownerStamp: owner, requestId: 'request', ...message, ...extra }),
@@ -148,7 +152,7 @@ it('drops everything when the account or the Host connection changes', async () 
 
 it.each([
   { op: 'open', clientId: 'card', openId: 'x', context: {} },
-  { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'page' }, openId: 'x', context: {} },
+  { op: 'open-session', openId: 'x', context: {} },
   { op: 'plugin-action', instanceId: 'plugin', id: 'action' },
 ])('says plainly that $op for a task on another computer is not available here', async input => {
   const f = fixture();
@@ -317,6 +321,28 @@ it('answers the page instead of closing the card when the Host stays busy, and n
   await expect(page.frame(message(3))).resolves.toEqual({});
 });
 
+it('sends nothing late after the computer slept through the 30 seconds, but still delivers what has to wait', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const view = await f.openCard();
+  const page = state.mounts.get(view.viewId)!;
+  state.save.mockResolvedValue({ canceled: false, filePath: '/tmp/report.txt' });
+  const hold = holdHost(f);
+  const asked = [page.frame(message(1)), page.frame(message(2))];
+  const action = expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' })).rejects.toThrow('MCP_APP_HOST_BUSY');
+  f.push(1, { kind: 'save-file', name: 'report.txt' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hold.refused).toBe(3);
+  vi.setSystemTime(Date.now() + 60_000);
+  hold.active = false;
+  await vi.advanceTimersByTimeAsync(1_000);
+  const busy = (id: number) => ({ reply: { jsonrpc: '2.0', id, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } } });
+  await expect(Promise.all(asked)).resolves.toEqual([busy(1), busy(2)]);
+  await action;
+  expect(hold.done.map(sent => sent.action)).toEqual(['save-result']);
+  await expect(page.frame(message(3))).resolves.toEqual({});
+});
+
 it('still reports other message failures to the card', async () => {
   const f = fixture();
   const page = state.mounts.get((await f.openCard()).viewId)!;
@@ -425,4 +451,120 @@ it('refuses everything while no account is known', async () => {
   f.push(1, { kind: 'draft-read' });
   expect(state.windows.get(1)!.send).not.toHaveBeenCalled();
   expect(f.sent).toHaveLength(before);
+});
+
+it('sends actions, settings and drafts straight to the Host for the calling document', async () => {
+  const f = fixture();
+  f.reply.mockResolvedValueOnce({ content: [] });
+  await expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' })).resolves.toEqual({ content: [] });
+  await f.call(2, null, { op: 'plugin-settings', instanceId: 'plugin', operation: 'get' });
+  await f.call(1, 'task', { op: 'composer-snapshot', snapshot: null });
+  expect(f.sent.map(sent => [sent.action, sent.sessionId, sent.document])).toEqual([
+    ['plugin-action', 'task', f.document(1)], ['plugin-settings', null, f.document(2)], ['composer-snapshot', 'task', f.document(1)]]);
+  await expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'file', input: { attachment: { bytes: new Uint8Array(1) } } }))
+    .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  await expect(f.call(1, 'task', { op: 'redeem-drag', ticket: 'a'.repeat(48) })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  f.changeOwner();
+  await expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' })).rejects.toThrow('MCP_APP_OWNER_UNAVAILABLE');
+  expect(f.sent).toHaveLength(3);
+});
+
+it('waits out a short hold for actions and settings but never sends expired typing help late', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  await f.openCard();
+  const hold = holdHost(f);
+  const waiting = [f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' }), f.call(1, null, { op: 'plugin-settings', instanceId: 'plugin', operation: 'get' })];
+  for (const input of [{ op: 'plugin-action', instanceId: 'plugin', id: 'complete', requestId: 'typing' }, { op: 'plugin-action-cancel', requestId: 'typing' }, { op: 'composer-snapshot' }])
+    await expect(f.call(1, 'task', input)).rejects.toThrow('MCP_APP_HOST_BUSY');
+  await expect(f.redeem(1)).rejects.toThrow('MCP_APP_HOST_BUSY');
+  hold.active = false;
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(Promise.all(waiting)).resolves.toEqual([{}, {}]);
+  expect(hold.done.map(sent => sent.action)).toEqual(['plugin-action', 'plugin-settings']);
+  hold.active = true;
+  const late = expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' })).rejects.toThrow('MCP_APP_HOST_BUSY');
+  await vi.advanceTimersByTimeAsync(31_000);
+  await late;
+  const gone = expect(f.call(1, 'task', { op: 'plugin-action', instanceId: 'plugin', id: 'run' })).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  f.navigate(1);
+  hold.active = false;
+  await vi.advanceTimersByTimeAsync(5_000);
+  await gone;
+  expect(hold.done).toHaveLength(2);
+});
+
+it('redeems a drag ticket only for the current document of a window that uses plugins', async () => {
+  const f = fixture();
+  await expect(f.redeem(1)).rejects.toThrow('MCP_APP_COMPOSER_DRAG_INVALID');
+  await f.openCard();
+  await f.redeem(1);
+  expect(f.sent.at(-1)).toMatchObject({ action: 'redeem-drag', sessionId: 'task', document: f.document(1), input: { ticket: 'a'.repeat(48) } });
+  const count = f.sent.length;
+  await expect(f.redeem(1, { sessionId: 'task', ticket: 'short' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(f.redeem(1, null)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  f.navigate(1);
+  await expect(f.redeem(1)).rejects.toThrow('MCP_APP_COMPOSER_DRAG_INVALID');
+  expect(f.sent).toHaveLength(count);
+});
+
+it('hands a file to the composer beside the card that sent it and to no other window', async () => {
+  const f = fixture();
+  const { viewId } = await f.openCard();
+  await f.openCard(2);
+  const asked = { sessionId: 'task', viewId: 'host-try-1' };
+  f.push(1, { kind: 'contains', resourceKey: 'key', ...asked });
+  expect(state.windows.get(1)!.send).toHaveBeenLastCalledWith('maker:mcp-apps:composer-attachment',
+    expect.objectContaining({ kind: 'contains', sessionId: 'task', viewId, requestId: 'request', resourceKey: 'key' }));
+  await expect(f.call(2, 'task', { op: 'host-result', requestId: 'request', result: true })).rejects.toThrow('MCP_APP_ACTION_UNAVAILABLE');
+  await f.call(1, 'task', { op: 'host-result', requestId: 'request', result: false });
+  expect(f.sent.at(-1)).toMatchObject({ action: 'host-result', input: { result: false } });
+  f.push(1, { kind: 'attachment', attachment: { id: 'file' }, ...asked }, { requestId: 'add' });
+  expect(state.windows.get(1)!.send).toHaveBeenLastCalledWith('maker:mcp-apps:composer-attachment', { sessionId: 'task', viewId, attachment: { id: 'file' } });
+  await vi.waitFor(() => expect(f.sent.at(-1)).toMatchObject({ action: 'host-result', input: { requestId: 'add', result: true } }));
+  const shown = state.windows.get(1)!.send.mock.calls.length;
+  f.push(1, { kind: 'attachment', attachment: { id: 'file' }, sessionId: 'task', viewId: 'host-try-2' }, { requestId: 'foreign' });
+  await vi.waitFor(() => expect(f.sent.at(-1)).toMatchObject({ action: 'host-result', input: { requestId: 'foreign', error: 'MCP_APP_ACTION_UNAVAILABLE' } }));
+  f.push(1, { kind: 'attachment', attachment: { id: 'file' }, ...asked }, { ownerStamp: { dataOwnerId: 'other', ownerGeneration: 1 } });
+  expect(state.windows.get(1)!.send.mock.calls).toHaveLength(shown);
+  expect(state.windows.get(2)!.send).not.toHaveBeenCalled();
+});
+
+it('forwards open-resource with a remote deviceId to Host while still rejecting other operations with deviceId', async () => {
+  const f = fixture();
+  const opened = await f.call(1, 'remote-task', {
+    op: 'open-resource',
+    openId: 'remote-pop-1',
+    source: { instanceId: 'plugin-a', viewId: 'page' },
+    deviceId: 'device-b',
+  }) as McpAppSandboxView;
+  expect(opened.transport).toBe('sandbox');
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toMatchObject({
+    action: 'open-resource',
+    sessionId: 'remote-task',
+    input: {
+      op: 'open-resource',
+      openId: 'remote-pop-1',
+      source: { instanceId: 'plugin-a', viewId: 'page' },
+      deviceId: 'device-b',
+    },
+  });
+
+  const beforeRejected = f.sent.length;
+  for (const input of [
+    { op: 'open', clientId: 'card-1', openId: 'r-open', deviceId: 'device-b' },
+    { op: 'open-session', openId: 'r-session', deviceId: 'device-b' },
+    { op: 'plugin-action', instanceId: 'plugin-a', id: 'run', deviceId: 'device-b' },
+    { op: 'plugin-settings', instanceId: 'plugin-a', operation: 'get', deviceId: 'device-b' },
+    { op: 'context', viewId: opened.viewId, context: {}, deviceId: 'device-b' },
+    { op: 'teardown', viewId: opened.viewId, deviceId: 'device-b' },
+    { op: 'open-resource', openId: 'bad-type', source: { instanceId: 'plugin-a', viewId: 'page' }, deviceId: 123 },
+  ]) {
+    await expect(f.call(1, 'remote-task', input)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('MCP_APP_REMOTE_DEVICE_UNSUPPORTED'),
+    });
+  }
+  expect(f.sent).toHaveLength(beforeRejected);
 });

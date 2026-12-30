@@ -840,6 +840,11 @@ test('companion-entry serves the remote create form and creates one buddy per re
   assert.equal(form.blocks[0].primitive, 'form');
   assert.deepEqual(form.actions[0].fields.map(field => field.id), ['name', 'avatarImageBase64']);
   assert.equal(form.blocks[0].data.actionId, form.actions[0].id);
+  assert.equal(form.actions[1].id, 'open-agent-import');
+  assert.deepEqual(await entry.invokeSettingsAction(context, {
+    client, collectionId: 'teammates', actionId: 'open-agent-import', resourceRef: ref,
+  }, () => {}), { effects: [{ kind: 'navigate',
+    target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: 'sources' } } }] });
   await assert.rejects(entry.get(context, { ref, client: { ...client, primitives: ['action'] } }),
     err => err?.code === 'NOT_FOUND');
 

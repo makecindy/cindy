@@ -9,6 +9,7 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import {
   stableInternalWebCitationBoundary,
   stableStandaloneModelStopTokenBoundary,
@@ -705,8 +706,7 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
-export const CODEX_MODEL_ACCESS_DENIED_MESSAGE =
-  '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.';
+export { CODEX_MODEL_ACCESS_DENIED_MESSAGE };
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 

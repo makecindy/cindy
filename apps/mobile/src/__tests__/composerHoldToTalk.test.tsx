@@ -153,14 +153,18 @@ async function mountHook(options: Partial<ComposerHoldToTalkOptions> = {}) {
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
   const onAction = vi.fn();
   const state: { current: ComposerHoldToTalk | null } = { current: null };
-  function Probe({ attached = true }: { attached?: boolean }) {
-    state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options });
+  function Probe({ attached = true, inputFocused = options.inputFocused }: { attached?: boolean; inputFocused?: boolean }) {
+    state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options, inputFocused });
     return attached ? state.current.element as never : null;
   }
   const root = createRoot(document.createElement('div'));
   await act(async () => { root.render(createElement(Probe)); });
   cleanups.push(() => act(() => root.unmount()));
-  return { state, onAction, detach: () => root.render(createElement(Probe, { attached: false })) };
+  return {
+    state, onAction,
+    detach: () => root.render(createElement(Probe, { attached: false })),
+    setInputFocused: (inputFocused: boolean) => act(() => root.render(createElement(Probe, { inputFocused }))),
+  };
 }
 
 function emitOutcome(payload: unknown) {
@@ -228,6 +232,28 @@ it('hands the native view the theme, the speech locale and its strings', async (
     },
     palette: { dark: true, background: 0x121212, text: 0xEDEDED, onAccent: 0x121212 },
   });
+});
+
+it('yields the native hold gesture while editing and restores it after blur', async () => {
+  const start = vi.fn(async () => null);
+  const finish = vi.fn(async () => ({ kind: 'cancelled' as const }));
+  const cancel = vi.fn();
+  const { state, setInputFocused } = await mountHook({
+    hybridDriver: { start, finish, cancel },
+  });
+  expect(bridge.props?.enabled).toBe(true);
+  setInputFocused(true);
+  expect(state.current?.available).toBe(true);
+  expect(bridge.props?.enabled).toBe(false);
+  expect(state.current?.tapOverlayAvailable).toBe(true);
+  let opened = false;
+  act(() => { opened = state.current?.openTapOverlay({ startsMinimized: true }) ?? false; });
+  expect(opened).toBe(true);
+  expect(start).toHaveBeenCalledTimes(1);
+  await act(async () => { state.current?.minimized?.cancel(); });
+  expect(finish).toHaveBeenCalledWith('cancel');
+  setInputFocused(false);
+  expect(bridge.props?.enabled).toBe(true);
 });
 
 it('stays hidden on builds without the native module, on unsupported devices and during a voice call', async () => {

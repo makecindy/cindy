@@ -57,10 +57,10 @@ import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { Maker, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
 import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
-import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { createCustomProvider, deleteCustomProvider, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 
 const WINDOWS = { big: 200_000, small: 100_000, huge: 300_000 };
@@ -119,7 +119,8 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined), sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined),
+      sessionDbAgentKind: () => opts.dbAgentKind ?? 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -495,6 +496,28 @@ test('restore: both routes record the restore, so later idle archiving keeps the
   }
 });
 
+test('restore: an update whose write authority ends before the status write leaves the task archived', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('restore-revoked');
+  await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+  let checks = 0;
+  const revoked = Object.assign(new Error('revoked'), { code: 'PERMISSION_DENIED' });
+  const assertAllowed = limit => () => { if (++checks > limit) throw revoked; };
+  await f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(Infinity));
+  const full = checks;
+  for (let limit = 0; limit < full; limit += 1) {
+    await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+    checks = 0;
+    await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(limit)), { code: 'PERMISSION_DENIED' });
+    assert.equal((await f.row('restore-revoked')).status, 'archived', `after ${limit} of ${full} checks`);
+  }
+  const before = f.restoreCalls.length;
+  await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, () => {
+    if (f.restoreCalls.length > before) throw revoked;
+  }), { code: 'PERMISSION_DENIED' });
+  assert.equal((await f.row('restore-revoked')).status, 'archived', 'authority lost once the restore itself has begun');
+});
+
 test('restore: a deleted task stays deleted on both routes', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   await archivedTask(f, 'restore-deleted', { status: 'deleted' });
@@ -805,6 +828,185 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
   );
   assert.equal((await f.row(blockedId)).providerId, storedId);
+});
+
+test('renamed model on active custom provider: Node Host recovers explicit same-provider switch on cold Pi with real SQLite customProviders table', { timeout: 30_000 }, async t => {
+  const providerId = 'host-renamed-model-conn';
+  const oldModel = 'deepseek-v4.1-flash-1214';
+  const newModel = '百炼-deepseek-v4.1-flash-1214';
+  const providerViews = [{
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    source: 'user',
+    connected: true,
+    agents: ['pi'],
+    routing: { pi: {} },
+    models: {
+      pi: [{
+        id: newModel,
+        name: newModel,
+        contextWindow: 128_000,
+        contextWindowVerified: true,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-completions',
+      }],
+    },
+  }];
+  const f = await fixture(t, { providerViews });
+  await createCustomProvider({
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [{ id: oldModel, name: oldModel, contextWindow: 200_000 }],
+      },
+    },
+  });
+  await updateCustomProvider(providerId, {
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [{ id: newModel, name: newModel, contextWindow: 128_000 }],
+      },
+    },
+  });
+
+  const id = 'host-pi-renamed-model';
+  await f.task(id, { agentKind: 'pi', model: oldModel, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId,
+    sdkSessionId: 'pi-native-renamed-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, id));
+  setSessionProvider(id, providerId);
+
+  const handoffs = [];
+  let rehydrateCalls = 0;
+  const rollover = createContextOverflowRollover({
+    getSessionRow: async sid => f.row(sid),
+    listMessages: async () => [{ role: 'user', content: 'Resume renamed model task on host', clientId: 'u1', createdAt: 1 }],
+    findLatestRebuildMeta: async () => null,
+    getLiveSession: () => undefined,
+    rehydrateColdPiRuntimeForWindowVerification: async sid => {
+      rehydrateCalls += 1;
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${sid} bootstrap failed`, {
+        cause: new PiByomModelAbsentError(providerId, oldModel, 'model absent'),
+      });
+    },
+    closeSession: async () => {},
+    drainPersistQueue: async () => {},
+    commitRebuild: async (sid, handoff) => {
+      handoffs.push(handoff);
+      await f.database.drizzle.update(sessions).set({ sdkSessionId: null, contextTokens: 0 }).where(eq(sessions.id, sid));
+    },
+    setPendingHandoff: () => {},
+    replayUserMessage: async () => ({ accepted: true }),
+    withCloseSuppressed: async (_sid, fn) => fn(),
+    log: quiet,
+  });
+
+  const published = [];
+  const selection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id, agentKind: 'pi', model: oldModel }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      pid === providerId && modelId === newModel ? 128_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          rehydrateCalls += 1;
+          throw new PiByomModelAbsentError(providerId, oldModel, 'model absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+
+  const staged = await selection.setModel(id, newModel, providerId, undefined, undefined);
+  assert.equal(staged.pendingUntilSend, true);
+  await selection.applyPendingAgentSwitch(id, { bootstrapAfterSwitch: false });
+  assert.equal(rehydrateCalls, 1);
+  assert.equal(handoffs.length, 1);
+  assert.match(handoffs[0], /Resume renamed model task on host/);
+  const updated = await f.row(id);
+  assert.equal(updated.providerId, providerId);
+  assert.equal(updated.model, newModel);
+  assert.equal(updated.sdkSessionId, null);
+  assert.ok(published.some(event =>
+    event.type === 'session_changed' && event.sessionId === id &&
+    event.patch?.contextTokens === 0 && event.patch?.contextWindow === 128_000));
+
+  await updateCustomProvider(providerId, {
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [
+          { id: oldModel, name: oldModel, contextWindow: 200_000 },
+          { id: newModel, name: newModel, contextWindow: 128_000 },
+        ],
+      },
+    },
+  });
+  const blockedId = 'host-pi-renamed-model-still-stored';
+  await f.task(blockedId, { agentKind: 'pi', model: oldModel, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId,
+    sdkSessionId: 'pi-native-renamed-2',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, blockedId));
+  setSessionProvider(blockedId, providerId);
+  await selection.setModel(blockedId, newModel, providerId, undefined, undefined);
+  await assert.rejects(
+    selection.applyPendingAgentSwitch(blockedId, { bootstrapAfterSwitch: false }),
+    error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  );
+  assert.equal((await f.row(blockedId)).model, oldModel);
+});
+
+test('model change: a control caller lands the pending pick at once, but not after its authority ended', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('control-pick');
+  f.runtime('control-pick', { usage: { contextTokens: 0, contextWindow: 200_000 } });
+  await f.update('control-pick', { model: 'small' });
+  await assert.rejects(f.selection.applyPendingAgentSwitchForControl('control-pick', () => { throw new Error('revoked'); }), /revoked/);
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')?.model], ['big', 'small']);
+  await f.selection.applyPendingAgentSwitchForControl('control-pick', () => {});
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')], ['small', null]);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {
@@ -1771,6 +1973,35 @@ test('Host can recover an ACP companion task to a built-in engine without enabli
   assert.equal(row.providerId, 'prov-a');
   assert.equal(row.model, 'big');
   assert.equal(row.agentDeviceId, null);
+});
+
+test('a rejected Codex tool switch reports unknown usage once and leaves the original session available', async t => {
+  const id = 'codex-tool-switch';
+  const f = await fixture(t, { dbAgentKind: 'codex', providerViews: VIEWS.map(view => ({
+    ...view, agents: ['codex'], routing: { codex: {} }, models: { codex: [model('big'), model('small')] },
+  })) });
+  await f.task(id, { agentKind: 'codex' });
+  const live = f.runtime(id, { agentKind: 'codex', inTurn: true, usage: { contextTokens: 0, contextWindow: WINDOWS.big } });
+  await f.database.drizzle.update(sessions).set({
+    sdkSessionId: 'native-history', lastTurnEndedAt: Date.now(), contextWindow: WINDOWS.big,
+  }).where(eq(sessions.id, id));
+  const staged = await f.selection.setSessionRuntimeForControl({
+    targetSessionId: id, expectedGeneration: 0,
+    patch: { harness: 'codex', model: 'small', providerId: 'prov-b' },
+  }, () => {});
+  assert.equal(staged.ok, true, JSON.stringify(staged));
+  assert.equal(f.selection.pendingSwitches.get(id)?.runtimeSource, 'agent');
+  live.isTurnRunning = () => false;
+  await assert.rejects(f.selection.applyPendingAgentSwitch(id), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  assert.equal(f.selection.pendingSwitches.get(id), undefined);
+  assert.equal(intentOf(f), null);
+  await f.selection.applyPendingAgentSwitch(id);
+  const row = await f.row(id);
+  assert.equal(row.model, 'big');
+  assert.equal(row.providerId, 'prov-a');
+  assert.equal(row.sdkSessionId, 'native-history');
+  assert.equal(f.liveSession(id), live);
+  assert.deepEqual(live.setModelCalls, []);
 });
 
 test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {

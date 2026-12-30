@@ -1,10 +1,11 @@
+import { changeGroupAvatar, type GroupAvatarDeps } from './groupAvatar.js';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
-import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
+import type { GroupChatAgentService, GroupPluginMarket } from '../maker-ipc/chatServerAgentTools.js';
 import type { GroupReplyFollowPort } from '../maker-ipc/groupReplyFollows.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -22,6 +23,8 @@ export interface GroupChatToolCallbackDeps {
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
   replyFollows?: GroupReplyFollowPort;
+  pluginMarket?: GroupPluginMarket;
+  avatar?: GroupAvatarDeps;
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
@@ -208,6 +211,17 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
   }
 
   return {
+    async setAvatar({ callerSessionId, image }) {
+      if (!callerSessionId) return { ok: false, errorCode: 'GROUP_REQUIRED', message: '请在当前云端群聊中更换群头像。' };
+      try {
+        return await deps.withAccountDataAccess(callerSessionId, check =>
+          changeGroupAvatar(deps.avatar, deps.getService()?.groupAvatar, callerSessionId, image, check));
+      } catch (error) {
+        if (error instanceof TaskActionAuthorizationError) return mapAccessError(error);
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '请确认当前登录账号，并在云端群内使用群助手或自己的伙伴。' };
+      }
+    },
+
     listGroups: ({ callerSessionId, ...rest }) =>
       execute(callerSessionId, false, service => service.listGroups(rest)),
 
@@ -251,6 +265,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const sent = await service.sendMessage({
           ...rest,
+          ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,
@@ -270,6 +285,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         return service.replyThread({
           ...rest,
+          ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,

@@ -16,13 +16,15 @@ import { LEGACY_MANAGED_WORKTREE_DIR_NAME } from '@cindy/maker-shared/worktree-p
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { recentWorkdirs, sessionPrRefs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
+import { normalizeSafeDirectorySpelling } from '../../../desktop/src/main/worktree/gitExec.ts';
+import { resolveRepositoryTrust } from '../../../desktop/src/main/worktree/repositoryTrustCore.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
@@ -213,6 +215,8 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.exec('CREATE TABLE ' + getTableName(sessionPrRefs) + ' (' + Object.values(getTableColumns(sessionPrRefs))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
   db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
   const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < nonRepoRoots; i++) {
@@ -286,6 +290,90 @@ test('Host browses a registered local project before its first task, but not an 
   assert.equal((await invoke('worktree:cleanup-candidates', [{ baseRepo: otherRepo }])).status, 403);
   assert.equal((await invoke('worktree:detect-cwd', [{ cwd: outside }])).status, 403);
   assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
+});
+
+test('Host treats a repository of another account as an ordinary folder and never trusts it', { timeout: 30_000 }, async t => {
+  const { root, otherRepo, db, read } = await fixture(t);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const detected = await read('detect-cwd', { cwd: otherRepo });
+  assert.equal(detected.isGitRepo, false);
+  assert.equal(detected.gitInstalled, true);
+  assert.equal('dubiousOwnership' in detected, false);
+  assert.equal(fs.readFileSync(globalConfig, 'utf8'), '');
+});
+
+test('Host detects a managed worktree once local trust selection saves its trust', { timeout: 30_000 }, async t => {
+  const { root, repo, linked, read } = await fixture(t);
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const repoEntry = normalizeSafeDirectorySpelling(repo);
+  const worktreeEntry = normalizeSafeDirectorySpelling(linked);
+  execFileSync('git', ['config', '--global', '--add', 'safe.directory', repoEntry], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const before = await read('detect-cwd', { cwd: linked });
+  assert.equal(before.isGitRepo, false);
+  assert.equal(before.gitInstalled, true);
+
+  const asked = await resolveRepositoryTrust(linked);
+  assert.equal(asked.status, 'confirm');
+  if (asked.status !== 'confirm') throw new Error('Expected confirmation');
+  assert.equal(path.resolve(asked.repository), linked);
+
+  const reply = await resolveRepositoryTrust(linked, asked.repository);
+  const trusted = execFileSync('git', ['config', '--global', '--get-all', 'safe.directory'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim().split('\n');
+  assert.deepEqual(trusted, [repoEntry, worktreeEntry]);
+
+  const after = await read('detect-cwd', { cwd: linked });
+  assert.equal(after.isGitRepo, true);
+  assert.equal(after.isInsideWorktree, true);
+  assert.equal(after.currentBranch, 'cindy/linked');
+  assert.deepEqual(reply, { status: 'trusted' });
+  assert.deepEqual(await resolveRepositoryTrust(linked), { status: 'settled' });
+});
+
+test('Host lifecycle probes never auto-trust an untrusted managed worktree even when its main repository is trusted', { timeout: 30_000 }, async t => {
+  const { root, repo, linked, lifecycle } = await fixture(t);
+  const globalConfig = path.join(root, 'global.gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  for (const [name, value] of Object.entries(overrides)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const repoEntry = normalizeSafeDirectorySpelling(repo);
+  execFileSync('git', ['config', '--global', '--add', 'safe.directory', repoEntry], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const detected = await lifecycle.detect(linked);
+  assert.equal(detected.isGitRepo, false);
+  assert.equal(detected.gitInstalled, true);
+  await assert.rejects(() => lifecycle.listBranches(linked));
+  assert.ok((await lifecycle.suggestName(linked)).trim());
+
+  const trusted = execFileSync('git', ['config', '--global', '--get-all', 'safe.directory'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim().split('\n');
+  assert.deepEqual(trusted, [repoEntry]);
 });
 
 test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
@@ -868,12 +956,58 @@ test('Host measures only the registered local session worktree and shares the si
   }
   assert.deepEqual(responses[0].body.result, responses[1].body.result);
   assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.equal('approximate' in responses[0].body.result, false);
+  const precise = await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'own-size-v2' }]);
+  assert.equal(precise.status, 200);
+  assert.deepEqual(precise.body.result, { ...responses[0].body.result, approximate: false });
+  assert.equal((await invoke('worktree:current-size:v2', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
     [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
   if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('unmerged status answers only for local tasks without a pull request and leaves the repository unchanged', { timeout: 20_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  const read = async (...sessionIds: string[]) => {
+    const response = await invoke('worktree:unmerged-status:v1', [{ sessionIds }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return Object.fromEntries(response.body.result.items.map((item: { sessionId: string; state: string }) => [item.sessionId, item.state]));
+  };
+  assert.deepEqual(await read('session-a', 'session-idle', 'session-b', 'missing'),
+    { 'session-a': 'none', 'session-idle': 'none', 'session-b': 'none', missing: 'none' });
+
+  fs.writeFileSync(path.join(linked, 'feature.txt'), 'feature');
+  git('-C', linked, 'add', 'feature.txt');
+  const metadata = path.join(repo, '.git');
+  const staged = fingerprint(metadata, true);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'uncommitted' });
+  assert.deepEqual(fingerprint(metadata, true), staged);
+  git('-C', linked, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'feature');
+  const committed = fingerprint(metadata);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  assert.deepEqual(fingerprint(metadata), committed);
+
+  worktreeProbeMetrics.reset();
+  const addRef = db.prepare(`INSERT INTO session_pr_refs (id, session_id, provider, host, owner, repo, pr_number, url, association_source, removed_at)
+    VALUES (?, ?, 'github', 'github.com', 'example', 'demo', ?, 'https://example.invalid/pr', ?, ?)`);
+  addRef.run('legacy', 'session-a', 1, 'legacy', null);
+  addRef.run('removed', 'session-a', 2, 'explicit', 1);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  addRef.run('shown', 'session-idle', 3, 'explicit', null);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-idle'").run(linked);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  db.exec("DELETE FROM session_pr_refs; UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'");
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  assert.equal(fs.existsSync(idle), true);
+
+  for (const input of [{ sessionIds: Array(9).fill('session-a') }, { sessionIds: [''] }, { sessionIds: ['session-a'], path: linked }]) {
+    assert.equal((await invoke('worktree:unmerged-status:v1', [input])).status, 400);
+  }
 });
 
 test('current size shares the registered checkout cache with a local borrower', { timeout: 15_000 }, async t => {

@@ -8,6 +8,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts';
 import {
   createUserMessageDurableWrite,
+  type UserMessageDurableWrite,
   type UserMessageDurableWritePorts,
 } from '../../../desktop/src/main/maker-ipc/userMessageDurableWrite.ts';
 import type { RuntimeFallbackResult } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.ts';
@@ -301,7 +302,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     autoResumeAttemptToken,
     log: ports.log,
   }));
-  const createUserMessage: CreateDbMessage = (sessionId, message, opts) => {
+  const createUserMessage: UserMessageDurableWrite = (sessionId, message, opts) => {
     const history = ports.history(sessionId);
     return createUserMessageDurableWrite(explicitPorts<UserMessageDurableWritePorts>({
       autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard,

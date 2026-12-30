@@ -62,10 +62,11 @@ export async function buildRangedFileResponse(params: {
   rangeHeader: string | null;
   cacheControl: string;
   signal: AbortSignal;
+  headOnly?: boolean;
 }): Promise<Response> {
-  const { file, totalSize, mimeType, rangeHeader, cacheControl, signal } = params;
+  const { file, totalSize, mimeType, rangeHeader, cacheControl, signal, headOnly } = params;
   try {
-    const range = parseRangeHeader(rangeHeader, totalSize);
+    const range = headOnly ? null : parseRangeHeader(rangeHeader, totalSize);
     const headers: Record<string, string> = {
       'Content-Type': mimeType,
       'Accept-Ranges': 'bytes',
@@ -82,7 +83,7 @@ export async function buildRangedFileResponse(params: {
     const end = range?.kind === 'range' ? range.end : totalSize - 1;
     headers['Content-Length'] = String(end - start + 1);
     if (range) headers['Content-Range'] = `bytes ${start}-${end}/${totalSize}`;
-    if (totalSize === 0) {
+    if (headOnly || totalSize === 0) {
       await file.close();
       return new Response(null, { status: 200, headers });
     }

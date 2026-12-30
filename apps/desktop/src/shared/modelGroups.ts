@@ -260,8 +260,10 @@ function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): 
 export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
   const trace = result.trace.map(legacyWhy);
   if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
-  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
-  return { ...remoteResult, trace };
+  const { creditsExcludedSources, ...remoteResult } = result;
+  const blockedFallbackProviderIds = [...new Set(creditsExcludedSources
+    ?.filter(source => source.soleAccount).map(source => source.providerId))];
+  return { ...remoteResult, trace, ...(blockedFallbackProviderIds.length ? { blockedFallbackProviderIds } : {}) };
 }
 
 export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
@@ -520,6 +522,11 @@ export interface ModelGroupAppliedException {
   viaRouteName?: string;
 }
 
+interface ModelGroupFallbackExclusions {
+  blockedFallbackProviderIds?: string[];
+  creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
+}
+
 export type ModelGroupResolveResult = {
   sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows' | 'capacityTier'>[]>;
   decisionId?: string;
@@ -540,14 +547,15 @@ export type ModelGroupResolveResult = {
       outcome: 'missing' | 'unavailable';
       groupName: string;
       trace: ModelGroupTraceEntry[];
-      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
-    });
+    } & ModelGroupFallbackExclusions);
 
 export function isCreditsExcludedFallback(
-  result: ModelGroupResolveResult | null | undefined,
+  result: ModelGroupResolveResult | ({ outcome?: string } & ModelGroupFallbackExclusions) | null | undefined,
   fallback: { providerId: string | null; accountId?: string },
 ): boolean {
-  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+  if (result?.outcome !== 'unavailable') return false;
+  if (fallback.accountId === undefined && fallback.providerId && result.blockedFallbackProviderIds?.includes(fallback.providerId)) return true;
+  return result.creditsExcludedSources?.some(source =>
     source.providerId === fallback.providerId && (fallback.accountId !== undefined
       ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
       : source.soleAccount === true)) === true;
@@ -1195,6 +1203,16 @@ export function sanitizeLocalCustomModelGroupSelection(
     isExpandedModelGroupId(selection.id) ||
     isAutoModelGroupId(selection.id)
   ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
+}
+
+export function sanitizeLocalDraftModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (!selection || selection.deviceId || isAutoModelGroupId(selection.id)) {
     return null;
   }
   return { type: 'route', id: selection.id };

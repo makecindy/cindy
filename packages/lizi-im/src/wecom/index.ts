@@ -71,12 +71,12 @@ import {
   safeWecomFilename,
 } from "./media.js";
 import { tt } from "../transportText.js";
+import { commandReference, referencedCommandFilename } from "../verbatim.js";
 
 const BOT_ID_SECRET_KEY = "wecom-bot-id";
 const BOT_SECRET_SECRET_KEY = "wecom-bot-secret";
 const OWNER_USER_ID_SECRET_KEY = "wecom-owner-user-id";
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = "wecom-lifecycle-announcement";
-const CARD_FULL_TEXT_FILENAME = "cindy-approval.txt";
 const CALLBACK_TTL_MS = 4 * 60_000;
 const CALLBACK_QUEUE_CAPACITY = 64;
 const STREAM_SAFE_TIMEOUT_MS = 2 * 60_000 + 45_000;
@@ -766,7 +766,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
     if (built.verbatimFileText !== undefined) {
-      await this.sendCardFile(client, generation, targetId, built.verbatimFileText);
+      await this.sendCardFile(client, generation, targetId, built.verbatimFileText, referencedCommandFilename(commandReference(taskId)));
     }
 
     if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
@@ -850,11 +850,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  private async sendCardFile(client: WSClient, generation: number, targetId: string, text: string): Promise<void> {
+  private async sendCardFile(client: WSClient, generation: number, targetId: string, text: string, filename: string): Promise<void> {
     if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     const uploaded = await client.uploadMedia(Buffer.from(text, "utf8"), {
       type: "file",
-      filename: CARD_FULL_TEXT_FILENAME,
+      filename,
     });
     if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     await client.sendMediaMessage(targetId, "file", uploaded.media_id);

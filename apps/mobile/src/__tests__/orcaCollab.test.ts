@@ -847,6 +847,7 @@ describe('remote Worker pending rows on mobile task lists', () => {
         hideAutomations: false,
         hideIm: false,
         hideTaskCreated: false,
+        hideGroupChat: false,
         lastActivityFilter: DEFAULT_HOME_FILTERS.lastActivityFilter,
         projectFilter: DEFAULT_HOME_FILTERS.projectFilter,
         pluginFilter: undefined,
