@@ -511,3 +511,38 @@ it('preserves a bounded declared card height through repeated public history pro
       ...(expected !== undefined ? { initialHeight: expected } : {}) });
   }
 });
+
+it('forwards sandbox interaction from the mounted frame only when browser userActivation is active', () => {
+  const html = mcpAppSandboxDocument('bridge-key', 'http://127.0.0.1:5001/resource.html');
+  const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+  const handlers = new Map<string, (event: unknown) => void>();
+  const frame = { setAttribute: vi.fn(), style: {}, src: '', srcdoc: '', contentWindow: { postMessage: vi.fn() } };
+  const posted: unknown[] = [];
+  const userActivation = { isActive: false };
+  const window = {
+    location: { href: 'http://127.0.0.1:5000/sandbox.html' },
+    ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw)) },
+    parent: { postMessage: vi.fn() },
+    addEventListener: (name: string, fn: (event: unknown) => void) => handlers.set(name, fn),
+  };
+  new Script(script).runInNewContext({
+    window,
+    document: { createElement: () => frame, body: { appendChild: vi.fn() } },
+    navigator: { userActivation },
+    URL,
+  });
+  const receive = handlers.get('message')!;
+  receive({ source: window, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {} } });
+  posted.length = 0;
+
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toEqual([]);
+
+  userActivation.isActive = true;
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5002', data: { type: 'cindy:resource-interaction' } });
+  receive({ source: {}, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toEqual([]);
+
+  receive({ source: frame.contentWindow, origin: 'http://127.0.0.1:5001', data: { type: 'cindy:resource-interaction' } });
+  expect(posted).toEqual([{ key: 'bridge-key', message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' } }]);
+});

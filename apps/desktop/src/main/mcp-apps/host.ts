@@ -1270,12 +1270,12 @@ export class McpAppsHost {
             await assertCurrent();
             const sentAt = Date.now();
             view.messageTimes = view.messageTimes.filter(at => sentAt - at < MCP_APP_MESSAGE_WINDOW_MS);
-            sessionBucket.times = sessionBucket.times.filter(at => sentAt - at < MCP_APP_MESSAGE_WINDOW_MS);
+            const currentSessionBucket = this.sessionMessageBucket(owner, sessionId, sentAt);
             if (view.messageTimes.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_VIEW ||
-                sessionBucket.times.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_SESSION)
+                currentSessionBucket.times.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_SESSION)
               throw new Error('MCP_APP_MESSAGE_RATE_LIMITED');
             view.messageTimes.push(sentAt);
-            sessionBucket.times.push(sentAt);
+            currentSessionBucket.times.push(sentAt);
             let accepted = false;
             const assertMessageCurrent = async () => {
               for (const file of files) await view.files!.describeGranted(file.url!);

@@ -839,3 +839,28 @@ it('requires fresh user activation for each ui/message and clears the grant on p
   expect(forwarded().map(m => m?.id)).toEqual([2, 3, 7, 9, 11]);
   f.userActivation.isActive = false;
 });
+
+it('renews an expired fallback grant on the next user activation without an explicit interaction reporter', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
+  const forwarded = () => f.fetch.mock.calls
+    .map(([, input]) => JSON.parse(input.body))
+    .filter((input: { op?: string }) => input.op === 'message')
+    .map((input: { message?: { id?: number } }) => input.message?.id);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 1, method: 'ui/update-model-context', params: {} });
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(10_001);
+
+  page({ jsonrpc: '2.0', id: 2, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'stale' }] } });
+  expect(forwarded()).toEqual([1]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 3, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'fresh' }] } });
+  expect(forwarded()).toEqual([1, 3]);
+});

@@ -2452,3 +2452,51 @@ it('serializes in-flight ui/message per View and enforces per-view and per-sessi
   await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 22, result: {} }));
   expect(sendMessage).toHaveBeenCalledTimes(14);
 });
+
+it('retains session ui/message rate tracking when a sweep runs during async admission validation', async () => {
+  const sendMessage = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, '<p>Card</p>', { sendMessage });
+  const card = await f.readCard();
+  const delayedCard = deferred<McpAppRecord>();
+  f.readCard.mockImplementationOnce(async () => card).mockImplementationOnce(() => delayedCard.promise);
+  vi.useFakeTimers();
+
+  const msg = (id: number): JSONRPCMessage => ({
+    jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: `m-${id}` }] },
+  });
+  const first = f.dispatch(msg(1));
+  await vi.advanceTimersByTimeAsync(30_000);
+  delayedCard.resolve(card);
+  await first;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 1, result: {} });
+
+  const openReadyView = async (cardId: string) => {
+    const doc = await f.host.open('renderer:1', 'task', cardId, {});
+    await f.host.dispatch('renderer:1', 'task', doc.viewId, {
+      jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} },
+    });
+    await f.host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    await vi.advanceTimersByTimeAsync(0);
+    return doc.viewId;
+  };
+  const secondView = await openReadyView('card-sweep-2');
+  const thirdView = await openReadyView('card-sweep-3');
+  for (let id = 2; id <= 7; id++) {
+    await f.host.dispatch('renderer:1', 'task', secondView, msg(id));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} });
+  }
+  for (let id = 8; id <= 12; id++) {
+    await f.host.dispatch('renderer:1', 'task', thirdView, msg(id));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} });
+  }
+  await f.host.dispatch('renderer:1', 'task', thirdView, msg(13));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.outgoing).toContainEqual(expect.objectContaining({
+    id: 13, error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_MESSAGE_RATE_LIMITED') }),
+  }));
+  expect(sendMessage).toHaveBeenCalledTimes(12);
+});

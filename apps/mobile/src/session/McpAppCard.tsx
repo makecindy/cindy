@@ -203,7 +203,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
       </Pressable>}
       {filesUnavailable && <Text style={[styles.error, { color: colors.textSecondary }]}>{t('mcpApps.filesOnExecutionComputer')}</Text>}
       {(error || filesUnavailable) && fallbackText ? <Text selectable style={[styles.historyText, { color: colors.textPrimary }]}>{fallbackText}</Text> : null}
-      {!error && !filesUnavailable && <View ref={frame} collapsable={false} onTouchEndCapture={() => view?.noteUserInteraction()} style={pageSession ? styles.page : compact ? styles.compactFrame : { height }} onLayout={(event) => {
+      {!error && !filesUnavailable && <View ref={frame} collapsable={false} onTouchStartCapture={() => view?.noteUserInteraction()} onTouchEndCapture={() => view?.noteUserInteraction()} style={pageSession ? styles.page : compact ? styles.compactFrame : { height }} onLayout={(event) => {
         width.current = event.nativeEvent.layout.width;
         viewportHeight.current = event.nativeEvent.layout.height;
         if (pageSession) view?.setViewport(width.current, viewportHeight.current);

@@ -32,8 +32,9 @@ const clearMessageGrant=(resetExplicit=false)=>{if(resetExplicit)explicitInterac
 const noteActivation=(explicit=false)=>{
  const active=Boolean(!windowPaused&&navigator.userActivation?.isActive);
  if(!active)return false;
- if(explicit){explicitInteraction=true;messageGrantQuota=1;messageGrantUntil=performance.now()+10000;return true;}
- if(!explicitInteraction&&messageGrantQuota<=0){messageGrantQuota=1;messageGrantUntil=performance.now()+10000;}
+ const now=performance.now();
+ if(explicit){explicitInteraction=true;messageGrantQuota=1;messageGrantUntil=now+10000;return true;}
+ if(!explicitInteraction&&(messageGrantQuota<=0||now>messageGrantUntil)){messageGrantQuota=1;messageGrantUntil=now+10000;}
  return true;
 };
 const toolActivity=active=>{
@@ -166,6 +167,7 @@ window.addEventListener('message',event=>{
  }
  if(message.method==='ui/message'){
   if(messageGrantQuota<=0||performance.now()>messageGrantUntil){
+   clearMessageGrant();
    if('id' in message)frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin);
    return;
   }
