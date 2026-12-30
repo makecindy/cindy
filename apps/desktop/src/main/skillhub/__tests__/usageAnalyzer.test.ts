@@ -881,4 +881,145 @@ describe('analyzeSkillUsageTranscript', () => {
     expect(hashSkillContent(document)).toBe(expectedHash);
     expect(hashSkillContent(document)).toBe(expectedHash);
   });
+
+  it.each([
+    {
+      label: 'plugin and user skill (plugin arrives first)',
+      pending: [
+        { id: 'toolu_plugin', skill: 'tools:learn' },
+        { id: 'toolu_user', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/plugins/tools/skills/learn', body: '# Tools Learn\n\nPlugin body.', expectedId: 'toolu_plugin', expectedName: 'tools:learn' },
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_user', expectedName: 'learn' },
+      ],
+    },
+    {
+      label: 'plugin and user skill (user arrives first)',
+      pending: [
+        { id: 'toolu_plugin', skill: 'tools:learn' },
+        { id: 'toolu_user', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_user', expectedName: 'learn' },
+        { dir: '/plugins/tools/skills/learn', body: '# Tools Learn\n\nPlugin body.', expectedId: 'toolu_plugin', expectedName: 'tools:learn' },
+      ],
+    },
+    {
+      label: 'unknown plugin path falls back to FIFO without stealing user call',
+      pending: [
+        { id: 'toolu_plugin', skill: 'tools:learn' },
+        { id: 'toolu_user', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/opt/custom-ext/skills/learn', body: '# Custom Plugin\n\nCustom body.', expectedId: 'toolu_plugin', expectedName: 'tools:learn' },
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_user', expectedName: 'learn' },
+      ],
+    },
+    {
+      label: 'two plugins with same skill name (first arrives first)',
+      pending: [
+        { id: 'toolu_tools', skill: 'tools:learn' },
+        { id: 'toolu_other', skill: 'other:learn' },
+      ],
+      arrivals: [
+        { dir: '/home/u/.claude/plugins/cache/public/tools/1.0.0/skills/learn', body: '# Tools\n\nBody 1.', expectedId: 'toolu_tools', expectedName: 'tools:learn' },
+        { dir: '/plugins/other/skills/learn', body: '# Other\n\nBody 2.', expectedId: 'toolu_other', expectedName: 'other:learn' },
+      ],
+    },
+    {
+      label: 'two plugins with same skill name (second arrives first)',
+      pending: [
+        { id: 'toolu_tools', skill: 'tools:learn' },
+        { id: 'toolu_other', skill: 'other:learn' },
+      ],
+      arrivals: [
+        { dir: '/plugins/other/skills/learn', body: '# Other\n\nBody 2.', expectedId: 'toolu_other', expectedName: 'other:learn' },
+        { dir: '/home/u/.claude/plugins/cache/public/tools/1.0.0/skills/learn', body: '# Tools\n\nBody 1.', expectedId: 'toolu_tools', expectedName: 'tools:learn' },
+      ],
+    },
+    {
+      label: 'built-in cindy skill and user skill (built-in arrives first)',
+      pending: [
+        { id: 'toolu_builtin', skill: 'cindy:learn' },
+        { id: 'toolu_user', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/tmp/cindy-claude-skills-abc123/cindy/skills/learn', body: '# Cindy Learn\n\nBuilt-in body.', expectedId: 'toolu_builtin', expectedName: 'cindy:learn' },
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_user', expectedName: 'learn' },
+      ],
+    },
+    {
+      label: 'built-in cindy skill and user skill (user arrives first)',
+      pending: [
+        { id: 'toolu_builtin', skill: 'cindy:learn' },
+        { id: 'toolu_user', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_user', expectedName: 'learn' },
+        { dir: '/tmp/cindy-claude-skills-abc123/cindy/skills/learn', body: '# Cindy Learn\n\nBuilt-in body.', expectedId: 'toolu_builtin', expectedName: 'cindy:learn' },
+      ],
+    },
+    {
+      label: 'project and user skill with same name (project arrives first)',
+      pending: [
+        { id: 'toolu_first', skill: 'learn' },
+        { id: 'toolu_second', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/repo/.claude/skills/learn', body: '# Project Learn\n\nProject body.', expectedId: 'toolu_first', expectedName: 'learn' },
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_second', expectedName: 'learn' },
+      ],
+    },
+    {
+      label: 'project and user skill with same name (user arrives first)',
+      pending: [
+        { id: 'toolu_first', skill: 'learn' },
+        { id: 'toolu_second', skill: 'learn' },
+      ],
+      arrivals: [
+        { dir: '/home/u/.claude/skills/learn', body: '# User Learn\n\nUser body.', expectedId: 'toolu_first', expectedName: 'learn' },
+        { dir: '/repo/.claude/skills/learn', body: '# Project Learn\n\nProject body.', expectedId: 'toolu_second', expectedName: 'learn' },
+      ],
+    },
+  ])('matches pending Claude Skill calls without sourceToolUseID for $label', ({ pending, arrivals }) => {
+    const result = analyzeSkillUsageTranscript({
+      agentKind: 'claude-code',
+      sessionId: 'claude-local',
+      sdkSessionId: claudeSessionId,
+      rawFilePath: '/agent-transcripts/claude/session-same-name-pending.jsonl',
+      lines: [
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: pending.map(({ id, skill }) => ({
+              type: 'tool_use',
+              id,
+              name: 'Skill',
+              input: { skill },
+            })),
+          },
+        }),
+        ...arrivals.map(({ dir, body }) => claudeLine({
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection(dir, body) }],
+          },
+        })),
+      ],
+    });
+
+    expect(result.exposures).toHaveLength(2);
+    for (const [index, arrival] of arrivals.entries()) {
+      expect(result.exposures[index]).toMatchObject({
+        skillName: arrival.expectedName,
+        toolUseId: arrival.expectedId,
+        skillPath: arrival.dir,
+        skillDocumentHash: hashSkillContent(arrival.body),
+      });
+    }
+  });
 });

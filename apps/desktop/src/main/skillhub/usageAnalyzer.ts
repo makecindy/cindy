@@ -830,27 +830,65 @@ function looksLikeSkillContent(text: string): boolean {
   return /Base directory for this skill:/i.test(text) || /<skill(?:\s+name="[^"]+")?>/i.test(text);
 }
 
-function isCindyBuiltInSkillPath(skillPath: string | null): boolean {
-  return Boolean(
-    skillPath
-    && /(?:^|[\\/])(?:managed-agent-skills[\\/]cindy|shared-system-skills)(?:[\\/]|$)/i.test(skillPath),
-  );
+function skillPathSegments(skillPath: string | null): string[] {
+  if (!skillPath) return [];
+  return skillPath.split(/[\\/]+/).filter(Boolean);
+}
+
+function pluginNamespaceFromSkillPath(skillPath: string | null): string | null {
+  const segments = skillPathSegments(skillPath);
+  if (segments.length === 0) return null;
+  if (segments.some((segment) => segment.toLowerCase() === 'shared-system-skills')) {
+    return 'cindy';
+  }
+  if (segments.at(-2)?.toLowerCase() !== 'skills') return null;
+  const parent = segments.at(-3);
+  const grandParent = segments.at(-4)?.toLowerCase();
+  if (!parent) return null;
+  if (
+    grandParent === 'managed-agent-skills'
+    || (grandParent === 'plugins' && parent.toLowerCase() !== 'cache')
+    || /^cindy-claude-skills-/i.test(grandParent ?? '')
+  ) {
+    return parent;
+  }
+  if (
+    segments.at(-7)?.toLowerCase() === 'plugins'
+    && segments.at(-6)?.toLowerCase() === 'cache'
+    && segments.at(-4)
+  ) {
+    return segments.at(-4) ?? null;
+  }
+  return null;
+}
+
+function isUnscopedSkillPath(skillPath: string | null): boolean {
+  const segments = skillPathSegments(skillPath);
+  if (segments.at(-2)?.toLowerCase() !== 'skills') return false;
+  const parent = segments.at(-3)?.toLowerCase();
+  if (parent === '.claude' || parent === '.agents' || parent === '.codex' || parent === '.pi') {
+    return true;
+  }
+  return parent === 'agent' && segments.at(-4)?.toLowerCase() === '.pi';
+}
+
+function pendingSkillCandidateName(parts: SkillContentParts): string | null {
+  const baseName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
+  if (!baseName) return null;
+  const pluginNamespace = pluginNamespaceFromSkillPath(parts.skillPath);
+  if (pluginNamespace) return `${pluginNamespace}:${baseName}`;
+  if (isUnscopedSkillPath(parts.skillPath) || parts.skillName) return baseName;
+  return null;
 }
 
 function pendingSkillForContent(
   text: string,
   pendingSkillTools: Map<string, PendingSkillTool>,
 ): PendingSkillTool | null {
-  const parts = parseSkillContent(text);
-  const skillName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
-  if (skillName) {
-    const candidates = isCindyBuiltInSkillPath(parts.skillPath)
-      ? [`cindy:${skillName}`, skillName]
-      : [skillName];
-    for (const candidate of candidates) {
-      for (const pending of pendingSkillTools.values()) {
-        if (pending.skillName === candidate) return pending;
-      }
+  const candidate = pendingSkillCandidateName(parseSkillContent(text));
+  if (candidate) {
+    for (const pending of pendingSkillTools.values()) {
+      if (pending.skillName === candidate) return pending;
     }
   }
   const firstPending = pendingSkillTools.values().next().value;
