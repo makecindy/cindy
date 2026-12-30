@@ -30,16 +30,33 @@ export function openKeychain(library = '/System/Library/Frameworks/Security.fram
   };
 }
 
-export function readDesktopCredentialKey(appName: string, diagnostic?: StartupDiagnostic,
-  open: () => KeychainPassword = openKeychain): Buffer {
-  let password: Buffer | number = 0;
-  try { password = open()(appName + ' Safe Storage', appName); }
-  catch { password = 0; }
-  if (typeof password === 'number' || !password.length) {
-    diagnostic?.(password === ITEM_NOT_FOUND ? 'desktop-credential-missing'
-      : typeof password === 'number' && REFUSED.has(password) ? 'desktop-credential-refused' : 'desktop-credential-unavailable');
-    throw recoveryFailure('KEYCHAIN');
+export interface DesktopCredentialKey {
+  read(diagnostic?: StartupDiagnostic): Buffer;
+  readOrCreate(diagnostic?: StartupDiagnostic): Promise<Buffer>;
+}
+
+export function desktopCredentialKey(appName: string, createItem: () => Promise<unknown>,
+  open: () => KeychainPassword = openKeychain): DesktopCredentialKey {
+  function find(): Buffer | number {
+    try { return open()(appName + ' Safe Storage', appName); }
+    catch { return 0; }
   }
-  try { return pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1'); }
-  finally { password.fill(0); }
+  function derive(password: Buffer | number, diagnostic?: StartupDiagnostic) {
+    if (typeof password === 'number' || !password.length) {
+      diagnostic?.(password === ITEM_NOT_FOUND ? 'desktop-credential-missing'
+        : typeof password === 'number' && REFUSED.has(password) ? 'desktop-credential-refused' : 'desktop-credential-unavailable');
+      throw recoveryFailure('KEYCHAIN');
+    }
+    try { return pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1'); }
+    finally { password.fill(0); }
+  }
+  return {
+    read: diagnostic => derive(find(), diagnostic),
+    async readOrCreate(diagnostic) {
+      const password = find();
+      if (password !== ITEM_NOT_FOUND) return derive(password, diagnostic);
+      await createItem().catch(() => undefined);
+      return derive(find(), diagnostic);
+    },
+  };
 }

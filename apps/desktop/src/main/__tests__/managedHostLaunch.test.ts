@@ -84,6 +84,7 @@ renameSync(${JSON.stringify(report + '.tmp')}, ${JSON.stringify(report)});
   return { host, report: () => vi.waitFor(() => JSON.parse(readFileSync(report, 'utf8')), { timeout: 15_000 }), started: () => existsSync(report) };
 }
 const verify = async () => () => {};
+const credential = (read: () => Buffer) => ({ read, readOrCreate: async () => read() });
 
 posix('hands the key to the coordinator without leaving it in arguments, settings or an open debugger', async () => {
   const child = reporter();
@@ -93,7 +94,7 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   vi.stubEnv('OPENSSL_CONF', '/untrusted');
   vi.stubEnv('CODEX_HOME', '/tools/codex');
   const readKey = vi.fn(() => key);
-  expect(await launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, readKey)).toBe('coordinate');
+  expect(await launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, credential(readKey))).toBe('coordinate');
   const seen = await child.report();
   expect(readKey).toHaveBeenCalledOnce();
   expect(seen.key).toBe(key.toString('hex'));
@@ -113,7 +114,7 @@ posix('an unreadable key stops a switched profile with its own guidance and leav
   recordSwitch(f.source);
   const record = readFileSync(path.join(f.source, 'handover-reboot.sqlite'));
   const failure = await launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined,
-    () => { throw recoveryFailure('KEYCHAIN'); }).catch(error => error);
+    credential(() => { throw recoveryFailure('KEYCHAIN'); })).catch(error => error);
   expect(recoveryStage(failure)).toBe('KEYCHAIN');
   expect(readFileSync(f.session, 'utf8')).toBe('sealed sign-in');
   expect(readFileSync(path.join(f.source, 'handover-reboot.sqlite'))).toEqual(record);
@@ -128,7 +129,7 @@ posix('the first switch waits for a readable key, asks once per start and then p
     report?.('desktop-credential-refused');
     throw recoveryFailure('KEYCHAIN');
   });
-  const enter = (readKey: () => Buffer) => launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, readKey);
+  const enter = (readKey: () => Buffer) => launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, credential(readKey));
   expect(await enter(refused)).toBe('retire');
   expect(refused).not.toHaveBeenCalled();
   expect(launcher.requestManagedRetirement(owner, diagnostic)).toBe(false);

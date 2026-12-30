@@ -2,16 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { openKeychain, readDesktopCredentialKey } from '../desktopCredentialKey';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { desktopCredentialKey, openKeychain, type KeychainPassword } from '../desktopCredentialKey';
 import { recoveryStage } from '../handoverFailureCore';
 
 const DERIVED = 'ad47d040c184e403f3afc7b04054ec52';
+const create = vi.fn(async () => {});
+const credential = (open: () => KeychainPassword) => desktopCredentialKey('Cindy', create, open);
+beforeEach(() => { create.mockReset().mockResolvedValue(undefined); });
 
 it('derives the key Electron uses from the desktop item and erases the password', () => {
   const password = Buffer.from('synthetic-password');
   const read = vi.fn(() => password);
-  expect(readDesktopCredentialKey('Cindy', undefined, () => read).toString('hex')).toBe(DERIVED);
+  expect(credential(() => read).read().toString('hex')).toBe(DERIVED);
   expect(read).toHaveBeenCalledExactlyOnceWith('Cindy Safe Storage', 'Cindy');
   expect(password.every(byte => byte === 0)).toBe(true);
 });
@@ -23,17 +26,34 @@ it.each([
   ['locked with nobody to ask', -25308, 'desktop-credential-refused'],
   ['broken', -50, 'desktop-credential-unavailable'],
   ['empty', Buffer.alloc(0), 'desktop-credential-unavailable'],
-] as const)('stops with its own guidance when the item is %s', (_, result, check) => {
+] as const)('stops with its own guidance when the item is %s', async (state, result, check) => {
+  for (const action of ['read', 'readOrCreate'] as const) {
+    const diagnostic = vi.fn();
+    const failure = await Promise.resolve().then(() => credential(() => () => result)[action](diagnostic)).catch(error => error);
+    expect(recoveryStage(failure)).toBe('KEYCHAIN');
+    expect(diagnostic).toHaveBeenCalledExactlyOnceWith(check);
+  }
+  expect(create).toHaveBeenCalledTimes(state === 'missing' ? 1 : 0);
+});
+
+it('lets the desktop restore a missing item once and uses the new one', async () => {
+  let password: Buffer | number = -25300;
+  create.mockImplementation(async () => { password = Buffer.from('synthetic-password'); });
   const diagnostic = vi.fn();
-  let failure: unknown;
-  try { readDesktopCredentialKey('Cindy', diagnostic, () => () => result); } catch (error) { failure = error; }
+  expect((await credential(() => () => password).readOrCreate(diagnostic)).toString('hex')).toBe(DERIVED);
+  expect(create).toHaveBeenCalledOnce();
+  expect(diagnostic).not.toHaveBeenCalled();
+});
+
+it('keeps the same guidance when the desktop cannot restore the item', async () => {
+  create.mockRejectedValue(new Error('unavailable'));
+  const failure = await credential(() => () => -25300).readOrCreate().catch(error => error);
   expect(recoveryStage(failure)).toBe('KEYCHAIN');
-  expect(diagnostic).toHaveBeenCalledExactlyOnceWith(check);
 });
 
 it('treats an unusable system library the same way', () => {
   const diagnostic = vi.fn();
-  expect(() => readDesktopCredentialKey('Cindy', diagnostic, () => { throw new Error('missing library'); })).toThrow();
+  expect(() => credential(() => { throw new Error('missing library'); }).read(diagnostic)).toThrow();
   expect(diagnostic).toHaveBeenCalledExactlyOnceWith('desktop-credential-unavailable');
 });
 
@@ -57,6 +77,6 @@ int32_t SecKeychainItemFreeContent(void *attributes, void *data) { if (attribute
     const read = openKeychain(library);
     for (let i = 0; i < 2; i++) expect(read('Cindy Safe Storage', 'Cindy')).toEqual(Buffer.from('synthetic-password'));
     expect(read('Other Safe Storage', 'Cindy')).toBe(-25300);
-    expect(readDesktopCredentialKey('Cindy', undefined, () => read).toString('hex')).toBe(DERIVED);
+    expect(credential(() => read).read().toString('hex')).toBe(DERIVED);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

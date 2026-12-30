@@ -32,6 +32,7 @@ import {
 } from './windowsPhysicalPathCore.js';
 import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
+import type { DesktopCredentialKey } from './desktopCredentialKey.js';
 import { managedHostEnvironment, restoreToolCertificates } from './managedHostEnvironment.js';
 
 type Context = Readonly<{
@@ -480,7 +481,6 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
 
 type Installation = Pick<Context, 'platform' | 'version' | 'commit' | 'source' | 'appData' | 'region'>;
 type Phase = 'coordinate' | 'preflight' | 'start';
-type ReadCredentialKey = (diagnostic?: StartupDiagnostic) => Buffer;
 function locations(input: Installation) {
   const { platform, version, region, source: rawSource } = input;
   const paths = linuxCutoverPaths(managedAppData(input), region);
@@ -583,11 +583,6 @@ function bundle(resources: string, input: Installation) {
   return { node: verifiedNode, main: verifiedMain, desktop: verifiedDesktop };
 }
 
-function credentialKey(read: ReadCredentialKey | undefined, diagnostic?: StartupDiagnostic) {
-  requireMatch(read);
-  return read(diagnostic);
-}
-
 async function started(child: ReturnType<typeof hostChild>, key: Buffer | undefined) {
   await once(child, 'spawn');
   if (!key) return;
@@ -610,14 +605,15 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
 
 let retirement: {
   input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
-  readKey?: ReadCredentialKey; key?: Buffer; keyRefused?: boolean;
+  credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean;
 } | undefined;
 export function hasManagedRetirement() { return !!retirement; }
 export function requestManagedRetirement(owner: Owner, diagnostic?: StartupDiagnostic) {
   if (!retirement || retirement.owner || retirement.keyRefused || !owner.dataOwnerId?.trim() || !Number.isSafeInteger(owner.generation)) return false;
   if (retirement.input.platform === 'darwin') {
     try {
-      retirement.key = credentialKey(retirement.readKey, diagnostic);
+      requireMatch(retirement.credential);
+      retirement.key = retirement.credential.read(diagnostic);
     } catch {
       retirement.keyRefused = true;
       return false;
@@ -647,7 +643,7 @@ export async function enterManagedDesktop(
   verify: () => Promise<(() => void) & { readonly release?: CutoverReleaseIdentity }>,
   result?: string,
   diagnostic?: StartupDiagnostic,
-  readKey?: ReadCredentialKey,
+  credential?: DesktopCredentialKey,
 ) {
   try {
     if (input.platform === 'win32' && isWindowsUpdateRunning(input)) return 'coordinate';
@@ -660,10 +656,15 @@ export async function enterManagedDesktop(
     if (route === 'attach') return route;
     assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
     if (route === 'retire') {
-      retirement = { input, resources, scope: physical(input.source, input.platform), check, readKey };
+      retirement = { input, resources, scope: physical(input.source, input.platform), check, credential };
       return route;
     }
-    const key = input.platform === 'darwin' ? credentialKey(readKey, diagnostic) : undefined;
+    let key: Buffer | undefined;
+    if (input.platform === 'darwin') {
+      requireMatch(credential);
+      key = await credential.readOrCreate(diagnostic);
+      check();
+    }
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
     await started(child, key);
     child.unref();
