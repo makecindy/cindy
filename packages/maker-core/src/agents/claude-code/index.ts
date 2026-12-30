@@ -1940,13 +1940,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       return context;
     };
     const computeClaudeMcpEntries = (
-      liveBuiltinPolicy: boolean,
+      mode: 'query-start' | 'hot-mount',
       skipNames?: ReadonlySet<string>,
     ): Map<string, AppliedClaudeMcpEntry> => {
       const providers = mcpProviders;
       const next = new Map<string, AppliedClaudeMcpEntry>();
       if (providers.length === 0) return next;
-      const context = buildMcpProviderContext(liveBuiltinPolicy);
+      const context = buildMcpProviderContext(mode === 'hot-mount');
       for (const provider of providers) {
         if (provider.name === 'cindy_memory' && (!makerMemoryEnabled || opts.remoteHostId)) continue;
         if (!isBotMcpServerAllowed(isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy, provider.name)) continue;
@@ -1958,7 +1958,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           continue;
         }
-        const previous = appliedHostMcpServers.get(provider.name);
+        const cached = appliedHostMcpServers.get(provider.name);
+        const previous = mode === 'query-start' && provider.remoteCustomMcp && cached?.config.type === 'sdk'
+          ? undefined
+          : cached;
         const explicitFingerprint = provider.getConfigFingerprint?.(context)
           ?? (provider.compactWhenClaudeToolSearchDisabled
             ? `sdk:${provider.name}:${providerIdentity(provider)}:${context.claudeToolSearch === 'false' ? 'hybrid' : 'full'}`
@@ -2025,7 +2028,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { ...out };
       }
-      const nextEntries = computeClaudeMcpEntries(false);
+      const nextEntries = computeClaudeMcpEntries('query-start');
       appliedHostMcpServers = nextEntries;
       if (nextEntries.size === 0) {
         hostMcpServerNames = new Set();
@@ -7723,7 +7726,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         }
         if (syncOpts?.signal?.aborted || closed || currentQ !== q) return { status: 'unchanged' };
-        const nextEntries = computeClaudeMcpEntries(true, skipNames);
+        const nextEntries = computeClaudeMcpEntries('hot-mount', skipNames);
         const prevFingerprints = new Map(
           [...appliedHostMcpServers.entries()].map(([name, entry]) => [name, entry.fingerprint]),
         );

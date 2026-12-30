@@ -153,6 +153,64 @@ afterEach(async () => {
 });
 
 describe('Claude extraDirs mid-session rebuild', () => {
+  it('discovers custom MCP tools again after rebuilding the SDK query', async () => {
+    const configDir = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const extraDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '0';
+    const sdkSessionId = 'sdk-custom-mcp-extradirs';
+    const projectDir = path.join(configDir, 'projects', sanitizeClaudeProjectKey(await fs.realpath(workingDir)));
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.writeFile(path.join(projectDir, `${sdkSessionId}.jsonl`), '{"type":"summary"}\n', 'utf8');
+
+    const createCustomSdkConfig = () => {
+      let closed = false;
+      return {
+        type: 'sdk' as const,
+        name: 'custom_example',
+        instance: {
+          close: () => { closed = true; },
+          listTools: async () => {
+            if (closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+            return ['example_tool'];
+          },
+        },
+      };
+    };
+    const deps = createDeps();
+    deps.mcpProviders = [{
+      name: 'custom_example',
+      remoteCustomMcp: true,
+      getConfigFingerprint: () => 'example-config',
+      toClaudeSdkConfig: createCustomSdkConfig,
+    }];
+    const firstQuery = createFakeQuery();
+    sdkMock.query.mockReturnValueOnce(firstQuery).mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(deps).startSession({
+      sessionId: 'session-custom-mcp-extradirs',
+      model: 'claude-opus-4-6',
+      workingDir,
+      resumeSessionId: sdkSessionId,
+    });
+    try {
+      const proxyForQuery = (index: number): ReturnType<typeof createCustomSdkConfig>['instance'] =>
+        sdkMock.query.mock.calls[index]![0].options.mcpServers.custom_example.instance;
+      const firstProxy = proxyForQuery(0);
+      firstQuery.close.mockImplementation(() => firstProxy.close());
+      await expect(firstProxy.listTools()).resolves.toEqual(['example_tool']);
+
+      await handle.setExtraDirs?.([extraDir], extraDir);
+      await handle.send({ type: 'user', content: 'read the attached directory' });
+
+      expect(sdkMock.query).toHaveBeenCalledTimes(2);
+      await expect(firstProxy.listTools()).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
+      await expect(proxyForQuery(1).listTools()).resolves.toEqual(['example_tool']);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each((['setExtraDirs', 'setWritableDirs'] as const).flatMap((setter) =>
     (['virtual', 'mixed', 'missing-root'] as const).map((scope) => ({ setter, scope })),
   ))('hosted $setter rebuild only exposes virtual directories: $scope', async ({ setter, scope }) => {
