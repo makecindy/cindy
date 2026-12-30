@@ -5448,6 +5448,52 @@ assertRouteCurrent();
     let planModeDefaultMarkerNeeded = false;
     let proposedPlanText: string | null = null;
     const unattributedPlanCleanupTurnIds = new Set<string>();
+    const unconfirmedStoppedPlanTurnIds = new Set<string>();
+    const unconfirmedStoppedPlanStartSeqs = new Set<number>();
+    const confirmedInterruptedPlanTurnIds = new Set<string>();
+    const hasActivePlanExecution = (): boolean =>
+      planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
+    const clearUnconfirmedStoppedPlanTurns = (): void => {
+      unconfirmedStoppedPlanTurnIds.clear();
+      unconfirmedStoppedPlanStartSeqs.clear();
+      confirmedInterruptedPlanTurnIds.clear();
+    };
+    const confirmStoppedPlanTurnEnded = (turnId: string): void => {
+      unconfirmedStoppedPlanTurnIds.delete(turnId);
+      confirmedInterruptedPlanTurnIds.add(turnId);
+      const origin = turnOriginByTurnId.get(turnId);
+      if (origin && !origin.inferredFromOverlappingStarts && origin.startSeq !== null) {
+        unconfirmedStoppedPlanStartSeqs.delete(origin.startSeq);
+      }
+    };
+    const noteStoppedPlanTurnCompleted = (turnId: string): void => {
+      unconfirmedStoppedPlanTurnIds.delete(turnId);
+      confirmedInterruptedPlanTurnIds.delete(turnId);
+      const origin = turnOriginByTurnId.get(turnId);
+      if (origin && !origin.inferredFromOverlappingStarts && origin.startSeq !== null) {
+        unconfirmedStoppedPlanStartSeqs.delete(origin.startSeq);
+      }
+    };
+    const trackStoppedPlanTurnUntilInterrupted = (
+      turnId: string,
+      interruptPromise: Promise<unknown>,
+    ): void => {
+      if (
+        closed
+        || completedTurnIds.has(turnId)
+        || turnsCompletedBeforeStartResp.has(turnId)
+        || confirmedInterruptedPlanTurnIds.has(turnId)
+      ) {
+        return;
+      }
+      unconfirmedStoppedPlanTurnIds.add(turnId);
+      void interruptPromise.then(
+        () => {
+          confirmStoppedPlanTurnEnded(turnId);
+        },
+        () => {},
+      );
+    };
     function clearPlanCycleState(clearPendingTurnStart = false): void {
       proposedPlanText = null;
       planCycleActive = false;
@@ -6870,6 +6916,7 @@ assertRouteCurrent();
       finishManualCompact(new Error(reason));
       cancelInteractionContinuation(reason);
       clearPlanCycleState(true);
+      clearUnconfirmedStoppedPlanTurns();
       translatorRt.samplingSegments.clear();
       resetCodexGenerationTiming(translatorRt);
       clearReconnectStall();
@@ -9935,6 +9982,15 @@ assertRouteCurrent();
         });
       } else if (!deferTimeoutError) emitTimeout();
       if (pendingTurnId) {
+        const hadPlanTurn = hasActivePlanExecution();
+        if (
+          hadPlanTurn
+          && !completedTurnIds.has(pendingTurnId)
+          && !turnsCompletedBeforeStartResp.has(pendingTurnId)
+          && !confirmedInterruptedPlanTurnIds.has(pendingTurnId)
+        ) {
+          unconfirmedStoppedPlanTurnIds.add(pendingTurnId);
+        }
         terminalErroredTurnIds.add(pendingTurnId);
         markInFlightStartsTerminallySettled();
         quarantineAllInFlightStarts();
@@ -9950,7 +10006,10 @@ assertRouteCurrent();
             suppressFailureEvent: true,
           });
           try {
-            await closeSessionHandle({ retireHostOnCleanupFailure: false });
+            await closeSessionHandle({
+              retireHostOnCleanupFailure: false,
+              preserveUnconfirmedStoppedPlanTurns: hadPlanTurn,
+            });
           } catch (error: unknown) {
             log.warn('codex reconnect watchdog pending turn close threw', {
               turnId: pendingTurnId,
@@ -9958,12 +10017,16 @@ assertRouteCurrent();
             });
           }
           const interrupted = await interruptPromise;
-          if (interrupted) return;
+          if (interrupted) {
+            confirmStoppedPlanTurnEnded(pendingTurnId);
+            return;
+          }
           try {
             await retireUnresponsiveHost(
               `codex app-server unresponsive: reconnecting for ${Math.round(idleMs / 1000)}s before turn/start completed`,
               { failIfActive: true },
             );
+            clearUnconfirmedStoppedPlanTurns();
           } catch (error: unknown) {
             log.warn('codex reconnect watchdog pending host retire threw', {
               turnId: pendingTurnId,
@@ -9976,6 +10039,14 @@ assertRouteCurrent();
       resetUpstreamIdleForTurnEnd();
       if (!turnId) return;
       if (!deferTurnCleanupUntilInterrupt) {
+        if (
+          hasActivePlanExecution()
+          && !completedTurnIds.has(turnId)
+          && !turnsCompletedBeforeStartResp.has(turnId)
+          && !confirmedInterruptedPlanTurnIds.has(turnId)
+        ) {
+          unconfirmedStoppedPlanTurnIds.add(turnId);
+        }
         handleTurnCompleted({
           threadId,
           turn: { id: turnId, status: 'failed' },
@@ -9995,6 +10066,7 @@ assertRouteCurrent();
           suppressFailureEvent: true,
         });
         if (interrupted) {
+          confirmStoppedPlanTurnEnded(turnId);
           if (!settleInterruptedTurn({
               threadId,
               turn: { id: turnId, status: 'failed' },
@@ -11285,6 +11357,7 @@ assertRouteCurrent();
       resp: TurnStartResponse | undefined,
       sendOpts: SendOptions | undefined,
       stage: string,
+      turnStartsInPlanMode = false,
     ): void {
       if (!closed && sendOpts?.signal?.aborted !== true) return;
       abandonBufferedTurns(`send cancelled ${stage}`);
@@ -11292,16 +11365,18 @@ assertRouteCurrent();
       if (!staleTurnId) return;
       unattributedPlanCleanupTurnIds.delete(staleTurnId);
       terminalErroredTurnIds.add(staleTurnId);
-      if (!threadId) return;
-      host
-        .request(Method.TurnInterrupt, { threadId, turnId: staleTurnId })
-        .catch((error: unknown) => {
-          log.warn('cancelled turn/start interrupt failed (best-effort)', {
-            turnId: staleTurnId,
-            stage,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      if (!threadId || skipIfStaleHost('turn/interrupt')) return;
+      const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
+      if (turnStartsInPlanMode && !closed) {
+        trackStoppedPlanTurnUntilInterrupted(staleTurnId, interruptPromise);
+      }
+      interruptPromise.catch((error: unknown) => {
+        log.warn('cancelled turn/start interrupt failed (best-effort)', {
+          turnId: staleTurnId,
+          stage,
+          error: error instanceof Error ? error.message : String(error),
         });
+      });
     }
 
     function isLocalAcceptBoundaryError(err: unknown): boolean {
@@ -11737,11 +11812,14 @@ assertRouteCurrent();
             ? retryError.detail : retryError instanceof Error ? retryError.message : String(retryError);
           recoveryLimitMessage = compactProxyMessage({ message });
         }
+        const ownsSession = sendGeneration === state.sendGen;
+        const gatePlanTurns = ownsSession && hasActivePlanExecution();
         quarantineTurnsAfterStartFailure('HTTP recovery turn/start retry failed', {
-          ownsSession: sendGeneration === state.sendGen,
+          ownsSession,
+          gatePlanTurnsUntilInterrupted: gatePlanTurns,
         });
         discardOverloadRetry('HTTP recovery retry failed');
-        if (sendGeneration === state.sendGen) clearPlanCycleState();
+        if (ownsSession) clearPlanCycleState();
         eventQueue.push({
           type: 'error',
           data: {
@@ -12462,14 +12540,16 @@ assertRouteCurrent();
       );
     };
 
-    const teardownActiveTurnForCancellation = (reason: string): void => {
+    const teardownActiveTurnForCancellation = (reason: string, keepPlanGate = false): void => {
       const turnId = currentTurnId;
       if (!turnId) return;
       terminalErroredTurnIds.add(turnId);
       dismissPendingUserInputForTurn(turnId, 'turn_interrupted');
       clearActiveToolContextsForTurn(turnId);
       if (threadId && !skipIfStaleHost('turn/interrupt')) {
-        host.request(Method.TurnInterrupt, { threadId, turnId }).catch((e: unknown) => {
+        const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId });
+        if (keepPlanGate) trackStoppedPlanTurnUntilInterrupted(turnId, interruptPromise);
+        interruptPromise.catch((e: unknown) => {
           log.warn('cancelled overload retry turn interrupt failed (best-effort)', {
             reason,
             turnId,
@@ -12493,8 +12573,29 @@ assertRouteCurrent();
       },
     ): boolean => {
       if (closed || overloadRetry !== state) return false;
+      const keepPlanGate = hasActivePlanExecution();
+      const activeTurnId = currentTurnId;
+      const activeOrigin = activeTurnId ? turnOriginByTurnId.get(activeTurnId) : undefined;
+      const activeStartSeq =
+        activeOrigin && !activeOrigin.inferredFromOverlappingStarts ? activeOrigin.startSeq : null;
+      const inFlightPlanStartSeqs: number[] = [];
+      if (keepPlanGate) {
+        for (const [seq, entry] of inFlightStarts) {
+          if (
+            entry.sendGen === state.sendGen
+            && !entry.quarantined
+            && !entry.terminalSettled
+            && seq !== activeStartSeq
+          ) {
+            inFlightPlanStartSeqs.push(seq);
+          }
+        }
+      }
       discardOverloadRetry(`settle:${opts.reason}`);
-      teardownActiveTurnForCancellation(opts.reason);
+      teardownActiveTurnForCancellation(opts.reason, keepPlanGate);
+      for (const seq of inFlightPlanStartSeqs) {
+        unconfirmedStoppedPlanStartSeqs.add(seq);
+      }
       clearPlanCycleState(true);
       markInFlightStartsTerminallySettled();
       quarantineAllInFlightStarts();
@@ -12674,10 +12775,13 @@ assertRouteCurrent();
             return;
           }
           log.error('codex overload retry failed', { attempt, error: String(error), threadId });
+          const ownsSession = sendGeneration === state.sendGen;
+          const gatePlanTurns = ownsSession && hasActivePlanExecution();
           quarantineTurnsAfterStartFailure('overload retry turn/start failed', {
-            ownsSession: sendGeneration === state.sendGen,
+            ownsSession,
+            gatePlanTurnsUntilInterrupted: gatePlanTurns,
           });
-          if (sendGeneration === state.sendGen) clearPlanCycleState();
+          if (ownsSession) clearPlanCycleState();
           eventQueue.push({
             type: 'error',
             data: { message: `turn/start retry failed: ${String(error)}`, isTerminal: true },
@@ -12696,15 +12800,18 @@ assertRouteCurrent();
 
     const quarantineTurnsAfterStartFailure = (
       reason: string,
-      opts?: { ownsSession?: boolean },
+      opts?: { ownsSession?: boolean; gatePlanTurnsUntilInterrupted?: boolean },
     ): void => {
       turnStartFailedWithoutTurnId = true;
       const mayClaimActiveTurn = opts?.ownsSession !== false;
+      const gatePlanTurns = opts?.gatePlanTurnsUntilInterrupted === true;
       if (currentTurnId && mayClaimActiveTurn) {
         const orphanTurnId = currentTurnId;
         terminalErroredTurnIds.add(orphanTurnId);
-        if (threadId) {
-          host.request(Method.TurnInterrupt, { threadId, turnId: orphanTurnId }).catch((e2: unknown) => {
+        if (threadId && !skipIfStaleHost('turn/interrupt')) {
+          const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: orphanTurnId });
+          if (gatePlanTurns) trackStoppedPlanTurnUntilInterrupted(orphanTurnId, interruptPromise);
+          interruptPromise.catch((e2: unknown) => {
             log.warn('turn/start-failure orphan interrupt failed (best-effort)', {
               reason,
               turnId: orphanTurnId,
@@ -12720,8 +12827,10 @@ assertRouteCurrent();
         for (const bufferedId of bufferedOrphanTurnIds) {
           terminalErroredTurnIds.add(bufferedId);
           settleBufferedTurnReconcile(bufferedId, false);
-          if (threadId) {
-            host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId }).catch((e2: unknown) => {
+          if (threadId && !skipIfStaleHost('turn/interrupt')) {
+            const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: bufferedId });
+            if (gatePlanTurns) trackStoppedPlanTurnUntilInterrupted(bufferedId, interruptPromise);
+            interruptPromise.catch((e2: unknown) => {
               log.warn('buffered orphan turn interrupt failed (best-effort)', {
                 reason,
                 turnId: bufferedId,
@@ -12856,6 +12965,7 @@ assertRouteCurrent();
           descendantUsageStateByThread.clear();
           subagentLiveCards.clear();
           clearPlanCycleState(true);
+          clearUnconfirmedStoppedPlanTurns();
           stopActiveRolloutPlanFallback();
           resetUpstreamIdleForTurnEnd();
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
@@ -12888,6 +12998,7 @@ assertRouteCurrent();
         isTurnInFlight = false;
         isTurnStartPending = false;
         clearPlanCycleState(true);
+        clearUnconfirmedStoppedPlanTurns();
         const retiredUnsettledUsage = takeUnsettledTurnUsage(retiredTurnId);
 
         eventQueue.push({
@@ -13252,6 +13363,7 @@ assertRouteCurrent();
           finishManualCompact(error);
           return;
         }
+        noteStoppedPlanTurnCompleted(params.turn.id);
         if (enqueueIfBufferedTurn(params.turn.id, () => handlers.turnCompleted?.(params))) return;
         reviewEvent?.(params.threadId, params.turn.id, 'end');
         if (isIdleOrphanTurnId(params.turn.id)) {
@@ -13936,9 +14048,12 @@ assertRouteCurrent();
     }
 
     async function closeSessionHandle(
-      opts: { retireHostOnCleanupFailure?: boolean } = {},
+      opts: { retireHostOnCleanupFailure?: boolean; preserveUnconfirmedStoppedPlanTurns?: boolean } = {},
     ): Promise<void> {
       if (closed) {
+        if (!opts.preserveUnconfirmedStoppedPlanTurns) {
+          clearUnconfirmedStoppedPlanTurns();
+        }
         if (subscription) {
           const released = await releaseCurrentThreadSubscription('retry failed task cleanup', {
             retireHostOnFailure: false, closeHandleOnFailure: false,
@@ -13953,6 +14068,9 @@ assertRouteCurrent();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
       clearPlanCycleState(true);
+      if (!opts.preserveUnconfirmedStoppedPlanTurns) {
+        clearUnconfirmedStoppedPlanTurns();
+      }
       translatorRt.samplingSegments.clear();
       resetCodexGenerationTiming(translatorRt);
       clearReconnectStall();
@@ -14453,6 +14571,7 @@ assertRouteCurrent();
               const cancelledMidFlight =
                 closed || state.isCancelled() || overloadRetry !== state;
               if (cancelledMidFlight) {
+                const wasUnconfirmedPlanStart = unconfirmedStoppedPlanStartSeqs.delete(retryStartSeq);
                 const staleTurnId = resp.turn?.id;
                 log.warn('codex overload retry cancelled while turn/start was in flight', {
                   threadId,
@@ -14462,15 +14581,17 @@ assertRouteCurrent();
                 });
                 if (staleTurnId) {
                   terminalErroredTurnIds.add(staleTurnId);
-                  if (threadId) {
-                    host
-                      .request(Method.TurnInterrupt, { threadId, turnId: staleTurnId })
-                      .catch((e: unknown) => {
-                        log.warn('cancelled overload retry interrupt failed (best-effort)', {
-                          turnId: staleTurnId,
-                          error: e instanceof Error ? e.message : String(e),
-                        });
+                  if (threadId && !skipIfStaleHost('turn/interrupt')) {
+                    const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
+                    if (wasUnconfirmedPlanStart || (turnStartsInPlanMode && !closed)) {
+                      trackStoppedPlanTurnUntilInterrupted(staleTurnId, interruptPromise);
+                    }
+                    interruptPromise.catch((e: unknown) => {
+                      log.warn('cancelled overload retry interrupt failed (best-effort)', {
+                        turnId: staleTurnId,
+                        error: e instanceof Error ? e.message : String(e),
                       });
+                    });
                   }
                 }
                 settleCancelledOverloadRetry(state, 'cancelled while turn/start was in flight');
@@ -14486,6 +14607,7 @@ assertRouteCurrent();
                 state.pendingAutomaticRecovery = null;
               }
               endTurnStart(retryStartSeq);
+              unconfirmedStoppedPlanStartSeqs.delete(retryStartSeq);
               flushDeferredTerminalTurnCompletionsIfIdle();
               rescheduleDeferredCapacityFailure(
                 overloadRetry ?? state,
@@ -14560,7 +14682,7 @@ assertRouteCurrent();
           }
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-          isolateCancelledTurnStart(resp, sendOpts, 'after turn/start');
+          isolateCancelledTurnStart(resp, sendOpts, 'after turn/start', turnStartsInPlanMode);
           if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start')) {
             return;
           }
@@ -14648,7 +14770,7 @@ assertRouteCurrent();
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-              isolateCancelledTurnStart(resp, sendOpts, 'after turn/start retry');
+              isolateCancelledTurnStart(resp, sendOpts, 'after turn/start retry', turnStartsInPlanMode);
               if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start retry')) {
                 return;
               }
@@ -14702,6 +14824,7 @@ assertRouteCurrent();
           }
           quarantineTurnsAfterStartFailure('original turn/start failed', {
             ownsSession: sendGeneration === mySendGen,
+            gatePlanTurnsUntilInterrupted: sendGeneration === mySendGen && turnStartsInPlanMode,
           });
           log.error('turn/start failed', { error: String(finalErr) });
           if (initialStartSettledByCancel) {
@@ -15359,7 +15482,13 @@ assertRouteCurrent();
       },
 
       getExecutionPlanMode() {
-        return planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
+        return (
+          planCycleActive
+          || currentTurnPlanModeActive
+          || pendingTurnStartPlanMode === true
+          || unconfirmedStoppedPlanTurnIds.size > 0
+          || unconfirmedStoppedPlanStartSeqs.size > 0
+        );
       },
 
       async setFastMode(enabled: boolean | 'ultrafast') {
