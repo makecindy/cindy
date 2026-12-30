@@ -1,6 +1,6 @@
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import { rewriteToRemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import cindyPresetAvatar from '@/assets/bot-presets/cindy.png';
 import dashPresetAvatar from '../../../../resources/legacy-teammate-avatars/dash.png';
@@ -23,7 +23,8 @@ import type { CompanionAvatarActivity } from './animated-avatar/companionAvatarS
 import { useCompanionPortraitArt } from './animated-avatar/companionPortraitArt';
 import { useCompanionPortraitIndex } from './animated-avatar/companionPortraitIdentity';
 
-import type { CompanionCatState } from './companionCatState';
+import { getRemoteSessionLifecycle, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import { useReportSidebarCompanionVisibility } from './companionSidebarVisibility';
 import { miniKey, useMiniHeaderCat } from '../cc-agent/sidebar/miniRowStatus';
 import { useDesktopCatAway } from './desktopCatHome';
@@ -111,7 +112,24 @@ export function BotAvatar(props: BotAvatarProps) {
   return isLiveBlackCatAvatar(props.bot.avatar) ? <CatAvatar {...props} /> : <ProfileAvatar {...props} />;
 }
 
-function CatAvatar({ bot, miniSessionId, size = 'md', className, liveState, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+const noSubscription = () => () => {};
+
+function CatAvatar({ bot, miniSessionId, size = 'md', className, liveState: snapshot, interactive, livePriority, sidebarPresenceKey }: BotAvatarProps) {
+  const device = bot.deviceId;
+  const liveState = useSyncExternalStore(
+    device && miniSessionId && snapshot ? subscribeRemoteSessionActivity : noSubscription,
+    () => {
+      if (!device || !miniSessionId || !snapshot || snapshot === 'offline' || snapshot === 'voice') return snapshot;
+      const activity = getRemoteSessionLifecycle(miniSessionId, device);
+      if (!activity) return snapshot;
+      return resolveCompanionCatState({
+        activity,
+        status: snapshot === 'error' || snapshot === 'unread' ? snapshot : undefined,
+        hasPendingChoice: snapshot === 'awaiting',
+        typingActive: snapshot === 'listening',
+      });
+    },
+  );
   const key = liveState && miniSessionId ? miniKey(miniSessionId, bot.deviceId) : null;
   useMiniHeaderCat(miniSessionId, bot.deviceId, liveState ?? 'idle', bot.name);
   const away = useDesktopCatAway(key);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { useBotUnreadSync } from '../useBotUnreadSync';
 import { PartnerTaskDoneVisit } from '../PartnerTaskDoneVisit';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
@@ -282,6 +283,7 @@ it('starts a task-style window drag from the companion name', async () => {
 
 afterEach(() => {
   cleanup();
+  clearRemoteSessionActivity();
   sessionsStore.reset();
   railPanelStore.closeAll();
   vi.useRealTimers();
@@ -458,6 +460,49 @@ describe('one Cindy entry across devices', () => {
       tasks.mockRestore();
       visible.mockRestore();
     }
+  });
+
+  it('updates the desktop cat from its own remote session while the roster is unchanged', async () => {
+    mocks.remoteBots = [remote('desk', 'Desk', { id: 'mate', avatar: LIVE_BLACK_CAT_AVATAR })];
+    const view = await renderSidebar();
+    const key = JSON.stringify(['desk', 'desk-chat']);
+    const push = (device: string, phase: string, workingPhase?: string) => act(() => {
+      applyRemoteSessionActivity(device, { sessionId: 'desk-chat', phase, workingPhase, attention: true });
+    });
+    push('other', 'running', 'thinking');
+    expect(miniHeaderCat(key)).toBe('idle');
+    push('desk', 'running', 'saving-file');
+    expect(miniHeaderCat(key)).toBe('working');
+    push('desk', 'needs-interaction');
+    expect(miniHeaderCat(key)).toBe('awaiting');
+    push('desk', 'error');
+    expect(miniHeaderCat(key)).toBe('error');
+    push('desk', 'completed', 'thinking');
+    expect(miniHeaderCat(key)).toBe('done');
+    act(() => applyRemoteSessionActivity('desk', { sessionId: 'desk-chat', phase: 'completed', attention: false }));
+    expect(miniHeaderCat(key)).toBe('idle');
+    view.unmount();
+    expect(miniHeaderCat(key)).toBeUndefined();
+  });
+
+  it.each([
+    ['canonical', 'archived'], ['canonical', 'deleted'],
+    ['delegation', 'archived'], ['delegation', 'deleted'],
+  ] as const)('stops publishing a running %s session to the desktop cat once it is %s', async (role, status) => {
+    const mate = { ...bot({ id: 'mate', name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR };
+    const id = role === 'canonical' ? 'mate-chat' : 'work';
+    const project = (state: string) => {
+      const sessions = role === 'canonical' ? [] : mate.sessions;
+      mocks.profiles = [{ ...mate, sessions: [...sessions, { id, role, status: state }] }];
+    };
+    mocks.islandActivity.set(id, { sessionId: id, phase: 'running' });
+    project('active');
+    const view = await renderSidebar();
+    const key = JSON.stringify([null, 'mate-chat']);
+    expect(miniHeaderCat(key)).toBe('thinking');
+    project(status);
+    view.rerender(<TeammatesSection />);
+    expect(miniHeaderCat(key)).toBe('idle');
   });
 
   it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {

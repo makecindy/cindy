@@ -109,7 +109,7 @@ import { BotAvatar } from './BotAvatar';
 import { useDesktopCatSwitch } from './useDesktopCatSwitch';
 import { preferDesktopCatKey } from './desktopCatHome';
 import { miniKey } from '@/features/cc-agent/sidebar/miniRowStatus';
-import { resolveCompanionCatState } from './companionCatState';
+import { activeCatActivities, resolveCompanionCatState } from './companionCatState';
 import { companionPresenceKey } from './companionSidebarVisibility';
 import {
   isCompanionTypingActive,
@@ -670,7 +670,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   };
 
   const teammateActivitySessionIds = useMemo(() => localBotActivitySessionIds(allBots), [allBots]);
-  const islandActivity = useAgentIslandActivitiesFor(teammateActivitySessionIds);
+  const activities = useAgentIslandActivitiesFor(teammateActivitySessionIds);
+  const catSessions = useMemo(() => allBots.flatMap(bot => isLiveBlackCatAvatar(bot.avatar) ? bot.sessions : []), [allBots]);
+  const islandActivity = useMemo(() => activeCatActivities(activities, catSessions), [activities, catSessions]);
   const voiceActiveIds = useCompanionVoiceActiveIds();
   const typingActiveIds = useCompanionTypingActiveIds();
   const botRunningActivity = (bot: BotProfile) => {
