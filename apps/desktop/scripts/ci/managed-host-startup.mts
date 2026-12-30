@@ -361,3 +361,42 @@ export function buildStartupCommand(input: {
   }
   return command;
 }
+
+export const STARTUP_PERSISTENCE_COOKIE = Object.freeze({
+  name: 'cindy_startup_persist',
+  value: 'persisted-host-cookie',
+  url: 'https://cindy.startup.test',
+});
+
+export function hasStartupPersistenceCookie(
+  cookies: readonly { name: string; value: string }[],
+): boolean {
+  return cookies.some(
+    (cookie) =>
+      cookie.name === STARTUP_PERSISTENCE_COOKIE.name
+      && cookie.value === STARTUP_PERSISTENCE_COOKIE.value,
+  );
+}
+
+export function writeDisabledHardwareAccelerationPolicy(
+  profileDir: string,
+  now: Date = new Date(),
+): string {
+  const filePath = path.join(profileDir, 'gpu-rendering-policy.json');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify(
+      {
+        version: 1,
+        disableHardwareAcceleration: true,
+        reason: 'user',
+        updatedAt: now.toISOString(),
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf8',
+  );
+  return filePath;
+}

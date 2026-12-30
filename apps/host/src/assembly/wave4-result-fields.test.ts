@@ -104,6 +104,40 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
     ],
     annotationImageSize: { width: 800, height: 600 },
   };
+  const browserComment = {
+    id: 'bc-1',
+    markerNumber: 1,
+    pageUrl: 'https://example.com',
+    target: {
+      kind: 'element',
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: null,
+      immediate: false,
+      targetTag: 'button',
+      targetLabel: 'Save',
+      targetRole: 'button',
+      targetSelector: '#save',
+      targetPath: 'html > body > button',
+      nearbyText: null,
+      themeVariant: 'light',
+      designBaseline: { styles: { color: '#000' }, editableText: null, provenance: { color: '.btn' } },
+      markerNumber: 1,
+    },
+    comment: 'fix alignment',
+    screenshot: {
+      id: 'shot-1',
+      name: 'browser-comment-1.png',
+      mimeType: 'image/png',
+      size: 512,
+      ext: '.png',
+      category: 'image',
+      mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+      addedAt: 1,
+    },
+    styleChanges: [{ property: 'color', previousValue: '#000', value: '#fff' }],
+  };
   const record = { sessionKey: 's', text: '', attachments: [attachment], revision: 2, updatedAt: 1,
     richDoc: { content: [{ type: 'paragraph', attrs: { custom: true } }] } };
   const list = { drafts: [record], revision: 2 };
@@ -115,6 +149,9 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
   contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [annotatedAttachment] }] },
     { ...list, drafts: [{ ...record, attachments: [{ ...annotatedAttachment, annotationStrokes: [{ kind: 'bogus', points: [{ x: 0, y: 0 }] }] }] }] },
     { ...list, drafts: [{ ...record, attachments: [{ ...annotatedAttachment, annotationImageSize: { width: '800', height: 600 } }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, browserComments: [browserComment] }] },
+    { ...list, drafts: [{ ...record, browserComments: [{ ...browserComment, target: { ...browserComment.target, kind: 'bogus' } }] }] },
+    { ...list, drafts: [{ ...record, browserComments: [{ ...browserComment, screenshot: { ...browserComment.screenshot, category: 'pdf' } }] }] });
   const clear = { applied: false, draft: null, revision: 2 };
   contract('maker:composer-draft:mutate', clear, { ...clear, draft: undefined });
   contract('maker:composer-draft:mutate', { ...clear, applied: true, draft: { ...record, richDoc: null }, attachment },
@@ -125,6 +162,9 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
   contract('maker:composer-draft:mutate',
     { ...clear, applied: true, draft: { ...record, richDoc: null, attachments: [annotatedAttachment] }, attachment: annotatedAttachment },
     { ...clear, attachment: { ...annotatedAttachment, annotationStrokes: 'bad' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, browserComments: [browserComment] } },
+    { ...clear, applied: true, draft: { ...record, richDoc: null, browserComments: [{ ...browserComment, extra: true }] } });
 });
 
 test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {

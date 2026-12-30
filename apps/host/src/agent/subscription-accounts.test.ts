@@ -126,7 +126,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   fs.writeFileSync(path.join(rgDir, 'rg'), '', { mode: 0o755 });
   const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcpRuntime.close());
-  const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath,
+  const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => binaryPath,
     mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld: () => held, providerConfig: config, ...graphExtra } as never);
   t.after(() => graph.maker.shutdown?.());
 
