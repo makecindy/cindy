@@ -1481,6 +1481,20 @@ function main() {
   // A no-op on the normal path (settle() already dropped each handle); the
   // partial-failure paths are the ones that would otherwise leave a detached
   // child writing the workspace after the run reads as finished.
+  // In container/init environments where Node may run as PID 1, let libuv reap direct children before exiting.
+  const pendingReaps = [];
+  function finishAfterReaping(done) {
+    if (!pendingReaps.length) return done();
+    let finished = false;
+    const finish = function () {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      done();
+    };
+    const deadline = setTimeout(finish, 2000);
+    Promise.all(pendingReaps).then(finish);
+  }
   function terminateOwnedChildren(reason) {
     for (const task of tasks) {
       if (task.hardKillTimer) {
@@ -1489,6 +1503,9 @@ function main() {
       }
       const child = task.child;
       if (!child) continue;
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        pendingReaps.push(new Promise(function (resolve) { child.once('exit', resolve); }));
+      }
       terminateOwnedTree(child, 'SIGTERM');
       terminateOwnedTree(child, 'SIGKILL');
       task.child = undefined;
@@ -1562,7 +1579,7 @@ function main() {
       }));
       flushTerminalStatus();
     }
-    process.exit(0);
+    finishAfterReaping(function () { process.exit(0); });
   }
   process.on('SIGTERM', function () { shutdownFromSignal('SIGTERM'); });
   process.on('SIGINT', function () { shutdownFromSignal('SIGINT'); });
@@ -1570,6 +1587,7 @@ function main() {
   pruneControlReceipts(true);
   flushStatusNow();
   runAll().then(function () {
+    if (signalShutdownStarted) return;
     terminateOwnedChildren('Runner stopped this child before publishing its terminal status.');
     clearRunnerTimers();
     state.terminal = true;
@@ -1583,6 +1601,7 @@ function main() {
     writeResultArtifact(terminalResultPayload(state.state));
     flushTerminalStatus();
   }).catch(function (error) {
+    if (signalShutdownStarted) return;
     // A parallel lane can reject (session dir staging, spawn) after sibling
     // lanes already launched. Publishing failed first would tell the Host the
     // run is over — stop controls ignored, proxy lease released — while those
@@ -1595,9 +1614,11 @@ function main() {
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
     fail(String(error));
-  }).then(exitRunner, function (error) {
+  }).then(function () {
+    if (!signalShutdownStarted) finishAfterReaping(exitRunner);
+  }, function (error) {
     fail('terminal publication failed: ' + String(error));
-    exitRunner();
+    finishAfterReaping(exitRunner);
   });
 }
 
