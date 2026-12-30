@@ -494,6 +494,29 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it('still sets pending handoff when the caller guard signal aborts while commitRebuild is writing', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const callerAbort = new AbortController();
+    deps.commitRebuild.mockImplementationOnce(async (_id, _handoff, _meta, _signal, beforeCommit) => {
+      beforeCommit?.();
+      callerAbort.abort(new Error('caller cancelled during commit'));
+    });
+    const rebuilt = await createContextOverflowRollover(deps).prepareUnhealthySession(
+      's',
+      undefined,
+      true,
+      undefined,
+      undefined,
+      { signal: callerAbort.signal },
+    );
+    expect(rebuilt).toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
+  });
+
   it('does not publish a media handoff if the recovery commit fails', async () => {
     const deps = makeDeps([
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },

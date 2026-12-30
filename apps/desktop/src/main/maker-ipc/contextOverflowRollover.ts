@@ -1273,9 +1273,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     acpMediaRecovery?: AcpMediaRecovery,
     guard?: PrepareUnhealthySessionGuard,
   ): Promise<boolean> => {
+    const assertBeforeCommit = guard?.beforeCommit || guard?.signal
+      ? () => {
+          guard?.beforeCommit?.();
+          guard?.signal?.throwIfAborted();
+        }
+      : undefined;
     const assertCanMutate = async () => {
       await guard?.beforeMutation?.();
-      guard?.beforeCommit?.();
+      assertBeforeCommit?.();
       signal.throwIfAborted();
     };
     await deps.drainPersistQueue();
@@ -1399,7 +1405,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         sessionRow.clearedAt,
         sessionRow.sdkSessionId,
         signal,
-        ...(guard?.beforeCommit ? [guard.beforeCommit] : []),
+        ...(assertBeforeCommit ? [assertBeforeCommit] : []),
       );
       signal.throwIfAborted();
       deps.onRebuilt?.(sessionId);
@@ -1472,7 +1478,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
       ...((claudeInvalidImage || compactProxyRejected) && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
-    }, signal, ...(guard?.beforeCommit ? [guard.beforeCommit] : []));
+    }, signal, ...(assertBeforeCommit ? [assertBeforeCommit] : []));
     signal.throwIfAborted();
     if (accountReplay) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, accountReplay);
     else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
@@ -1679,12 +1685,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const normalizedGuard: PrepareUnhealthySessionGuard | undefined =
         typeof guard === 'function' ? { beforeCommit: guard } : guard;
       const controller = new AbortController();
-      const signal = normalizedGuard?.signal ? AbortSignal.any([controller.signal, normalizedGuard.signal]) : controller.signal;
       inFlight.set(sessionId, controller);
       try {
         return await deps.withCloseSuppressed(
           sessionId,
-          () => runPrepare(sessionId, signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery, normalizedGuard),
+          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery, normalizedGuard),
         );
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
