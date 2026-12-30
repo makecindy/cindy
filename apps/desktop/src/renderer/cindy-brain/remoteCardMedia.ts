@@ -17,7 +17,6 @@ function rewriteCss(css: string, deviceId: string): string {
   return css.replace(CSS_URL_RE, (_m, prefix: string, url: string) => prefix + toRemote(url, deviceId));
 }
 
-// Only pictures, sound and CSS backgrounds are rewritten. Text and serialized form values stay as the plugin wrote them.
 export function withRemoteCardMedia(html: string, deviceId: string): string {
   if (readMailCard(html)) return html;
   return html
