@@ -6,7 +6,8 @@ import { readNewTaskTeamDraft, type NewTaskTeamDraft } from '@/features/cc-agent
 
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
-  sanitizeLocalCustomModelGroupSelection,
+  isExpandedModelGroupId,
+  sanitizeLocalDraftModelGroupSelection,
   sanitizeModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups';
@@ -1765,8 +1766,36 @@ export function applyRemoteDraftModelGroupPreference(
     emit();
     return true;
   }
-  const valid = sanitizeLocalCustomModelGroupSelection(selection);
+  const valid = sanitizeLocalDraftModelGroupSelection(selection);
   if (!valid) return false;
+  if (isExpandedModelGroupId(valid.id)) {
+    const remoteChoice = currentDraft.remoteModelChoice;
+    const alreadyAttached =
+      currentDraft.modelGroup?.type === 'route'
+      && currentDraft.modelGroup.id === valid.id
+      && !currentDraft.modelGroup.deviceId
+      && currentDraft.pluginModel === null
+      && currentDraft.sourcePinned === false
+      && !currentDraft.pluginEngineSourcePinned
+      && (!remoteChoice || remoteChoice.sourcePinned === false)
+      && currentDraft.defaultTupleCustomized
+      && currentDraft.defaultTupleSelectionCustomized;
+    if (alreadyAttached) return false;
+    const next: NewMakerDraft = {
+      ...currentDraft,
+      modelGroup: valid,
+      pluginModel: null,
+      sourcePinned: false,
+      pluginEngineSourcePinned: false,
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+      ...(remoteChoice ? { remoteModelChoice: { ...remoteChoice, sourcePinned: false } } : {}),
+    };
+    currentDraft = next;
+    scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+    emit();
+    return true;
+  }
   const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
   const alreadyActive =
     currentDraft.modelGroup?.type === 'route'

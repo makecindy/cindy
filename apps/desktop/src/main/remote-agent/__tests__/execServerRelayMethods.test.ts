@@ -185,6 +185,18 @@ describe('exec-server relay connections that end during a request', () => {
       await vi.waitFor(() => expect(frames).toEqual([{ connId: 'c1', kind: 'close' }]));
     } finally { await close(); }
   });
+
+  it('does not warn or kill again when input errors after the connection ended', async () => {
+    const { relay, warn, close } = setup('normal');
+    try {
+      const [child] = spawned.children;
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'close' });
+      expect(spawned.killed).toBe(1);
+      expect(() => child.stdin.emit('error', Object.assign(new Error('fixture-detail'), { code: 'EPIPE' }))).not.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+      expect(spawned.killed).toBe(1);
+    } finally { await close(); }
+  });
 });
 
 describe('exec-server relay unsupported request log', () => {

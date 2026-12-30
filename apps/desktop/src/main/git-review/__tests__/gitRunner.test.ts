@@ -218,6 +218,62 @@ describe('git-review gitRunner', () => {
     }
   });
 
+  it.each([
+    ['reports success when output passes the limit after exit 0', 'after', 0],
+    ['reports the git failure when output passes the limit after a non-zero exit', 'after', 1],
+    ['stops git when output passes the limit before exit', 'before', null],
+  ] as const)('%s', async (_name, order, code) => {
+    vi.useFakeTimers();
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+      stdin: { end: vi.fn() }, kill: vi.fn() });
+    try {
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const outcome = runGit(['push'], { timeoutMs: 5_000, maxStdoutBytes: 8, settleAfterExit: true })
+        .then(result => ({ result }), (error: GitRunError) => ({ error }));
+      await vi.advanceTimersByTimeAsync(0);
+      child.stdout.emit('data', Buffer.from('pushed'));
+      child.stderr.emit('data', Buffer.from('from git'));
+      const overflow = () => child.stdout.emit('data', Buffer.from('background'));
+      if (order === 'before') overflow();
+      child.emit('exit', code, code === null ? 'SIGTERM' : null);
+      if (order === 'after') overflow();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const limit = 'git push exceeded stdout limit of 8 bytes';
+      if (code === 0) {
+        expect(await outcome).toEqual({ result: { exitCode: 0, stdout: 'pushed', stderr: 'from git' } });
+      } else {
+        const { error } = await outcome as { error: GitRunError };
+        expect(error).toMatchObject({ name: 'GitRunError', exitCode: code, stdout: 'pushed', stderr: 'from git' });
+        if (order === 'before') expect(error.message).toBe(limit);
+        else expect(error.message).not.toBe(limit);
+      }
+      expect(child.kill).toHaveBeenCalledTimes(order === 'before' ? 1 : 0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a read whose output passes the limit after exit 0', async () => {
+    vi.useFakeTimers();
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+      stdin: { end: vi.fn() }, kill: vi.fn() });
+    try {
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const outcome = expect(runGit(['status'], { maxStdoutBytes: 8, settleAfterExit: true, keepStdoutLimitAfterExit: true }))
+        .rejects.toMatchObject({ message: 'git status exceeded stdout limit of 8 bytes' });
+      await vi.advanceTimersByTimeAsync(0);
+      child.stdout.emit('data', Buffer.from('first'));
+      child.emit('exit', 0, null);
+      child.stdout.emit('data', Buffer.from('second'));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['complete', 'idle', 'absolute'] as const)('observes clone progress until %s', async (outcome) => {
     vi.useFakeTimers();
     try {

@@ -453,6 +453,7 @@
   ],
   "channels": [
     "agnes",
+    "ainestra-cloud",
     "aliyun-bailian-coding",
     "aliyun-bailian-token-plan",
     "aliyun-bailian-token-plan-cn",
@@ -465,6 +466,7 @@
     "hinoki",
     "iflytek-maas",
     "magpie",
+    "martllm",
     "minimax-cn",
     "minimax-global",
     "moonshot-kimi-cn",
@@ -479,6 +481,7 @@
     "stepfun-plan-cn",
     "tencent-tokenhub",
     "tokenrhythm",
+    "trustedrouter",
     "volcengine-agent-plan",
     "volcengine-api",
     "xd",

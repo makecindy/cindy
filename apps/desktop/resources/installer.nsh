@@ -9,16 +9,47 @@
 ; 行为零变化。
 !include "${BUILD_RESOURCES_DIR}\winget-shortcuts.nsh"
 !include "${BUILD_RESOURCES_DIR}\installer-directory.nsh"
+!include "${BUILD_RESOURCES_DIR}\installer-host-stop.nsh"
 
 !ifndef BUILD_UNINSTALLER
 !macro customInit
   !insertmacro cindyDirectoryInit
 !macroend
 
+!macro customUnInstallCheck
+  Call CindyHandleUninstallResultAndRecheck
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  Call CindyHandleUninstallResultAndRecheck
+!macroend
+
 ; Run only after the directory preflight, immediately before replacing the app.
 ; The upstream install section skips this hook in elevated inner instances;
 ; cindyDirectoryBeforeInstall invokes it for those instances instead.
 !macro customCheckAppRunning
+  StrCpy $cindyHostIntent "upgrade"
+  StrCpy $cindyHostDir "$INSTDIR"
+  Call CindyStopHostAtDir
+  StrCpy $R5 $cindyHostHandled
+  ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $R4 != ""
+  ${AndIf} $R4 != $INSTDIR
+    StrCpy $cindyHostDir $R4
+    Call CindyStopHostAtDir
+    ${IfThen} $cindyHostHandled == 1 ${|} StrCpy $R5 1 ${|}
+  ${EndIf}
+  ${If} $installMode == "all"
+    ReadRegStr $R3 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $R3 != ""
+    ${AndIf} $R3 != $INSTDIR
+    ${AndIf} $R3 != $R4
+      StrCpy $cindyHostDir $R3
+      Call CindyStopHostAtDir
+      ${IfThen} $cindyHostHandled == 1 ${|} StrCpy $R5 1 ${|}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == 0
   ; Check if the app is already running
   check_running:
     nsProcess::_FindProcess "${APP_EXECUTABLE_FILENAME}"
@@ -34,6 +65,7 @@
         Sleep 1000
         Goto check_running
     ${EndIf}
+  ${EndIf}
 
   ${If} ${isUpdated}
     ; winget passes --updated. Preserve existing links across old uninstallers,
@@ -53,6 +85,52 @@
   Delete "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${SHORTCUT_NAME}.lnk"
   ${EndIf}
 !macroend
+!else
+  !include "getProcessInfo.nsh"
+  Var pid
+  !macro customCheckAppRunning
+    StrCpy $cindyHostIntent "uninstall"
+    ${IfThen} ${isUpdated} ${|} StrCpy $cindyHostIntent "upgrade" ${|}
+    StrCpy $cindyHostDir "$INSTDIR"
+    Call un.CindyStopHostAtDir
+    ${If} $cindyHostHandled == 0
+    ${AndIf} $cindyHostCheckedDir == $INSTDIR
+      !insertmacro _CHECK_APP_RUNNING
+    ${EndIf}
+  !macroend
+  !macro customRemoveFiles
+    ${If} $cindyHostCheckedDir != $INSTDIR
+      StrCpy $cindyHostIntent "uninstall"
+      ${IfThen} ${isUpdated} ${|} StrCpy $cindyHostIntent "upgrade" ${|}
+      StrCpy $cindyHostDir "$INSTDIR"
+      Call un.CindyStopHostAtDir
+      ${If} $cindyHostHandled == 0
+        !insertmacro _CHECK_APP_RUNNING
+      ${EndIf}
+    ${EndIf}
+    StrCpy $cindyHostDir "$INSTDIR"
+    Call un.CindyProbeHostExe
+    ${If} $cindyHostProbeErr != 0
+      StrCpy $cindyHostExit "reopened"
+      !insertmacro cindyHostMessage cindyHostRestartRequired
+      MessageBox MB_OK|MB_ICONSTOP "$cindyHostMessage$\n($cindyHostExit / $cindyHostProbeErr)" /SD IDOK
+      SetErrorLevel 1602
+      Quit
+    ${EndIf}
+    ${If} ${isUpdated}
+      CreateDirectory "$PLUGINSDIR\old-install"
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+      ${If} $R0 != 0
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+      ${EndIf}
+    ${EndIf}
+    RMDir /r $INSTDIR
+  !macroend
 !endif
 
 !macro customInstall
