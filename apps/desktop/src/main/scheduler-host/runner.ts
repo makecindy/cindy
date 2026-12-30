@@ -21,6 +21,7 @@ import {
 import {
   assertScheduledHarnessSupported,
   formatScheduledModelSelectionFailure,
+  PiModelWindowConfirmationError,
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
@@ -3260,7 +3261,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
           reusedLiveSession = false;
         } else if (mustSyncReusedPiRoute) {
           const syncError = new Error(
-            `schedule Pi route sync failed before dispatch (model "${model}", provider "${reusedPiRouteProviderId ?? 'cindy'}"): ${err instanceof Error ? err.message : String(err)}`,
+            err instanceof PiModelWindowConfirmationError
+              ? `schedule Pi route sync failed before dispatch: ${err.message}`
+              : `schedule Pi route sync failed before dispatch (model "${model}", provider "${reusedPiRouteProviderId ?? 'cindy'}"): ${err instanceof Error ? err.message : String(err)}`,
             { cause: err },
           );
           await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, syncError, session.id);
