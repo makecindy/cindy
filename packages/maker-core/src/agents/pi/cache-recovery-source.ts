@@ -521,6 +521,7 @@ function installCindyCacheRecovery(pi) {
         let originalFullFingerprint;
         let originalIdentity;
         let thinkingTrial;
+        let thinkingProjection;
         let remainingThinking = [];
         let hasCache = false;
         let hasMixedStrict = false;
@@ -532,6 +533,13 @@ function installCindyCacheRecovery(pi) {
             && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
             if (mixedStrictRoutes.size >= 128) mixedStrictRoutes.delete(mixedStrictRoutes.values().next().value);
             mixedStrictRoutes.add(routeIdentity);
+          }
+        };
+        const learnThinking = (event) => {
+          if (thinkingProjection && event.type === 'done' && turn === owner && owner.valid
+            && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
+            if (rejectedThinkingByRoute.size >= 128) rejectedThinkingByRoute.delete(rejectedThinkingByRoute.keys().next().value);
+            rejectedThinkingByRoute.set(routeIdentity, thinkingProjection);
           }
         };
         const requestOptions = (trial) => ({ ...options,
@@ -557,7 +565,11 @@ function installCindyCacheRecovery(pi) {
                 owner.strictTrial = { identity: routeIdentity, fingerprint: originalFullFingerprint };
                 strictProjection = true;
               }
-              const projected = withoutThinking(finalPayload, replay, trial === 'thinking' ? thinkingTrial : rejectedThinking);
+              if (trial === 'thinking') {
+                owner.thinkingTrial = { identity: routeIdentity, fingerprint: originalFullFingerprint, rejected: thinkingTrial };
+                thinkingProjection = thinkingTrial;
+              }
+              const projected = withoutThinking(finalPayload, replay, thinkingProjection ?? rejectedThinking);
               const next = trial === 'strict' ? withoutStrict(projected)
                 : trial === 'cache' ? withoutCache(projected, fields) : projected;
               const cached = learned ? withoutCache(next, fields) : next;
@@ -571,6 +583,8 @@ function installCindyCacheRecovery(pi) {
             learnedStrict = hasMixedStrict && mixedStrictRoutes.has(routeIdentity);
             strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === routeIdentity
               && owner.strictTrial.fingerprint === fingerprint(finalPayload);
+            thinkingProjection = sameInput() && owner.thinkingTrial?.identity === routeIdentity
+              && owner.thinkingTrial.fingerprint === fingerprint(finalPayload) ? owner.thinkingTrial.rejected : undefined;
             const hasOpaqueThinking = remainingThinking.some(block => block.opaque);
             if ((hasCache || hasMixedStrict || hasOpaqueThinking) && sameInput() && !owner.attempted && requestModel?.id === model.id
               && requestModel?.api === model.api && requestModel?.baseUrl === model.baseUrl) {
@@ -578,7 +592,7 @@ function installCindyCacheRecovery(pi) {
               if (hasMixedStrict || hasOpaqueThinking) originalFullFingerprint = fingerprint(finalPayload);
               originalIdentity = currentIdentity;
             }
-            const projected = withoutThinking(finalPayload, replay, rejectedThinking);
+            const projected = withoutThinking(finalPayload, replay, thinkingProjection ?? rejectedThinking);
             const next = learned || owner.trialKey === key ? withoutCache(projected, fields) : projected;
             return hasMixedStrict && (learnedStrict || strictProjection) ? withoutStrict(next) : next;
           },
@@ -586,6 +600,7 @@ function installCindyCacheRecovery(pi) {
         for await (const event of invoke(requestOptions(false))) {
           if (event.type !== 'error') {
             learnStrict(event);
+            learnThinking(event);
             // A successful response start rules out retrying an in-stream failure.
             owner.safe = false;
             yield event;
@@ -617,15 +632,11 @@ function installCindyCacheRecovery(pi) {
               return;
             }
             learnStrict(retried);
-            if (trial !== 'strict' && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
+            learnThinking(retried);
+            if (trial === 'cache' && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
               && ['stop', 'toolUse'].includes(retried.message?.stopReason)) {
-              if (trial === 'thinking') {
-                if (rejectedThinkingByRoute.size >= 128) rejectedThinkingByRoute.delete(rejectedThinkingByRoute.keys().next().value);
-                rejectedThinkingByRoute.set(routeIdentity, thinkingTrial);
-              } else {
-                const record = remember(key, evidence, startedAt);
-                if (record) owner.learned.add(key);
-              }
+              const record = remember(key, evidence, startedAt);
+              if (record) owner.learned.add(key);
             }
             if (retried.type !== 'error') owner.safe = false;
             yield retried.type === 'error'

@@ -26,7 +26,7 @@ function responses() {
 }
 
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
-  it.each(['recover', 'ordinary-error', 'second-rejection'])('handles resumed opaque thinking over Chat Completions (%s)', async mode => {
+  it.each(['recover', 'transient-retry', 'ordinary-error', 'second-rejection'])('handles resumed opaque thinking over Chat Completions (%s)', async mode => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-thinking-'));
     const home = path.join(root, 'agent');
     const instructions = path.join(root, 'AGENTS.md');
@@ -41,13 +41,19 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       const payload = JSON.parse(raw);
       received.push(payload);
       const changed = JSON.stringify(payload.messages[0]).includes('after resume');
-      if (changed && (mode !== 'recover' || JSON.stringify(payload.messages).includes('opaque-before-resume'))) {
+      if (changed && (mode === 'ordinary-error' || mode === 'second-rejection'
+        || JSON.stringify(payload.messages).includes('opaque-before-resume'))) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: {
           type: 'invalid_request_body',
           param: mode === 'ordinary-error' ? 'temperature' : undefined,
           message: mode === 'ordinary-error' ? 'Invalid temperature' : rejected,
         } }));
+        return;
+      }
+      if (mode === 'transient-retry' && received.length === 4) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temporary gateway failure' } }));
         return;
       }
       const first = received.length === 1;
@@ -106,26 +112,30 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       expect(JSON.stringify(received[2].messages[0])).toContain('after resume');
       expect(JSON.stringify(received[2].messages)).toContain('opaque-before-resume-2');
       expect(resumed.filter(event => event.type === 'tool_result')).toEqual([]);
-      if (mode !== 'recover') {
+      if (mode === 'ordinary-error' || mode === 'second-rejection') {
         const text = mode === 'ordinary-error' ? 'Invalid temperature' : rejected;
         expect(resumed.find(event => event.type === 'error')?.data).toMatchObject({ sdkError: expect.stringContaining(text) });
         expect(received).toHaveLength(mode === 'ordinary-error' ? 3 : 4);
         if (mode === 'second-rejection') expect(JSON.stringify(received[3].messages)).not.toContain('opaque-before-resume');
         return;
       }
-      expect(resumed.filter(event => event.type === 'error')).toEqual([]);
-      expect(received).toHaveLength(4);
+      const transient = mode === 'transient-retry';
+      expect(resumed.filter(event => event.type === 'error').map(event => event.data)).toEqual(
+        transient ? [expect.objectContaining({ isTerminal: false, willRetry: true, sdkError: expect.stringContaining('502:') })] : [],
+      );
+      expect(received).toHaveLength(transient ? 5 : 4);
       const retried = JSON.parse(JSON.stringify(received[2]));
       for (const message of retried.messages) {
         delete message.reasoning_opaque;
         delete message.reasoning_content;
       }
       expect(received[3]).toEqual(retried);
+      if (transient) expect(received[4]).toEqual(retried);
       expect(JSON.stringify(received[3].messages)).toContain('SYNTHETIC_TOOL_RESULT');
       expect((await send('One more turn')).filter(event => event.type === 'error' || event.type === 'tool_result')).toEqual([]);
-      expect(received).toHaveLength(5);
-      expect(JSON.stringify(received[4].messages)).toContain('opaque-after-resume');
-      expect(JSON.stringify(received[4].messages)).not.toContain('opaque-before-resume');
+      expect(received).toHaveLength(transient ? 6 : 5);
+      expect(JSON.stringify(received.at(-1).messages)).toContain('opaque-after-resume');
+      expect(JSON.stringify(received.at(-1).messages)).not.toContain('opaque-before-resume');
       expect(readFileSync(transcript, 'utf8')).toContain('opaque-before-resume');
     } finally {
       await handle?.close();
