@@ -1,3 +1,4 @@
+import type { GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import {
   GUEST_ADOPTION_ITEMS,
   isGuestAdoptionObserve,
@@ -38,7 +39,7 @@ export interface GuestAdoptionCoreDeps {
   hasPendingDatabasePublication(ownerId: string): boolean;
   isOwnerDbOpen(ownerId: string): boolean;
   countMemoryFiles(ownerId: string): number;
-  copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<void>;
+  copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<readonly GuestAdoptionWorkspace[] | void>;
   discardCopiedOwnerFiles(ownerId: string): Promise<void>;
   forgetCopiedOwnerFiles(ownerId: string): Promise<void>;
   inspectNativeSubscriptions(ownerId: string): number | null;
@@ -371,7 +372,7 @@ async function applyAdoption(
     report('files', 0);
     let ambiguousFailureCode: string | null = null;
     try {
-      await atStep('files', () =>
+      const workspaces = await atStep('files', () =>
         deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
           projects: selection.projects,
           memory: selection.memory,
@@ -380,6 +381,7 @@ async function applyAdoption(
       );
       await atStep('database', () =>
         adoptDatabase(deps, ownerId, selection, {
+          ...(workspaces?.length ? { workspaces } : {}),
           replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
           onProgress: (phase, fraction) => {
             if (phase !== 'publishing') report(phase, fraction);

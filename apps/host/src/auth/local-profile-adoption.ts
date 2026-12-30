@@ -8,6 +8,7 @@ import {
   forgetGuestOwnerFileCopies,
   type GuestAdoptionFileSelection,
 } from '../../../desktop/src/main/guestAdoptionFiles.js';
+import type { GuestAdoptionWorkspace } from '../../../desktop/src/main/guestAdoptionPaths.js';
 import type { GuestAdoptionDbSelection } from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
 import {
   adoptLocalProfileDatabase,
@@ -70,9 +71,9 @@ function wrapMigrationFs(
     },
     ...(base.pruneDatabase
       ? {
-          pruneDatabase: async (file, selection, onProgress) => {
+          pruneDatabase: async (file, selection, onProgress, workspaces) => {
             assertWritable();
-            await base.pruneDatabase!(file, selection, onProgress);
+            await base.pruneDatabase!(file, selection, onProgress, workspaces);
             assertWritable();
           },
         }
@@ -219,36 +220,36 @@ export async function adoptHostLocalProfileForCloudOwner(
     }
   }
 
-  let copiedOwnerFiles = false;
+  let workspaces: readonly GuestAdoptionWorkspace[] | undefined;
   if (
     sourceExists &&
     (fileSelection.projects || fileSelection.memory || fileSelection.partners) &&
     fs.existsSync(ownerScopedPath(userDataDir, LOCAL_PROFILE_DATA_OWNER_ID))
   ) {
     assertWritable();
-    await copyFiles(
+    workspaces = await copyFiles(
       userDataDir,
       LOCAL_PROFILE_DATA_OWNER_ID,
       normalizedOwnerId,
       fileSelection,
       assertWritable,
     );
-    copiedOwnerFiles = true;
     assertWritable();
   }
 
   assertWritable();
   const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps, {
     ...(dbSelection ? { selection: dbSelection } : {}),
+    ...(workspaces?.length ? { workspaces } : {}),
   });
   if (result.status === 'adopted' || result.status === 'target-exists') {
-    if (copiedOwnerFiles && isWritable(assertWritable)) {
+    if (workspaces && isWritable(assertWritable)) {
       await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
     }
     return result;
   }
 
-  if (copiedOwnerFiles && isWritable(assertWritable)) {
+  if (workspaces && isWritable(assertWritable)) {
     await discardFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
   }
   return result;

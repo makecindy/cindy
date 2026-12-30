@@ -87,6 +87,12 @@ function readSessions(dbFile: string): Array<{ id: string; title: string }> {
 test('adopts local DB, owner files, and custom provider keys without loss or duplication and isolates other owners', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-adopt-');
   const { localDbPath } = seedLocalProfileData(profileDir);
+  const legacy = createBetterSqliteDatabase(localDbPath);
+  try {
+    legacy.exec("CREATE TABLE bot_groups (id TEXT PRIMARY KEY); INSERT INTO bot_groups VALUES ('legacy-group')");
+  } finally {
+    legacy.close();
+  }
 
   const first = await adoptHostLocalProfileForCloudOwner({
     userDataDir: profileDir,
@@ -98,6 +104,12 @@ test('adopts local DB, owner files, and custom provider keys without loss or dup
   const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-a');
   assert.equal(fs.existsSync(localDbPath), true);
   assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+  const adopted = createBetterSqliteDatabase(cloudDbPath, { readonly: true, fileMustExist: true });
+  try {
+    assert.deepEqual(adopted.prepare('SELECT id FROM bot_groups').all(), [{ id: 'legacy-group' }]);
+  } finally {
+    adopted.close();
+  }
   assert.deepEqual(
     JSON.parse(fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'memory-settings.json'), 'utf8')),
     { maker: true, codex: true },
@@ -142,6 +154,59 @@ test('adopts local DB, owner files, and custom provider keys without loss or dup
     false,
   );
   assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-owner-b', 'memory-settings.json')), false);
+});
+
+test('full Host adoption remaps group project directories only where buddy files were copied', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-group-adopt-');
+  const { localDbPath } = seedLocalProfileData(profileDir);
+  const sourceBot = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1');
+  const targetBot = ownerScopedPath(profileDir, 'cloud-owner-a', 'bots', 'bot-local-1');
+  const external = path.join(profileDir, 'external');
+  const link = path.join(sourceBot, 'linked');
+  const skipped = path.join(sourceBot, 'cache.tmp');
+  fs.mkdirSync(external);
+  fs.mkdirSync(skipped);
+  fs.mkdirSync(path.join(sourceBot, 'linked-sibling'));
+  fs.symlinkSync(external, link, 'junction');
+  const rows = [
+    { id: 'copied', project_dir: sourceBot },
+    { id: 'excluded', project_dir: path.join(link, 'nested') },
+    { id: 'external', project_dir: external },
+    { id: 'sibling', project_dir: path.join(sourceBot, 'linked-sibling') },
+    { id: 'skipped', project_dir: skipped },
+    { id: 'similar-root', project_dir: `${sourceBot}-other` },
+  ];
+  const source = createBetterSqliteDatabase(localDbPath);
+  try {
+    source.exec('CREATE TABLE bot_groups (id TEXT PRIMARY KEY, project_dir TEXT)');
+    const insert = source.prepare('INSERT INTO bot_groups (id, project_dir) VALUES (?, ?)');
+    for (const { id, project_dir } of rows) insert.run(id, project_dir);
+  } finally {
+    source.close();
+  }
+
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-owner-a',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  const target = createBetterSqliteDatabase(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-a'), { readonly: true, fileMustExist: true });
+  try {
+    const adopted = target.prepare('SELECT id, project_dir FROM bot_groups ORDER BY id').all();
+    const expected = rows.map((row) => {
+      if (row.id === 'copied') return { ...row, project_dir: targetBot };
+      if (row.id === 'sibling') return { ...row, project_dir: path.join(targetBot, 'linked-sibling') };
+      return row;
+    });
+    assert.deepEqual(adopted, expected.toSorted((a, b) => a.id.localeCompare(b.id)));
+    assert.equal(fs.existsSync(path.join(targetBot, 'config.json')), true);
+    assert.equal(fs.existsSync(path.join(targetBot, 'linked-sibling')), true);
+    assert.equal(fs.existsSync(path.join(targetBot, 'linked')), false);
+    assert.equal(fs.existsSync(path.join(targetBot, 'cache.tmp')), false);
+  } finally {
+    target.close();
+  }
 });
 
 test('interrupted mid-claim adoption cleans up and succeeds on retry with zero loss and zero duplication', async (t) => {
