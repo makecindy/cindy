@@ -18,7 +18,7 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
-const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
+const { openToOtherUsers, releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
@@ -345,7 +345,7 @@ exec ./bin/node ./bin/unattended-assistant.mjs ${action}
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
   await writeChecksums(staging, preserveBundles);
-  await fs.chmod(staging, 0o755);
+  openToOtherUsers(staging);
   await fs.rename(staging, output);
   console.log(`Built Cindy Host ${metadata.version} for ${platformKey}: ${output}`);
 } catch (error) {

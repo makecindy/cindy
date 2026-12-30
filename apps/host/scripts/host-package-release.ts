@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, readdirSync } from 'node:fs';
+import { chmodSync, createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { copyFile, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -48,18 +48,25 @@ export async function writeChecksums(root: string, bundles = false) {
   return hashes;
 }
 
-export function assertOpenToOtherUsers(root: string) {
+function* closedToOtherUsers(root: string) {
   if (process.platform === 'win32') return;
-  const blocked: string[] = [];
   const pending = [root];
   for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
     const stat = lstatSync(file);
     if (stat.isSymbolicLink()) continue;
-    const needed = stat.isDirectory() || stat.mode & 0o100 ? 0o555 : 0o444;
-    if ((stat.mode & needed) !== needed)
-      blocked.push(`${path.relative(root, file) || '.'} (${(stat.mode & 0o777).toString(8)})`);
+    const mode = stat.mode & 0o7777;
+    const needed = stat.isDirectory() || mode & 0o100 ? 0o555 : 0o444;
+    if ((mode & needed) !== needed) yield { file, mode, needed };
     if (stat.isDirectory()) for (const name of readdirSync(file)) pending.push(path.join(file, name));
   }
+}
+
+export function openToOtherUsers(root: string) {
+  for (const { file, mode, needed } of closedToOtherUsers(root)) chmodSync(file, mode | needed);
+}
+
+export function assertOpenToOtherUsers(root: string) {
+  const blocked = Array.from(closedToOtherUsers(root), ({ file, mode }) => `${path.relative(root, file) || '.'} (${mode.toString(8)})`);
   if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
 }
 

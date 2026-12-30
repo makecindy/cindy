@@ -16,7 +16,7 @@ import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs'
 import { coldStartVerifier, checksumPin, treeObserverHeaderMatches, verifyHostRelease } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
-import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
+import { openToOtherUsers, writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
 import { stageHostTreeObserver } from '../../apps/host/scripts/host-package-tree-observer.ts';
 import { inspectTreeObserverExecutable } from '../../apps/host/src/agent/wave4/maintenanceTreeObserverExecutableCore.ts';
 
@@ -242,15 +242,15 @@ test('untrusted signature, stale Desktop bundle and source replacement fail clos
 test('a Host that other users cannot open is refused by path, and opening it keeps the checksum and signature', async t => {
   if (process.platform === 'win32') return t.skip('no POSIX permissions');
   const f = await fixture(t);
-  for (const [name, mode] of [['.', 0o700], ['bin', 0o711], [join('bin', 'host.mjs'), 0o600], [join('bin', 'node'), 0o744]] as const) {
+  for (const [name, mode, opened] of [['.', 0o700, 0o755], ['bin', 0o711, 0o755], [join('bin', 'host.mjs'), 0o600, 0o644], [join('bin', 'node'), 0o744, 0o755]] as const) {
     const file = join(f.root, name);
-    const opened = fs.statSync(file).mode;
     fs.chmodSync(file, mode);
     await writeChecksums(f.root);
     assert.deepEqual(f.select().pin, f.build.pin);
     await assert.rejects(f.stage(), (error: Error) => error.message.endsWith(`: ${name} (${mode.toString(8)})`), name);
     fs.rmSync(f.installed, { recursive: true });
-    fs.chmodSync(file, opened);
+    openToOtherUsers(f.root);
+    assert.equal(fs.statSync(file).mode & 0o777, opened, name);
   }
   await f.stage();
   (await f.verify())();
