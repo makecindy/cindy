@@ -291,7 +291,7 @@ async function writeClaudeJsonlInConfigDir(
   return filePath;
 }
 
-async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => Promise<void>) {
+async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>, sqlite: Database.Database) => Promise<void>) {
   const sqlite = new Database(':memory:');
   configureOwnerContext({ read: () => ({ dataOwnerId: 'fixture-owner', generation: 1, boundaryPending: false }),
     fallbackBaseDir: () => userDataDirRef.current });
@@ -312,7 +312,7 @@ async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => 
     ]).run();
     snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
     configureForkTargetAdmission(async target => target);
-    await operation(db);
+    await operation(db, sqlite);
   } finally {
     await snapshotClient?.dispose(); snapshotClient = null; sqlite.close();
     configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
@@ -324,6 +324,35 @@ const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, acti
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
 
 describe('recoverable fork requests', () => {
+  it('rejects an oversized side chat before reserving the child or forking native history', async () => {
+    await withForkReceiptDb(async (db, sqlite) => {
+      sqlite.function('octet_length', value =>
+        value === '"question"' || value === '"answer"' ? 140 * 1024 * 1024 : 0);
+      const childId = randomUUID();
+      await expect(createSideChat('src-session', childId)).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(db.select().from(messages).all()).toHaveLength(3);
+      const directory = ownerScopedPath('side-chat-requests');
+      expect(syncFs.existsSync(directory) ? syncFs.readdirSync(directory) : []).toEqual([]);
+    });
+  });
+
+  it('only charges visible rows strictly before the fork boundary, including rowid ties', async () => {
+    await withForkReceiptDb(async (db, sqlite) => {
+      sqlite.function('octet_length', value => value === '"excluded turn"' ? 300 * 1024 * 1024 : 0);
+      db.update(messages).set({ createdAt: 101 }).where(eq(messages.id, 'next')).run();
+      db.insert(messages).values([
+        { id: 'old', clientId: 'old', sessionId: 'src-session', role: 'tool_use', content: '"excluded turn"', createdAt: 50 },
+        { id: 'gone', clientId: 'gone', sessionId: 'src-session', role: 'tool_use', content: '"excluded turn"', createdAt: 99, rewindAt: 100 },
+      ]).run();
+      db.update(sessions).set({ clearedAt: 50 }).where(eq(sessions.id, 'src-session')).run();
+      const child = await createSideChat('src-session', randomUUID());
+      expect(db.select({ content: messages.content }).from(messages).where(eq(messages.sessionId, child.id)).orderBy(messages.createdAt).all())
+        .toEqual([{ content: '"question"' }, { content: '"answer"' }]);
+    });
+  });
+
   it.each(['owners', 'owner', 'requests'])('refuses fork receipts under a linked %s directory', async level => {
     await withForkReceiptDb(async db => {
       const requests = ownerScopedPath('fork-requests');
