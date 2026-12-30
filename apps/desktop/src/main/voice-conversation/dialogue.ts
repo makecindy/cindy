@@ -71,6 +71,20 @@ import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 const log = createLogger('voice-conversation');
+const PROBE_WARNING_INTERVAL_MS = 60_000;
+const lastProbeWarnings = new Map<string, number>();
+
+function warnRemoteSpeechProbe(error: unknown): void {
+  const message = error instanceof Error ? error.message : undefined;
+  const code = message === 'REMOTE_TEXT_TIMEOUT' || message === 'REMOTE_TEXT_UNSUPPORTED' ||
+    message === 'REMOTE_TEXT_UNAVAILABLE' ? message : 'REMOTE_TEXT_UNKNOWN';
+  const now = Date.now();
+  const last = lastProbeWarnings.get(code);
+  if (last !== undefined && now >= last && now - last < PROBE_WARNING_INTERVAL_MS) return;
+  lastProbeWarnings.set(code, now);
+  log.warn('remote speech probe failed', { code });
+}
+
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
@@ -759,7 +773,8 @@ export class CompanionCallDialogue {
       if (typeof binding !== 'string' && binding.agentDeviceId) {
         try {
           await probeRemoteText(binding.agentDeviceId);
-        } catch {
+        } catch (error) {
+          warnRemoteSpeechProbe(error);
           throw new Error('call_model_unavailable');
         }
         this.assertActive();

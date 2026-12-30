@@ -909,12 +909,30 @@ it.each(['REMOTE_TEXT_UNSUPPORTED', 'REMOTE_TEXT_UNAVAILABLE', 'REMOTE_TEXT_TIME
     h.probe.mockRejectedValueOnce(new Error(reason));
     await expect(start()).rejects.toThrow('call_model_unavailable');
     expect(h.probe).toHaveBeenCalledOnce();
+    expect(h.warn).toHaveBeenCalledWith('remote speech probe failed', { code: reason });
     expect(storedRecord()).toBeUndefined();
     expect(h.emit).not.toHaveBeenCalled();
     expect(h.remote).not.toHaveBeenCalled();
     expect(h.generate).not.toHaveBeenCalled();
   },
 );
+
+it('redacts unexpected probe failures and throttles repeated attempts across calls', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  for (const error of [new Error('REMOTE_TEXT_TIMEOUT: private details'), 'private details']) {
+    h.probe.mockRejectedValueOnce(error);
+    await expect(start()).rejects.toThrow('call_model_unavailable');
+  }
+  expect(h.warn).toHaveBeenCalledExactlyOnceWith('remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  h.probe.mockRejectedValueOnce(new Error('private details'));
+  await expect(start()).rejects.toThrow('call_model_unavailable');
+  expect(h.warn.mock.calls).toEqual([
+    ['remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' }],
+    ['remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' }],
+  ]);
+  expect(storedRecord()).toBeUndefined();
+});
 
 it('generates a speech reply once on the model computer without local generation', async () => {
   h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
