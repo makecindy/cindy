@@ -7,7 +7,7 @@ import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/session
 import { readProviderLocalLoadRoutes } from '../../../desktop/src/main/provider-group/localLoadRoutes.js';
 import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import { createProviderGroupHostInputs, type ProviderGroupOwnerServices } from '../agent/wave4/providerGroup/hostInputsCore.js';
-import type { ProviderGroupGoalSource } from '../agent/wave4/providerGroup/ownerLoadCore.js';
+import type { ProviderGroupEligibilitySources, ProviderGroupGoalSource } from '../agent/wave4/providerGroup/ownerLoadCore.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage, readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 import { readHostDeviceName } from '../platform/machine-status.js';
@@ -27,6 +27,25 @@ export interface ProviderGroupOwnerHostServices {
   codexRuntime(): ProviderGroupOwnerServices['codexRuntime'];
   goal?(): ProviderGroupGoalSource | null;
   companionShadow?(): ((botId: string) => boolean) | null;
+}
+
+type EligibilityCoordinator = ReturnType<SharedWiringServices['inputQueue']['orcaCoordinator']>;
+
+export function hostProviderGroupEligibility(
+  coordinator: () => EligibilityCoordinator | null,
+  hosts: { goal?(): ProviderGroupGoalSource | null; companionShadow?(): ((botId: string) => boolean) | null },
+): Omit<ProviderGroupEligibilitySources, 'ownerKey'> {
+  return {
+    isPaused: sessionId => coordinator()?.isExecutionPaused(sessionId) ?? true,
+    readSession: sessionId => getSessionRowSnapshot(sessionId),
+    isShared: sessionId => isSessionSharedTaskActive(sessionId),
+    goal: () => hosts.goal?.() ?? null,
+    companionShadow: () => hosts.companionShadow?.() ?? null,
+    readCompanion: (sessionId, isShadowed) => readCompanionFailoverSnapshot(sessionId, isShadowed),
+    ownsCompanionInput: (sessionId, context) => (context.kind === 'failure' || context.kind === 'before-send')
+      && (coordinator()?.ownsCompanionProviderGroupInput(sessionId, context) ?? false),
+    ownsScheduledQuotaInput: (sessionId, clientId) => !!coordinator()?.scheduledQuotaOrigin(sessionId, clientId),
+  };
 }
 
 export function hostProviderGroupInputs(
@@ -58,17 +77,7 @@ export function hostProviderGroupInputs(
     readSessionRow: sessionId => readProviderGroupSessionRow(getDbClient().drizzle, sessionId, true),
     readPoolView: providerId => readDefaultSubscriptionPoolView(providerId, { localView: true }),
     readLocalLoadRoutes: sessionIds => readProviderLocalLoadRoutes(getDbClient().drizzle, sessionIds),
-    eligibility: {
-      isPaused: sessionId => coordinator()?.isExecutionPaused(sessionId) ?? true,
-      readSession: sessionId => getSessionRowSnapshot(sessionId),
-      isShared: sessionId => isSessionSharedTaskActive(sessionId),
-      goal: () => hosts.goal?.() ?? null,
-      companionShadow: () => hosts.companionShadow?.() ?? null,
-      readCompanion: (sessionId, isShadowed) => readCompanionFailoverSnapshot(sessionId, isShadowed),
-      ownsCompanionInput: (sessionId, context) => (context.kind === 'failure' || context.kind === 'before-send')
-        && (coordinator()?.ownsCompanionProviderGroupInput(sessionId, context) ?? false),
-      ownsScheduledQuotaInput: (sessionId, clientId) => !!coordinator()?.scheduledQuotaOrigin(sessionId, clientId),
-    },
+    eligibility: hostProviderGroupEligibility(coordinator, hosts),
     ownerKey: activeOwnerScopeKey,
     currentDeviceId: () => services.currentDeviceId,
     credentials: authorize => services.captureOwnerCredentials?.('codec', authorize) ?? null,

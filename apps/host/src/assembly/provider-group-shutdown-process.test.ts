@@ -10,9 +10,9 @@ import { controlRequest, requestHostStop } from '../control.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { awaitCondition, dedicatedHostProfile, launchUnsupervisedRealHost, prepareLocalProfileSession, waitForRuntimeState } from '../test-support/workspace-maintenance-real-host-fixture.js';
 
-const switchedOn = [fileURLToPath(new URL('../test-support/provider-group-switched-on-loader.ts', import.meta.url))];
+const observed = [fileURLToPath(new URL('../test-support/provider-group-real-host-loader.ts', import.meta.url))];
 
-test('the real Host with the provider group switched on closes the group while the account is still signed in, then exits cleanly', { timeout: 240_000 }, async context => {
+test('the real Host closes the provider group while the account is still signed in, then exits cleanly', { timeout: 240_000 }, async context => {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'cindy-group-shutdown-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -22,7 +22,7 @@ test('the real Host with the provider group switched on closes the group while t
   const file = path.join(root, 'steps.jsonl');
   const steps = () => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { step: string; mode: string }) : [];
   const windowSpki = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
-  const host = await launchUnsupervisedRealHost({ t, profileDir: profile, windowSpki, preload: switchedOn, env: { CINDY_TEST_GROUP_STEPS: file } });
+  const host = await launchUnsupervisedRealHost({ t, profileDir: profile, windowSpki, preload: observed, env: { CINDY_TEST_GROUP_STEPS: file } });
   await waitForRuntimeState(profile, host.endpoint.instanceId, ['ready'], 150_000);
   const state = await controlRequest(profile, host.endpoint, '/api/auth/state', {}) as { mode: string };
   assert.equal(state.mode, 'local', host.getLogs());

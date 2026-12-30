@@ -1,4 +1,7 @@
-import type { HostIpcEntry, HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC_ENTRIES,
+  type HostIpcEntry, type HostIpcHandlerContext,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
@@ -22,22 +25,9 @@ import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { requireHostWindowBinding } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from './index.js';
 
-export const PROVIDER_GROUP_COMMAND_CHANNEL = 'provider-group:command';
-
-export const PROVIDER_GROUP_HOST_READ_ACTIONS = [
-  'list', 'session-group', 'rebalance-suggestion', 'account-list', 'account-detail', 'get', 'candidates', 'remote-view',
-] as const;
-
-export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = {
-  channel: PROVIDER_GROUP_COMMAND_CHANNEL,
-  contractVersion: 1,
-  audience: ['local'],
-  access: 'write',
-  readActions: PROVIDER_GROUP_HOST_READ_ACTIONS,
-  sender: 'trusted-app-renderer',
-  params: [{ type: 'json' }],
-  result: { type: 'json' },
-};
+export { PROVIDER_GROUP_HOST_READ_ACTIONS };
+export const PROVIDER_GROUP_COMMAND_CHANNEL = PROVIDER_GROUP_HOST_COMMAND;
+export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = PROVIDER_GROUP_IPC_ENTRIES[0];
 
 export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
   family: 'provider-group',

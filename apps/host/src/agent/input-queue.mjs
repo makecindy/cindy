@@ -1558,6 +1558,7 @@ export function createInputQueue(deps) {
         const landed = history.drain().then(() => Boolean(persistId) && !history.hasFailedWrites(), () => false);
         return { persistId, landed, isCurrent };
       },
+      heldRecovery: () => autoResume.heldRecovery,
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
       sessionControlCommand(id, work, options) {

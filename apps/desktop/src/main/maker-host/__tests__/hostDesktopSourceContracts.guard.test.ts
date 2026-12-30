@@ -1797,6 +1797,8 @@ describe('Desktop provider writers', () => {
     });
   }
 
+  const MAIN_GROUP_CUTOVER = /^(const providerGroupCutover = createHostProviderGroupCutover\(\{\n(?: {2}\S.*\n)+\})\);$/m;
+
   function hostDormantOwnerReachabilityProblem(files: Map<string, string>, graph: HostImportGraphEntry[]): string | null {
     const importersOf = (target: string, fallback: RegExp) => graph
       .filter(({ raw, resolved }) => resolved.includes(target) || raw.some(name => fallback.test(name)))
@@ -1827,27 +1829,32 @@ describe('Desktop provider writers', () => {
     const cutoverSource = files.get(cutover) ?? '';
     if (!/const host = evidence\.entries\.some\(entry => entry\.channel === GROUP_COMMAND\) \? createHostProviderGroupHost\(\) : null;/.test(cutoverSource)
       || (cutoverSource.match(/\bcreateHostProviderGroupHost\(/g)?.length ?? 0) !== 1
-      || !/evidence: HostProviderGroupCutoverEvidence = \{ entries: HOST_IPC_ENTRIES \}/.test(cutoverSource)) {
-      return 'the cutover must build the group owner once, and only when the contract declares the group command';
+      || !/^const PRODUCTION: HostProviderGroupCutoverEvidence = \{ entries: HOST_IPC_ENTRIES, executionGate: \{ open: \(\) => true \} \};$/m.test(cutoverSource)
+      || !/^ {2}evidence: HostProviderGroupCutoverEvidence = PRODUCTION,$/m.test(cutoverSource)) {
+      return 'the cutover must build the group owner once, only when the contract declares the group command, and open it by the product contract alone';
     }
     const cutoverUsers = [...files.entries()]
       .filter(([file, text]) => file !== cutover && /\bcreateHostProviderGroupCutover\b|\/provider-group-cutover(\.[cm]?[jt]s)?['"]/.test(text))
       .map(([file]) => file).sort();
     if (JSON.stringify(cutoverUsers) !== JSON.stringify(['main.ts'])
-      || !/^const providerGroupCutover = createHostProviderGroupCutover\(\);$/m.test(files.get('main.ts') ?? '')
+      || !MAIN_GROUP_CUTOVER.test(files.get('main.ts') ?? '')
       || (files.get('main.ts')?.match(/\bcreateHostProviderGroupCutover\(/g)?.length ?? 0) !== 1) {
       return `main.ts alone builds the group cutover, once and with the product's own evidence, got ${JSON.stringify(cutoverUsers)}`;
     }
     const familyImporters = importersOf('assembly/provider-group/provider-group', /(^|\/)provider-group\/provider-group(\.[cm]?[jt]s)?$/);
-    if (JSON.stringify(familyImporters) !== JSON.stringify(['assembly/provider-group/provider-group-host.ts'])) {
-      return `dormant provider-group family helper must be imported only by the dormant host factory, got ${JSON.stringify(familyImporters)}`;
+    const familyUsers = JSON.stringify(['assembly/provider-group/provider-group-host.ts', 'assembly/wiring/index.ts']);
+    if (JSON.stringify(familyImporters) !== familyUsers) {
+      return `the provider-group family helper must be imported only by the host factory and the production wiring, got ${JSON.stringify(familyImporters)}`;
     }
     const familyCallers = [...files.entries()]
       .filter(([file, text]) => file !== 'assembly/provider-group/provider-group.ts'
         && /\b(wireProviderGroupFamily|registerHostProviderGroupOwner)\b/.test(text))
       .map(([file]) => file).sort();
-    if (JSON.stringify(familyCallers) !== JSON.stringify(['assembly/provider-group/provider-group-host.ts'])) {
-      return `dormant provider-group family callers must be only the dormant host factory, got ${JSON.stringify(familyCallers)}`;
+    if (JSON.stringify(familyCallers) !== familyUsers) {
+      return `the provider-group family must be used only by the host factory and the production wiring, got ${JSON.stringify(familyCallers)}`;
+    }
+    if ((files.get('assembly/wiring/index.ts') ?? '').split('...wireProviderGroupFamily(ports),').length !== 2) {
+      return 'the production wiring must hand the provider-group family to the channel exactly once';
     }
     const lifecycleImporters = importersOf('assembly/provider-group/owner-lifecycle', /(^|\/)owner-lifecycle(\.[cm]?[jt]s)?$/);
     if (JSON.stringify(lifecycleImporters) !== JSON.stringify([
@@ -1994,12 +2001,12 @@ describe('Desktop provider writers', () => {
       'main imports share-read': mutate('main.ts', text => `import { createHostGroupShareRead } from './assembly/provider-group-share-read.js';\n${text}`),
       'active assembly calls createHostGroupShareRead': mutate('assembly/provider-group-wiring.ts', text => `${text}\ncreateHostGroupShareRead;`),
       'main imports dormant top-level host factory': mutate('main.ts', text => `import { createHostProviderGroupHost } from './assembly/provider-group/provider-group-host.js';\n${text}`),
-      'main opens the groups with evidence of its own': mutate('main.ts', text => text.replace('= createHostProviderGroupCutover();', '= createHostProviderGroupCutover({ entries: [{ channel: "provider-group:command" }] });')),
+      'main opens the groups with evidence of its own': mutate('main.ts', text => text.replace(MAIN_GROUP_CUTOVER, '$1, { entries: [{ channel: "provider-group:command" }] });')),
       'main builds a second cutover': mutate('main.ts', text => `${text}\nvoid createHostProviderGroupCutover();`),
       'another module builds the cutover': mutate('assembly/wiring/index.ts', text => `import { createHostProviderGroupCutover } from '../provider-group/provider-group-cutover.js';\n${text}`),
       'the cutover builds the owner while the contract is silent': mutate('assembly/provider-group/provider-group-cutover.ts', text => text.replace('evidence.entries.some(entry => entry.channel === GROUP_COMMAND) ? ', 'true ? ')),
       'main imports dormant owner directly': mutate('main.ts', text => `import { wireHostProviderGroupOwner } from './assembly/provider-group-owner.js';\n${text}`),
-      'production wiring imports dormant family': mutate('assembly/wiring/index.ts', text => `import { wireProviderGroupFamily } from '../provider-group/provider-group.js';\n${text}`),
+      'production wiring drops the group family': mutate('assembly/wiring/index.ts', text => text.replace('    ...wireProviderGroupFamily(ports),\n', '')),
       'shared model tasks load the dormant owner': mutate('assembly/shared-model-source.ts', text => `import { wireHostProviderGroupOwner } from './provider-group-owner.js';\n${text}`),
       'shared model tasks load the group storage': mutate('assembly/shared-model-source.ts', text => `import { createHostGroupStorage } from './provider-group-storage.js';\n${text}`),
       'share-read wires guestEvents': mutate('assembly/provider-group-share-read.ts', text => `${text}\nvoid guestEvents;`),

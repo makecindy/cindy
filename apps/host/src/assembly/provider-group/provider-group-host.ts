@@ -37,6 +37,8 @@ export interface HostProviderGroupHostDeps {
   readonly companionShadow?: OwnerSources['companionShadow'];
   shareExecution?: OwnerSources['shareExecution'];
   readonly executionGate?: OwnerSources['executionGate'];
+  readonly recoveryLease?: OwnerSources['recoveryLease'];
+  goal?: OwnerSources['goal'];
   runtimeSelection: HostProviderGroupSessionSwitchSources['selection'];
   withAvailabilityPolicyMutation: OwnerSources['withAvailabilityPolicyMutation'];
 }
@@ -116,6 +118,8 @@ export function hostProviderGroupOwnerSources(services: HostProviderGroupHostSer
     ...(deps.companionShadow ? { companionShadow: deps.companionShadow } : {}),
     ...(deps.shareExecution ? { shareExecution: deps.shareExecution } : {}),
     ...(deps.executionGate ? { executionGate: deps.executionGate } : {}),
+    ...(deps.recoveryLease ? { recoveryLease: deps.recoveryLease } : {}),
+    ...(deps.goal ? { goal: deps.goal } : {}),
     withAvailabilityPolicyMutation: (providerId, work) => deps.withAvailabilityPolicyMutation(providerId, work),
     executionPrerequisites: parts.sessionSwitch.prerequisites(),
   };

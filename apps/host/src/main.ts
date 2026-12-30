@@ -297,6 +297,7 @@ import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createHostProviderGroupCutover } from './assembly/provider-group/provider-group-cutover.js';
+import type { HostProviderGroupRecoveryQueue } from './assembly/provider-group/provider-group-recovery.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
@@ -2877,6 +2878,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         }));
       }
     };
+    await providerGroupCutover.ownerReady();
     await startScheduler();
     if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
       startupQueuedResumeRunner?.cancel();
@@ -3288,7 +3290,17 @@ setSessionOpeningModelAdmission(async body => {
   return { ...body, ...execution, effort: execution.effort ?? '',
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
-const providerGroupCutover = createHostProviderGroupCutover();
+const providerGroupCutover = createHostProviderGroupCutover({
+  queue: () => inputQueue as unknown as HostProviderGroupRecoveryQueue,
+  getSession: id => agentGraph?.maker.getSession(id),
+  usageWaits: () => startupUsageLimitWaits,
+  usage: () => hostUsageService,
+  deviceLink: () => deviceLink,
+  goal: () => hostGoal,
+  companionShadow: () => hostCompanionShadow(),
+  surfaced: (sessionId, detail) => { eventHub.publish({ type: 'auto_resume_error_surfaced', sessionId, detail }); },
+  log: hostLog,
+});
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = providerGroupCutover.storage;
 const { assertProviderExecutionSupported, isProviderGroupTask } = providerGroupCutover;
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
@@ -4787,6 +4799,7 @@ providerGroupCutover.start(hostWiringServices, {
   remoteProviderAccess: () => remoteProviderAccessStore,
   remoteModelAccess: () => pluginEngines?.remoteModelAccess,
   hostUsageService: () => hostUsageService,
+  goal: () => hostGoal,
   companionShadow: hostCompanionShadow,
   runtimeSelection: () => runtimeSelection,
   withAvailabilityPolicyMutation: hostProviderSettings.withAvailabilityPolicyMutation,
@@ -5828,6 +5841,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     hostSsh = null;
     await attempt(() => drainingOrca);
     await attempt(() => closingConnections);
+    await attempt(() => providerGroupCutover.beforeOwnerChange());
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     await attempt(() => inputQueue.drainHistories());

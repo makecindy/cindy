@@ -123,6 +123,7 @@ export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringS
   readonly accounts?: HostProviderGroupOwnerAccountAllocation;
   shareExecution?(): HostProviderGroupShareExecutionPort | null;
   readonly executionGate?: ProviderGroupExecutionGate;
+  readonly recoveryLease?: ProviderExecutionSources['recoveryLease'];
 }
 
 type AccountInjected = Pick<HostProviderGroupOwnerSources, 'pool' | 'accountFacts' | 'executionPrerequisites' | 'accounts'>;
@@ -141,7 +142,7 @@ export function hostProviderGroupOwnerAccountSources<T extends AccountInjected>(
 }
 
 export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupStore, 'execution'>,
-  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution'>, pool: HostPoolSchedulingSources | null,
+  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution' | 'recoveryLease'>, pool: HostPoolSchedulingSources | null,
 ): () => ProviderExecutionSources | undefined {
   const current = createHostProviderGroupDeviceAuthorization({ deviceLink: () => sources.deviceLink() });
   const assertDeviceAuthorized: ProviderExecutionSources['assertDeviceAuthorized'] = (peer, channel, sessionId, source) => {
@@ -154,7 +155,8 @@ export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupSto
     ? () => sources.shareExecution!()?.handoff ?? null
     : prerequisites.shareHandoff;
   return () => (providerGroupExecutionOpen(sources.executionGate)
-    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}), deviceAuthorization: () => assertDeviceAuthorized },
+    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}),
+      ...(sources.recoveryLease ? { recoveryLease: sources.recoveryLease } : {}), deviceAuthorization: () => assertDeviceAuthorized },
       sessionId => sources.isMakerTurnRunning(sessionId), pool?.readBoundSubscriptionBelowReserve)
     : undefined);
 }
@@ -509,6 +511,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     pool: activePool,
     providerGroupCommand: activeWired.providerGroupCommand,
     providerGroup: activeWired.providerGroup,
+    execution: activeWired.execution,
     shareGroupGuestRelay() {
       const bundle = activeWired.bundle();
       if (!bundle) return null;
