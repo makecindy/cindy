@@ -6789,6 +6789,30 @@ test('a voice dictionary save survives an older read that finishes storing after
   assert.equal(app.home.dictionarySaves.size, 0);
 });
 
+test('ordinary shared-task joins bypass Agent-Net even when a scoped resource is named join', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const token = 'a'.repeat(43), calls = [];
+  const app = await roomFixture('ordinary-shared-task-join', async (url, body, auth) => {
+    assert.ok(url.endsWith('/api/device-link/shared-tasks/join'));
+    assert.equal(body.invitation, token);
+    assert.equal(auth, 'test-only');
+    calls.push('ordinary');
+    return { sharedTaskId:'shared-1', memberId:'guest', status:'joined', created:true };
+  });
+  app.client = { hasServerCapability: () => true };
+  app.guestNetwork = { request: async (path, options) => {
+    assert.equal(path, '/api/device-link/shared-tasks/join');
+    assert.equal(options.method, 'GET');
+    calls.push('scoped');
+    throw Error('scoped detail');
+  } };
+  assert.equal(await app.guestTasks.join(token), 'shared-1');
+  await assert.rejects(app.guestTasks.api.get('join'), /scoped detail/);
+  app.client.hasServerCapability = () => false;
+  await assert.rejects(app.guestTasks.join(token), error => error.feedbackKey === 'action_unavailable');
+  assert.deepEqual(calls, ['ordinary', 'scoped']);
+});
+
 test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
   t.after(()=>{ delete globalThis.harmonyPorts; });
   const token='a'.repeat(43), log=[], messages=[];

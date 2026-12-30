@@ -69,6 +69,7 @@ export class GuestTasks {
           if (!options.isCurrent() || !supportsSharing(app.client)) throw feedbackError('action_unavailable');
           return request(deviceLinkApiBaseUrl + path, options.body, token, options.method);
         };
+        if (options.method === 'POST' && path === '/api/device-link/shared-tasks/join') return legacy();
         return app.guestNetwork ? app.guestNetwork.request(path, options, legacy) : legacy();
       },
     });
