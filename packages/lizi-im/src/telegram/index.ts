@@ -31,7 +31,12 @@ import {
 } from './api.js';
 import { chunkTelegramPlainText, chunkTelegramSource, TELEGRAM_MESSAGE_LIMIT } from './chunk.js';
 import { decodeLaneUserId, decodeMessageId, encodeLaneUserId, encodeMessageId } from './codec.js';
-import { buildCardPayload, hasLiveCallbackToken, parseCallbackQuery } from './components.js';
+import {
+  buildCardPayload,
+  buildCompleteCommand,
+  hasLiveCallbackToken,
+  parseCallbackQuery,
+} from './components.js';
 import {
   collectGroupHistoryMedia,
   expectedAttachmentKind,
@@ -63,6 +68,7 @@ import {
 } from './reactionPool.js';
 import { startTelegramStreaming } from './streamingText.js';
 import { tt } from '../transportText.js';
+import { COMPLETE_COMMAND_FILENAME } from '../verbatim.js';
 
 const TOKEN_SECRET_KEY = 'telegram-bot-token';
 const OWNER_USER_ID_SECRET_KEY = 'telegram-owner-user-id';
@@ -74,6 +80,7 @@ const OFFLINE_SECRET_KEY = 'telegram-bot-offline';
 
 const POLL_TIMEOUT_SEC = 50;
 const CONNECT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const PENDING_UPDATE_REPOLL_MS = 150;
 const ALBUM_SETTLE_MS = 1_000;
 const FORWARD_BURST_SETTLE_MS = 600;
 const FORWARD_BURST_MAX_MESSAGES = 6;
@@ -1143,18 +1150,22 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       );
       this.stopTypingLoopsForChat(groupLane.chatId);
       const notice = [opts?.ownerDmNote, link].filter((line) => line).join('\n');
-      const { html, replyMarkup } = buildCardPayload({
+      const ownerSpec = {
         ...spec,
         body: notice.length > 0 ? `${notice}\n\n${spec.body}` : spec.body,
-      });
+      };
+      const ownerUserId = this.ownerUserId;
+      const { assertLive, completeId } = await this.sendCompleteCommand({ chat_id: ownerUserId }, ownerSpec);
+      const { html, replyMarkup } = buildCardPayload(ownerSpec);
       const sent = await this.callSend<TgMessage>('sendMessage', {
-        chat_id: this.ownerUserId,
+        chat_id: ownerUserId,
+        ...(completeId ? { reply_parameters: { message_id: completeId } } : {}),
         text: html,
         parse_mode: 'HTML',
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      });
+      }, assertLive);
       this.recordOwnEcho(
-        this.ownerUserId,
+        ownerUserId,
         spec.title ? `[${spec.title}]` : spec.body.slice(0, 100),
         sent,
       );
@@ -1162,15 +1173,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     this.claimTurnReplyTargetIfIdle(userId);
     const target = this.targetOf(userId);
+    const { assertLive, completeId } = await this.sendCompleteCommand(target, spec);
     const { html, replyMarkup } = buildCardPayload(spec);
-    const { params: replyParams, lease } = this.leaseReplyTarget(userId);
+    const { params: replyParams, lease } = completeId
+      ? { params: { reply_parameters: { message_id: completeId } }, lease: null }
+      : this.leaseReplyTarget(userId);
     const sent = await this.callSend<TgMessage>('sendMessage', {
       ...target,
       ...replyParams,
       text: html,
       parse_mode: 'HTML',
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    });
+    }, assertLive);
     this.commitReplyTarget(lease);
     if (questionGeneration === this.configVersion && opts?.questionRespondentId && /^\d+$/.test(opts.questionRespondentId)) {
       this.questionRespondents.set(encodeMessageId(String(sent.chat.id), String(sent.message_id)), { respondent: opts.questionRespondentId, closed: false });
@@ -1178,6 +1192,32 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     this.recordOwnEcho(userId, spec.title ? `[${spec.title}]` : spec.body.slice(0, 100), sent);
     return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
+  }
+
+  private async sendCompleteCommand(
+    target: { chat_id: string; message_thread_id?: number },
+    spec: InteractiveCardSpec,
+  ): Promise<{ assertLive: () => void; completeId?: number }> {
+    const assertLive = this.captureOutboundGuard();
+    const complete = buildCompleteCommand(spec);
+    if (!complete) return { assertLive };
+    let sent: TgMessage;
+    if ('html' in complete) {
+      sent = await this.callSend<TgMessage>('sendMessage', {
+        ...target,
+        text: complete.html,
+        parse_mode: 'HTML',
+        link_preview_options: LINK_PREVIEW_OPTIONS,
+      }, assertLive);
+    } else {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(target)) form.set(key, String(value));
+      form.set('document', new Blob([complete.fileText], { type: 'text/plain' }), COMPLETE_COMMAND_FILENAME);
+      sent = await this.requireApi().callForm<TgMessage>('sendDocument', form);
+    }
+    if (!sent.message_id) throw new Error('telegram complete command has no message id');
+    this.trackOwnMessageId(String(sent.chat.id), String(sent.message_id));
+    return { assertLive, completeId: sent.message_id };
   }
 
   async updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void> {
@@ -1703,15 +1743,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
-        const updates = await api.call<TgUpdate[]>(
+        const acknowledgedOffset = this.completedOffset();
+        const batch = await api.call<TgUpdate[]>(
           'getUpdates',
           {
-            offset,
+            offset: acknowledgedOffset,
             timeout: POLL_TIMEOUT_SEC,
             allowed_updates: ['message', 'callback_query', 'my_chat_member'],
           },
           abort.signal,
         );
+        if (abort.signal.aborted || this.configVersion !== generation) return;
+        const updates = batch.filter(update => update.update_id >= offset);
         backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
@@ -1766,6 +1809,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           this.lastSeenOffset = offset;
         }
         if (updates.length > 0) this.persistOffsetCapped();
+        if (batch.length > 0 && this.completedOffset() < offset) {
+          await sleep(PENDING_UPDATE_REPOLL_MS, abort.signal);
+        }
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
         if (err instanceof TelegramGroupAdmissionStorageError) {
@@ -1792,6 +1838,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async stopPolling(): Promise<void> {
     this.connectionRetry.reset();
     this.clearPendingAlbums();
+    this.inflightUpdates.clear();
+    this.chatQueues.clear();
     this.pollAbort?.abort();
     this.pollAbort = null;
     if (this.pollLoop) {
@@ -3115,7 +3163,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private persistOffsetCapped(): void {
+  private completedOffset(): number {
     let floor = Number.POSITIVE_INFINITY;
     for (const album of this.albumsInFlight) {
       floor = Math.min(floor, album.firstUpdateId);
@@ -3126,7 +3174,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     for (const updateId of this.inflightUpdates.values()) {
       floor = Math.min(floor, updateId);
     }
-    this.persistOffset(Math.min(this.lastSeenOffset, floor));
+    return Math.min(this.lastSeenOffset, floor);
+  }
+
+  private persistOffsetCapped(): void {
+    this.persistOffset(this.completedOffset());
   }
 
   private maybeSendStrangerNotice(

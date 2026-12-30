@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { createExpandedBlockStore } from '@cindy/maker-shared/expanded-block-memory';
 import { createLogger } from '@/lib/logger';
 
@@ -13,18 +13,19 @@ export interface UseExpandedBlockMemoryReturn {
   setExpanded: (next: boolean | ((prev: boolean) => boolean)) => void;
 }
 
-export function useExpandedBlockMemory(blockId: string): UseExpandedBlockMemoryReturn {
-  const [expanded, setExpandedState] = useState<boolean>(() => store.isExpanded(blockId));
+const skipSubscription = () => () => undefined;
 
-  useEffect(() => {
-    setExpandedState(store.isExpanded(blockId));
-    return store.subscribe(() => {
-      setExpandedState(store.isExpanded(blockId));
-    });
-  }, [blockId]);
+export function useExpandedBlockMemory(blockId: string | undefined): UseExpandedBlockMemoryReturn {
+  const read = () => blockId !== undefined && store.isExpanded(blockId);
+  const expanded = useSyncExternalStore(
+    blockId === undefined ? skipSubscription : store.subscribe,
+    read,
+    read,
+  );
 
   const setExpanded = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
+      if (blockId === undefined) return;
       const current = store.isExpanded(blockId);
       const resolved = typeof next === 'function' ? next(current) : next;
       store.setExpanded(blockId, resolved);

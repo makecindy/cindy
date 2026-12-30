@@ -95,6 +95,11 @@
       "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
       "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
     },
+    "workerReports": {
+      "title": "Relatórios dos Workers",
+      "preview": "Pré-visualização",
+      "oneLine": "Uma linha"
+    },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
       "presets": "Cor",
@@ -690,7 +695,9 @@
     "cameraNeeded": "O Cindy precisa da câmara para ler",
     "grantCamera": "Permitir câmara",
     "openSettings": "Abrir Definições",
-    "wrongCode": "Este não é um código de início de sessão Cindy"
+    "wrongCode": "Este não é um código de início de sessão Cindy",
+    "switchMessage": "Se continuar, este telemóvel mudará para a conta com sessão iniciada nesse computador. Cancele se não foi você que iniciou isto no seu próprio computador.",
+    "switchDevice": "Nome do computador na ligação (não verificado): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voz",

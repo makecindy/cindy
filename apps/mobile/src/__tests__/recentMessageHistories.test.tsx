@@ -102,6 +102,7 @@ vi.mock('@/session/remoteSessionStore', () => ({
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
+vi.mock('@/session/SidebarToggleEcho', () => ({ SidebarToggleEcho: () => null, SidebarToggleTouches: ({ children }: any) => children }));
 vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: number) => useRef({ value }).current,
   useAnimatedStyle: (factory: () => unknown) => factory(),

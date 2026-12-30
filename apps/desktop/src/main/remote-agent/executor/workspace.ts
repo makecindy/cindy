@@ -83,7 +83,7 @@ function projectUtf8Output(data: Buffer, project: (text: string) => string): Buf
   return projected === text ? data : Buffer.from(projected, 'utf8');
 }
 
-function isInside(child: string, parent: string): boolean {
+export function isInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }

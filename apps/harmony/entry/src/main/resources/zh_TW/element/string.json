@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "草稿中已有相同圖片"
     },
+    {"name": "feedback_resume_neutral", "value": "重新連線"},
+    {"name": "feedback_resume_succeeded", "value": "已重新連線"},
+    {"name": "feedback_resume_failed", "value": "重新連線未成功"},
     {
       "name": "feedback_action_unavailable",
       "value": "當前電腦或任務無法使用此操作"

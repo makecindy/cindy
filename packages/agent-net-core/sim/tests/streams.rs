@@ -420,6 +420,64 @@ fn files_keep_their_speed_beside_messages_on_ordered_jitter() {
     }
 }
 
+fn blocks_beside_messages(link: &LinkProfile, seed: u64, in_flight: usize, blocks: usize) -> (u64, Vec<u64>) {
+    const BLOCK: usize = 256 * 1024;
+    const START_US: u64 = 1_000_000;
+    let config = Config { max_packet_size: 1400, send_packet_size: 1310, send_window: 8192, recv_window: 8192, send_buffer_bytes: 24 << 20, ..Config::for_policy(RecoveryPolicy::Auto) };
+    let mut pair = Pair::new(&config, link.clone(), link.clone(), seed);
+    let file = pair.a.open_stream(Priority::Normal).unwrap();
+    let chat = pair.a.open_stream(Priority::Interactive).unwrap();
+    let (message, chunk) = ([1u8; 200], vec![7u8; 64 * 1024]);
+    let mut requests: VecDeque<u64> = VecDeque::new();
+    let (mut requested, mut owed, mut written, mut read, mut chat_read) = (0, 0, 0, 0, 0);
+    let (mut sent_at, mut delays): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    while read < blocks * BLOCK {
+        assert!(pair.now < 120_000_000, "文件只收到 {read} 字节");
+        while pair.now >= START_US && requested < blocks && requested - read / BLOCK < in_flight {
+            requests.push_back(pair.now + link.delay_us);
+            requested += 1;
+        }
+        while requests.front().is_some_and(|&at| at <= pair.now) {
+            requests.pop_front();
+            owed += BLOCK;
+        }
+        while written < owed {
+            let accepted = pair.a.send_stream(pair.now, file, &chunk[..chunk.len().min(owed - written)]);
+            written += accepted;
+            if accepted == 0 { break; }
+        }
+        if pair.now >= sent_at.len() as u64 * 400_000 {
+            assert_eq!(pair.a.send_stream(pair.now, chat, &message), message.len());
+            sent_at.push(pair.now);
+        }
+        read += drain(&mut pair.b, pair.now, file);
+        chat_read += drain(&mut pair.b, pair.now, chat);
+        while (delays.len() + 1) * message.len() <= chat_read {
+            delays.push(pair.now - sent_at[delays.len()]);
+        }
+        pair.advance();
+    }
+    ((read as u64) * 1_000_000 / (pair.now - START_US), delays)
+}
+
+#[test]
+fn file_blocks_reach_line_speed_on_long_paths_that_stall() {
+    let long = LinkProfile { bits_per_second: 32_000_000, delay_us: 108_000, queue_us: 200_000, stall_every_us: 1_000_000, stall_us: 130_000, ..LinkProfile::default() };
+    let rows = [("停顿", long.clone(), 1_300_000), ("停顿并丢包 3%", LinkProfile { loss: 0.03, ..long }, 850_000)];
+    for (name, link, rate_floor) in rows {
+        let (mut slowest, mut delays) = (u64::MAX, Vec::new());
+        for seed in 1..=6 {
+            let (rate, run) = blocks_beside_messages(&link, seed, 6, 48);
+            slowest = slowest.min(rate);
+            delays.extend(run);
+        }
+        delays.sort_unstable();
+        let p90 = delays[delays.len() * 90 / 100];
+        assert!(slowest >= rate_floor, "{name}: 最慢一次只有 {slowest} 字节/秒");
+        assert!(p90 <= 250_000, "{name}: 小消息 p90 {p90}");
+    }
+}
+
 #[test]
 fn credit_keeps_up_with_fast_paths() {
     let config = wide_config();

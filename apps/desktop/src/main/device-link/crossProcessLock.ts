@@ -12,7 +12,7 @@ import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
 const log = createLogger('device-link:cross-process-lock');
 
-const LOCK_STALE_MS = 10_000;
+export const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
 const LOCK_RETRY_MS = 40;
 const MAX_TAKEOVERS = 3;
@@ -1244,19 +1244,35 @@ async function pathMatchesStaleCandidate(
   }
 }
 
+export async function verifiedLockHolder(lockPath: string) {
+  const record = await readLockRecord(lockPath, true);
+  if (typeof record === 'string' || record.state !== 'held' || record.pid === process.pid ||
+    !record.processStartIdentity) return null;
+  const probe = await (processIdentityProbeOverride ?? probeProcessIdentity)(record.pid);
+  if (probe.status !== 'found' || probe.identity.startedAtMs === null ||
+    !processIdentitiesMatch(record.processStartIdentity, probe.identity)) return null;
+  const current = await readLockRecord(lockPath, true);
+  if (typeof current === 'string' || !sameRecord(record, current)) return null;
+  return { pid: record.pid, startedAtMs: probe.identity.startedAtMs, acquiredAtMs: record.startedAt };
+}
+
 async function isRecordOwnerActive(
   record: LockRecord,
   lockCreatedAtMs: number | null,
   observe?: (code: LockFailureCode) => void,
 ): Promise<boolean> {
+  let killPermissionDenied = false;
   try {
     process.kill(record.pid, 0);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ESRCH') return false;
     if (code === 'EPERM' || code === 'EACCES') {
-      observe?.('owner-liveness-unverified');
-      return true;
+      if (!record.processStartIdentity) {
+        observe?.('owner-liveness-unverified');
+        return true;
+      }
+      killPermissionDenied = true;
     }
   }
   const identityProbe = processIdentityProbeOverride
@@ -1273,7 +1289,7 @@ async function isRecordOwnerActive(
     if (active) observe?.('owner-active-stale-heartbeat');
     return active;
   }
-  observe?.('owner-active-stale-heartbeat');
+  observe?.(killPermissionDenied ? 'owner-liveness-unverified' : 'owner-active-stale-heartbeat');
   if (record.pid === process.pid) return true;
   return true;
 }

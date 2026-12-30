@@ -701,7 +701,12 @@ function isToolResultBlock(
 }
 
 const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
-const UNPARSED_TOOL_INPUT_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
+
+function isToolInputParseFailure(text: string): boolean {
+  const marker = 'InputValidationError:';
+  const start = text.indexOf(marker);
+  return start !== -1 && text.includes('could not be parsed as JSON', start + marker.length);
+}
 
 function hasUnparsedToolInput(input: unknown): boolean {
   return isPlainObject(input) && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
@@ -745,7 +750,7 @@ function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record
     } else if (msg.role === 'user') {
       keptContent = msg.content.filter((block) => {
         if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
-        return block.is_error !== true || !UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block));
+        return block.is_error !== true || !isToolInputParseFailure(toolResultBlockText(block));
       });
     } else {
       keptMessages.push(msg);
@@ -1497,14 +1502,27 @@ export function createResponsesReasoningContentRecoveryRule(opts: {
   };
 }
 
+function isResponsesToolOutput(item: unknown): item is { output: unknown[] } {
+  return isPlainObject(item)
+    && (item.type === 'custom_tool_call_output' || item.type === 'function_call_output')
+    && Array.isArray(item.output);
+}
+
+function isInputAudio(part: unknown): boolean {
+  return isPlainObject(part) && part.type === 'input_audio';
+}
+
+export function hasResponsesToolAudio(body: unknown): boolean {
+  return isPlainObject(body) && Array.isArray(body.input)
+    && body.input.some(item => isResponsesToolOutput(item) && item.output.some(isInputAudio));
+}
+
 function replaceResponsesToolAudio(input: unknown[], notice: string): boolean {
   let changed = false;
   for (const item of input) {
-    if (!isPlainObject(item)
-      || (item.type !== 'custom_tool_call_output' && item.type !== 'function_call_output')
-      || !Array.isArray(item.output)) continue;
+    if (!isResponsesToolOutput(item)) continue;
     item.output = item.output.map((part: unknown) => {
-      if (!isPlainObject(part) || part.type !== 'input_audio') return part;
+      if (!isInputAudio(part)) return part;
       changed = true;
       return { type: 'input_text', text: notice };
     });
@@ -1555,13 +1573,31 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+function isUnsupportedResponsesAudioInput(text: string): boolean {
+  if (!/Audio input is not supported/i.test(text)) return false;
+  const details = text.trim().replace(/^Bad request\r?\n/i, '');
+  const unsupported = /^Audio input is not supported for this request\.$/i;
+  if (!details.startsWith('{')) {
+    return unsupported.test(details.replace(/^(?:unsupported_parameter\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+  }
+  let frame: unknown;
+  try { frame = JSON.parse(details); } catch { return false; }
+  if (!isPlainObject(frame) || (frame.status != null && frame.status !== 400 && frame.status !== 422)) return false;
+  const error = frame.error ?? (isPlainObject(frame.response) ? frame.response.error : frame);
+  return isPlainObject(error)
+    && (error.type == null || error.type === 'invalid_request_error')
+    && (error.param == null || error.param === 'input')
+    && (error.code == null || error.code === 'unsupported_parameter')
+    && typeof error.message === 'string' && unsupported.test(error.message);
+}
+
 export function createResponsesToolAudioRecoveryRule(opts: {
   onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: text => /\bAudio input is not available\./i.test(text) || isUnsupportedResponsesAudioInput(text),
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,

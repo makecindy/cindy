@@ -1054,6 +1054,10 @@ describe('sendToSession ordering', () => {
       'function queuedMessageSource(',
     );
     const localArchive = extractBetween(serviceArchiveBlock, 'if (!remote) {', '\n    try {');
+    const archiveWithBothChecks = [
+      'const archiveSession = () => deps.archiveWorkerSession(',
+      'worker.sessionId, params.beforeArchive, ...(params.assertCurrent ? [params.assertCurrent] as const : []));',
+    ].join('\n        ');
 
     const desktopEndBinding = extractDesktopOrcaTeamEndBindingSource();
     expect(desktopEndBinding).toContain('clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),');
@@ -1063,13 +1067,13 @@ describe('sendToSession ordering', () => {
     expect(source).toContain('archiveWorker: (params) => orcaTeamService.archiveWorker(params),');
     expect(archiveCleanup).toContain('clearRuntimeState(link.workerSessionId);');
     expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expect(serviceArchiveBlock).toContain('const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expect(serviceArchiveBlock).toContain(archiveWithBothChecks);
     expect(serviceArchiveBlock).toContain('if (params.writer) await params.writer.archive(worker, archiveSession);');
     expect(serviceArchiveBlock).toContain('else await archiveSession();');
     expect(serviceArchiveBlock).toContain("await deps.updateWorkerStatus(worker.id, 'done');");
     expectOrder(localArchive, 'clearArchiveState(link);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
-    expectOrder(serviceArchiveBlock, 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', 'if (params.writer) await params.writer.archive(worker, archiveSession);');
+    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", archiveWithBothChecks);
+    expectOrder(serviceArchiveBlock, archiveWithBothChecks, 'if (params.writer) await params.writer.archive(worker, archiveSession);');
     expectOrder(serviceArchiveBlock, 'else await archiveSession();', "await deps.updateWorkerStatus(worker.id, 'done');");
     expectOrder(serviceArchiveBlock, 'else await archiveSession();', 'if (remote) clearArchiveState(link);');
   });

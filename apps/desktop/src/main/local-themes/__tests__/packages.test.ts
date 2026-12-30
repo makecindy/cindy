@@ -286,6 +286,29 @@ describe('theme package installation and loading', () => {
     expect(fs.readFileSync(movedTheme.brand!.icon!)).toEqual(icon);
   });
 
+  it('installs a package with unusable color values and loads it, then and later, without them', async () => {
+    const mixed = { surface: '#fafafa', 'text-primary': '#fff;', 'code-bg': 'url(a.png)' };
+    const inspected = await packageFile([{ ...light, colors: mixed }, { ...dark, colors: { ...mixed, surface: '#181b20' } }]);
+    await installThemePackage(inspected, getLocalThemesDir());
+    const expected = [{ surface: '#fafafa' }, { surface: '#181b20' }];
+    for (const loaded of [loadLocalThemesSync(), await loadLocalThemes(), loadLocalThemesSync({ passive: true })]) {
+      expect(loaded.themes.map(theme => theme.colors)).toEqual(expected);
+      expect(loaded.themes.every(theme => !('ignoredColors' in theme))).toBe(true);
+      expect(loaded.diagnostics.map(entry => entry.error)).toEqual(Array(2).fill(
+        'Ignored 2 unsupported color value(s); defaults apply: text-primary, code-bg'));
+    }
+  });
+
+  it('checks color values of an already-installed package when it is read', async () => {
+    const inspected = await packageFile();
+    await installThemePackage(inspected, getLocalThemesDir());
+    const themePath = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256, 'themes/0.json');
+    fs.writeFileSync(themePath, JSON.stringify({ ...light, colors: { ...light.colors, 'text-primary': '#fff}' } }));
+    const loaded = loadLocalThemesSync();
+    expect(loaded.themes.map(theme => theme.colors)).toEqual([light.colors, dark.colors]);
+    expect(loaded.diagnostics).toHaveLength(1);
+  });
+
   it('updates matching IDs and their assets without changing identity or unrelated themes', async () => {
     const dir = getLocalThemesDir();
     await installThemePackage(await packageFile(), dir);

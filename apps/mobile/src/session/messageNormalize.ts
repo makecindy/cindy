@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -464,7 +464,7 @@ export function normalizeRemoteMessages(
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
       const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
+        (!actionRequired && errorReason !== ACP_POLICY_REFUSAL_REASON ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
@@ -1152,6 +1152,12 @@ function normalizeAskUser(
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,
   };
+}
+
+export function restoredAskUserCard(message: RemoteMessage): NonNullable<NormalizedRemoteMessage['askUserCard']> | null {
+  const content = readRecord(message.content);
+  if (message.role !== 'ask_user' || !content || content.status === 'answered') return null;
+  return normalizeAskUser({ ...message, content: { ...content, status: 'cancelled' } })?.askUserCard ?? null;
 }
 
 function normalizePlanReview(message: RemoteMessage): NormalizedRemoteMessage {

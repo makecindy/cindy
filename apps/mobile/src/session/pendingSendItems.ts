@@ -199,6 +199,7 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
+    case 'history_gap':
     case 'bot_started_tasks':
     case 'turn_changes':
       return undefined;

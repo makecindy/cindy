@@ -111,6 +111,55 @@ function serverPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const ENTRY_B: CloudComputerEntry = {
+  url: 'https://auth.example.test/console/orgs/org-b/personal/cloud',
+  action: 'manageCloud',
+  canAdd: true,
+};
+
+function payloadForB() {
+  return serverPayload({
+    membershipId: ORG_USER_B.id,
+    organizationId: ORG_USER_B.orgId,
+    url: ENTRY_B.url,
+    computer: { status: 'linked' },
+    canAdd: true,
+  });
+}
+
+function switchToAccountB() {
+  invalidateMobileAuthOwnerForSwitch();
+  setMobileAuthOwner('acct-b', 'global');
+}
+
+function flush() {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+function holdStorage(method: 'setItem' | 'removeItem') {
+  const gate = deferred<void>();
+  if (method === 'setItem') {
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await gate.promise;
+      mocks.storage.set(key, value);
+    });
+  } else {
+    vi.mocked(AsyncStorage.removeItem).mockImplementationOnce(async (key) => {
+      await gate.promise;
+      mocks.storage.delete(key);
+    });
+  }
+  return () => gate.resolve();
+}
+
+async function readColdOffline(user: CloudComputerUserIdentity) {
+  cloudEntryTesting.reset();
+  const offline = vi.fn<CloudComputerApiFetch>().mockRejectedValue(new Error('offline'));
+  await prefetchCloudComputerEntry(offline, user);
+  await flush();
+  return prefetchCloudComputerEntry(offline, user);
+}
+
 function emitAppState(state: string) {
   mocks.appState = state;
   for (const listener of [...mocks.appStateListeners]) listener(state);
@@ -456,6 +505,104 @@ describe('mobile cloudComputerEntry cache and hook', () => {
     } finally {
       await act(async () => root.unmount());
     }
+  });
+
+  it('keeps the next account entry when an older save settles late', async () => {
+    const release = holdStorage('setItem');
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload()), ORG_USER_A);
+    switchToAccountB();
+
+    const observed: Array<CloudComputerEntry | null> = [];
+    const fetchForB = vi.fn<CloudComputerApiFetch>().mockResolvedValue(payloadForB());
+    function Probe() {
+      const entry = useCloudComputerEntry({ user: ORG_USER_B, apiFetch: fetchForB, active: true });
+      observed.push(entry);
+      return createElement('div');
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => {
+        root.render(createElement(Probe));
+      });
+      await act(async () => {
+        release();
+        await flush();
+      });
+      expect(observed.at(-1)).toEqual(ENTRY_B);
+      expect(observed.every((entry) => entry === null || entry.url === ENTRY_B.url)).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+    expect(await readColdOffline(ORG_USER_B)).toEqual(ENTRY_B);
+  });
+
+  it.each([
+    ['403', () => Promise.reject(Object.assign(new Error('FORBIDDEN'), { status: 403 }))],
+    ['404', () => Promise.reject(Object.assign(new Error('NOT_FOUND'), { status: 404 }))],
+    ['enabled:false', () => Promise.resolve(serverPayload({ enabled: false }))],
+  ])('keeps the next account entry when a removal after %s settles late', async (_name, response) => {
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload()), ORG_USER_A);
+    const release = holdStorage('removeItem');
+    expect(await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>(response), ORG_USER_A)).toBeNull();
+    expect(AsyncStorage.removeItem).toHaveBeenCalledTimes(1);
+
+    switchToAccountB();
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(payloadForB()), ORG_USER_B);
+    release();
+    await flush();
+
+    const offline = vi.fn<CloudComputerApiFetch>().mockRejectedValueOnce(new Error('offline'));
+    expect(await prefetchCloudComputerEntry(offline, ORG_USER_B)).toEqual(ENTRY_B);
+    expect(await readColdOffline(ORG_USER_B)).toEqual(ENTRY_B);
+  });
+
+  it('keeps the next account entry when cleanup settles late and drops the old request', async () => {
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload()), ORG_USER_A);
+    const oldResponse = deferred<unknown>();
+    const oldRequest = prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>(() => oldResponse.promise), ORG_USER_A);
+    const release = holdStorage('removeItem');
+    const clearing = clearCloudComputerEntryCache();
+
+    switchToAccountB();
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(payloadForB()), ORG_USER_B);
+    release();
+    await clearing;
+    oldResponse.resolve(serverPayload());
+    await oldRequest;
+    await flush();
+
+    expect(await readColdOffline(ORG_USER_B)).toEqual(ENTRY_B);
+  });
+
+  it('does not hold cleanup behind a save that has not returned and still ends empty', async () => {
+    const release = holdStorage('setItem');
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload()), ORG_USER_A);
+    await clearCloudComputerEntryCache();
+    release();
+    await flush();
+
+    expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(false);
+    expect(await readColdOffline(ORG_USER_A)).toBeNull();
+  });
+
+  it('does not read back a disabled entry while its removal is pending', async () => {
+    await prefetchCloudComputerEntry(vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload()), ORG_USER_A);
+    const release = holdStorage('removeItem');
+    await prefetchCloudComputerEntry(
+      vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload({ enabled: false })),
+      ORG_USER_A,
+    );
+    switchToAccountB();
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner('acct-a', 'global');
+
+    const offline = vi.fn<CloudComputerApiFetch>().mockRejectedValue(new Error('offline'));
+    await prefetchCloudComputerEntry(offline, ORG_USER_A);
+    await flush();
+    expect(await prefetchCloudComputerEntry(offline, ORG_USER_A)).toBeNull();
+    release();
+    await flush();
+    expect(await readColdOffline(ORG_USER_A)).toBeNull();
   });
 
   it('builds cloud computer actions and URLs consistently', () => {

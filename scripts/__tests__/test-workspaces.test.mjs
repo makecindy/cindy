@@ -996,6 +996,9 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
 		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
+		"src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts",
+		"src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts",
+		"src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts",
 		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
 		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
 		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
@@ -2849,6 +2852,28 @@ test("buildPnpmArgs rejects selected files outside the workspace", () => {
 			),
 		/Selected test file is outside workspace packages\/orca-workflow: packages\/other\/src\/foo\.test\.ts/,
 	);
+});
+
+test("Vitest and its runner share the same timer state within each workspace", () => {
+	for (const cwd of ["apps/desktop", "packages/frontmatter"]) {
+		const workspace = createRequire(path.join(ROOT, cwd, "package.json"));
+		const vitest = createRequire(workspace.resolve("vitest/package.json"));
+		const runner = createRequire(vitest.resolve("@vitest/runner/package.json"));
+		assert.equal(runner.resolve("@vitest/utils"), vitest.resolve("@vitest/utils"), cwd);
+	}
+});
+
+test("Windows uses the Vitest CLI declared by the selected workspace", (t) => {
+	const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-cli-")));
+	t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+	const vitest = path.join(workspace, "node_modules", "vitest");
+	fs.mkdirSync(vitest, { recursive: true });
+	fs.writeFileSync(path.join(vitest, "package.json"), JSON.stringify({
+		exports: { "./package.json": "./package.json" },
+		bin: { vitest: "./cli.mjs" },
+	}));
+	const invocation = resolveTestInvocation(["--dir", workspace, "exec", "vitest", "run"], { platform: "win32" });
+	assert.deepEqual(invocation.args, [path.join(vitest, "cli.mjs"), "run"]);
 });
 
 test("Windows long Vitest arguments reach the test process without cmd truncation", async () => {

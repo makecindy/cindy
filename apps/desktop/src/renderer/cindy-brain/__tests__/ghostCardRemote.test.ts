@@ -550,6 +550,36 @@ describe('remote plugin cards', () => {
     }
   });
 
+  it.each(['visible', 'unmount', 'owner'] as const)('handles a final poll returning past the deadline after %s', async state => {
+    vi.useFakeTimers();
+    const { api } = stubApi();
+    const deadline = Date.now() + 90_000;
+    const poll = vi.fn(async () => {
+      if (Date.now() < deadline) return { result: { notifications: [] } };
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { result: { notifications: [{ id: 'last', text: 'Published' }] } };
+    });
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'GitHub' } };
+      const { actionId } = rawRequest as { actionId: string };
+      if (actionId === 'open-interaction') return { result: { pageId: 'page-1' } };
+      if (actionId === 'poll') return poll();
+      return { effects: [] };
+    });
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'final-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('final-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(90_000);
+    const count = poll.mock.calls.length;
+    if (state === 'unmount') release();
+    if (state === 'owner') setDataOwnerGeneration('other-owner');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(getToastSnapshot().map(item => item.message)).toEqual(state === 'visible' ? ['Published'] : []);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(poll).toHaveBeenCalledTimes(count);
+  });
+
   it.each(['poll', 'identity'] as const)('keeps the prompt answerable and delivers a drained notice after hiding during %s', async (stage) => {
     vi.useFakeTimers();
     const { api, setWindowHidden } = stubApi();

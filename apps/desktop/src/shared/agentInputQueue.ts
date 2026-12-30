@@ -230,6 +230,79 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
+export interface OrcaPeerDelivery {
+  peerRole: 'peer';
+  steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
+  reclaimedSteerUuid?: string;
+  steerMessageUuid?: string;
+  steerSessionInstanceId?: string;
+  steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
+}
+
+export function isOrcaPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaPeerDelivery' | 'orcaReportDelivery'> | null | undefined,
+): boolean {
+  return item?.origin?.kind === 'orca'
+    && item.orcaPeerDelivery?.peerRole === 'peer'
+    && !item.orcaReportDelivery;
+}
+
+export function isUncertainPeerSteerItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
+}
+
+export function isUncertainIsolatedQueueItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery' | 'deliveryUncertain'> | null | undefined,
+): boolean {
+  return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
+}
+
+export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const peer = item.orcaPeerDelivery;
+  if (!peer) return item;
+  if (
+    peer.steerState === undefined
+    && peer.steerMessageUuid === undefined
+    && peer.steerSessionInstanceId === undefined
+    && peer.steerTurnGeneration === undefined
+  ) {
+    return item;
+  }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
+  return {
+    ...item,
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
+  };
+}
+
 export interface AgentInputQueuedMessage {
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
@@ -250,6 +323,7 @@ export interface AgentInputQueuedMessage {
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  deliveryUncertain?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;
@@ -259,6 +333,7 @@ export interface AgentInputQueuedMessage {
     steerUnconfirmed?: true;
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
+  orcaPeerDelivery?: OrcaPeerDelivery;
   text: string;
   hostAcceptedAtMs?: number;
   readonly originalSyntheticTrigger?: 'continue' | 'generic';
@@ -407,6 +482,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
   ext: string,
@@ -505,6 +582,13 @@ export function sanitizeQueuedMessageForPersistence(
   if (!item.agentReferences) delete sanitized.agentReferences;
   if (item.trustedSessionReferenceContexts) delete sanitized.trustedSessionReferenceContexts;
   return sanitized;
+}
+
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
 }
 
 export function queueDispatchRow<Row extends { held?: boolean }>(
@@ -991,17 +1075,30 @@ function stripMentionTokens(text: string, queued: AgentInputQueuedMessage): stri
   return rest;
 }
 
+const INLINE_REFERENCE_LABEL_MAX_CHARS = 16;
+
+function inlineReferenceLabel(reference: AgentInputReference): string | null {
+  if (reference.kind === 'bot') return null;
+  const label = describeAgentInputReference(reference);
+  if (!label) return null;
+  const chars = Array.from(label);
+  if (chars.length <= INLINE_REFERENCE_LABEL_MAX_CHARS) return label;
+  return `${chars.slice(0, INLINE_REFERENCE_LABEL_MAX_CHARS).join('').trimEnd()}…`;
+}
+
 export function deriveAutoTitleSeed(
   queued: AgentInputQueuedMessage,
   labels: AutoTitleFallbackLabels,
 ): AutoTitleSeed | null {
-  const literal = projectLiteralUserText({
+  const source = {
     text: queued.text,
     quotesEncoded: queued.chatMessage.quotesEncoded === true,
     agentReferences: queued.agentReferences,
-  });
-  const prose = stripMentionTokens(literal, queued);
-  if (prose) return { text: prose, isUserText: true };
+  };
+  if (stripMentionTokens(projectLiteralUserText(source), queued)) {
+    const labeled = projectLiteralUserText(source, inlineReferenceLabel);
+    return { text: stripMentionTokens(labeled, queued), isUserText: true };
+  }
 
   const described =
     describeFileName(queued) ??

@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isMobileHistoryAnchorSettled, mobileHistoryAnchorCorrectionStatus } from '@/session/messageHistoryAnchor';
 import { MOBILE_ANCHOR_VERIFY_TOLERANCE, shouldAutoLoadEarlier } from '@/session/messageScroll';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -13,13 +14,14 @@ let progressKeySource = '';
 let anchorRestoreSource = '';
 const pagingCallbacks = new Map<string, string>();
 function visit(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
+  const callback = ts.isVariableDeclaration(node) ? callbackExpression(node.initializer) : undefined;
+  if (ts.isVariableDeclaration(node) && callback
     && ['requestLoadNewer', 'loadNewerNearEnd', 'requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
-    pagingCallbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
+    pagingCallbacks.set(node.name.getText(source), callback.getText(source));
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'attemptAutoLoadEarlier'
-    && node.initializer && ts.isCallExpression(node.initializer)) {
-    callbackSource = node.initializer.arguments[0].getText(source);
+    && callback) {
+    callbackSource = callback.getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'scheduleHistoryAnchorRestore'
     && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -241,6 +243,7 @@ describe('history pagination across interrupted gestures', () => {
       nearBottomRef: { current: false }, userScrollForOlderRef: { current: true },
       tailFollowerRef: { current: { reset: vi.fn() } }, getTailFollower: () => ({ reconcile: vi.fn() }),
       captureCurrentHistoryAnchor: () => ({ key: 'reading', viewportOffset: 15 }), clearProgrammaticScroll: vi.fn(),
+      reopeningAnchorRef: { current: null }, reconcileReopeningAnchor: vi.fn(),
       regroupedHistoryContinuationRef: { current: false },
       androidPrependStageRef: {
         current: pageCommitted ? { generation: 1, phase: 'committing' as const } : null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,

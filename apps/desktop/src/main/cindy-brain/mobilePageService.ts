@@ -82,6 +82,7 @@ interface Dependencies {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: import('./remoteAccountReconnect.js').ReconnectSuggestionLookup;
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
@@ -90,6 +91,7 @@ interface Dependencies {
   setEnabled(id: string, enabled: boolean): Promise<void>;
   bundle(ghost: InstalledGhost, entry: string): Promise<PluginPageFile[]>;
   asset(ghost: InstalledGhost, file: PluginPageFile, offset: number): Promise<PluginPageAsset>;
+  onOpened?(instanceId: string, surface: 'mainView' | 'panel'): void;
   connect(ghost: InstalledGhost, pageId: string, channels: string[]): Promise<void>;
   post(ghost: InstalledGhost, pageId: string, channel: string, data: unknown, sourceId?: string): Promise<void>;
   poll(ghost: InstalledGhost, pageId: string, after: number): Promise<PluginPagePoll['events']>;
@@ -670,6 +672,11 @@ export class MobilePluginPages {
         this.sweep();
         return projection.list(context, request);
       },
+      get: async (context, request) => {
+        const owner = this.deps.captureOwner();
+        const resource = await projection.get(context, request);
+        return owner() ? resource : fail();
+      },
       invoke: async (context, request) => {
         this.sweep();
         if (request.actionId.startsWith('management:')) {
@@ -839,6 +846,7 @@ export class MobilePluginPages {
             throw error;
           }
           this.pages.set(page.id, page);
+          if (surface === 'mainView' || surface === 'panel') this.deps.onOpened?.(installedGhostStoragePart(ghost), surface);
           const result: PluginPageDocument = {
             pageId: page.id,
             pluginId: installedGhostStoragePart(ghost),

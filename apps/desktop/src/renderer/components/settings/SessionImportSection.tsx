@@ -57,6 +57,7 @@ import {
   type NativeHarness,
 } from '../../../shared/sessionImport';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
+import { OriginalSessionsCard } from './OriginalSessionsCard';
 import { SessionShareImportWizard } from './SessionShareImportWizard';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
@@ -203,7 +204,7 @@ export function SessionImportSection() {
   }, [runScan]);
 
   useEffect(() => {
-    void loadImportJob().catch(() => undefined);
+    void loadImportJob({ restoreLatest: true }).catch(() => undefined);
   }, [loadImportJob]);
 
   const projectKey = useMemo(() => (projectParam ? platformKey(projectParam) : null), [projectParam]);
@@ -502,6 +503,8 @@ export function SessionImportSection() {
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]">
         {body}
       </section>
+
+      <OriginalSessionsCard cwd={projectParam} onOpenTask={(taskId) => navigate(`/cc-agent/${taskId}`)} />
 
       <ConfirmDialog
         open={confirmOpen}
@@ -860,9 +863,11 @@ function ImportJobPanel({
 
   const relocate = useCallback(async (item: ImportItemView) => {
     if (!item.sessionId) return;
-    const picked = await window.electronAPI.showOpenDirectoryDialog();
-    if (picked.canceled || !picked.path) return;
     try {
+      const picked = window.electronAPI.hostClientMode
+        ? await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId })
+        : await window.electronAPI.showOpenDirectoryDialog();
+      if (!picked?.path || ('canceled' in picked ? picked.canceled : !picked.success)) return;
       await window.electronAPI.localDb.sessionImport.relocate(item.sessionId, picked.path);
       setRelocated((prev) => new Set(prev).add(item.key));
       emitRefresh();

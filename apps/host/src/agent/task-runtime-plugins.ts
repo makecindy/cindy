@@ -11,9 +11,10 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { Logger } from '../../../desktop/src/main/logger.js';
 import type { HostPluginEvents } from '../plugins/pluginEventsCore.js';
+import type { createHostAssistantReplies } from '../plugins/assistantReplyCore.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 
-type PluginHost = ReturnType<typeof createRuntimePluginHost>;
+type PluginHost = ReturnType<typeof createRuntimePluginHost> & { replyFinished?: ReturnType<typeof createHostAssistantReplies> };
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
 export function createHostTaskRuntimePlugins({
@@ -58,6 +59,7 @@ export function createHostTaskRuntimePlugins({
     }),
     forgetSession: runtimePluginControl.forgetSession,
     observeSession: events?.observeSession,
+    replyFinished: pluginHost.replyFinished,
     composeRuntimeContext: pluginHost.composeGhostRuntimeContext,
     prepareRuntimeTurn(id: string, message: unknown, signal: AbortSignal | undefined, assertTurn: () => void) {
       return turnGuard.run(assertTurn, () => prepare(id, message, signal));

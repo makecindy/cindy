@@ -262,6 +262,8 @@ export function evaluateMobileFollowEndContentSizePin(
 }
 
 export const MOBILE_ANCHOR_VERIFY_TOLERANCE = 2;
+export const MOBILE_NATIVE_MISS_SETTLED_FRAMES = 3;
+export const MOBILE_TURN_TOP_ANCHOR_MAX_MS = 3000;
 
 export const MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS = 6;
 
@@ -881,7 +883,7 @@ function estimateMobileItemLead(
     return { heightPx: 48 + Math.max(1, childCount) * 48, reliable: false };
   }
 
-  if (item.type === 'fork_origin') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap') {
     return { heightPx: 32, reliable: true };
   }
 

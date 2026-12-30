@@ -391,9 +391,14 @@ it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main
   const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
-    content: format === 'json' ? JSON.stringify(result) : result,
+    content: result,
     agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
   });
+  if (format === 'json') {
+    h.sqlite!.prepare("UPDATE messages SET content = ? WHERE session_id = 'main' AND client_id = 'final'").run(
+      JSON.stringify(result),
+    );
+  }
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ say: spoken }) });
 
   await vi.advanceTimersByTimeAsync(650);
@@ -851,6 +856,22 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   });
   await vi.advanceTimersByTimeAsync(100);
   expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
+});
+
+it('refuses speech before dialing and hands realtime work to the remote companion without local generation', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  await expect(start()).rejects.toThrow('The model is on another computer. Speech synthesis is not supported yet.');
+  expect(storedRecord()).toBeUndefined();
+  expect(h.emit).not.toHaveBeenCalled();
+  const call = new CompanionCallDialogue({
+    callId: 'remote-realtime', botId: 'bot', sessionId: 'main', mode: 'realtime', emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '核对测试结果', true);
+  expect(await call.nativeHandoff('u1', '核对测试结果')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  expect(h.generate).not.toHaveBeenCalled();
 });
 
 it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {

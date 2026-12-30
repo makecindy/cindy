@@ -84,6 +84,7 @@ export type DraftSyncTarget =
 
 export interface DraftSyncAdapter {
   beginLocalImageAdd?: (localKey: string, id: string, url: string | null, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
+  migrateLocalImageUrl?: (localKey: string, id: string, info: { fromUrl: string; toUrl: string; ext: string; mimeType: string; size: number; knownIds: Iterable<string> }) => AttachedFile | null;
   observeLocalImage?: (localKey: string, incoming: AttachedFile) => (() => void) | undefined;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
@@ -258,6 +259,10 @@ function toAttachedFile(
   };
 }
 
+function isLegacyXdtImageUrl(value: string | undefined): value is string {
+  return typeof value === 'string' && value.startsWith('xdt-image://');
+}
+
 function resolveHostAttachmentSource(
   file: { url?: string; path?: string },
   targetKind: DraftSyncTarget['kind'],
@@ -266,7 +271,7 @@ function resolveHostAttachmentSource(
   const stagedPath =
     file.path &&
     !file.path.startsWith('clipboard://') &&
-    (targetKind === 'remote' || !file.path.startsWith('cindy-media://'))
+    (targetKind === 'remote' || (!file.path.startsWith('cindy-media://') && !file.path.startsWith('xdt-image://')))
       ? file.path
       : undefined;
   return { mediaUrl, stagedPath };
@@ -283,7 +288,11 @@ function toHostAttachmentInput(
       return null;
     }
   }
-  const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, target.kind);
+  const source = resolveHostAttachmentSource(file, target.kind);
+  const mediaUrl = source.mediaUrl;
+  const pathFromOtherDevice = target.kind === 'remote' &&
+    Boolean(file.remoteTargetDeviceId) && file.path === file.remoteStagedPath;
+  const stagedPath = pathFromOtherDevice ? undefined : source.stagedPath;
   if (!mediaUrl && !stagedPath) return null;
   return {
     id: file.id,
@@ -391,6 +400,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const removedAttachmentAdds = new Set<string>();
   const settlingAttachmentRemovals = new Set<string>();
+  const legacyImageMigrations = new Map<string, Map<string, { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean }>>();
   const unsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
   const remotePeers = new Map<string, RemoteDraftPeerState>();
   const remoteDeviceFlushes = new Map<string, RemoteDraftDeviceFlush>();
@@ -511,6 +521,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function targetRemoteDeviceId(target: DraftSyncTarget): string | undefined {
     return target.kind === 'remote' ? target.deviceId : undefined;
+  }
+
+  function clearLegacyConversionsForKey(key: string): void {
+    const migrations = legacyImageMigrations.get(key);
+    if (!migrations) return;
+    for (const entry of migrations.values()) entry.cancelled = true;
+    legacyImageMigrations.delete(key);
   }
 
   function bumpClearEpoch(key: string): number {
@@ -840,15 +857,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const hostAttachmentIds = new Set(hostAttachments.map((att) => att.id));
     const removedLastAttachment = op === 'removeAttachment' &&
       record.text.trim().length === 0 && hostAttachments.length === 0;
-    const unconfirmedLocalAttachmentIds = remoteDeviceId || removedLastAttachment
+    const hasConvertingImage = [...(legacyImageMigrations.get(key)?.values() ?? [])].some((entry) => !entry.cancelled);
+    const unconfirmedLocalAttachmentIds = remoteDeviceId
       ? undefined
-      : new Set(adapter.getDraftSnapshot(localKey).attachments
-          .filter((att) =>
-            !previouslySynced?.has(att.id) &&
-            !hostAttachmentIds.has(att.id) &&
-            !pendingRemovedIds?.has(att.id) &&
-            !cancelledAddIds?.has(att.id))
-          .map((att) => att.id));
+      : removedLastAttachment && !hasConvertingImage
+        ? undefined
+        : new Set(adapter.getDraftSnapshot(localKey).attachments
+            .filter((att) =>
+              !previouslySynced?.has(att.id) &&
+              !hostAttachmentIds.has(att.id) &&
+              !pendingRemovedIds?.has(att.id) &&
+              !cancelledAddIds?.has(att.id))
+            .map((att) => att.id));
     if (!remoteDeviceId) {
       const previous = observedLocalSpills.get(key);
       const observed = new Map<string, () => void>();
@@ -981,6 +1001,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
+    clearLegacyConversionsForKey(key);
     if (remoteDeviceId) {
       removePersistedRemoteComposerDraft(key);
       retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
@@ -2038,6 +2059,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       void sendRemoveAttachment(uncertainId);
     }
 
+    const migrationsForKey = legacyImageMigrations.get(key);
+    if (migrationsForKey) {
+      for (const [id, entry] of migrationsForKey) {
+        if (currentIds.has(id)) continue;
+        entry.cancelled = true;
+        migrationsForKey.delete(id);
+      }
+      if (!migrationsForKey.size) legacyImageMigrations.delete(key);
+    }
+
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     if (target.kind === 'remote' && attachments.length > 0 && pendingRemoteClearsByKey.has(key)) {
       const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
@@ -2050,12 +2081,80 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
+    let hasPendingLegacy = false;
     for (const file of attachments) {
       if (settlingAttachmentRemovals.has(`${key}\u0000${file.id}\u0000${clearEpochAtStart}`)) {
         const removal = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
         if (removal) removal.addedBack = 'shown';
         continue;
       }
+      if (target.kind === 'local' && file.category === 'image' && isLegacyXdtImageUrl(file.url)) {
+        const legacyUrl = file.url;
+        let migrations = legacyImageMigrations.get(key);
+        const existing = migrations?.get(file.id);
+        if (existing && !existing.cancelled && existing.url === legacyUrl && (existing.status === 'failed' || existing.clearEpoch === clearEpochAtStart)) {
+          if (existing.status === 'pending') hasPendingLegacy = true;
+          continue;
+        }
+        if (!migrations) {
+          migrations = new Map();
+          legacyImageMigrations.set(key, migrations);
+        }
+        const entry: { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean } = {
+          url: legacyUrl, clearEpoch: clearEpochAtStart, status: 'pending',
+        };
+        migrations.set(file.id, entry);
+        const cacheMedia = window.electronAPI?.cacheMediaForSession;
+        if (!cacheMedia) {
+          entry.status = 'failed';
+          log.warn('legacy draft image migration unavailable', { localKey, id: file.id });
+          continue;
+        }
+        hasPendingLegacy = true;
+        const isCurrentMigration = () =>
+          !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry &&
+          isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart);
+        const dropMigrationEntry = () => {
+          if (migrations?.get(file.id) === entry) {
+            migrations.delete(file.id);
+            if (!migrations.size && legacyImageMigrations.get(key) === migrations) legacyImageMigrations.delete(key);
+          }
+        };
+        void cacheMedia({ url: legacyUrl, sessionId: target.sessionKey })
+          .then((meta) => {
+            if (!isCurrentMigration()) {
+              const retry = !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry;
+              dropMigrationEntry();
+              if (retry) void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            if (!isValidComposerDraftBlobUrl(meta?.url)) {
+              entry.status = 'failed';
+              log.warn('legacy draft image migration returned invalid blob url', { localKey, id: file.id });
+              void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            const latestSynced = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
+            adapter.migrateLocalImageUrl?.(localKey, file.id, {
+              fromUrl: legacyUrl, toUrl: meta.url, ext: meta.ext, mimeType: meta.mimeType, size: meta.size, knownIds: latestSynced.keys(),
+            });
+            dropMigrationEntry();
+            void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+          })
+          .catch((err) => {
+            if (!isCurrentMigration()) {
+              const retry = !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry;
+              dropMigrationEntry();
+              if (retry) void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            entry.status = 'failed';
+            log.warn('legacy draft image migration failed', { code: extractIpcError(err)?.code ?? 'UNKNOWN' });
+            void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+          });
+        continue;
+      }
+      if (target.kind === 'local' && hasPendingLegacy) continue;
       const upload = getPendingAttachmentUpload(file, target, prevMap);
       if (!upload) {
         if (target.kind === 'remote' && isRemoteMaterializationValid(file, target.deviceId)) forgetRemoval(file.id);
@@ -2198,6 +2297,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
+    clearLegacyConversionsForKey(key);
 
     if (target.kind === 'remote') {
       retireRemoteLegacyDraft(key, localKey, target.deviceId);
@@ -2712,6 +2812,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     inFlightAttachmentAdds.clear();
     removedAttachmentAdds.clear();
     settlingAttachmentRemovals.clear();
+    for (const migrations of legacyImageMigrations.values()) for (const entry of migrations.values()) entry.cancelled = true;
+    legacyImageMigrations.clear();
     unsupportedRemoteDevices.clear();
     remotePeers.clear();
     remoteDeviceFlushes.clear();

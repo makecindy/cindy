@@ -165,10 +165,33 @@ it.each([
   expect((await screen.findByRole('dialog')).textContent).toBe('/exports/trailer.mp4');
   const save = vi.mocked(saveChatAttachmentWithToasts).mockResolvedValueOnce('failed').mockResolvedValueOnce('saved');
   await act(async () => { fireEvent.click(screen.getByTitle('chat.media.saveAs')); });
-  expect(save).toHaveBeenCalledWith(remoteTask, expect.objectContaining({ path: '/exports/trailer.mp4', name: 'trailer.mp4' }));
+  expect(save).toHaveBeenCalledWith(remoteTask, expect.objectContaining({ path: '/exports/trailer.mp4', name: 'trailer.mp4' }),
+    undefined, expect.anything());
   await act(async () => { fireEvent.click(screen.getByTitle('chat.errorBanner.retry')); });
   expect(save).toHaveBeenCalledTimes(2);
   expect(screen.getByTitle('chat.media.saveAs')).toBeTruthy();
+});
+
+it('shows the cover of a delivered video and keeps the icon until or unless it loads', () => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { fileBrowser: { chatStat: vi.fn() } } });
+  const video = { name: 'clip.mp4', path: '/exports/clip.mp4', source: 'tool' as const, delivered: true };
+  const card = (value: Parameters<typeof ChatSessionFileProvider>[0]['value']) => (
+    <ChatSessionFileProvider value={value}><GeneratedFilesCard files={[video]} turnStartMs={null} turnEndMs={null} /></ChatSessionFileProvider>
+  );
+  const { container, rerender } = render(card(remoteTask));
+  const icon = () => container.querySelector('.lucide-file-play, .lucide-file-video, .lucide-file-video-camera');
+  const play = () => container.querySelector('.lucide-play');
+  const cover = container.querySelector('img')!;
+  expect(cover.getAttribute('src')).toBe(
+    buildRemoteMediaUrl(origin, 'xdt-file://local/?path=%2Fexports%2Fclip.mp4') + '?video-cover=1',
+  );
+  expect([!!icon(), !!play()]).toEqual([true, false]);
+  fireEvent.load(cover);
+  expect([!!icon(), !!play()]).toEqual([false, true]);
+  fireEvent.error(cover);
+  expect([!!icon(), !!play(), container.querySelector('img')]).toEqual([true, false, null]);
+  rerender(card({ sessionId: 'ssh', workingDir: '/exports', origin: { kind: 'ssh', remoteHostId: 'host' } }));
+  expect(container.querySelector('img')).toBeNull();
 });
 
 it('keeps a delivered batch visible without probing and folds it back to five rows', () => {

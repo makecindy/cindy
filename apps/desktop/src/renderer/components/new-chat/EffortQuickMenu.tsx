@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react';
 import { ChevronRight } from 'lucide-react';
+import type { ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useTranslation } from 'react-i18next';
 
@@ -31,12 +32,13 @@ import {
 } from './useEffortScrubGesture';
 
 type SpeedValue = boolean | 'ultrafast';
-type SpeedKey = 'standard' | 'fast' | 'ultrafast';
+type SpeedKey = ModelSpeed;
 type WriteResult = EffortWriteResult;
 
 export interface EffortQuickMenuSpeed {
   value: SpeedValue;
   ultrafast: boolean;
+  options?: readonly ModelSpeed[] | undefined;
   onChange: (value: SpeedValue) => WriteResult;
 }
 
@@ -110,7 +112,7 @@ export function EffortQuickMenu({
   };
 
   const speedOptions: SegmentedOption<SpeedKey>[] = (
-    speed?.ultrafast ? (['standard', 'fast', 'ultrafast'] as const) : (['standard', 'fast'] as const)
+    speed?.options ?? (speed?.ultrafast ? (['standard', 'fast', 'ultrafast'] as const) : (['standard', 'fast'] as const))
   ).map((key) => ({
     value: key,
     label: (

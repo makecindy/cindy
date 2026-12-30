@@ -113,6 +113,10 @@ it.each([
   for (const text of [zh.widgetGuideLock, zh.widgetGuideLockIOS]) {
     expect(guide.textContent?.includes(text)).toBe(OS === 'ios');
   }
+  expect(guide.textContent?.includes('安卓小部件')).toBe(OS === 'android');
+  if (OS === 'android') {
+    expect(guide.textContent).toMatch(/找不到 Cindy.*全部.*安卓小部件.*订阅余量.*每日用量.*拖到桌面/);
+  }
   expect(guide.querySelectorAll('svg')).toHaveLength(OS === 'ios' ? 2 : 1);
   act(() => guide.querySelector('button')!.click());
   expect(host.querySelector('section')).toBeNull();

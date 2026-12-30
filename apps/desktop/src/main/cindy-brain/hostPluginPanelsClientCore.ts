@@ -186,6 +186,7 @@ export function createHostHandoffClient(deps: {
   openPath(dir: string): Promise<string>;
 }) {
   const receipts = new WeakMap<AbortSignal, HostHandoffReceipt>();
+  const latestList = new WeakMap<AbortSignal, symbol>();
   const watched = new WeakSet<AbortSignal>();
 
   function watch(signal: AbortSignal) {
@@ -216,6 +217,8 @@ export function createHostHandoffClient(deps: {
       document.signal.throwIfAborted();
       const owner = ownerKey(deps.readOwner());
       const root = deps.store().currentRoot();
+      const request = Symbol();
+      latestList.set(document.signal, request);
       receipts.delete(document.signal);
       const result = (await invoke([id, true])) as { files: GhostHandoffFile[]; source: string | null };
       document.signal.throwIfAborted();
@@ -248,6 +251,7 @@ export function createHostHandoffClient(deps: {
       if (!candidateKey || !localDir || localDir.identity !== identity) {
         return { files: result.files, source: null };
       }
+      if (latestList.get(document.signal) !== request) return result;
       watch(document.signal);
       receipts.set(document.signal, {
         id,

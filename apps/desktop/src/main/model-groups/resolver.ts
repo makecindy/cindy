@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import { offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   hasResolvedPluginWindowModels,
@@ -114,7 +115,7 @@ export interface ModelGroupResolverDeps {
   config(): ModelGroupsConfig;
   views(): Promise<ProviderView[]>;
   pluginEngines?(): readonly PluginEngineView[];
-  refreshPluginEngineModels?(providerId: string): Promise<void> | undefined;
+  refreshPluginEngineModels?(providerId: string, model: string): Promise<void> | undefined;
   remotePluginEngines?(agentDeviceId: string): Promise<readonly PluginEngineView[]>;
   remoteInvocable?(providerId: string, model?: string): boolean;
   agents(): readonly string[];
@@ -832,6 +833,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && engineAvailable;
         const baseEligible = sourceEligible && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
+        const wantedFast = route.parent || route.strategy === 'expiring' || candidate.via?.strategy === 'expiring'
+          ? context?.fastMode : undefined;
+        const fastMode = wantedFast && offersFastMode(modelEntry?.speeds, wantedFast) ? wantedFast : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
@@ -858,6 +862,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ...(!available && baseEligible && effectiveAccountFact?.quotaLimit
               ? { quotaLimit: effectiveAccountFact.quotaLimit } : {}),
             ...(effort ? { effort } : {}),
+            ...(available && fastMode ? { fastMode } : {}),
             modelName,
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
@@ -870,7 +875,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           };
         };
         const refresh = sourceEligible && !agentDeviceId && !refreshed && engine?.accounts
-          ? deps.refreshPluginEngineModels?.(candidate.providerId) : undefined;
+          ? deps.refreshPluginEngineModels?.(candidate.providerId, candidate.model) : undefined;
         if (refresh) {
           const unavailable = { ...buildFact(false), available: false };
           const ready = refresh.then(() => true, () => false);

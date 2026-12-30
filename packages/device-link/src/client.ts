@@ -236,6 +236,7 @@ function uuidFromBytes(bytes: Uint8Array): string {
 }
 
 export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
+export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
 
 export interface WsWireEpochCheck {
   buffer: SharedArrayBuffer;
@@ -349,6 +350,7 @@ interface ReliableRequestTiming {
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
+  waitUntilOnlineAllowed?(): boolean;
   transportAllowed?(): boolean;
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
@@ -517,6 +519,10 @@ export interface DeviceLinkPeerTransportReset {
 export class DeviceLinkRegistrationRemovedError extends Error {}
 
 class RetiredUnwrittenRequest extends DeviceLinkError {}
+
+class TransportDisabledError extends DeviceLinkError {}
+
+class PresenceOwnerChangedError extends Error {}
 
 const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
 
@@ -899,6 +905,7 @@ export class DeviceLinkClient {
   private legacyInboundGeneration = 0;
   private pendingPresence: PresenceSetPayload | null = null;
   private presenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBlockCode: 'CHANNEL_NOT_ALLOWED' | 'AGENT_NET_OWNER_CHANGED' | null = null;
 
   private statusHandlers = new Set<(s: DeviceLinkStatus) => void>();
   private staleLinkHandlers = new Set<(deviceId: string) => unknown>();
@@ -1322,8 +1329,8 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped) {
-      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
+    if (this.stopped || this.opts.waitUntilOnlineAllowed?.() === false) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'connect disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -3406,7 +3413,11 @@ export class DeviceLinkClient {
         this.markRegistrationRemoved();
         return;
       }
-      this.log.warn('createWebSocket failed', err);
+      if ((err as { quietBackoff?: unknown } | null | undefined)?.quietBackoff === true) {
+        this.log.debug('createWebSocket deferred by local backoff', err);
+      } else {
+        this.log.warn('createWebSocket failed', err);
+      }
       const wallNow = Date.now();
       const serverWaitMs = serverRetryWaitFromError(err, wallNow);
       this.serverRetryWallUntil = serverWaitMs > 0 ? wallNow + serverWaitMs : 0;
@@ -3862,7 +3873,20 @@ export class DeviceLinkClient {
     try {
       this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'presence-set', payload: patch });
       if (this.pendingPresence === patch) this.pendingPresence = null;
+      if (this.presenceBlockCode) {
+        this.log.info(`presence-set resumed after code=${this.presenceBlockCode}`);
+        this.presenceBlockCode = null;
+      }
     } catch (err) {
+      if (err instanceof TransportDisabledError || err instanceof PresenceOwnerChangedError) {
+        this.clearPendingPresence();
+        const code = err instanceof TransportDisabledError ? 'CHANNEL_NOT_ALLOWED' : 'AGENT_NET_OWNER_CHANGED';
+        if (this.presenceBlockCode !== code) {
+          this.presenceBlockCode = code;
+          this.log.warn(`presence-set dropped code=${code}`);
+        }
+        return;
+      }
       if (
         err instanceof DeviceLinkError
         && (err.code === 'BACKPRESSURE' || err.code === 'NOT_CONNECTED')
@@ -4322,6 +4346,9 @@ export class DeviceLinkClient {
           if (env.id && !env.src && payload.dst) this.resendLostLinkOpen(env.id, payload.dst);
           return true;
         }
+        const unreachable = (payload?.code as string) === PEER_UNREACHABLE;
+        if (unreachable && env.src) return true;
+        const peerRouteLost = unreachable || payload.code === 'DEVICE_OFFLINE';
         if (env.id && env.providerShare !== undefined && payload.dst
           && this.providerShareSignalRouteIds.get(env.id)?.dst === payload.dst) {
           this.providerShareSignalRouteIds.delete(env.id);
@@ -4347,13 +4374,14 @@ export class DeviceLinkClient {
             releasedOrSettledRouteError
             || routeLinkGeneration < this.getPeerLinkGeneration(routeDeviceId)
           );
-        const retainedDirectRoute = payload.code === 'DEVICE_OFFLINE' && !!routeDeviceId
+        const retainedDirectRoute = peerRouteLost && !!routeDeviceId
           && !isScopedPeer(routeDeviceId) && !stalePeerRouteError && this.retainDirectPathOnSignalingLoss(routeDeviceId, true);
         const terminalRouteFailure = payload.code === 'REMOTE_DISABLED'
-          || (payload.code === 'DEVICE_OFFLINE' && !retainedDirectRoute);
-        if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
+          || (peerRouteLost && !retainedDirectRoute);
+        if (peerRouteLost && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
           this.updateRecoveryPresence(routeDeviceId, false);
         }
+        if (unreachable && routeDeviceId && !stalePeerRouteError) this.peerOfflineGate.markReachable(routeDeviceId);
         if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !releasedOrSettledRouteError && !retainedDirectRoute) {
           this.notifyPeerRouteOffline(routeDeviceId, routeLinkGeneration);
         }
@@ -4375,7 +4403,9 @@ export class DeviceLinkClient {
               this.dropReliablePendingForRequest(p.reliableDst, env.id);
             }
           }
-          p.reject(new DeviceLinkError(payload.code, payload.message));
+          p.reject(unreachable
+            ? new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet')
+            : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
@@ -4406,7 +4436,7 @@ export class DeviceLinkClient {
           `relay-error: [${payload.code}] ${payload.message}`
           + (payload.dst ? ` dst=${shortDeviceRef(payload.dst)}` : ''),
         );
-        return this.emitFrame(env);
+        return unreachable ? true : this.emitFrame(env);
       }
       default:
         if (env.kind === 'link-open' && env.src) {
@@ -6589,7 +6619,7 @@ export class DeviceLinkClient {
 
   private assertTransportAllowed(): void {
     if (this.opts.transportAllowed?.() === false) {
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
+      throw new TransportDisabledError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
     }
   }
 
@@ -6716,6 +6746,10 @@ export class DeviceLinkClient {
     }
     catch (error) {
       if (legacyData) burstBudget?.refund(peerId, 1);
+      if (env.kind === 'presence-set' && error instanceof Error && error.constructor === Error
+        && error.message === 'AGENT_NET_OWNER_CHANGED') {
+        throw new PresenceOwnerChangedError('AGENT_NET_OWNER_CHANGED', { cause: error });
+      }
       throw error;
     }
     if (data) burstBudget?.noteWrite(peerId, this.monotonicNow());

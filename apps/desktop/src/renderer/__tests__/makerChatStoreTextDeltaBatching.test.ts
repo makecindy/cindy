@@ -12,6 +12,7 @@ import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import { findErrorTailMessage, hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
+import { latestSettledAssistantMs } from '@/features/bots/botConversationPresentation';
 import { clearSessionStarting, hasStartingTerminal } from '@/lib/sessionStartingStore';
 
 vi.mock('@/lib/messageService', () => ({
@@ -570,6 +571,16 @@ describe('makerChatStore text delta batching', () => {
     const unsubscribe = makerChatStore.subscribeLight(SESSION_ID, vi.fn());
     try {
       const message = JSON.stringify({ error: 'future_code', message: 'Choose a smaller file.' });
+      onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code',
+        data: { isTerminal: true, message, reason: 'turn-failed' } } });
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).error).toBe(message);
+    } finally { unsubscribe(); }
+  });
+
+  it('preserves raw diagnostic array payloads when a terminal event has the generic turn-failed reason', () => {
+    const unsubscribe = makerChatStore.subscribeLight(SESSION_ID, vi.fn());
+    try {
+      const message = '[{"message":"internal diagnostic"}]';
       onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code',
         data: { isTerminal: true, message, reason: 'turn-failed' } } });
       expect(makerChatStore.getLightSnapshot(SESSION_ID).error).toBe(message);
@@ -3373,6 +3384,31 @@ describe('makerChatStore text delta batching', () => {
     ]);
   });
 
+  it.each([
+    ['the task closes', () => onStatusChanged?.({ sessionId: SESSION_ID, status: 'closed' })],
+    ['the user stops it', () => makerChatStore.stopSession(SESSION_ID)],
+    ['the turn is cancelled', () => onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', source: 'claude-code', data: { cancelled: true } } })],
+    ['the turn fails', () => onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: { message: 'failed' } } })],
+    ['the app reloads saved messages', () => {
+      makerChatStore.purgeSession(SESSION_ID);
+      emitDbMessageCreated({ clientId: 'assistant-1', role: 'assistant', content: 'half', createdAt: new Date().toISOString() });
+    }],
+  ])('lets an unfinished companion reply be read once %s', (_name, interrupt) => {
+    emitStatus({ status: 'Running', isRunning: true });
+    emitTextDelta('half');
+    vi.advanceTimersByTime(32);
+    const readAt = () => latestSettledAssistantMs(makerChatStore.getSnapshot(SESSION_ID).messages
+      .map(message => ({ type: 'message' as const, key: message.clientId, message })));
+    expect(readAt()).toBe(0);
+
+    interrupt();
+    vi.advanceTimersByTime(32);
+
+    const reply = makerChatStore.getSnapshot(SESSION_ID).messages.find(message => message.clientId === 'assistant-1');
+    expect(reply?.isStreaming).toBe(false);
+    expect(readAt()).toBe(Date.parse(reply!.createdAt!));
+  });
+
   it('flushes pending text before a closed status finalizes the session', () => {
     emitTextDelta('a');
 
@@ -4162,6 +4198,62 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(true);
   }
+
+  it.each(['acp', 'cc', 'codex', 'pi'] as const)('binds the local %s recovery stop only to the matching visible error', async agentKind => {
+    vi.mocked(sessionService.get).mockResolvedValueOnce({
+      agentKind, remoteHostId: null, sdkSessionId: null,
+      fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+    } as unknown as Session);
+    await reloadHistory([errorTailUserRow]);
+    const source = agentKind === 'cc' ? 'claude-code' : agentKind;
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe(source);
+    const leave = makerChatStore.enterView(SESSION_ID);
+    const message = agentKind === 'acp' ? 'ACP session/prompt failed (-32603): Internal error' : 'Temporary upstream failure';
+    const reason = agentKind === 'acp' ? 'acp-request-failed' : 'turn-failed';
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'retryLimit' }] };
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([
+      persistedErrorRow('group-error', message, { reason, modelGroupRecoveryStop }),
+    ]);
+    const fail = (persistId: string) => onEvent?.({ sessionId: SESSION_ID, persistId, event: {
+      type: 'error', source, data: { isTerminal: true, message, reason },
+    } });
+    fail('group-error');
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'stale' });
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'group-error' });
+    await flushPromises();
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toMatchObject({
+      clientId: 'group-error', content: message, modelGroupRecoveryStop,
+    });
+    expect(messageService.aroundClientId).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'group-error', { radius: 0 });
+    fail('new');
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+    leave();
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'new' });
+    expect(messageService.aroundClientId).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('shares the active error read across projection and persistence (early miss %s)', async miss => {
+    vi.mocked(sessionService.get).mockResolvedValueOnce({ agentKind: 'acp', remoteHostId: null } as unknown as Session);
+    await reloadHistory([errorTailUserRow]);
+    const error = 'Temporary upstream failure';
+    const persistId = 'group-stop';
+    const update = projection(SESSION_ID, { error, errorPersistId: persistId });
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    const row = persistedErrorRow(persistId, error, { modelGroupRecoveryStop });
+    const read = Promise.withResolvers<Message[]>();
+    vi.mocked(messageService.aroundClientId).mockReturnValueOnce(read.promise);
+    if (miss) vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([row]);
+    onInputProjection?.(update);
+    const leave = makerChatStore.enterView(SESSION_ID);
+    onInputProjection?.(update);
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId });
+    expect(messageService.aroundClientId).toHaveBeenCalledOnce();
+    read.resolve(miss ? [] : [row]);
+    await flushPromises();
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toMatchObject({ clientId: persistId, modelGroupRecoveryStop });
+    expect(messageService.aroundClientId).toHaveBeenCalledTimes(miss ? 2 : 1);
+    leave();
+  });
 
   it.each([false, true])('identifies a saved Pi reply after persistence (host %s)', async hostClientMode => {
     Object.assign(window.electronAPI, { hostClientMode });

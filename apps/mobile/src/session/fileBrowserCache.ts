@@ -103,16 +103,20 @@ export async function readCachedListing(
   const captured = captureCacheScope();
   if (captured.owner.switching) return null;
   const scoped = scopedWorkdirKey(scope, workdir);
-  const memory = listingMemory.get(listingKey(scoped, relPath));
+  const key = listingKey(scoped, relPath);
+  const memory = listingMemory.get(key);
   if (memory) return memory;
   const raw = await AsyncStorage.getItem(
     listingStorageKey(scoped, relPath),
   ).catch(() => null);
-  if (!raw || !isCacheScopeCurrent(captured)) return null;
+  if (!isCacheScopeCurrent(captured)) return null;
+  const refreshed = listingMemory.get(key);
+  if (refreshed) return refreshed;
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as { entries?: FileBrowserRemoteOpEntry[] };
     if (!Array.isArray(parsed.entries)) return null;
-    setBoundedLru(listingMemory, listingKey(scoped, relPath), parsed.entries, LISTING_MEMORY_MAX_ENTRIES);
+    setBoundedLru(listingMemory, key, parsed.entries, LISTING_MEMORY_MAX_ENTRIES);
     return parsed.entries;
   } catch {
     return null;
@@ -323,10 +327,10 @@ function exportUrlKey(
   const owner = getMobileAuthOwner();
   const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
   const relayGeneration = getSelfHostedRelayRouteGeneration();
-  const scopePrefix = `${owner.accountKey}\u0000${owner.generation}\u0000${relayKey}\u0000${relayGeneration}\u0000`;
-  return videoCompat
-    ? `${scopePrefix}${deviceId} ${workdir} ${relPath} ${mtimeMs} ${videoCompat}`
-    : `${scopePrefix}${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+  return JSON.stringify([
+    owner.accountKey, owner.generation, relayKey, relayGeneration,
+    deviceId, workdir, relPath, mtimeMs, videoCompat,
+  ]);
 }
 
 export function getCachedExportEntry(

@@ -104,6 +104,7 @@ export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
       (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
       (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
       (preview.reload !== undefined && preview.reload !== true) ||
+      (preview.pauseWhenHidden !== undefined && preview.pauseWhenHidden !== true) ||
       (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
   }
@@ -114,6 +115,7 @@ export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
     ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
     ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
     ...(preview.reload === true ? { reload: true } : {}),
+    ...(preview.pauseWhenHidden === true ? { pauseWhenHidden: true } : {}),
     ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
   };
 }

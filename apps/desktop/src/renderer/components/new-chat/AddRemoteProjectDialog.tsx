@@ -398,7 +398,8 @@ export function AddRemoteProjectDialog({
     const dir = preservePath ? candidatePath : trimmedPath;
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
     if (adapter.selectProject && !choosingRoot &&
-        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(listedSymlinks, dir))) {
+        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(listedSymlinks, dir) ||
+          (candidatePath !== dir && traversesListedSymlink(listedSymlinks, candidatePath)))) {
       toast.error(t('newChat.addRemoteProject.toast.addFailed'));
       return;
     }

@@ -54,7 +54,7 @@ export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
   notifyAccess(): void;
   notifySnapshot(): void;
   remoteControlEnabled(): boolean;
-  providerRemote(providerId: string): boolean;
+  providerRemote(providerId: string, shareId: string): boolean;
   warn(message: string, data?: Record<string, unknown>): void;
 }
 
@@ -291,7 +291,7 @@ export function checkOwnedShareGuestAccess<S extends OwnedShareSnapshotState>(po
     return { denied: 'member-cleanup-pending' };
   }
   if (!ports.remoteControlEnabled()) return { denied: 'remote-control-off' };
-  if (!ports.providerRemote(share.providerId)) {
+  if (!ports.providerRemote(share.providerId, share.shareId)) {
     return { denied: 'provider-not-remote' };
   }
   return { access: { shareId: share.shareId, memberId: member.memberId, providerId: share.providerId } };

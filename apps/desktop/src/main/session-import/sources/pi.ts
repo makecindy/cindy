@@ -1,4 +1,4 @@
-import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
+import { createReadStream, promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -19,25 +19,11 @@ import type {
   VerifyOutcome,
 } from '../types.js';
 import { peerEditionPiSessionRoots } from '../peerEditions.js';
+import { piSessionRoots } from '../piSessionRoots.js';
 import { blocksText, cleanUserText, hasCindyInjection, hasCindyToolCall, isInjectedContextText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
-}
-
-function piSessionRoots(homeDir = os.homedir()): string[] {
-  const roots = new Set<string>();
-  if (process.env.PI_CODING_AGENT_SESSION_DIR) roots.add(path.resolve(process.env.PI_CODING_AGENT_SESSION_DIR));
-  const agentDir = path.join(homeDir, '.pi', 'agent');
-  roots.add(path.join(agentDir, 'sessions'));
-  try {
-    const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
-    if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      const tilde = process.platform === 'win32' ? /^~(?=$|[/\\])/ : /^~(?=$|\/)/;
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(tilde, () => homeDir)));
-    }
-  } catch { }
-  return [...roots];
 }
 
 export function cindyPiAgentHome(): string {
@@ -140,7 +126,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
   const ownRoot = cindyHome ? path.join(cindyHome, 'sessions') : null;
   const peerRoots = new Set(peerEditionPiSessionRoots(ctx.peerEditionUserDataDirs ?? []).map((root) => path.resolve(root)));
-  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots, ...(ownRoot ? [ownRoot] : [])])) {
+  for (const root of new Set([...piSessionRoots(ctx.homeDir ?? os.homedir()).map((dir) => path.resolve(dir)), ...peerRoots, ...(ownRoot ? [ownRoot] : [])])) {
     const ownEdition = root === ownRoot;
     if (!ownEdition && cindyHome && root.startsWith(cindyHome)) continue;
     const peerEdition = peerRoots.has(root);

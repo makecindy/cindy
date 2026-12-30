@@ -206,7 +206,8 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     const members = state.members;
     const ownerMembers = state.room.assistant === false ? members.filter(member => !projection.isAssistant(member)) : members;
     const device = state.room.assistant_device_id ?? null;
-    const [rootView] = projection.messageViews(room, [root], members, ownerMembers, device);
+    const [rootView] = projection.messageViews(room, [root], members, ownerMembers, device,
+      undefined, undefined, undefined, state.room.chat_mode);
     if (!rootView) throw Error('CHAT_RESPONSE_INVALID');
     const shown = projection.shownMessages([...page].reverse(), members, device);
     const replies = projection.messageViews(room, shown, members, ownerMembers, device);

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import type { BrowserWindow } from 'electron';
 import { ScheduleRemoteSourceError, type Schedule, type ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
@@ -7,7 +8,8 @@ import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
 import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
-import { getResolvedMainLocale, t } from '../../i18n.desktop';
+import { deliverForcedFailureNotification } from '../forcedFailureRun';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
@@ -178,6 +180,18 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(showDesktopSessionEvent).not.toHaveBeenCalled();
     expect(sendMarkdownText).not.toHaveBeenCalled();
     expect(publishMarkdown).toHaveBeenCalled();
+  });
+
+  it('localizes Codex model access denial in desktop, mobile and external notifications', async () => {
+    const { notifier, publishMarkdown, sendMarkdownText } = createNotifier();
+    await notifier.notify({ ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } }, {
+      ...run('failed'), errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    });
+    const message = t('chat.errorBanner.modelAccessDenied', getResolvedMainLocale());
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ body: message }));
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ detail: message }));
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(sendMarkdownText.mock.calls[0][1]).toContain(message);
   });
 
   it('maps a successful run to done', async () => {
@@ -527,4 +541,64 @@ it('forwards companion identity and avatar for companion-owned schedule runs and
   vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(7).mockReturnValueOnce(8);
   await notifier.notify(schedule, run('success'));
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('delivers auto-pause reason on desktop and bypasses project mute even when the run succeeded', async () => {
+  vi.clearAllMocks();
+  isSessionProjectMutedSync.mockReturnValue(true);
+  const { notifier, sendMarkdownText } = createNotifier();
+  const reason = 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell).';
+  const projectSchedule = {
+    ...schedule,
+    workingDir: '/repo/muted',
+    notify: { desktop: true, feishu: true },
+  } as Schedule;
+
+  await deliverForcedFailureNotification({
+    schedule: projectSchedule,
+    runId: 'run-2',
+    errorMsg: reason,
+    run: {
+      ...run('success'),
+      id: 'run-2',
+      resultText: 'Could not run Shell.',
+    },
+    now: 3,
+    autoPaused: true,
+    notifier,
+  });
+
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+    sessionId: 'session-1',
+    title: '每日检查',
+    kind: 'done',
+    body: reason,
+  });
+  expect(sendMarkdownText).toHaveBeenCalledOnce();
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    eventId: 'schedule-run:run-2:auto-paused',
+    detail: `Could not run Shell.\n\n${reason}`,
+  }));
+});
+
+it('localizes the permission auto-pause reason and recovery steps in Chinese', async ({ onTestFinished }) => {
+  vi.clearAllMocks();
+  const locale = getResolvedMainLocale();
+  setMainLocale('zh-CN');
+  onTestFinished(() => setMainLocale(locale));
+  const { notifier } = createNotifier();
+  await deliverForcedFailureNotification({
+    schedule,
+    runId: 'run-1',
+    run: run('success'),
+    now: 3,
+    autoPaused: true,
+    permissionBlocks: { count: 2, tools: ['Shell'] },
+    errorMsg: 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell). Switch the task to Auto-review or approve the tool, then resume the schedule.',
+    notifier,
+  });
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+    body: '连续 2 次运行时无人批准工具权限 (Shell)，任务已自动暂停。请切换到“自动审批”或批准工具权限，然后恢复任务。',
+  }));
 });

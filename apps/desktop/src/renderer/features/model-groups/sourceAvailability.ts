@@ -172,7 +172,7 @@ export function accountQuotaExhaustedResetMs(
   const normalizedModels = options.models?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
   const models = normalizedModels?.length ? normalizedModels : undefined;
   const normalizedFallbacks = options.fallbackModels?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
-  if (account.usage?.plugin?.windows?.length) {
+  if (account.usage?.plugin?.windows?.length && !account.usage.plugin.windowsTruncated) {
     const reported = account.usage.plugin.windows;
     const isShort = (window: PluginQuotaWindow) => isShortQuotaWindow({ windowMinutes: effectivePluginWindowMinutes(window) ?? 0 });
     const toLive = (windows: readonly PluginQuotaWindow[]) => windows

@@ -41,11 +41,17 @@ import {
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
 import {
+  isInterruptedTurnDone,
   isTerminalTurnErrorEvent,
+  resolveProductTerminalOutcome,
   resolveWorkerTerminalOutcome,
   type SessionListActivityTracker,
 } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -181,6 +187,8 @@ export function finishSessionTerminalEvent(
     isRemoteAuthRetry,
     isGatewayProxyTokenRecovery,
     groupLaneInputClientId,
+    groupLaneInputClientIds,
+    stoppedTurnSettled,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
   const childTaskFailureKind =
@@ -260,21 +268,31 @@ export function finishSessionTerminalEvent(
       message?: unknown;
       sdkError?: unknown;
       reason?: unknown;
+      status?: unknown;
+      replyDelivered?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const productTerminalOutcome = resolveProductTerminalOutcome(event);
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event, productTerminalOutcome);
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
-    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
+    const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
+    const groupReplyDelivered = workerTerminalDoneData?.status === 'cancelled' && workerTerminalDoneData.replyDelivered === true;
+    const groupOutcome = groupTurnInterrupted || groupReplyDelivered ? 'done' : workerTerminalStatus;
+    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder && !stoppedTurnSettled ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
-      outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
-      resultText: workerTerminalFinalText,
-      resultMessageClientId: turnAssistantPersistId,
-      ...(isTerminalTurnErrorEvent(event) ? {
+      activeInputClientIds: groupLaneInputClientIds,
+      pendingSteerAcceptance: prepared.pendingSteerAcceptance,
+      outcome: groupOutcome,
+      ...(groupTurnInterrupted
+        ? { resultText: '', interrupted: true }
+        : { resultText: workerTerminalFinalText, resultMessageClientId: turnAssistantPersistId }),
+      ...(groupOutcome === 'error' ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+        readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
       } : {}),
     } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
@@ -388,11 +406,14 @@ export function finishSessionTerminalEvent(
             capture: workerTerminalCapture,
           },
         );
-        if (groupLaneInputClientId) {
+        if (groupLaneInputClientId || groupLaneInputClientIds?.length) {
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
+            activeInputClientIds: groupLaneInputClientIds,
+            pendingSteerAcceptance: prepared.pendingSteerAcceptance,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+            readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
           });
         }
       }
@@ -572,7 +593,7 @@ export function finishSessionTerminalEvent(
       !deferredOrcaWorkerTerminal &&
       !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
-      workerTerminalStatus !== 'error' &&
+      productTerminalOutcome.status !== 'error' &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
@@ -595,7 +616,7 @@ export function finishSessionTerminalEvent(
       const unsuccessfulBoundary =
         isTerminalTurnErrorEvent(event) ||
         !isSuccessfulAssistantReplyDoneData(event.data) ||
-        workerTerminalStatus === 'error';
+        productTerminalOutcome.status === 'error';
       if (typeof event.sessionTurnGeneration === 'number' && !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist) {
         const nativeStatus = (event.data as { status?: unknown } | null)?.status;
         const outcome = !isTerminalTurnErrorEvent(event)

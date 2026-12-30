@@ -106,11 +106,11 @@ export type GhostOauthFlowResult =
 
 export type GhostOauthRefreshResult =
   | { ok: true; bundle: GhostOauthTokenBundle }
-  | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; invalidGrant: boolean; detail?: string };
+  | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; invalidGrant: boolean; detail?: string; reauthorizationSuggested?: true };
 
 export type GhostOauthBrokerResult =
   | { ok: true; bundle: GhostOauthTokenBundle }
-  | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; invalidGrant: boolean; detail?: string };
+  | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; invalidGrant: boolean; detail?: string; reauthorizationSuggested?: true };
 
 export type GhostOauthBrokerBootstrapResult =
   | { ok: true; clientId: string; transactionId?: string }

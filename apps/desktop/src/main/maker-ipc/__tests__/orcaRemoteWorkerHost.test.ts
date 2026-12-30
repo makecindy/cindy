@@ -570,6 +570,45 @@ describe('orca remote worker host', () => {
     await expect(host.archive(fresh)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/);
   });
 
+  it.each([
+    ['ACCESS_REVOKED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_DISABLED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['DEVICE_LINK_ACCESS_REVOKED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问先前的供应电脑（Old PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查先前的供应电脑（Old PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_AGENT_ACCESS_DENIED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 未获准访问供应电脑（Provider PC）或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查供应电脑（Provider PC）的远程访问设置后重试归档。$/],
+    ['REMOTE_AGENT_ACCOUNT_CHANGED', 'current', /^\[UNSUPPORTED_CAPABILITY\] Worker 所在电脑的账号已变更，无法向供应电脑（Provider PC）确认停机，Worker 已保留。请确认两台电脑登录同一账号后重试归档。$/],
+  ] as const)('reports %s from the %s provider as unauthorized or account changed instead of generic or outdated', async (code, which, expected) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.deviceDisplayName = deviceId => deviceId === 'dev-xdpc' ? 'Provider PC' : 'Old PC';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const makeInvoke = (deviceId: string) => remoteAgentInvoker(deviceId, async (_target, _channel, args) => {
+      const payload = (args as unknown[])[0] as { runId?: string };
+      if ((which === 'current' && !payload.runId) || (which === 'previous' && deviceId === 'dev-xdpc')) {
+        return { ok: true, result: { sessionId: request.sessionId, runId: 'run-1' } };
+      }
+      if (code === 'REMOTE_AGENT_ACCOUNT_CHANGED') throw new Error('[PRECONDITION_FAILED] Worker account changed');
+      return {
+        ok: false,
+        error: code.startsWith('REMOTE_AGENT_')
+          ? { code: 'IPC_ERROR', message: `[${code}] denied` }
+          : { code, message: 'denied' },
+      };
+    });
+    deps.providerArchive = vi.fn(async (deviceId, sessionId, runId) =>
+      makeInvoke(deviceId)([{ op: 'worker-archive', sessionId, ...(runId ? { runId } : {}), acceptsArchiveReasons: true }]));
+    if (which === 'previous') {
+      sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+      deps.previousProviderReceipt = vi.fn(async (deviceId, sessionId) =>
+        makeInvoke(deviceId)([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]));
+    }
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(expected);
+    await expect(host.archive(pinned)).rejects.not.toThrow(/更新/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
   it('archives a Worker whose current provider run ended at startup', async () => {
     const { host, deps } = setup();
     await host.open(request);
@@ -821,6 +860,42 @@ describe('orca remote worker host', () => {
       leadTitle: '整理产品访谈报告',
       workerSessionId: 'w_remote_bot_1',
     });
+  });
+
+  it('treats a companion saved speed as a preference, not a request', async () => {
+    const resolveAgentSelection = vi.fn(async () => { throw new Error('stop'); });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
+      openSession: vi.fn() as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection,
+      linkBotToCollabSession: vi.fn(async () => true),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'QA', agent: 'acp' as const, providerId: 'acp-plugin:example:engine', model: 'm', fast: true as const,
+      })),
+    });
+    await expect(opener(
+      { ...request, agentKind: 'claude-code', permissionMode: 'auto', sessionId: 'w_speed', botId: 'bot_speed', useCompanionModelDefaults: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+    )).rejects.toThrow('stop');
+    expect(resolveAgentSelection).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp', carriedFastMode: true }));
+    expect(resolveAgentSelection.mock.calls[0]).not.toHaveProperty('0.fastMode');
+  });
+
+  it('reads a carried speed from the calling computer as a preference', async () => {
+    const resolveAgentSelection = vi.fn(async (_request: object) => { throw new Error('stop'); });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders, openSession: vi.fn() as never, insertSession: vi.fn(async () => {}), bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(), resolveAgentSelection,
+    });
+    await expect(opener(
+      { ...request, agentKind: 'acp', providerId: 'acp-plugin:example:engine', model: 'm', permissionMode: 'auto', sessionId: 'w_carried', fastMode: true, fastModeCarried: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+    )).rejects.toThrow('stop');
+    expect(resolveAgentSelection.mock.calls[0]![0]).toMatchObject({ carriedFastMode: true });
+    expect((resolveAgentSelection.mock.calls[0]![0] as { fastMode?: unknown }).fastMode).toBeUndefined();
   });
 
   it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {

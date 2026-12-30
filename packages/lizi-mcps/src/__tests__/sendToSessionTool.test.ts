@@ -998,6 +998,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(deviceText(s.registry)).toContain('当前宿主尚不支持');
     expect(deviceText(s.registry)).not.toContain('list_machines');
     expect(deviceText(remoteSetup().registry)).toContain('list_machines');
+    expect(tool.description).not.toMatch(/远程新建|远程创建|device 指向另一台电脑|list_machines|deviceId::sessionId|REMOTE_DEVICE_OFFLINE/);
     expect(tool.description).not.toContain('需要对方升级');
     const local = parse(await s.registry.call('send_to_session', { target_session_id: 'local-1', message: 'hi' }));
     expect(local).toMatchObject({ ok: true, target_session_id: 'local-1' });
@@ -1044,6 +1045,8 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(tool.description).toContain('deviceId::sessionId');
     expect(tool.description).toContain('DELIVERY_UNKNOWN');
     expect(tool.description).toContain('需要对方升级');
+    expect(tool.description).toContain('【远程新建】');
+    expect(tool.description).toContain('list_projects(device)');
     expect(tool.description).toContain('subagent');
     expect(tool.description).toContain('侧边栏可见');
     const rejected = await s.registry.call('send_to_session', { message: 'hi', hidden: true });
@@ -1584,7 +1587,7 @@ describe('send_to_session · sessionUrl receipt', () => {
         },
       ],
     });
-    expect(listSessionQueue).toHaveBeenCalledWith('target-1');
+    expect(listSessionQueue).toHaveBeenCalledWith('target-1', 'caller-1');
 
     const remoteQueued = parse(await registry.call('send_to_session', {
       target_session_id: 'studio::r-1',
