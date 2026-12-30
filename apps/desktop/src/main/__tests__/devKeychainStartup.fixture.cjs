@@ -3,6 +3,8 @@ const { lstatSync, writeFileSync } = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
 
+const hardExit = process.exit.bind(process);
+const exitReturns = process.env.STARTUP_EXIT_RETURNS === '1';
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
 if (scenario) Object.defineProperty(process, 'platform', {
@@ -21,6 +23,8 @@ let configuredBusinessUserDataDir = null;
 let acquiredBusinessDirs = [];
 const relaunchCalls = [];
 const exitCalls = [];
+const reached = [];
+const markReached = name => { reached.push({ name, afterExit: exitCalls.length > 0 }); };
 const setPathCalls = [];
 const gpuCalls = [];
 const dialogMessages = [];
@@ -51,6 +55,7 @@ const app = {
   },
   exit: (code = 0) => {
     exitCalls.push(code);
+    if (exitReturns) return;
     if (isGpuScenario) {
       writeFileSync(receipt, JSON.stringify({
         exitedVia: 'app.exit',
@@ -73,7 +78,7 @@ const app = {
         startupCopyCalls,
       }), { flag: 'wx' });
     }
-    process.exit(code);
+    hardExit(code);
   },
   commandLine: {
     appendSwitch: (name, value = '') => {
@@ -110,9 +115,10 @@ const app = {
     if (isGpuScenario) return path.dirname(defaultDir);
     const { getLogDir } = require(path.join(path.dirname(entry), 'logger.ts'));
     writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir(), v8Flags }), { flag: 'wx' });
-    process.exit(0);
+    hardExit(0);
   },
 };
+if (exitReturns) process.exit = code => app.exit(code);
 function simulateArm64Startup() {
   Object.defineProperty(process, 'arch', { value: 'arm64' });
 }
@@ -142,7 +148,10 @@ const boundaries = {
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
   './linuxPasswordStore.js': { configureLinuxPasswordStore: noop },
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },
-  './cindy-make/versionStartup.js': { bufferCindyVersionOpenEvents: noop, prepareCindyVersionStartup: noop },
+  './cindy-make/versionStartup.js': {
+    bufferCindyVersionOpenEvents: noop,
+    prepareCindyVersionStartup: exitReturns ? () => markReached('version-startup') : noop,
+  },
   './host-cutover-launch.js': { authenticatedClientSingleton: dir => { admitted = dir; } },
   '@cindy/maker-core/handover-gate': { enterLegacyWriter: () => ({ release: noop }) },
   './cindy-brain/ghostSnapshotCapability.js': { configureGhostSnapshotProcess: noop },
@@ -271,6 +280,11 @@ if (scenario) {
         ? { profile: serviceProfileDir, region: 'global' }
         : null
     );
+    if (process.env.CINDY_TEST_REJECT_PROFILE === '1') {
+      boundaries['./unattendedDesktop.js'].rejectDirectServiceOpen = () => {
+        throw new gate.AdmissionError('HANDOVER_UNVERIFIED');
+      };
+    }
     boundaries['./unattendedDesktop.js'].attachUnattendedDesktop = async () => {
       appReady = true;
       if (userDataAtReady === null) userDataAtReady = userData;
@@ -415,6 +429,7 @@ if (scenario) {
     boundaries['./mainCompileCache.js'] = {
       mainBundleBuildId: () => 'test-build',
       startMainCompileCache: () => {
+        if (exitReturns) { markReached('compile-cache'); return; }
         writeFileSync(receipt, JSON.stringify({
           exitedVia: 'compile-cache',
           appReady,
@@ -437,7 +452,7 @@ if (scenario) {
           activeAttachedClientData: realAttached.getActiveAttachedClientData(),
           activePolicy: realGpu.getActiveGpuRenderingPolicy(),
         }), { flag: 'wx' });
-        process.exit(0);
+        hardExit(0);
       },
     };
   }
@@ -499,7 +514,7 @@ if (scenario === 'open-url') {
       startup.deliverCindyVersionOpenEvents();
       startup.deliverCindyVersionOpenEvents();
       writeFileSync(receipt, JSON.stringify(delivered), { flag: 'wx' });
-      process.exit(0);
+      hardExit(0);
     },
   };
 }
@@ -542,7 +557,7 @@ if (scenario === 'handover-switch') {
   };
   const finish = () => {
     writeFileSync(receipt, JSON.stringify({ steps, argv: process.argv.slice(2) }), { flag: 'wx' });
-    process.exit(0);
+    hardExit(0);
   };
   boundaries['./cindy-make/versionStartup.js'].prepareCindyVersionStartup = finish;
   boundaries.electron.dialog.showErrorBox = (_title, message) => {
@@ -551,3 +566,9 @@ if (scenario === 'handover-switch') {
   };
 }
 require(entry);
+if (exitReturns) {
+  process.on('beforeExit', () => {
+    writeFileSync(process.env.STARTUP_EXIT_RECEIPT, JSON.stringify({ exitCalls, reached, dialogMessages, acquiredBusinessDirs }));
+    hardExit(0);
+  });
+}
