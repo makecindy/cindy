@@ -722,6 +722,7 @@ export function BotGroupComposer({
   );
 
   const send = async () => {
+    const sentQuote = quoteRef.current;
     if (plugin?.organization) {
       if (!canSend || sendingRef.current) return;
       const owner = getDataOwnerGeneration();
@@ -760,7 +761,6 @@ export function BotGroupComposer({
     const files: readonly AttachedFile[] = attachmentState.attachments;
     const mentions = mention.resolve(text);
     const tracked = mention.tracked;
-    const sentQuote = quoteRef.current;
     const sentTitle = topicMode && !thread ? normalizeBotGroupTopicTitle(topicTitleRef.current) : null;
     const fields = {
       groupId,

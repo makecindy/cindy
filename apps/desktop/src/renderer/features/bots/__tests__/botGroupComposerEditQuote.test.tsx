@@ -3,7 +3,8 @@ import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { botGroupDraftDoc } from '../botGroupAttachments';
 import { useAttachments } from '@/hooks/useAttachments';
 import type { BotGroupMemberView, BotGroupQuoteDisplay, BotGroupQuoteView, BotGroupSendResult } from '../../../../shared/botGroupChat';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult } from '../../../../shared/botGroupOutboxStorage';
@@ -17,6 +18,21 @@ import {
 } from '../botGroupOutbox';
 import { addBotGroupSelectionQuotes } from '../botGroupSelectionQuotes';
 import { setBotGroupThreadReplyAttempt } from '../botGroupThreadReplies';
+
+const pluginRead = vi.hoisted(() => ({
+  calls: 0,
+  pending: [] as Array<{ resolve: () => void; reject: (error?: unknown) => void }>,
+}));
+vi.mock('../GroupPluginShare', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../GroupPluginShare')>();
+  return {
+    ...original,
+    readOrganizationPlugin: vi.fn(() => {
+      pluginRead.calls += 1;
+      return new Promise<void>((resolve, reject) => { pluginRead.pending.push({ resolve, reject }); });
+    }),
+  };
+});
 
 vi.mock('../useBotGroupVoiceInput', () => {
   const ownsDraft = () => false;
@@ -922,5 +938,268 @@ describe('BotGroupComposer topic mode hides main-timeline quote drafts', () => {
 
     expect(enqueueRequests[1]?.action === 'enqueue' && enqueueRequests[1].entry.input.quote).toBeUndefined();
     expect(enqueueRequests[1]?.action === 'enqueue' && enqueueRequests[1].entry.quote).toBeNull();
+  });
+
+  const ORG_PLUGIN = { pluginId: 'c' + '3'.repeat(24), name: 'Org Plugin', organization: true };
+  type HarnessControls = {
+    getQuote: () => BotGroupQuoteView | null;
+    setQuote: (next: BotGroupQuoteView | null) => void;
+    setTopicMode: (next: boolean) => void;
+  };
+  const resetPluginRead = () => {
+    pluginRead.calls = 0;
+    pluginRead.pending.length = 0;
+  };
+  const seedOrgDraft = (text: string) => saveDraft(DRAFT_KEY, {
+    text: botGroupDraftDoc(text),
+    attachments: [],
+    botGroupPlugin: ORG_PLUGIN,
+  });
+  const settlePluginRead = async (index = 0) => {
+    await act(async () => {
+      pluginRead.pending[index]!.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  it('sends the quoted message when the group switches to topic while organization plugin validation is pending', async () => {
+    resetPluginRead();
+    const onQuoteAcceptedSpy = vi.fn();
+    const onQuoteChangeSpy = vi.fn();
+    let controls!: HarnessControls;
+    seedOrgDraft('Org quote message');
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-org-quote' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={false}
+        initialQuote={QUOTE_A}
+        onQuoteChangeSpy={onQuoteChangeSpy}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    expect(bodyTextbox().value).toBe('Org quote message');
+    expect(screen.getByText(QUOTE_A.excerpt)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(1));
+    expect(h.sendBotGroupMessage).not.toHaveBeenCalled();
+
+    act(() => { controls.setTopicMode(true); });
+    await settlePluginRead();
+
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    const outbox = getBotGroupOutbox(GROUP_ID);
+    expect(call.quote).toEqual({ messageId: QUOTE_A.messageId });
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.quote?.messageId).toBe(QUOTE_A.messageId);
+    expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A);
+    expect(onQuoteChangeSpy).not.toHaveBeenCalled();
+    expect(controls.getQuote()).toBeNull();
+    expect(getDraft(DRAFT_KEY)?.botGroupQuote?.messageId).toBeUndefined();
+  });
+
+  it.each([
+    ['removes', null],
+    ['replaces', QUOTE_B],
+  ] as const)('does not send the old quote when the user %s it during organization plugin validation', async (_label, nextQuote) => {
+    resetPluginRead();
+    const onQuoteAcceptedSpy = vi.fn();
+    let controls!: HarnessControls;
+    seedOrgDraft('Changed quote message');
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-changed-quote' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={false}
+        initialQuote={QUOTE_A}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(1));
+    act(() => { controls.setQuote(nextQuote); });
+    await settlePluginRead();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(h.sendBotGroupMessage).not.toHaveBeenCalled();
+    expect(controls.getQuote()?.messageId ?? null).toBe(nextQuote?.messageId ?? null);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(2));
+    await settlePluginRead(1);
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    const outbox = getBotGroupOutbox(GROUP_ID);
+    expect(call.quote).toEqual(nextQuote ? { messageId: nextQuote.messageId } : undefined);
+    expect(outbox[0]?.quote?.messageId ?? null).toBe(nextQuote?.messageId ?? null);
+    if (nextQuote) expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(nextQuote);
+    else expect(onQuoteAcceptedSpy).not.toHaveBeenCalled();
+    expect(controls.getQuote()).toBeNull();
+  });
+
+  it('sends once with the quote when switching to topic and back during organization plugin validation', async () => {
+    resetPluginRead();
+    const onQuoteAcceptedSpy = vi.fn();
+    let controls!: HarnessControls;
+    seedOrgDraft('Round-trip mode message');
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-round-trip' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={false}
+        initialQuote={QUOTE_A}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(1));
+    act(() => { controls.setTopicMode(true); });
+    act(() => { controls.setTopicMode(false); });
+    await settlePluginRead();
+
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(call.quote).toEqual({ messageId: QUOTE_A.messageId });
+    expect(getBotGroupOutbox(GROUP_ID)).toHaveLength(1);
+    expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A);
+    expect(controls.getQuote()).toBeNull();
+  });
+
+  it('keeps the quote in the composer after organization plugin validation fails and sends it on retry', async () => {
+    resetPluginRead();
+    const onQuoteAcceptedSpy = vi.fn();
+    let controls!: HarnessControls;
+    seedOrgDraft('Retry quote message');
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-retry' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={false}
+        initialQuote={QUOTE_A}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(1));
+    await act(async () => {
+      pluginRead.pending[0]!.reject(new Error('plugin unavailable'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.sendBotGroupMessage).not.toHaveBeenCalled());
+    expect(controls.getQuote()?.messageId).toBe(QUOTE_A.messageId);
+    expect(screen.getByText(QUOTE_A.excerpt)).toBeTruthy();
+    expect(onQuoteAcceptedSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(2));
+    await settlePluginRead(1);
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(call.quote).toEqual({ messageId: QUOTE_A.messageId });
+    expect(getBotGroupOutbox(GROUP_ID)[0]?.quote?.messageId).toBe(QUOTE_A.messageId);
+    expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A);
+    expect(controls.getQuote()).toBeNull();
+  });
+
+  it('still sends a topic-mode organization-plugin message without quote and keeps the hidden draft', async () => {
+    resetPluginRead();
+    const onQuoteAcceptedSpy = vi.fn();
+    const onQuoteChangeSpy = vi.fn();
+    let controls!: HarnessControls;
+    seedOrgDraft('Org topic message');
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-org-topic' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={true}
+        initialQuote={QUOTE_A}
+        onQuoteChangeSpy={onQuoteChangeSpy}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    expect(screen.queryByText(QUOTE_A.excerpt)).toBeNull();
+    fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+    const topicBox = bodyTextbox();
+    expect(topicBox.value).toBe('Org topic message');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(pluginRead.calls).toBe(1));
+    await settlePluginRead();
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(call.text).toBe('Org topic message');
+    expect(call.quote).toBeUndefined();
+    expect(getBotGroupOutbox(GROUP_ID)[0]?.quote).toBeNull();
+    expect(onQuoteAcceptedSpy).not.toHaveBeenCalled();
+    expect(onQuoteChangeSpy).not.toHaveBeenCalled();
+    expect(controls.getQuote()?.messageId).toBe(QUOTE_A.messageId);
+
+    act(() => { controls.setTopicMode(false); });
+    expect(screen.getByText(QUOTE_A.excerpt)).toBeTruthy();
+  });
+
+  it('keeps the ordinary no-plugin quoted send unchanged', async () => {
+    const onQuoteAcceptedSpy = vi.fn();
+    let controls!: HarnessControls;
+    h.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'sent-plain' });
+
+    render(
+      <TopicModeComposerHarness
+        initialTopicMode={false}
+        initialQuote={QUOTE_A}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    fireEvent.change(bodyTextbox(), { target: { value: 'Plain quoted message' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(h.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+
+    const call = h.sendBotGroupMessage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(call).toMatchObject({ text: 'Plain quoted message', quote: { messageId: QUOTE_A.messageId } });
+    expect(getBotGroupOutbox(GROUP_ID)[0]?.quote?.messageId).toBe(QUOTE_A.messageId);
+    expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A);
+    expect(controls.getQuote()).toBeNull();
+  });
+
+  it('keeps the thread-panel quoted reply unchanged', async () => {
+    const onQuoteAcceptedSpy = vi.fn();
+    let controls!: HarnessControls;
+    const sendReply = vi.fn(async (_input: Record<string, unknown>) => ({ ok: true as const, messageId: 'thread-reply-quote-snapshot' }));
+
+    render(
+      <TopicModeComposerHarness
+        mode="thread"
+        draftKey={THREAD_DRAFT_KEY}
+        initialTopicMode={true}
+        initialQuote={QUOTE_A}
+        sendReply={sendReply}
+        onQuoteAcceptedSpy={onQuoteAcceptedSpy}
+        onControls={(c) => { controls = c; }}
+      />,
+    );
+
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textbox, { target: { value: 'Thread reply with quote' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(sendReply).toHaveBeenCalledTimes(1));
+    expect(sendReply.mock.calls[0]?.[0]).toMatchObject({ text: 'Thread reply with quote', quote: { messageId: QUOTE_A.messageId } });
+    await waitFor(() => expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A));
+    expect(controls.getQuote()).toBeNull();
   });
 });
