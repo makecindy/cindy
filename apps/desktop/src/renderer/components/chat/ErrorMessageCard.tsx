@@ -169,6 +169,7 @@ export function ErrorMessageCard({
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey

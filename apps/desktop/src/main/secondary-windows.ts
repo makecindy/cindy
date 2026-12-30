@@ -7,6 +7,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { networkFileKeyArguments } from './networkFileKey.js';
 import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
@@ -242,6 +243,7 @@ function createSecondaryBrowserWindow(
         ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ...networkFileKeyArguments(),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,

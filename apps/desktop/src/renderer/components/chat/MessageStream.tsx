@@ -1074,8 +1074,8 @@ export function isVisibleDeleteCompensationElement(
 export function collectDeleteAnchorClientIds(
   items: readonly RenderItem[],
   includeCollapsed = false,
+  ids: string[] = [],
 ): string[] {
-  const ids: string[] = [];
   for (const item of items) {
     if (item.type === 'message') {
       if (includeCollapsed && item.collapsedClientIds) {
@@ -1087,9 +1087,9 @@ export function collectDeleteAnchorClientIds(
     } else if (item.type === 'agent_task' && item.toolCall) {
       ids.push(item.toolCall.clientId);
     } else if (item.type === 'work_group') {
-      ids.push(...collectDeleteAnchorClientIds(item.children, includeCollapsed));
+      collectDeleteAnchorClientIds(item.children, includeCollapsed, ids);
     } else if (item.type === 'silent_turns') {
-      for (const turn of item.turns) ids.push(...collectDeleteAnchorClientIds(turn.items, includeCollapsed));
+      for (const turn of item.turns) collectDeleteAnchorClientIds(turn.items, includeCollapsed, ids);
     }
   }
   return ids;
@@ -1412,7 +1412,7 @@ export function collectTaskImageGallery(
     liveKeys.add(item.key);
     const cached = cache?.entries.get(item.key);
     if (cached && sameMediaSourceItem(cached.item, item)) {
-      gallery.push(...cached.images);
+      for (const image of cached.images) gallery.push(image);
       for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
       continue;
     }
@@ -1427,22 +1427,26 @@ export function collectTaskImageGallery(
         liveReplyIds.add(node.message.clientId);
         replyIds.push(node.message.clientId);
       }
-      row.push(...structuredImages(node));
-      row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
+      for (const image of structuredImages(node)) row.push(image);
+      for (const image of collectReplyGalleryImages(node, item.key, replyOptions, ghostCards)) row.push(image);
     };
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
+    const structuredIndexes = new Map<GalleryImage, number>();
+    for (const [index, image] of structured.entries()) {
+      if (!structuredIndexes.has(image)) structuredIndexes.set(image, index);
+    }
     const scoped = row.map((image) => {
-      const at = structured.indexOf(image);
+      const at = structuredIndexes.get(image);
       return {
         ...image,
         scope: item.key,
-        ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
+        ...(at !== undefined ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
       };
     });
     cache?.entries.set(item.key, { item, images: scoped, replyIds });
-    gallery.push(...scoped);
+    for (const image of scoped) gallery.push(image);
   }
   if (cache) {
     for (const key of cache.entries.keys()) {
@@ -2590,7 +2594,8 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
-        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable' || row.systemCardType === 'compact',
+        preserveWorkDetailAnchor: row => row.systemCardType === 'compact',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||

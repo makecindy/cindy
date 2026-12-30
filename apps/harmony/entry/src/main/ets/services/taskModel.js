@@ -105,15 +105,35 @@ function questionReceipt(content) {
 }
 
 function callTranscript(record) {
-  const handoffs = new Map(record.handoffs.map(task => [task.inputId, task]));
+  const handoffsByInput = new Map();
+  for (const task of record.handoffs) {
+    const list = handoffsByInput.get(task.inputId);
+    if (list) {
+      const idx = list.findIndex(item => item.id === task.id);
+      if (idx >= 0) list[idx] = task;
+      else list.push(task);
+    } else {
+      handoffsByInput.set(task.inputId, [task]);
+    }
+  }
   const lines = [];
   for (const turn of record.turns) {
-    const handoff = handoffs.get(turn.id);
-    const status = handoff?.state || (turn.role === 'user' && turn.failed ? 'send-failed' : undefined);
-    if (turn.text.trim() || handoff) lines.push({ role: turn.role, text: turn.text, status });
-    handoffs.delete(turn.id);
+    const turnHandoffs = handoffsByInput.get(turn.id) || [];
+    handoffsByInput.delete(turn.id);
+    if (turnHandoffs.length <= 1) {
+      const handoff = turnHandoffs[0];
+      const status = handoff?.state || (turn.role === 'user' && turn.failed ? 'send-failed' : undefined);
+      if (turn.text.trim() || handoff) lines.push({ role: turn.role, text: turn.text, status });
+    } else {
+      if (turn.text.trim()) lines.push({ role: turn.role, text: turn.text, status: undefined });
+      for (const task of turnHandoffs) {
+        lines.push({ role: turn.role, text: task.text || turn.text, status: task.state });
+      }
+    }
   }
-  for (const task of handoffs.values()) lines.push({ role: 'user', text: task.text, status: task.state });
+  for (const list of handoffsByInput.values()) {
+    for (const task of list) lines.push({ role: 'user', text: task.text, status: task.state });
+  }
   if (!lines.length) return undefined;
   return { startedAt: record.startedAt, endedAt: record.endedAt, lines };
 }

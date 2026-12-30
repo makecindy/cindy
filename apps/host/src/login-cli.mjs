@@ -1,7 +1,8 @@
 import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGuestSaved,markCloudGuestSaved} from '@cindy/auth-client/linux-cloud';
 import { readHostProcessStatus } from './control.mjs';
-import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
+import { hasAdoptedDesktopProfileMarker, readSessionDeviceId, resolveAdoptedOrHostDeviceId } from './auth/device-identity.mjs';
 
+import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -23,6 +24,7 @@ import {
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.ts';
+import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { createDesktopScanner } from './agent/profile-coexistence.ts';
 import { allowSkillProjectionOwnerCommit, commitLoginSessionAndOwner } from './agent/skill-projection-owner.ts';
@@ -56,11 +58,11 @@ import { hostAuthFetch } from './auth-fetch.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 
 
-function openInSystemBrowser(url) {
-  const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+export function openInSystemBrowser(url, { platform = process.platform, spawnProcess = spawn } = {}) {
+  const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+  const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    const child = spawnProcess(command, args, { detached: true, stdio: 'ignore' });
     child.once('error', reject);
     child.once('spawn', () => {
       child.unref();
@@ -193,7 +195,16 @@ export async function runLoginCommand(argv, io = {}) {
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   });
 
-  const deviceId = getOrCreateHostDeviceId(userDataDir);
+  const adopted = hasAdoptedDesktopProfileMarker(userDataDir);
+  const deviceId = resolveAdoptedOrHostDeviceId(
+    userDataDir,
+    () => resolveRuntimeDeviceId(
+      deps.machineIdSync ?? createRequire(import.meta.url)('node-machine-id').machineIdSync,
+      '',
+      userDataDir,
+    ),
+    adopted,
+  );
   const createRealm = (region) => {
     const endpoints = readAuthEndpoints(region);
     const options = {

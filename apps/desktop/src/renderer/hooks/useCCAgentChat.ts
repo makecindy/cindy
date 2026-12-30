@@ -193,6 +193,7 @@ interface UseCCAgentChatReturn {
   errorInstanceId?: string;
   errorPersistId: string | null;
   liveErrorPersistedRow: ChatMessage | null;
+  liveErrorPersistedRowPending: boolean;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -971,6 +972,7 @@ export function useCCAgentChat(
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     liveErrorPersistedRow: lightState.liveErrorPersistedRow,
+    liveErrorPersistedRowPending: lightState.liveErrorPersistedRowPending === true,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,

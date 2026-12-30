@@ -858,6 +858,54 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
+it('shows every handoff state for a turn with multiple handoffs in saved voice call history', () => {
+  const startedAt = Date.parse('2026-11-25T07:07:00Z');
+  const callMessage = {
+    ...msg('multi-call', '', {
+      voiceCall: {
+        version: 1,
+        callId: 'multi-call',
+        startedAt,
+        endedAt: startedAt + 15_000,
+        turns: [
+          {
+            id: 'u1',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            createdAt: startedAt,
+            complete: true,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:multi-call:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+          {
+            id: 'voice-task:multi-call:2:u1',
+            inputId: 'u1',
+            text: '给小王发消息说会议改到三点',
+            state: 'failed',
+          },
+          { id: 'voice-task:multi-call:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:multi-call:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    }),
+    role: 'assistant' as const,
+    createdAt: new Date(startedAt).toISOString(),
+  };
+  const h = mount([callMessage], { companion: true });
+  try {
+    const button = Array.from(h.host.querySelectorAll<HTMLElement>('[aria-label]'))
+      .find(node => node.getAttribute('aria-label')?.startsWith('语音通话'));
+    expect(button).toBeTruthy();
+    act(() => button!.click());
+    expect(h.host.textContent).toContain('查一下明天的天气 · 已交给伙伴处理');
+    expect(h.host.textContent).toContain('给小王发消息说会议改到三点 · 交接失败，原话已保留');
+    expect(h.host.textContent).toContain('补发任务一');
+    expect(h.host.textContent).toContain('结果已返回');
+    expect(h.host.textContent).toContain('补发任务二');
+  } finally { h.unmount(); }
+});
+
 function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
   const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
