@@ -662,6 +662,14 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
   });
 }
 
+export function managedHandoverStarted(input: Pick<Context, 'platform' | 'source' | 'appData'> & { region: string },
+  diagnostic?: StartupDiagnostic) {
+  const paths = input.platform === 'linux' ? linuxCutoverPaths(input.appData, input.region) : undefined;
+  return (input.platform === 'win32' && isWindowsUpdateRunning(input)) ||
+    present(paths?.receipt ?? join(input.source, 'handover-reboot.sqlite')) ||
+    isHostProfileAdopted(paths?.target ?? input.source, diagnostic);
+}
+
 export async function enterManagedDesktop(
   input: Installation,
   resources: string,

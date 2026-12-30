@@ -5926,6 +5926,15 @@
         "toggleFailed": "切换 LSP 开关失败"
       }
     },
+    "hostSwitch": {
+      "title": "切换到 Cindy 后台服务",
+      "description": "任务改由后台服务运行，退出 Cindy 后也会继续。下次启动时开始切换，切换后不能退回旧版。",
+      "confirmTitle": "切换到 Cindy 后台服务？",
+      "confirmDescription": "Cindy 会先重启，然后开始切换，中途会提示你重启一次电脑。切换后不能退回旧版 Cindy，这台电脑上的所有账号会一起切换。",
+      "confirmAction": "开启并重启 Cindy",
+      "disabled": "已关闭，这台电脑不会切换",
+      "failed": "没能保存这项设置，请重试"
+    },
     "betaChannel": {
       "title": "Beta 测试渠道",
       "badge": "Beta",

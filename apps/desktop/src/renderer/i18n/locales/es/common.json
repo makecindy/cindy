@@ -6065,6 +6065,15 @@
         "toggleFailed": "No se pudo alternar LSP"
       }
     },
+    "hostSwitch": {
+      "title": "Cambiar al servicio en segundo plano de Cindy",
+      "description": "Las tareas se ejecutan en el servicio en segundo plano y continúan aunque cierres Cindy. El cambio empieza la próxima vez que abras Cindy y después no podrás volver a una versión anterior.",
+      "confirmTitle": "¿Cambiar al servicio en segundo plano de Cindy?",
+      "confirmDescription": "Cindy se reinicia y empieza el cambio; después te pedirá reiniciar el equipo una vez. Luego no podrás volver a una versión anterior de Cindy. Todas las cuentas de este equipo cambian a la vez.",
+      "confirmAction": "Activar y reiniciar Cindy",
+      "disabled": "Desactivado. Este equipo no cambiará",
+      "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo"
+    },
     "betaChannel": {
       "title": "Canal beta",
       "badge": "Beta",

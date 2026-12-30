@@ -41,7 +41,8 @@ import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
-import { enterManagedDesktop } from './profileHandoverLauncher.js';
+import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
+import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { desktopCredentialKey } from './desktopCredentialKey.js';
@@ -168,6 +169,11 @@ async function startDesktop(): Promise<void> {
         resetId, result, handover: process.argv.includes('--handover-to-host'),
       });
     }
+    const appData = app.getPath('appData');
+    const handoverSwitch = installHandoverSwitch({
+      packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
+      appData, region: CURRENT_CINDY_REGION, argv: process.argv,
+    });
     const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
@@ -177,11 +183,13 @@ async function startDesktop(): Promise<void> {
     handover.checking('service-registration-stat');
     service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
-    if (!service && verify && CURRENT_CINDY_REGION !== 'dev') {
+    if (!service && verify && CURRENT_CINDY_REGION !== 'dev' && (result !== undefined || managedHandoverStarted({
+      source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
+    }, handover.record) || handoverSwitch.open())) {
       handover.select('managed');
       handover.checking('managed-route');
       const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
+        appData, platform: process.platform }, process.resourcesPath, async () => {
         const check = await verify();
         expectedRelease = check.release;
         return check;

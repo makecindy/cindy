@@ -5973,6 +5973,15 @@
         "toggleFailed": "Gagal mengubah LSP"
       }
     },
+    "hostSwitch": {
+      "title": "Beralih ke layanan latar belakang Cindy",
+      "description": "Tugas berjalan di layanan latar belakang dan tetap berlanjut setelah Anda keluar dari Cindy. Peralihan dimulai saat Cindy dibuka berikutnya. Setelah itu, Anda tidak bisa kembali ke versi lama.",
+      "confirmTitle": "Beralih ke layanan latar belakang Cindy?",
+      "confirmDescription": "Cindy dimulai ulang dan memulai peralihan, lalu meminta Anda memulai ulang komputer satu kali. Setelah itu, Anda tidak bisa kembali ke versi lama Cindy. Semua akun di komputer ini beralih bersamaan.",
+      "confirmAction": "Aktifkan dan mulai ulang Cindy",
+      "disabled": "Dinonaktifkan. Komputer ini tidak akan beralih",
+      "failed": "Pengaturan ini tidak dapat disimpan. Coba lagi"
+    },
     "betaChannel": {
       "title": "Saluran Beta",
       "badge": "Beta",

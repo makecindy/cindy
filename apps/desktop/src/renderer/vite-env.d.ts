@@ -1365,6 +1365,11 @@ interface ElectronAPI {
     readonly active: boolean;
     openAssistant(): Promise<'opened' | 'unavailable'>;
   };
+  hostSwitch?: {
+    get(): Promise<boolean>;
+    set(enabled: boolean): Promise<boolean>;
+    relaunch(): Promise<boolean>;
+  };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;

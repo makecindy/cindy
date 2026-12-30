@@ -5926,6 +5926,15 @@
         "toggleFailed": "切換 LSP 開關失敗"
       }
     },
+    "hostSwitch": {
+      "title": "切換到 Cindy 背景服務",
+      "description": "任務改由背景服務執行，結束 Cindy 後也會繼續。下次啟動時開始切換，切換後無法退回舊版。",
+      "confirmTitle": "切換到 Cindy 背景服務？",
+      "confirmDescription": "Cindy 會先重新啟動，然後開始切換，過程中會提示你重新啟動一次電腦。切換後無法退回舊版 Cindy，這台電腦上的所有帳號會一起切換。",
+      "confirmAction": "開啟並重新啟動 Cindy",
+      "disabled": "已關閉，這台電腦不會切換",
+      "failed": "無法儲存這項設定，請再試一次"
+    },
     "betaChannel": {
       "title": "Beta 測試管道",
       "badge": "Beta",

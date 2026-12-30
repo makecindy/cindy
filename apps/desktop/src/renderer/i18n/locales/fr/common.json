@@ -6065,6 +6065,15 @@
         "toggleFailed": "Impossible de basculer LSP"
       }
     },
+    "hostSwitch": {
+      "title": "Passer au service d’arrière-plan de Cindy",
+      "description": "Les tâches s’exécutent dans le service d’arrière-plan et continuent après la fermeture de Cindy. Le passage commence à la prochaine ouverture de Cindy. Il ne sera plus possible de revenir à une ancienne version.",
+      "confirmTitle": "Passer au service d’arrière-plan de Cindy ?",
+      "confirmDescription": "Cindy redémarre et commence le passage, puis vous demande de redémarrer l’ordinateur une fois. Ensuite, il n’est plus possible de revenir à une ancienne version de Cindy. Tous les comptes de cet ordinateur passent en même temps.",
+      "confirmAction": "Activer et redémarrer Cindy",
+      "disabled": "Désactivé. Cet ordinateur ne changera pas",
+      "failed": "Impossible d’enregistrer ce réglage. Réessayez"
+    },
     "betaChannel": {
       "title": "Canal bêta",
       "badge": "Bêta",

@@ -5926,6 +5926,15 @@
         "toggleFailed": "LSP 전환에 실패했습니다"
       }
     },
+    "hostSwitch": {
+      "title": "Cindy 백그라운드 서비스로 전환",
+      "description": "작업이 백그라운드 서비스에서 실행되며 Cindy를 종료해도 계속됩니다. 다음에 Cindy를 열 때 전환을 시작하며, 전환 후에는 이전 버전으로 돌아갈 수 없습니다.",
+      "confirmTitle": "Cindy 백그라운드 서비스로 전환할까요?",
+      "confirmDescription": "Cindy가 다시 시작된 후 전환을 시작하고, 도중에 컴퓨터를 한 번 다시 시작하라고 안내합니다. 전환 후에는 이전 버전의 Cindy로 돌아갈 수 없습니다. 이 컴퓨터의 모든 계정이 함께 전환됩니다.",
+      "confirmAction": "켜고 Cindy 다시 시작",
+      "disabled": "꺼졌습니다. 이 컴퓨터는 전환되지 않습니다",
+      "failed": "설정을 저장하지 못했습니다. 다시 시도하세요"
+    },
     "betaChannel": {
       "title": "베타 채널",
       "badge": "Beta",

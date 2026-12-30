@@ -5988,6 +5988,15 @@
         "toggleFailed": "LSP konnte nicht umgeschaltet werden"
       }
     },
+    "hostSwitch": {
+      "title": "Zum Cindy-Hintergrunddienst wechseln",
+      "description": "Aufgaben laufen im Hintergrunddienst und werden fortgesetzt, auch wenn du Cindy beendest. Der Wechsel beginnt beim nächsten Start von Cindy. Danach kannst du nicht zu einer älteren Version zurück.",
+      "confirmTitle": "Zum Cindy-Hintergrunddienst wechseln?",
+      "confirmDescription": "Cindy startet neu und beginnt mit dem Wechsel. Danach wirst du gebeten, den Computer einmal neu zu starten. Anschließend kannst du nicht zu einer älteren Cindy-Version zurück. Alle Konten auf diesem Computer wechseln gemeinsam.",
+      "confirmAction": "Aktivieren und Cindy neu starten",
+      "disabled": "Deaktiviert. Dieser Computer wechselt nicht",
+      "failed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut"
+    },
     "betaChannel": {
       "title": "Beta-Kanal",
       "badge": "Beta",

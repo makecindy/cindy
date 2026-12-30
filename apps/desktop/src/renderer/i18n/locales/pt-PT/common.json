@@ -6065,6 +6065,15 @@
         "toggleFailed": "Falha ao ativar/desativar o LSP"
       }
     },
+    "hostSwitch": {
+      "title": "Mudar para o serviço em segundo plano do Cindy",
+      "description": "As tarefas são executadas no serviço em segundo plano e continuam depois de saíres do Cindy. A mudança começa na próxima vez que abrires o Cindy. Depois disso, não é possível voltar a uma versão anterior.",
+      "confirmTitle": "Mudar para o serviço em segundo plano do Cindy?",
+      "confirmDescription": "O Cindy reinicia e começa a mudança. Depois, pede-te para reiniciares o computador uma vez. A partir daí, não é possível voltar a uma versão anterior do Cindy. Todas as contas deste computador mudam em conjunto.",
+      "confirmAction": "Ativar e reiniciar o Cindy",
+      "disabled": "Desativado. Este computador não vai mudar",
+      "failed": "Não foi possível guardar esta definição. Tenta novamente"
+    },
     "betaChannel": {
       "title": "Canal beta",
       "badge": "Beta",

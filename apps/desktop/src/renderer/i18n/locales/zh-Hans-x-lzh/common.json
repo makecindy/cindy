@@ -5926,6 +5926,15 @@
         "toggleFailed": "LSP 开关切换未成"
       }
     },
+    "hostSwitch": {
+      "title": "转由 Cindy 后台服务",
+      "description": "差事改由后台服务行之，虽退 Cindy，其事不辍。下次启时始转，既转则不可复归旧版。",
+      "confirmTitle": "转由 Cindy 后台服务乎？",
+      "confirmDescription": "Cindy 将先重启而后转，其间请重启电脑一次。既转，则不可复归旧版 Cindy，此机诸账号皆同转。",
+      "confirmAction": "启之并重启 Cindy",
+      "disabled": "已闭，此机不转",
+      "failed": "此设未能存，请再试"
+    },
     "betaChannel": {
       "title": "Beta 试行之道",
       "badge": "Beta",
