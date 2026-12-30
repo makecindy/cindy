@@ -1,3 +1,4 @@
+import { isSendToSessionCall } from '@cindy/maker-shared/task-dispatch-outcome';
 import { parseSessionDeepLinkUrl } from './sessionLinks';
 
 export interface MobileBotStartedTask {
@@ -9,21 +10,11 @@ export interface MobileBotStartedTask {
   orcaWorkerId?: string;
 }
 
-export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
-
-function isSendToSessionTool(toolName: string, input: unknown): boolean {
-  if (/send_to_session$/.test(toolName)) return true;
-  if (!/call_tool$/.test(toolName)) return false;
-  let parsed = input as { name?: unknown } | string | null | undefined;
-  if (typeof parsed === 'string') {
-    try {
-      parsed = JSON.parse(parsed) as { name?: unknown };
-    } catch {
-      return false;
-    }
-  }
-  return Boolean(parsed && typeof parsed === 'object' && parsed.name === 'send_to_session');
+export function orcaDispatchBlockId(accountGeneration: number, hostDeviceId: string | undefined, messageKey: string): string {
+  return `orca-dispatch:${JSON.stringify([accountGeneration, hostDeviceId, messageKey])}`;
 }
+
+export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
 
 function readReceiptObject(value: unknown): Record<string, unknown> | null {
   if (typeof value === 'string') {
@@ -63,7 +54,7 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
 
 export function startedTaskFromTool(toolName: string, input: unknown, content: string): MobileBotStartedTask | null {
   const projected = toolName.endsWith('call_tool') && input == null;
-  if (!projected && !isSendToSessionTool(toolName, input)) return null;
+  if (!projected && !isSendToSessionCall(toolName, input)) return null;
   const receipt = readReceiptObject(content);
   if (!receipt || (projected && typeof receipt.wake_kind !== 'string')) return null;
   const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkUrl(receipt.task_link.trim())

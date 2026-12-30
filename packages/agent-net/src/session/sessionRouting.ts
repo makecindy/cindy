@@ -248,6 +248,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
       }
       options?.preSend?.();
+      options?.beforeDispatch?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
       if (useSession || links.involves(dst)) log?.debug(`agent-net session route openLink peer=${dst.slice(0, 24)} session=${useSession} owned=${links.ownsOutbound(dst)}`
@@ -466,6 +467,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
     ...delegate(target, OWNED_BY_CONNECTION),
+    hasOfflineDirectPath: (dst) => target.connectionFor(dst).hasOfflineDirectPath(dst),
     onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
       target.onPeerTransportReset((change) => {
         if (targetIsSuperseded(change.deviceId)) return;

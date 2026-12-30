@@ -57,8 +57,8 @@ function page(input: PluginMarketQuery, enterprise: boolean, teamAdded = false):
       : input.scope === 'organization' ? item.scope === 'organization' || item.organizationAdopted === true : true);
   return Promise.resolve({
     items: rows, nextCursor: 'more', unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
-    sort: input.sort ?? 'default',
-    sorts: [{ key: 'default', label: '最近更新' }, { key: 'downloads', label: '下载量' }],
+    sort: input.sort === 'default' ? 'updated' : input.sort,
+    sorts: [{ key: 'updated', label: '最近更新' }, { key: 'trending', label: '最近热门' }, { key: 'downloads', label: '最多下载' }],
     counts: enterprise
       ? { all: 150, public: 122, official: 33, community: 89, organization: 28, personal: 0, custom: 0,
         ...(teamAdded ? { organizationAdopted: added.length } : {}) }
@@ -72,7 +72,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
   const enterprise = ctx.case !== 'personal';
   const installed = ctx.case === 'installed-wallpaper';
   const searching = ctx.case.endsWith('search');
-  const [scope, setScope] = useState<PluginCatalogFilter>(ctx.case === 'sticky-wallpaper' ? 'all' : ctx.case.endsWith('team') || ctx.case === 'enterprise-team-added' ? 'organization' : 'official');
+  const [scope, setScope] = useState<PluginCatalogFilter>(ctx.case.endsWith('team') || ctx.case === 'enterprise-team-added' ? 'organization' : 'all');
   const [query, setQuery] = useState(searching ? 'Git' : '');
   const [total, setTotal] = useState<number | null>(null);
   const cacheRef = useRef<PluginBrowserCache>(emptyPluginBrowserCache());

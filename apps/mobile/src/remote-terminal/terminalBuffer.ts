@@ -306,16 +306,29 @@ export class AnsiTerminalBuffer {
     return this.pasteEnabled;
   }
 
+  hasContent(): boolean {
+    return this.lines.length > 1 || (this.lines[0]?.cells.length ?? 0) > 0;
+  }
+
   resetInputMode(): void {
     this.pasteEnabled = false;
   }
 
-  resetAll(): void {
+  resetSessionState(): void {
     this.resetInputMode();
-    this.clear();
     this.pendingEscape = '';
     this.controlString = null;
     this.style = { ...DEFAULT_STYLE };
+    if (this.lines.length === 0) {
+      this.lines.push({ id: this.nextLineId++, cells: [] });
+    }
+    this.cursorRow = this.lines.length - 1;
+    this.cursorCol = 0;
+  }
+
+  resetAll(): void {
+    this.resetSessionState();
+    this.clear();
     this.truncated = false;
     this.droppedLines = 0;
   }

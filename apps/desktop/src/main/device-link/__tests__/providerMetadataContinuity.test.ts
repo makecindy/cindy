@@ -45,6 +45,7 @@ import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataCon
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
   providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
+import { metadataScopeChangeOf } from '../metadataScopeChange.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -97,6 +98,67 @@ describe('source refresh during metadata admission', () => {
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['SOURCE', () => {}],
+    ['OWNER', () => { identity.owner = 'owner-b:1'; }],
+    ['ENDPOINT', () => { identity.endpoint = 'https://b.invalid'; }],
+    ['SESSION_BOUNDARY', () => { identity.pending = true; }],
+    ['TARGET_FENCE', () => invalidate('A')],
+    ['ALL_TARGETS', () => invalidate()],
+    ['LOCAL_PRECONDITION', (deny: () => void) => deny()],
+  ] as const)('labels every fenced read with %s even when the debug line is rate limited', async (change, apply) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      identity.owner = 'owner-a:1'; identity.endpoint = 'https://a.invalid'; identity.pending = false;
+      let allowed = true;
+      const error = await read('A', 'maker:get-capabilities', [], async () => {
+        handleProviderMetadataSourcePush(push());
+        apply(() => { allowed = false; });
+        return catalog();
+      }, () => allowed).catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ message: 'Metadata scope changed' });
+      expect(metadataScopeChangeOf(error)).toBe(change);
+    }
+  });
+
+  it('keeps the concrete change when a joined waiter sees none', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => reason);
+    const joined = read('A', 'maker:get-capabilities', [], request).catch((reason: unknown) => reason);
+    allowed = false;
+    finish(await catalog());
+    const [error, joinedError] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({ message: 'Metadata scope changed' });
+    expect(joinedError).toBe(error);
+    expect(metadataScopeChangeOf(error)).toBe('LOCAL_PRECONDITION');
+  });
+
+  it('records the concrete change even when a joined waiter settles before the denied initiator', async () => {
+    await read('A', 'maker:get-capabilities', [], catalog);
+    await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const settledOrder: string[] = [];
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => {
+      settledOrder.push('denied');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    const joined = read('A', 'maker:get-capabilities', [], request, () => true, { waitForRefresh: true }).catch((reason: unknown) => {
+      settledOrder.push('joined');
+      return { reason, change: metadataScopeChangeOf(reason) };
+    });
+    allowed = false;
+    finish(await catalog());
+    const [deniedOutcome, joinedOutcome] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(settledOrder).toEqual(['joined', 'denied']);
+    expect(deniedOutcome).toMatchObject({ reason: { message: 'Metadata scope changed' }, change: 'LOCAL_PRECONDITION' });
+    expect(joinedOutcome).toEqual({ reason: (deniedOutcome as { reason: unknown }).reason, change: 'LOCAL_PRECONDITION' });
   });
 });
 
