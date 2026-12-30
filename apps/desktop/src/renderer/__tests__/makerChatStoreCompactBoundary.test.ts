@@ -476,4 +476,52 @@ describe('handleStreamEvent compact boundary identity', () => {
       remoteProjectsStore.removeDevice('remote-host');
     }
   });
+
+  it('keeps compact_boundary ordered after a trailing optimistic user row before host hydration', () => {
+    const remoteSessionId = 'remote-compact-after-pending-user';
+    const compactAtMs = Date.parse('2026-09-08T00:00:11.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(compactAtMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:05.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-answer-1',
+            clientId: 'answer-1',
+            role: 'assistant' as const,
+            content: 'Previous answer',
+            createdAt: '2026-09-08T00:00:05.000Z',
+          },
+          {
+            clientId: 'pending-user-1',
+            role: 'user' as const,
+            content: 'Next question',
+            isPendingPersist: true,
+            createdAt: '2026-09-08T00:00:10.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-after-pending-user'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(compactAtMs);
+      expect(Date.parse(divider.createdAt ?? '')).toBeGreaterThan(Date.parse('2026-09-08T00:00:10.000Z'));
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
 });

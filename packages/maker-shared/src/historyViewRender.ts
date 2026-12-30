@@ -322,7 +322,7 @@ function findInlinePlacementInSummary<T extends HistoryMessageSource>({
   current,
   time,
   summary,
-  preferSummaryStart,
+  isLocal,
   sourceIds,
   references,
   placeholders,
@@ -332,25 +332,29 @@ function findInlinePlacementInSummary<T extends HistoryMessageSource>({
   current: number;
   time: number;
   summary: HistoryWorkSummary;
-  preferSummaryStart: boolean;
+  isLocal: (row: T) => boolean;
   sourceIds: ReadonlySet<string>;
   references: ReadonlyMap<string, HistoryWorkSummary>;
   placeholders: ReadonlySet<string>;
 }): number {
-  let hasDetailRows = false;
+  let lastDetailIndex = -1;
   let inlineIndex = -1;
   for (let cursor = startIndex; cursor < current; cursor++) {
     const candidate = rows[cursor];
     if (sourceIds.has(candidate.clientId) || references.get(candidate.clientId) !== summary) continue;
     if (placeholders.has(candidate.clientId)) continue;
-    hasDetailRows = true;
+    lastDetailIndex = cursor;
     if (inlineIndex < 0 && Number.isFinite(time) && Date.parse(candidate.createdAt) > time) {
       inlineIndex = cursor;
     }
   }
-  if (hasDetailRows) {
+  if (lastDetailIndex >= 0) {
     if (inlineIndex >= 0) return inlineIndex;
-    return preferSummaryStart ? startIndex : -1;
+    let afterDetailIndex = lastDetailIndex + 1;
+    while (afterDetailIndex < current && isLocal(rows[afterDetailIndex])) {
+      afterDetailIndex++;
+    }
+    return afterDetailIndex;
   }
   return startIndex;
 }
@@ -404,7 +408,7 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
         current,
         time,
         summary,
-        preferSummaryStart: true,
+        isLocal,
         sourceIds,
         references,
         placeholders,
@@ -439,7 +443,7 @@ function findWorkPlacementIndex<T extends HistoryMessageSource>({
       current,
       time,
       summary,
-      preferSummaryStart: matchesContiguousLaterWork,
+      isLocal,
       sourceIds,
       references,
       placeholders,

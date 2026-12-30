@@ -1231,6 +1231,77 @@ describe('shared history view lifecycle', () => {
     }
   });
 
+  it('keeps preceding cached work details before a compaction divider while refreshed details are pending or failed', async () => {
+    type Message = HistoryMessageSource & { localDivider?: boolean };
+    const user = row(1, 'user', 'question');
+    const preWork = row(2, 'thinking', 'before compact');
+    const postWork = row(4, 'thinking', 'after compact');
+    const answer = row(6, 'assistant', 'done');
+    let source: Message[] = [user, preWork];
+    let resolveNextDetails: ((messages: Message[]) => void) | undefined;
+    let rejectNextDetails: ((error: Error) => void) | undefined;
+    let detailReadCount = 0;
+    const view = new HistoryViewController<Message>({
+      page: async () => ({ version: 1, items: projectHistoryView(source, true), hasMore: false, nextCursor: null }),
+      details: async () => {
+        detailReadCount++;
+        if (detailReadCount === 1) {
+          return { version: 1, messages: [preWork], hasMore: false, nextCursor: null };
+        }
+        return new Promise((resolve, reject) => {
+          resolveNextDetails = (messages) => resolve({ version: 1, messages, hasMore: false, nextCursor: null });
+          rejectNextDetails = reject;
+        });
+      },
+      expanded: async () => undefined,
+    });
+    const render = (liveMessages: Message[]) => renderHistoryView<Message, string>({
+      view, snapshot: view.getSnapshot(), liveMessages, streaming: true,
+      isLocalMessage: (message) => message.localDivider === true,
+      placeBeforeLaterWork: (message) => message.localDivider === true,
+      preserveWorkDetailAnchor: (message) => message.localDivider === true,
+      build: (rows) => rows.map((message) => message.clientId),
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: '',
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    try {
+      await view.refresh();
+      const preSummary = historyWorkSummaries(view.getSnapshot().items)[0]!;
+      view.setExpanded(preSummary.key, true);
+      await view.loadDetails(preSummary);
+
+      const divider: Message = { ...row(3, 'assistant', ''), clientId: 'compact-1', localDivider: true };
+      source = [user, preWork, postWork];
+      await view.refresh();
+      expect(render([preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1']);
+      expect(render([preWork, divider])).toEqual(['c1', 'c2', 'compact-1']);
+
+      rejectNextDetails?.(new Error('network timeout'));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(render([preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1']);
+
+      source = [user, preWork, postWork, answer];
+      await view.refresh();
+      expect(render([user, answer, preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1', 'c6']);
+
+      resolveNextDetails?.([preWork, postWork]);
+      await new Promise((done) => setTimeout(done, 0));
+      expect(render([user, answer, preWork, divider, postWork])).toEqual(['c1', 'c2', 'compact-1', 'c4', 'c6']);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('preserves current local user bubbles, source authority and store order despite clock skew', async () => {
     type Message = HistoryMessageSource & { isPendingPersist?: boolean; blockedByGhost?: boolean };
     const source = [row(1, 'user', 'kept'), row(10, 'assistant', 'answer'), row(11, 'user', 'persisted rewrite')];

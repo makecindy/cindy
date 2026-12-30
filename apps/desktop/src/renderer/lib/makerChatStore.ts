@@ -7981,7 +7981,8 @@ function resolveCompactBoundaryCreatedAt(
       row.role === 'thinking';
     const isUnpersistedAssistant =
       row.role === 'assistant' && !row.systemCardType && row.content.trim().length > 0;
-    if (isUnpersistedWork || isUnpersistedAssistant) {
+    const isUnpersistedUser = row.role === 'user' && !row.blockedByGhost;
+    if (isUnpersistedWork || isUnpersistedAssistant || isUnpersistedUser) {
       const rowMs = messageTime(row.createdAt);
       const candidateMs = Number.isFinite(rowMs) ? rowMs + 1 : Date.now();
       trailingUnpersistedMs = Number.isFinite(trailingUnpersistedMs)
