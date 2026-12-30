@@ -23,6 +23,7 @@ function fixture(options: {
   initialKv?: Record<string, unknown>;
   kvMaxBytes?: number;
   recordLimits?: Partial<MailRecordPruneLimits>;
+  tempDir?: () => string;
 } = {}) {
   const rows = new Map<string, GhostCardRow>();
   const recordDocs = new Map<string, MailDraftRecordDocument>();
@@ -41,6 +42,21 @@ function fixture(options: {
     },
     remove: id => {
       recordDocs.delete(id);
+    },
+    listPendingAttachmentPaths: () => {
+      const paths = new Set<string>();
+      for (const doc of recordDocs.values()) {
+        for (const record of Object.values(doc.records)) {
+          if (!Array.isArray(record.pendingAttachments)) continue;
+          for (const attachment of record.pendingAttachments) {
+            if (attachment && typeof attachment === 'object' && !Array.isArray(attachment)) {
+              const file = (attachment as { path?: unknown }).path;
+              if (typeof file === 'string' && file) paths.add(file);
+            }
+          }
+        }
+      }
+      return paths;
     },
   };
   const legacyKv = {
@@ -66,6 +82,7 @@ function fixture(options: {
     records,
     legacyKv,
     recordLimits: options.recordLimits,
+    tempDir: options.tempDir,
     log: { warn },
   });
   const register = (id: string, ghostId = 'gmail', sessionId = 'session') => cards.registerCall(id, { ghostId, sessionId, toolUseId: null });
@@ -458,11 +475,15 @@ it('gives Send and Send now the sending text the card shows while the click is h
   expect(older).not.toContain('data-ghost-pending-label');
 });
 
+const stagedBucketName = () => typeof process.getuid === 'function'
+  ? `cindy-card-mail-attachments-${process.getuid()}`
+  : 'cindy-card-mail-attachments';
+
 it('removes staged attachment snapshots once a pending handoff is settled', async () => {
-  const f = fixture();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const dir = path.join(tempRoot, 'cindy-card-mail-attachments', 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  const f = fixture({ tempDir: () => tempRoot });
+  const dir = path.join(tempRoot, stagedBucketName(), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
   fs.writeFileSync(file, 'bytes');
@@ -480,10 +501,10 @@ it('removes staged attachment snapshots once a pending handoff is settled', asyn
 });
 
 it('does not delete files outside the staging root or follow traversal paths', async () => {
-  const f = fixture();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const bucket = path.join(tempRoot, 'cindy-card-mail-attachments');
+  const f = fixture({ tempDir: () => tempRoot });
+  const bucket = path.join(tempRoot, stagedBucketName());
   const victim = path.join(tempRoot, 'victim.txt');
   fs.mkdirSync(bucket, { recursive: true });
   fs.writeFileSync(victim, 'keep');
@@ -527,9 +548,9 @@ it('includes backup-only pending attachment documents in scans and deduplicates 
 
 it('rejects symlinked and mixed-separator staged attachment paths', async () => {
   if (path.sep !== '/') return;
-  const f = fixture();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const f = fixture({ tempDir: () => tempRoot });
   const victim = path.join(tempRoot, 'victim.txt');
   fs.writeFileSync(victim, 'keep');
   const holder = path.join(tempRoot, 'holder');
@@ -545,4 +566,60 @@ it('rejects symlinked and mixed-separator staged attachment paths', async () => 
     op: 'mutate', upsert: { key: { ...record, pendingAttachments: undefined } },
   }, () => true)).toEqual({ ok: true });
   expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
+});
+
+it('only deletes staged files anchored to the configured private bucket and keeps symlink targets', async () => {
+  if (path.sep !== '/') return;
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  const otherRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-other-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  onTestFinished(() => fs.rmSync(otherRoot, { recursive: true, force: true }));
+  const f = fixture({ tempDir: () => tempRoot });
+  const rootName = 'v1-123-11111111-1111-4111-8111-111111111111';
+  const fileName = '22222222-2222-4222-8222-222222222222.txt';
+  const otherDir = path.join(otherRoot, stagedBucketName(), rootName, 'session-1');
+  fs.mkdirSync(otherDir, { recursive: true });
+  const otherFile = path.join(otherDir, fileName);
+  fs.writeFileSync(otherFile, 'outside');
+  const dir = path.join(tempRoot, stagedBucketName(), rootName, 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const victim = path.join(tempRoot, 'victim.txt');
+  fs.writeFileSync(victim, 'keep');
+  const linked = path.join(dir, fileName);
+  fs.symlinkSync(victim, linked);
+  const record = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: otherFile }, { path: linked }],
+  };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate', upsert: { key: { ...record, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.readFileSync(otherFile, 'utf8')).toBe('outside');
+  expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
+});
+
+it('keeps staged files still referenced by another plugin record', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const f = fixture({ tempDir: () => tempRoot });
+  const dir = path.join(tempRoot, stagedBucketName(), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
+  fs.writeFileSync(file, 'bytes');
+  const gmail = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: file }],
+  };
+  const qq = { ...gmail, callId: 'call-2' };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: gmail } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('qq', { op: 'mutate', upsert: { key: qq } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate', upsert: { key: { ...gmail, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.existsSync(file)).toBe(true);
+  expect(await f.service.handleRecords('qq', {
+    op: 'mutate', upsert: { key: { ...qq, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.existsSync(file)).toBe(false);
 });

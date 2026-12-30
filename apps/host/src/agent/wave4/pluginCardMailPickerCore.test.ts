@@ -55,3 +55,34 @@ test('runtime disposal keeps pending snapshots and reclaims unreferenced ones', 
   assert.equal(keptExists, false);
   picker.dispose();
 });
+
+test('global disposal keeps pending snapshots and removes unreferenced ones', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'cindy-mail-picker-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const runtime = { current: () => true } as never;
+  const pending = new Set<string>();
+  const picker = createPluginCardMailPickerCore({
+    admission: {} as never,
+    lease: () => null,
+    plugins: () => runtime as never,
+    pluginBaseUrl: () => 'http://localhost',
+    tempDir: () => base,
+    hasPendingAttachmentPath: (_runtime, file) => pending.has(file),
+  });
+  const kept = await picker.stage('session-1', Buffer.from('kept'), '.txt', runtime);
+  const orphan = await picker.stage('session-1', Buffer.from('orphan'), '.txt', runtime);
+  pending.add(kept);
+  picker.dispose();
+  let orphanExists = true;
+  for (let i = 0; i < 50; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      await readFile(orphan);
+    } catch {
+      orphanExists = false;
+      break;
+    }
+  }
+  assert.equal(orphanExists, false);
+  assert.equal(await readFile(kept, 'utf8'), 'kept');
+});

@@ -4361,3 +4361,102 @@ test('a restored pending inline image stays removed after the user deletes its m
   await f.advance(2000);
   assert.equal(f.current().editor.bodyHtml.includes('cid-removed'), false);
 });
+
+test('a failed card write while removing inline markup still stays removed after restart', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-removed-stale-card',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pic.png', bytes: 7, contentId: 'cid-removed-stale-card' },
+  });
+  f.failNextCardPersist();
+  await f.card('change', { ...f.cardValues(), bodyHtml: '<p>Original</p>' });
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineRemoved, true);
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineInserted, undefined);
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  await f.advance(2000);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-removed-stale-card'), false);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'pic.png'), true);
+});
+
+test('removing inline markup while a stale conflict is unresolved stays removed after restart', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-stale-conflict',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pic.png', bytes: 7, contentId: 'cid-stale-conflict' },
+  });
+  await f.card('change', { ...f.cardValues(), subject: 'Local subject' });
+  f.externalEdit({ subject: 'Remote subject' });
+  await f.flush();
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  await f.card('change', { ...f.cardValues(), bodyHtml: '<p>Original</p>' });
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineRemoved, true);
+  assert.equal(f.records()[key]?.pendingAttachments?.[0]?.inlineInserted, undefined);
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  assert.equal(JSON.stringify(read?.data?.cardEdits ?? {}).includes('cid-stale-conflict'), false);
+});
+
+test('a lost handoff response with failed recovery and cleanup keeps the record pending', async () => {
+  let failCleanup = false;
+  const f = fixture({
+    richText: true,
+    sendCard: (card) => {
+      if (!failCleanup || card.type !== 'mail-draft-records' || card.op !== 'mutate') return;
+      if (!JSON.stringify(card.upsert).includes('pendingAttachments')) {
+        failCleanup = false;
+        return { ok: false };
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  f.loseNextRecordMutateResponse();
+  f.failReadAfterLostResponse();
+  failCleanup = true;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-read-cleanup',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-once-cleanup' },
+  });
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-lost-read-cleanup');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /尚未确认/);
+  assert.equal(f.records()[key]?.state, 'pending');
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-read-cleanup-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-retry-cleanup' },
+  });
+  const retry = f.receipts.find((item) => item.clickId === 'attach-lost-read-cleanup-retry');
+  assert.equal(retry?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 0);
+});

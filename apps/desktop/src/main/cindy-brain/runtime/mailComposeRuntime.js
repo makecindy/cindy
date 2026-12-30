@@ -368,13 +368,18 @@ var cindyMail = (function () {
         const live = byKey.get(attachmentKey(attachment));
         if (!live || typeof live !== 'object' || typeof attachment !== 'object') return attachment;
         if (live.inlineInserted === true) {
-          return attachment.inlineInserted === true ? attachment : { ...attachment, inlineInserted: true };
+          if (attachment.inlineInserted === true && attachment.inlineRemoved === undefined) return attachment;
+          const { inlineRemoved, ...rest } = attachment;
+          return { ...rest, inlineInserted: true };
         }
-        if (attachment.inlineInserted === true) {
+        if (live.inlineRemoved === true) {
+          if (attachment.inlineInserted === undefined && attachment.inlineRemoved === true) return attachment;
           const { inlineInserted, ...rest } = attachment;
-          return rest;
+          return { ...rest, inlineRemoved: true };
         }
-        return attachment;
+        if (attachment.inlineInserted === undefined && attachment.inlineRemoved === undefined) return attachment;
+        const { inlineInserted, inlineRemoved, ...rest } = attachment;
+        return rest;
       });
     }
     function hasQuote(fields) {
@@ -513,10 +518,15 @@ var cindyMail = (function () {
           if (pendingAttachments.length) {
             let restoredHtml = typeof merged.fields.bodyHtml === 'string' ? merged.fields.bodyHtml : '';
             for (const attachment of pendingAttachments) {
-              if (attachment?.inlineInserted !== true) continue;
-              const contentId = attachment?.contentId;
+              if (!attachment || typeof attachment !== 'object') continue;
+              const contentId = attachment.contentId;
               if (typeof contentId !== 'string' || !contentId) continue;
               const escapedCid = contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              if (attachment.inlineRemoved === true) {
+                restoredHtml = restoredHtml.replace(new RegExp('<p><img\\b[^>]*\\bsrc="cid:' + escapedCid + '"[^>]*></p>|<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"[^>]*>', 'g'), '');
+                continue;
+              }
+              if (attachment.inlineInserted !== true) continue;
               if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(restoredHtml)) continue;
               const alt = String(attachment.filename || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
               restoredHtml += '<p><img src="cid:' + contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
@@ -524,8 +534,9 @@ var cindyMail = (function () {
             if (restoredHtml !== merged.fields.bodyHtml) merged.fields.bodyHtml = restoredHtml;
           }
           const restoredAdditions = pendingAttachments.map(attachment => {
-            if (!attachment || typeof attachment !== 'object' || !('inlineInserted' in attachment)) return attachment;
-            const { inlineInserted, ...rest } = attachment;
+            if (!attachment || typeof attachment !== 'object' ||
+                (!('inlineInserted' in attachment) && !('inlineRemoved' in attachment))) return attachment;
+            const { inlineInserted, inlineRemoved, ...rest } = attachment;
             return rest;
           });
           mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) && !pendingAttachments.length ? 0 : 1,
@@ -1447,12 +1458,6 @@ var cindyMail = (function () {
         await mailStatus(record.callId, copy.missing);
         return;
       }
-      if (edit.error?.stale) {
-        const staleError = edit.error;
-        const selected = await adapter.selectAccount(record.account);
-        if (selected.ok) await showMailDraft({ callId: record.callId }, selected, edit.readBack, staleError.message, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.error === staleError);
-        return;
-      }
       if (
         formChanged &&
         adapter.richText &&
@@ -1464,18 +1469,31 @@ var cindyMail = (function () {
         await mailRecords(records => {
           const current = records[key];
           if (!current || current.callId !== recordCallId || !Array.isArray(current.pendingAttachments)) return;
-          const stripped = current.pendingAttachments.map(attachment => {
-            if (!attachment || typeof attachment !== 'object' || attachment.inlineInserted !== true ||
-                typeof attachment.contentId !== 'string') return attachment;
+          const reconciled = current.pendingAttachments.map(attachment => {
+            if (!attachment || typeof attachment !== 'object' || typeof attachment.contentId !== 'string') return attachment;
             const escapedCid = attachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(bodyHtml)) return attachment;
-            const { inlineInserted, ...rest } = attachment;
-            return rest;
+            const inserted = new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(bodyHtml);
+            if (inserted) {
+              if (attachment.inlineInserted === true && attachment.inlineRemoved === undefined) return attachment;
+              const { inlineInserted: _inserted, inlineRemoved: _removed, ...rest } = attachment;
+              return { ...rest, inlineInserted: true };
+            }
+            if (attachment.inlineInserted === true) {
+              const { inlineInserted: _inserted, ...rest } = attachment;
+              return { ...rest, inlineRemoved: true };
+            }
+            return attachment;
           });
-          if (stripped.some((attachment, index) => attachment !== current.pendingAttachments[index])) {
-            current.pendingAttachments = stripped;
+          if (reconciled.some((attachment, index) => attachment !== current.pendingAttachments[index])) {
+            current.pendingAttachments = reconciled;
           }
         }, key);
+      }
+      if (edit.error?.stale) {
+        const staleError = edit.error;
+        const selected = await adapter.selectAccount(record.account);
+        if (selected.ok) await showMailDraft({ callId: record.callId }, selected, edit.readBack, staleError.message, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.error === staleError);
+        return;
       }
       if (
         match[1] === "change" &&
@@ -1786,7 +1804,17 @@ var cindyMail = (function () {
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           if (recoveryReadFailed) {
-            await cleanupPendingReference();
+            if (!await cleanupPendingReference()) {
+              await navigator.locks.request("mail-compose:" + key, async () => {
+                await mailRecords(records => {
+                  const current = records[key];
+                  if (!current || current.callId !== record.callId || current.state !== 'draft' ||
+                      !Array.isArray(current.pendingAttachments) ||
+                      !current.pendingAttachments.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) return;
+                  current.state = 'pending';
+                }, key);
+              }).catch(() => {});
+            }
             discardUnsavedAttachment();
             edit.error = recordFailure('pending');
             await showMailDraft({ callId: record.callId }, selected, edit.readBack, edit.error.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
