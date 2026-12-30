@@ -8,10 +8,7 @@ import {
   forgetGuestOwnerFileCopies,
   type GuestAdoptionFileSelection,
 } from '../../../desktop/src/main/guestAdoptionFiles.js';
-import {
-  isGuestAdoptionTargetDbEmpty,
-  type GuestAdoptionDbSelection,
-} from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
+import type { GuestAdoptionDbSelection } from '../../../desktop/src/main/localDb/guestAdoptionSnapshot.js';
 import {
   adoptLocalProfileDatabase,
   createProductionLocalProfileDataMigrationDeps,
@@ -25,8 +22,7 @@ import {
 } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { hasPendingLocalProviderKeys } from '../../../desktop/src/main/secrets/localProviderKeyAdoption.js';
-import { atomicWriteFileSync, readAtomicFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
-import { GUEST_ADOPTION_ITEMS, type GuestAdoptionSelection } from '../../../desktop/src/shared/guestAdoption.js';
+import { readAtomicFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const GUEST_ADOPTION_RECORD_FILE = 'guest-adoption.json';
 const FULL_OWNER_FILE_SELECTION: GuestAdoptionFileSelection = { projects: true, memory: true, partners: true };
@@ -42,7 +38,6 @@ export interface AdoptHostLocalProfileOptions {
   readonly assertWritable: () => void;
   readonly adoptProviderKeys?: boolean;
   readonly migrationFs?: LocalProfileDataMigrationFs;
-  readonly isDbEmpty?: (targetDb: string) => boolean;
   readonly copyOwnerFiles?: typeof copyGuestOwnerFiles;
   readonly discardOwnerFiles?: typeof discardGuestOwnerFileCopies;
   readonly forgetOwnerFiles?: typeof forgetGuestOwnerFileCopies;
@@ -123,29 +118,11 @@ export async function adoptHostLocalProfileForCloudOwner(
   const copyFiles = options.copyOwnerFiles ?? copyGuestOwnerFiles;
   const discardFiles = options.discardOwnerFiles ?? discardGuestOwnerFileCopies;
   const forgetFiles = options.forgetOwnerFiles ?? forgetGuestOwnerFileCopies;
-  const checkDbEmpty = options.isDbEmpty ?? isGuestAdoptionTargetDbEmpty;
 
   assertWritable();
 
   const recordPath = ownerScopedPath(userDataDir, normalizedOwnerId, GUEST_ADOPTION_RECORD_FILE);
-  const rawRecord = readAtomicFileSync(recordPath, { repair: false });
-  const existingRecord = parseGuestAdoptionRecord(rawRecord);
-  // Durable terminal state. A record we cannot parse is ambiguous, so it counts as finished:
-  // never refill an account from the retained local snapshot on a guess.
-  const adoptionSettled = existingRecord?.status === 'adopted' || (rawRecord !== null && existingRecord === null);
-  const writeRecord = (status: 'adopted' | 'skipped', selection?: GuestAdoptionSelection): void => {
-    try {
-      assertWritable();
-      fs.mkdirSync(ownerScopedPath(userDataDir, normalizedOwnerId), { recursive: true });
-      atomicWriteFileSync(
-        recordPath,
-        JSON.stringify({ status, decidedAt: Date.now(), ...(selection ? { selection } : {}) }),
-        { durable: true },
-      );
-    } catch {
-      // Best effort: the database state itself stays authoritative for this start.
-    }
-  };
+  const existingRecord = parseGuestAdoptionRecord(readAtomicFileSync(recordPath, { repair: false }));
   if (existingRecord?.status === 'declined' || existingRecord?.status === 'skipped') {
     return { status: 'skipped-by-record' };
   }
@@ -210,38 +187,29 @@ export async function adoptHostLocalProfileForCloudOwner(
     return { status: 'failed', error: 'local profile owner marker is unreadable' };
   }
 
-  // Finish provider-key publication that a crash or transient fs error left staged for a
-  // database this owner already published. Best effort: it never claims or copies anything new
-  // and must not stop an adopted account from starting; the next start retries.
+  // Invariant: local data is adopted only while the cloud owner's database does not exist yet.
+  // An existing database is never replaced, refilled or rewritten, whatever its contents, so an
+  // account that already ran (or was emptied by its user) is left exactly as it is.
+  // The one thing still done for it is finishing provider-key publication that a crash or a
+  // transient fs error left staged. That is best effort, except that losing the profile (a
+  // Desktop hold, an owner change) is always surfaced.
   const settleExistingTarget = async (): Promise<void> => {
-    if (!claimedBySelf || !isWritable(assertWritable)) return;
-    try {
-      if (hasPendingLocalProviderKeys(targetDb, normalizedOwnerId)) {
-        await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
+    if (claimedBySelf && isWritable(assertWritable)) {
+      try {
+        if (hasPendingLocalProviderKeys(targetDb, normalizedOwnerId)) {
+          await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
+        }
+      } catch {
+        // retried on the next start
       }
-    } catch {
-      // retried on the next start
+      await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
     }
-    await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
+    assertWritable();
   };
 
-  let replaceEmptyTarget = false;
   if (targetExists && !pendingPublication) {
-    if (!sourceExists && !sourceSidecarExists) {
-      await settleExistingTarget();
-      return { status: 'no-local-db' };
-    }
-    // A schema-only database may be replaced only while adoption has not reached a recorded
-    // terminal state. That covers a fresh account and an interrupted attempt alike, and keeps
-    // an account the user deliberately emptied from being refilled from the local snapshot.
-    replaceEmptyTarget = sourceExists && !adoptionSettled && checkDbEmpty(targetDb);
-    if (!replaceEmptyTarget) {
-      await settleExistingTarget();
-      // The cloud account already has its own data: make "skip" durable so deleting that
-      // data later cannot make the retained local snapshot look adoptable.
-      if (sourceExists && existingRecord === null && rawRecord === null) writeRecord('skipped');
-      return { status: 'target-exists' };
-    }
+    await settleExistingTarget();
+    return { status: !sourceExists && !sourceSidecarExists ? 'no-local-db' : 'target-exists' };
   }
 
   if (sourceExists && claim.status === 'unclaimed' && adoptProviderKeys) {
@@ -281,18 +249,7 @@ export async function adoptHostLocalProfileForCloudOwner(
   assertWritable();
   const result = await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps, {
     ...(dbSelection ? { selection: dbSelection } : {}),
-    ...(replaceEmptyTarget ? { replaceEmptyTarget: (candidate) => checkDbEmpty(candidate) } : {}),
   });
-  if (result.status === 'adopted') {
-    writeRecord(
-      'adopted',
-      recordedSelection ?? {
-        ...(Object.fromEntries(GUEST_ADOPTION_ITEMS.map((item) => [item, true])) as GuestAdoptionSelection),
-        customProviders: adoptProviderKeys,
-        nativeSubscriptions: false,
-      },
-    );
-  }
   if (result.status === 'adopted' || result.status === 'target-exists') {
     if (copiedOwnerFiles && isWritable(assertWritable)) {
       await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);

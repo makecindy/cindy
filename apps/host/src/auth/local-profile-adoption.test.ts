@@ -425,13 +425,13 @@ test('existing non-empty cloud DB skips adoption without claiming local-v1 for o
   assert.deepEqual(readSessions(newDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
 });
 
-test('schema-only empty cloud DB adopts local DB and owner files instead of skipping', async (t) => {
+test('an existing schema-only cloud DB is never replaced or refilled from the local profile', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-empty-target-');
   seedLocalProfileData(profileDir);
   const emptyTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-empty');
   const db = createBetterSqliteDatabase(emptyTarget);
   try {
-    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);`);
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);');
   } finally {
     db.close();
   }
@@ -441,10 +441,10 @@ test('schema-only empty cloud DB adopts local DB and owner files instead of skip
     ownerId: 'cloud-empty',
     assertWritable: () => {},
   });
-  assert.equal(result.status, 'adopted');
-  assert.deepEqual(readSessions(emptyTarget), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  const cloudOwnerDir = ownerScopedPath(profileDir, 'cloud-empty');
-  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'user-memory', 'pref.md')), true);
+  assert.equal(result.status, 'target-exists');
+  assert.deepEqual(readSessions(emptyTarget), []);
+  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-empty', 'guest-adoption.json')), false);
+  assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
 });
 
 test('resuming an interrupted adopting record honors its recorded partial selection', async (t) => {
@@ -739,67 +739,6 @@ test('a failed cloud-mode write after activation unwinds the login and keeps app
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
 });
 
-test('an interrupted adoption into a schema-only cloud database resumes instead of leaving it empty', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-resume-empty-');
-  seedLocalProfileData(profileDir);
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-resume');
-  const db = createBetterSqliteDatabase(target);
-  try {
-    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);');
-  } finally {
-    db.close();
-  }
-  // The earlier attempt reserved the owner marker, then crashed before publishing anything.
-  assert.equal(
-    reserveLocalProfileDataOwnerDetailed('cloud-resume', profileDir, 'cindy', true).status,
-    'claimed',
-  );
-
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-resume',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'adopted');
-  assert.deepEqual(readSessions(target), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  const record = JSON.parse(
-    fs.readFileSync(ownerScopedPath(profileDir, 'cloud-resume', 'guest-adoption.json'), 'utf8'),
-  );
-  assert.equal(record.status, 'adopted');
-});
-
-test('a cloud account that already had data records the skip, so emptying it later cannot refill it', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-skip-record-');
-  seedLocalProfileData(profileDir);
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-has-data');
-  const db = createBetterSqliteDatabase(target);
-  try {
-    db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL); INSERT INTO sessions (id, title) VALUES ('cloud-1', 'Existing Cloud');");
-  } finally {
-    db.close();
-  }
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-has-data',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'target-exists');
-
-  const reopen = createBetterSqliteDatabase(target);
-  try {
-    reopen.exec('DELETE FROM sessions;');
-  } finally {
-    reopen.close();
-  }
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-has-data',
-    assertWritable: () => {},
-  });
-  assert.equal(second.status, 'skipped-by-record');
-  assert.deepEqual(readSessions(target), []);
-});
-
 test('a failing staged provider-key recovery never stops an adopted account from starting', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-key-recovery-fail-');
   seedLocalProfileData(profileDir);
@@ -830,4 +769,64 @@ test('a failing staged provider-key recovery never stops an adopted account from
     },
   });
   assert.equal(second.status, 'target-exists');
+});
+
+test('an adoption interrupted before the database was published resumes under the already-claimed marker', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-resume-claimed-');
+  seedLocalProfileData(profileDir);
+  assert.equal(
+    reserveLocalProfileDataOwnerDetailed('cloud-resume', profileDir, 'cindy', true).status,
+    'claimed',
+  );
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-resume',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-resume');
+  assert.deepEqual(readSessions(target), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+});
+
+test('Host never writes a guest-adoption record, so Desktop keeps owning that decision', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-no-record-');
+  seedLocalProfileData(profileDir);
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-no-record',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-no-record', 'guest-adoption.json')), false);
+});
+
+test('losing the profile while settling an existing database is surfaced, not swallowed', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-settle-hold-');
+  seedLocalProfileData(profileDir);
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-hold',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'adopted');
+
+  let held = false;
+  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
+  await assert.rejects(
+    adoptHostLocalProfileForCloudOwner({
+      userDataDir: profileDir,
+      ownerId: 'cloud-hold',
+      assertWritable: () => { if (held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP'); },
+      migrationFs: {
+        ...realFs,
+        pathExists: async (file) => {
+          const exists = await realFs.pathExists(file);
+          // Desktop takes the profile once the existing database has been observed.
+          if (file.endsWith('cloud-hold.db')) held = true;
+          return exists;
+        },
+      },
+    }),
+    /HOST_PROFILE_IN_USE_BY_DESKTOP/,
+  );
 });
