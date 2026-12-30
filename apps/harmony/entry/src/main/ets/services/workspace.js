@@ -1120,7 +1120,7 @@ export class Workspace {
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
+      const inner = /^\[(INVALID_PARAMS|NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
