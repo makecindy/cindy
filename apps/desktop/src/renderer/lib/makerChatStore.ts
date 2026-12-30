@@ -790,6 +790,8 @@ export interface PendingAppPermission extends PendingPermission {
   mcpApp: { clientId: string; serverId: string; title: string; scope: string };
 }
 
+export type InteractionOutcome = 'accepted' | 'ended' | 'retry' | 'unconfirmed';
+
 export interface PendingAskUser {
   requestId: string;
   withdrawalReason?: string;
@@ -2583,6 +2585,7 @@ export interface SessionChatState {
   pendingTaskWake: number;
   pendingTaskWakeDuringTurn: number;
   pendingTaskWakeStarted: boolean;
+  awaitingContinuationStart?: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
@@ -2957,6 +2960,7 @@ type LightListenerEntry = { cb: () => void; last: SessionChatLightState };
 const lightListeners = new Map<string, Set<LightListenerEntry>>();
 type MessageRemovalListener = (clientIds: Iterable<string>) => void;
 const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
+const pendingInteractionListeners = new Set<() => void>();
 const lightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
 const shellLightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
 const liveTelemetrySnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionLiveTelemetry }>();
@@ -3019,6 +3023,10 @@ const pendingDeferredLightSessions = new Set<string>();
 const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
 
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a === b || (a.length === b.length && a.every((item, index) => item === b[index]));
+}
+
 function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
   return (
     prev.agentSwitchIntent !== next.agentSwitchIntent ||
@@ -3052,6 +3060,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.isFirstMessage !== next.isFirstMessage ||
     prev.historyLoaded !== next.historyLoaded ||
     prev.pendingPermission !== next.pendingPermission ||
+    !sameItems(prev.pendingPermissionQueue, next.pendingPermissionQueue) ||
     prev.pendingAskUser !== next.pendingAskUser ||
     prev.protectedAskUser !== next.protectedAskUser ||
     prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
@@ -3067,7 +3076,10 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.pendingInputHandoff !== next.pendingInputHandoff ||
     prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
     prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
     prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
     prev.planViewerState !== next.planViewerState ||
     prev.lastExpandedPlanViewerState !== next.lastExpandedPlanViewerState ||
     prev.pendingQueue !== next.pendingQueue ||
@@ -3178,6 +3190,7 @@ function emitStateNotifications(sessionId: string): void {
 }
 
 function emitLightStateNotifications(sessionId: string): void {
+  pendingInteractionListeners.forEach((listener) => listener());
   const subs = lightListeners.get(sessionId);
   if (!subs || subs.size === 0) return;
   const next = getLightSnapshot(sessionId);
@@ -7281,6 +7294,7 @@ export function handleStreamEvent(
         const finalized = finalizeStreamingInState(state);
         return {
           ...finalized,
+          awaitingContinuationStart: event.source === 'claude-code' && event.turnScope !== 'background',
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -7360,6 +7374,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        awaitingContinuationStart: false,
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -7547,6 +7562,7 @@ export function handleStreamEvent(
         isStreaming: false,
         activeTurnRetryText: null,
         continuationTurnClientId: null,
+        awaitingContinuationStart: false,
         queueAbortPending: false,
         streamingText: '',
         ...permissionCards([]),
@@ -8262,6 +8278,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
     taskUpdates: stoppedTasks,
+    awaitingContinuationStart: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -8411,7 +8428,7 @@ function applyBackgroundStatus(
 function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
-  opts?: { forceTurnStart?: boolean },
+  opts?: { forceTurnStart?: boolean; providerInitiatedTurn?: boolean },
 ): SessionChatState {
   if (isTurnContinuationBoundaryEvent(update) && update.isRunning === false) {
     return state;
@@ -8447,6 +8464,15 @@ function handleStatusUpdate(
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
+  const isContinuationStart =
+    update.isRunning && state.awaitingContinuationStart === true && opts?.providerInitiatedTurn === true;
+  const startsWake = state.pendingTaskWake > 0 && (
+    isTurnStart ||
+    (isContinuationStart && !state.turnStoppedByUser && hasBackgroundAgentWork(update.sessionId, state))
+  );
+  const wakeFailedBeforeStart =
+    isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning &&
+    state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
 
   const tu = isTurnStart
     ? 0
@@ -8484,15 +8510,10 @@ function handleStatusUpdate(
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
-    pendingTaskWake: isTurnStart ? Math.max(0, state.pendingTaskWake - 1) : isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning && state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted
-        ? Math.max(0, state.pendingTaskWake - 1) :
-      state.pendingTaskWake,
-    pendingTaskWakeDuringTurn: isTurnStart ? 0 : isTurnComplete && state.pendingTaskWakeDuringTurn > 0
-        ? 0 :
-      state.pendingTaskWakeDuringTurn,
-    pendingTaskWakeStarted: isTurnStart && state.pendingTaskWake > 0 ? true :
-      isTurnComplete ? false :
-      state.pendingTaskWakeStarted,
+    awaitingContinuationStart: update.isRunning && !isTurnStart && !isContinuationStart && state.awaitingContinuationStart,
+    pendingTaskWake: startsWake || wakeFailedBeforeStart ? state.pendingTaskWake - 1 : state.pendingTaskWake,
+    pendingTaskWakeDuringTurn: isTurnStart || startsWake || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
+    pendingTaskWakeStarted: startsWake || (!isTurnComplete && state.pendingTaskWakeStarted),
     turnStoppedByUser: isTurnStart ? false : state.turnStoppedByUser,
     agentStatus: {
       status: update.status,
@@ -9426,7 +9447,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               && event.hostTurn.seq > s.lastHostTurn.seq,
           );
           const next = recordHostTurn(
-            handleStatusUpdate(s, update, { forceTurnStart: advancedHostTurn }),
+            handleStatusUpdate(s, update, {
+              forceTurnStart: advancedHostTurn,
+              providerInitiatedTurn: event.source === 'claude-code' && data.providerInitiatedTurn === true,
+            }),
             event.hostTurn,
           );
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
@@ -11570,6 +11594,84 @@ function getLightSnapshot(sessionId: string): SessionChatLightState {
   return next;
 }
 
+export interface PendingInteractionContent extends Pick<
+  SessionChatState,
+  | 'pendingAskUser'
+  | 'pendingAskUserQueue'
+  | 'pendingPermission'
+  | 'pendingPermissionQueue'
+  | 'pendingPlanReview'
+  | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
+  | 'pendingInputHandoff'
+  | 'pendingIssueConfirm'
+  | 'pendingRenameSessionsConfirm'
+  | 'pendingGhostGrantConfirm'
+  | 'pendingGhostGrantConfirmQueue'
+  | 'pendingRemoteDesktopConfirmation'
+  | 'pendingRemoteDesktopConfirmationQueue'
+  | 'pendingAppPermissions'
+  | 'historyLoaded'
+  | 'hasMoreMessages'
+  | 'remoteHostId'
+  | 'error'
+  | 'errorReason'
+> {
+  firstMessageId: string | null;
+  startedAnswerIds: string;
+}
+
+function questionDraftFor(state: SessionChatState, requestId: string): AskUserDraft | undefined {
+  return [state.protectedAskUser?.draft, state.askUserDraft, state.askUserDrafts?.[requestId]]
+    .find((draft) => draft?.requestId === requestId) ?? undefined;
+}
+
+function hasStartedAnswer(draft: AskUserDraft | undefined): boolean {
+  return Boolean(draft && (draft.attachments?.length || draft.selectedLabels?.length
+    || draft.skippedKeys?.length || Object.keys(draft.answers).length));
+}
+
+function peekPendingInteractions(sessionId: string): PendingInteractionContent | null {
+  const state = sessions.get(sessionId);
+  if (!state) return null;
+  return {
+    pendingAskUser: visibleAskUser(state),
+    pendingAskUserQueue: state.pendingAskUserQueue,
+    pendingPermission: state.pendingPermission,
+    pendingPermissionQueue: state.pendingPermissionQueue,
+    pendingPlanReview: state.pendingPlanReview,
+    pendingPluginSetup: state.pendingPluginSetup,
+    pendingPluginSetupQueue: state.pendingPluginSetupQueue,
+    pendingInputHandoff: state.pendingInputHandoff,
+    pendingIssueConfirm: state.pendingIssueConfirm,
+    pendingRenameSessionsConfirm: state.pendingRenameSessionsConfirm,
+    pendingGhostGrantConfirm: state.pendingGhostGrantConfirm,
+    pendingGhostGrantConfirmQueue: state.pendingGhostGrantConfirmQueue,
+    pendingRemoteDesktopConfirmation: state.pendingRemoteDesktopConfirmation,
+    pendingRemoteDesktopConfirmationQueue: state.pendingRemoteDesktopConfirmationQueue,
+    pendingAppPermissions: state.pendingAppPermissions,
+    historyLoaded: state.historyLoaded,
+    hasMoreMessages: state.hasMoreMessages,
+    remoteHostId: state.remoteHostId,
+    error: state.lastStopWasSideTask ? null : state.error,
+    errorReason: state.errorReason,
+    firstMessageId: state.messages[0]?.clientId ?? null,
+    startedAnswerIds: allPendingQuestions(state)
+      .filter((question) => hasStartedAnswer(questionDraftFor(state, question.requestId)))
+      .map((question) => question.requestId).join('\n'),
+  };
+}
+
+function peekQuestionDraft(sessionId: string, requestId: string): AskUserDraft | undefined {
+  const state = sessions.get(sessionId);
+  return state && questionDraftFor(state, requestId);
+}
+
+function subscribePendingInteractions(listener: () => void): () => void {
+  pendingInteractionListeners.add(listener);
+  return () => { pendingInteractionListeners.delete(listener); };
+}
+
 function getShellLightSnapshot(sessionId: string): SessionChatLightState {
   const state = getOrCreateState(sessionId);
   const cached = shellLightSnapshotCache.get(sessionId);
@@ -12399,6 +12501,14 @@ function reconcilePendingInteractions(
   const run = reconcilePendingInteractionsDetailed(sessionId, isCurrent).then((result) => result.count);
   run.catch(() => undefined);
   return run;
+}
+
+async function refreshPendingInteractions(sessionId: string): Promise<boolean> {
+  try {
+    return (await reconcilePendingInteractionsDetailed(sessionId)).applied;
+  } catch {
+    return false;
+  }
 }
 
 const _historyFetchInFlight = new Set<string>();
@@ -14712,6 +14822,7 @@ function reloadMessages(
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
+      awaitingContinuationStart: false,
       turnStoppedByUser: false,
       historyLoaded: false,
       hasMoreMessages: false,
@@ -17845,6 +17956,7 @@ function stopSession(
       ...retainedAsync,
       pendingPlanReview: null,
       taskUpdates: stopRunningAgentTasks(s.taskUpdates, 'wake'),
+      awaitingContinuationStart: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -18426,6 +18538,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
           || (message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId)),
       ),
       taskUpdates: new Map(),
+      awaitingContinuationStart: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -18693,10 +18806,12 @@ function submitQuestionDecision(
   targetDevice?: string,
   onSettled?: () => void,
   onReconciledAbsent?: () => void,
+  onOutcome?: (outcome: InteractionOutcome) => void,
 ): void {
   const key = questionDecisionInFlightKey(sessionId, requestId);
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
+  let interactionOutcome: InteractionOutcome = 'unconfirmed';
   setPlanReviewSubmitting(sessionId, requestId, true);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
@@ -18721,6 +18836,7 @@ function submitQuestionDecision(
       if (!isCurrent()) return;
       if (receipt?.accepted !== true) throw new Error('Interaction decision was not accepted');
       bumpInteractionReconcileEpoch(sessionId);
+      interactionOutcome = 'accepted';
       onAccepted();
     } catch (error) {
       if (!isCurrent()) return;
@@ -18728,7 +18844,10 @@ function submitQuestionDecision(
       if (!hasPendingAskQuestion(state, requestId) &&
         state?.pendingIssueConfirm?.requestId !== requestId &&
         state?.pendingGhostGrantConfirm?.requestId !== requestId &&
-        state?.pendingPlanReview?.requestId !== requestId) return;
+        state?.pendingPlanReview?.requestId !== requestId) {
+        interactionOutcome = 'ended';
+        return;
+      }
       log.warn('Question decision receipt unavailable', error);
       if (timer) clearTimeout(timer);
       let reconciled = false;
@@ -18771,19 +18890,25 @@ function submitQuestionDecision(
       const current = sessions.get(sessionId);
       if (reconciled && onReconciledAbsent &&
         (!current || !allPendingQuestions(current).some((q) => q.requestId === requestId))) {
+        interactionOutcome = 'ended';
         onReconciledAbsent();
         return;
       }
       if (!hasPendingAskQuestion(current, requestId) &&
         current?.pendingIssueConfirm?.requestId !== requestId &&
         current?.pendingGhostGrantConfirm?.requestId !== requestId &&
-        current?.pendingPlanReview?.requestId !== requestId) return;
-      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+        current?.pendingPlanReview?.requestId !== requestId) {
+        interactionOutcome = 'ended';
+        return;
+      }
+      if (reconciled) interactionOutcome = 'retry';
+      if (!onOutcome) toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
       if (timer) clearTimeout(timer);
       questionDecisionsInFlight.delete(key);
       setPlanReviewSubmitting(sessionId, requestId, false);
       if (isSameSession()) onSettled?.();
+      onOutcome?.(interactionOutcome);
     }
   })();
 }
@@ -18854,15 +18979,23 @@ function answerUserQuestion(
   sessionId: string,
   requestId: string,
   answers: Record<string, string>,
-  optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+  optionsOrAttachments?: AttachedFile[] | {
+    dismissed?: boolean;
+    skippedKeys?: string[];
+    attachments?: AttachedFile[];
+    onOutcome?: (outcome: InteractionOutcome) => void;
+  },
 ): void {
   if (!sessionId) return;
   const inflightKey = questionDecisionInFlightKey(sessionId, requestId);
-  if (questionDecisionsInFlight.has(inflightKey)) return;
-  const state = getOrCreateState(sessionId);
   const options = Array.isArray(optionsOrAttachments)
     ? { attachments: optionsOrAttachments }
     : (optionsOrAttachments ?? {});
+  if (questionDecisionsInFlight.has(inflightKey)) {
+    options.onOutcome?.('unconfirmed');
+    return;
+  }
+  const state = getOrCreateState(sessionId);
   const imageFiles = options.attachments?.filter((file) => file.category === 'image') ?? [];
   const skippedKeys = normalizeAskSkippedKeys(options.skippedKeys);
   const dismissed =
@@ -18887,11 +19020,15 @@ function answerUserQuestion(
         answers,
         imageFiles.length ? imageFiles : undefined,
         skippedKeys,
-      );
+        Boolean(options.onOutcome),
+      ).then((outcome) => options.onOutcome?.(outcome));
       return;
     }
   }
-  if (!isStillPending) return;
+  if (!isStillPending) {
+    options.onOutcome?.('ended');
+    return;
+  }
   const submittedAnswers = dismissed ? {} : { ...answers };
   const replySummary = dismissed ? '' : formatAskUserReply(submittedAnswers);
   const applyAccepted = (answerImages?: RenderImageAttachment[]) => {
@@ -18934,6 +19071,7 @@ function answerUserQuestion(
       undefined,
       undefined,
       dismissed ? () => applyAccepted() : undefined,
+      options.onOutcome,
     );
     return;
   }
@@ -19074,10 +19212,11 @@ async function sendProtectedQuestionSupplement(
   answers: Record<string, string>,
   attachments?: AttachedFile[],
   skippedKeys?: string[],
-): Promise<void> {
+  silent = false,
+): Promise<InteractionOutcome> {
   const state = getOrCreateState(sessionId);
   const protectedQuestion = state.protectedAskUser;
-  if (protectedQuestion?.pending.requestId !== requestId) return;
+  if (protectedQuestion?.pending.requestId !== requestId) return 'ended';
   const rawImageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
   const hasAttachments = rawImageFiles.length > 0;
   const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers,
@@ -19088,7 +19227,7 @@ async function sendProtectedQuestionSupplement(
     syncAskUserDraftAttachmentUrls();
   };
   const key = questionDecisionInFlightKey(sessionId, requestId);
-  if (questionDecisionsInFlight.has(key)) return;
+  if (questionDecisionsInFlight.has(key)) return 'unconfirmed';
   questionDecisionsInFlight.add(key);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
@@ -19097,11 +19236,12 @@ async function sendProtectedQuestionSupplement(
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
     getStickySessionDeviceId(sessionId) === origin &&
     sessions.get(sessionId)?.protectedAskUser?.pending.requestId === requestId;
+  const unconfirmedOutcome = () => hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'ended';
   try {
     const materializedAttachments = hasAttachments
       ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
       : undefined;
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     const decisionAttachments = materializedAttachments?.length
       ? serializeAskUserImageAttachments(materializedAttachments)
       : undefined;
@@ -19153,7 +19293,7 @@ async function sendProtectedQuestionSupplement(
         return raw;
       }, requestId,
     );
-    if (!current()) return;
+    if (!current()) return resolvedLocally ? 'accepted' : unconfirmedOutcome();
     if (!needsSupplement) {
       bumpInteractionReconcileEpoch(sessionId);
       const winningAnswers = resolvedLocally ? { ...answers } : settledAnswersFromDb?.answers;
@@ -19187,9 +19327,9 @@ async function sendProtectedQuestionSupplement(
           : {}),
       }));
       syncAskUserDraftAttachmentUrls();
-      return;
+      return resolvedLocally ? 'accepted' : 'ended';
     }
-    if (!text && !materializedAttachments?.length) { clear(); return; }
+    if (!text && !materializedAttachments?.length) { clear(); return 'ended'; }
     const session = await getSessionFor(sessionId);
     const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers, { hasAttachments });
     const digestSource = materializedAttachments?.length
@@ -19197,7 +19337,7 @@ async function sendProtectedQuestionSupplement(
       : answerText;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(digestSource));
     const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     const queued = buildQueuedMessage(sessionId,
       formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
       session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, undefined,
@@ -19216,31 +19356,34 @@ async function sendProtectedQuestionSupplement(
         }));
       if (steered === true) {
         if (current()) clear();
-        return;
+        return 'accepted';
       }
       if (steered !== false) throw new Error('Supplement receipt unavailable');
     }
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
         && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
       projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
+    return 'accepted';
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
+      if (silent) return 'unconfirmed';
       if (isModelImageInputUnsupportedError(error)) {
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       } else {
         toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
       }
     }
+    return unconfirmedOutcome();
   } finally {
     questionDecisionsInFlight.delete(key);
   }
@@ -19374,15 +19517,26 @@ function respondToPluginSetup(
     });
 }
 
-function respondToPermission(sessionId: string, result: CCAgentPermissionResult, target?: string | { requestId: string }): void {
+function respondToPermission(
+  sessionId: string,
+  result: CCAgentPermissionResult,
+  target?: string | { requestId: string; queued?: boolean; onOutcome?: (outcome: InteractionOutcome) => void },
+): void {
   if (!sessionId) return;
   const state = sessions.get(sessionId);
   if (!state) return;
   const appRequestId = typeof target === 'string' ? target : undefined;
-  if (typeof target === 'object' && target.requestId !== state.pendingPermission?.requestId) return;
+  const report = typeof target === 'object' ? target.onOutcome : undefined;
   const permission = appRequestId !== undefined
-    ? state.pendingAppPermissions?.find(p => p.requestId === appRequestId) : state.pendingPermission;
-  if (!permission || permission.submitting) return;
+    ? state.pendingAppPermissions?.find(p => p.requestId === appRequestId)
+    : typeof target === 'object'
+      ? (target.queued ? allPendingPermissions(state) : [state.pendingPermission])
+        .find(p => p?.requestId === target.requestId)
+      : state.pendingPermission;
+  if (!permission || permission.submitting) {
+    report?.(permission ? 'unconfirmed' : 'ended');
+    return;
+  }
   const { requestId } = permission;
   const update = (patch: Partial<PendingPermission> | null) => setState(sessionId, s => {
     const updateCard = <T extends PendingPermission>(card: T) =>
@@ -19425,6 +19579,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     }
   };
   void (async () => {
+    let interactionOutcome: InteractionOutcome = 'unconfirmed';
     try {
       const receipt = await withReceiptTimeout(() => makerApiFor(sessionId).resolveInteraction(requestId, {
         kind: 'permission',
@@ -19435,6 +19590,8 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           ? result.updatedPermissions
           : undefined,
       }));
+      if (receipt?.accepted === true) interactionOutcome = 'accepted';
+      if (receipt?.accepted === false) interactionOutcome = 'ended';
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
         bumpInteractionReconcileEpoch(sessionId);
@@ -19444,20 +19601,32 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       if (receipt?.accepted === false) {
         bumpInteractionReconcileEpoch(sessionId);
         update(null);
-        toast.warning(i18n.t('newChat.permissionPrompt.requestEnded'));
+        if (!report) toast.warning(i18n.t('newChat.permissionPrompt.requestEnded'));
         return;
       }
       throw new Error('Missing permission receipt');
     } catch (err) {
-      if (!hasCurrentCard()) return;
+      if (!hasCurrentCard()) {
+        if (isCurrent()) interactionOutcome = 'ended';
+        return;
+      }
       log.warn('Permission decision receipt unavailable', err);
-      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      if (!report) toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      let reconciled = false;
       try {
-        await withReceiptTimeout(() => reconcilePendingInteractions(sessionId, isCurrent));
+        reconciled = (await withReceiptTimeout(
+          () => reconcilePendingInteractionsDetailed(sessionId, isCurrent),
+        )).applied;
       } catch {
       }
-      if (!hasCurrentCard()) return;
+      if (!hasCurrentCard()) {
+        if (isCurrent()) interactionOutcome = 'ended';
+        return;
+      }
+      if (reconciled) interactionOutcome = 'retry';
       update({ submitting: false, submissionFailed: true });
+    } finally {
+      report?.(interactionOutcome);
     }
   })();
 }
@@ -20286,6 +20455,9 @@ export const makerChatStore = {
   subscribe,
   subscribeToMessageRemovals,
   subscribeLight,
+  subscribePendingInteractions,
+  peekPendingInteractions,
+  peekQuestionDraft,
   subscribeShellLight,
   subscribeLiveTelemetry,
   getSnapshot,
@@ -20588,6 +20760,7 @@ export const makerChatStore = {
   getLastInboundEventAt,
   finalizeStuckRemoteTurn,
   reconcilePendingInteractions,
+  refreshPendingInteractions,
   __activeViewTest: {
     getActiveSessionIds: () => [..._activeViewSessions.keys()],
     getLastViewedAt: (sessionId: string) => _lastViewedAt.get(sessionId),

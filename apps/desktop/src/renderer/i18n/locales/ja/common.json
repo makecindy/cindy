@@ -12272,6 +12272,9 @@
         "keepCurrent": "現在の公開範囲を維持",
         "requireOne": "部門またはメンバーを 1 つ以上選択してください",
         "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+        "payloadTooLarge": "公開範囲のリストが 512 KiB を超えています。選択を減らしてもう一度お試しください。",
+        "previousPage": "前のページ",
+        "nextPage": "次のページ",
         "notFound": "見つかりません",
         "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
         "unresolvedLabel": "一致しなかった名前",
@@ -12344,6 +12347,7 @@
         "server": "サーバーエラーです。後でもう一度お試しください。",
         "network": "接続できません。ネットワークと URL を確認してください。"
       },
+      "headersUnreadable": "保存されたヘッダーをこのデバイスで読み取れません。編集してヘッダーを再入力するか、このサーバーを削除してください。",
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -12369,6 +12373,7 @@
         "tokenSaved": "保存済み",
         "tokenHelp": "認証に使用:Claude は Authorization: Bearer ヘッダーとして送信します。Codex は Bearer 認証のみ対応します。",
         "headers": "リクエストヘッダー(任意)",
+        "headersUnreadableHelp": "保存されたヘッダーをこのデバイスで読み取れません。新しいヘッダーを入力して保存すると上書き復元され、空のまま保存すると元の暗号化データが保持されます。",
         "headerNamePlaceholder": "ヘッダー名",
         "headerValuePlaceholder": "値",
         "addHeader": "ヘッダーを追加",
@@ -13154,6 +13159,9 @@
           "line": "接続が何度も切れています",
           "title": "接続が切れては再接続を繰り返しています",
           "body": "まずネットワークを確認してください。続く場合は Cindy を再起動してください。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net の登録を確認できませんでした"
         },
         "relay-down": {
           "state": "このパソコン、直接接続のみ",
@@ -15260,6 +15268,47 @@
   "bots": {
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
+    "decisions": {
+      "waiting_other": "{{count}} 件があなたの判断待ち",
+      "allDone": "すべて決まりました",
+      "mainChat": "メインチャット",
+      "thisComputer": "このコンピューター",
+      "runsOn": "{{device}}で実行",
+      "recommended": "おすすめ",
+      "condition": "条件を追加できます",
+      "reply": "回答を入力",
+      "send": "送信",
+      "deny": "許可しない",
+      "allowOnce": "今回だけ許可",
+      "visual": "画像を見て選ぶ必要があります。",
+      "failed_other": "{{count}} 件でエラー",
+      "openTask": "タスクを開く",
+      "openMain": "メインチャットを開く",
+      "recovered": "復旧済み、または対応済み",
+      "problem": {
+        "interrupted": "途中で止まりました。",
+        "attention": "対応が必要です。",
+        "blocked": "行き詰まっていて、対応が必要です。",
+        "config": "設定が足りず、まだ作業できません。",
+        "signIn": "モデルのアカウントがサインアウトしているか、権限がありません。",
+        "quota": "モデルの利用枠を使い切りました。"
+      },
+      "openTopic": "元のトピックを見る",
+      "openToChoose": "画像を見て選ぶ",
+      "offline": "そのコンピューターはオフラインです。再接続後に対応してください。",
+      "elsewhere": "別の場所で対応済み",
+      "ended": "すでに終了したため、この回答は使われませんでした",
+      "allowed": "今回だけ許可しました",
+      "denied": "許可しませんでした",
+      "answered": "回答済み：{{answer}}",
+      "unconfirmed": "届いたかまだ確認できていません。元のトピックで結果を確認してください。",
+      "retry": "届きませんでした。もう一度押せます。",
+      "open": {
+        "complex": "元のトピックで対応してください。",
+        "long": "内容が長いため、元のトピックで全文を確認してから決めてください。",
+        "unavailable": "内容を読み込めません。元のトピックで確認してください。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "確認待ち",
       "error": "要確認",
@@ -21142,6 +21191,7 @@
       "openModelFailed": "モデルを開けませんでした",
       "modelLoading": "3D モデルを読み込み中…",
       "modelLoadFailed": "3D モデルを読み込めませんでした",
+      "modelRemoteOnly": "3D モデルを回転して見られるのは、現在タスクがあるコンピューターだけです。",
       "videoCopied": "動画をコピーしました",
       "copyVideo": "動画をコピー",
       "revealVideo": "動画のフォルダを開く",
@@ -21151,6 +21201,11 @@
       "audioDescriptionCopied": "説明をコピーしました",
       "revealAudio": "音声のフォルダを開く",
       "audioUnavailable": "音声が利用できません",
+      "audioLoading": "音声を読み込み中。クリックでキャンセル",
+      "audioSlow": "通信が遅くなっています。読み込みを続けています…",
+      "audioUnreachable": "タスクがあるコンピューターに接続できません。オンラインになってから再試行してください。",
+      "audioMissing": "この音声ファイルは、タスクがあるコンピューターにもうありません。",
+      "audioLoadFailed": "音声を読み込めませんでした。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題の効果音",
       "revealSoundEffect": "効果音のフォルダを開く"
@@ -23949,6 +24004,17 @@
     "max": "最高",
     "ultra": "究極",
     "persistent": "持続"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "素早い応答と軽い推論",
+      "medium": "速度と推論の深さのバランス",
+      "high": "難しいタスク向けのより深い推論",
+      "xhigh": "複雑な問題向けの拡張推論",
+      "max": "単一 Agent での最深推論（サブエージェントを自動分割しません）",
+      "ultra": "サブエージェントを自動分割して並列処理（複雑な多段階タスク向け）",
+      "persistent": "長時間の自律実行（サブエージェントを自動分割しません）"
+    }
   },
   "scheduler": {
     "piModelSelection": {

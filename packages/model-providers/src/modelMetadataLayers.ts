@@ -487,6 +487,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  nativeApiInferred?: true;
   openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
@@ -502,9 +503,12 @@ export interface DiscoveredModel {
 export function mergeDiscoveredModelMetadata(
   previous: ModelMetadata | undefined,
   incoming: ModelMetadata,
-  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true; nativeApiInferred?: true },
 ): ModelMetadata {
   const merged = mergeModelMetadata(previous, incoming);
+  if (source.nativeApiInferred && previous && validModelMetadataField('nativeApi', previous.nativeApi)) {
+    merged.nativeApi = previous.nativeApi;
+  }
   if (source.openRouterTextOnly && incoming.mode === undefined) {
     merged.mode = 'chat';
   } else if (previous?.mode === 'image_generation' && incoming.mode === undefined &&
@@ -534,7 +538,7 @@ export function mergeDiscoveredRuntimeModels(
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
     const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
-      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly, nativeApiInferred: model.nativeApiInferred,
     });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;

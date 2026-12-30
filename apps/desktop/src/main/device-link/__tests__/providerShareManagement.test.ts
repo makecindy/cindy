@@ -2267,6 +2267,31 @@ describe('sharing of a deleted connection', () => {
     expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
   });
 
+  it('leaves withdrawal to the Host once it has taken over sharing, whatever used to start it here', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate a process whose legacy sharing is retired by the Host
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+    vi.useFakeTimers();
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      owned();
+      await runtime.retireLegacyProviderShareRuntime();
+      pendingRevocations.add('anthropic');
+      runtime.startProviderShareRuntime(vi.fn());
+      for (const listener of remoteAccessListeners) listener('anthropic');
+      for (const listener of settingListeners) listener('agentNetOnlyEncrypted');
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(api.setMember).not.toHaveBeenCalled();
+      expect(api.reject).not.toHaveBeenCalled();
+      expect(api.revokeLink).not.toHaveBeenCalled();
+      expect(pendingRevocations.has('anthropic')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
   it('creates a new link only after earlier sharing is withdrawn', async () => {
     start();
     const share = owned();

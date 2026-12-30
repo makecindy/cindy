@@ -137,6 +137,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
+  readonly resolveFallbackDeviceId?: () => string;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -671,7 +672,8 @@ export function batchOneSources(s: BatchSource, source: {
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
-    getSelfDeviceId: () => s.currentDeviceId ?? (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir)),
+    getSelfDeviceId: () =>
+      s.currentDeviceId ?? (s.resolveFallbackDeviceId ? s.resolveFallbackDeviceId() : (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir))),
   });
   const topicExecutor = Object.freeze({
     autoResumeHistory: () => ({

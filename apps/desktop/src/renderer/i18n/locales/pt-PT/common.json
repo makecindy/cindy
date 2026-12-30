@@ -12445,6 +12445,9 @@
         "keepCurrent": "Manter a visibilidade atual",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "payloadTooLarge": "A lista de visibilidade excede 512 KiB. Remova algumas entradas e tente novamente.",
+        "previousPage": "Página anterior",
+        "nextPage": "Página seguinte",
         "notFound": "Não encontrado",
         "ambiguous": "Várias pessoas têm este nome. Escolha no seletor.",
         "unresolvedLabel": "Nomes sem correspondência",
@@ -12517,6 +12520,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na ligação. Verifique a rede e o URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos guardados neste dispositivo. Edite para voltar a introduzir os cabeçalhos ou elimine este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12542,6 +12546,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Utilizado para autenticação: Claude envia-o como um cabeçalho Authorization: Bearer; Codex apenas suporta autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",
@@ -13343,6 +13348,9 @@
           "line": "A ligação cai repetidamente",
           "title": "A ligação cai repetidamente",
           "body": "Verifique primeiro a rede. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registo no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -15519,6 +15527,51 @@
   "bots": {
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisão à sua espera",
+      "waiting_other": "{{count}} decisões à sua espera",
+      "waiting_many": "{{count}} decisões à sua espera",
+      "allDone": "Tudo decidido",
+      "mainChat": "Conversa principal",
+      "thisComputer": "este computador",
+      "runsOn": "Executa em {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Adicionar uma condição (opcional)",
+      "reply": "Escreva a sua resposta",
+      "send": "Enviar",
+      "deny": "Não permitir",
+      "allowOnce": "Permitir uma vez",
+      "visual": "Precisa de ver as imagens para escolher.",
+      "failed_one": "{{count}} falhou",
+      "failed_other": "{{count}} falharam",
+      "failed_many": "{{count}} falharam",
+      "openTask": "Abrir tarefa",
+      "openMain": "Abrir conversa principal",
+      "recovered": "Recuperado ou já tratado",
+      "problem": {
+        "interrupted": "Parou a meio.",
+        "attention": "Algo precisa de si.",
+        "blocked": "Está bloqueado e precisa de si.",
+        "config": "A configuração está incompleta.",
+        "signIn": "A conta do modelo terminou sessão ou não tem acesso.",
+        "quota": "A quota do modelo esgotou-se."
+      },
+      "openTopic": "Abrir tópico",
+      "openToChoose": "Ver imagens e escolher",
+      "offline": "Esse computador está offline. Trate disto quando voltar a ligar-se.",
+      "elsewhere": "Tratado noutro local",
+      "ended": "Já tinha terminado e a sua resposta não foi usada",
+      "allowed": "Permitido uma vez",
+      "denied": "Não permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "retry": "Não foi entregue. Pode tentar novamente.",
+      "open": {
+        "complex": "Isto tem de ser tratado no tópico original.",
+        "long": "O conteúdo é longo. Leia-o na íntegra no tópico antes de decidir.",
+        "unavailable": "Não é possível carregar o conteúdo agora. Consulte o tópico."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Precisa da sua confirmação",
       "error": "Precisa de atenção",
@@ -21482,6 +21535,7 @@
       "openModelFailed": "Falha ao abrir o modelo",
       "modelLoading": "A carregar modelo 3D…",
       "modelLoadFailed": "Falha ao carregar o modelo 3D",
+      "modelRemoteOnly": "Por agora, os modelos 3D só podem ser rodados no computador da tarefa.",
       "videoCopied": "Vídeo copiado",
       "copyVideo": "Copiar vídeo",
       "revealVideo": "Mostrar vídeo na pasta",
@@ -21491,6 +21545,11 @@
       "audioDescriptionCopied": "Descrição copiada",
       "revealAudio": "Mostrar áudio na pasta",
       "audioUnavailable": "Áudio indisponível",
+      "audioLoading": "A carregar áudio. Clique para cancelar",
+      "audioSlow": "A rede está lenta. Ainda a carregar…",
+      "audioUnreachable": "Não é possível contactar o computador da tarefa. Tente novamente quando estiver online.",
+      "audioMissing": "Este ficheiro de áudio já não está no computador da tarefa.",
+      "audioLoadFailed": "Não foi possível carregar o áudio.",
       "audioUntitled": "Sem título",
       "soundEffectUntitled": "Efeito sonoro sem título",
       "revealSoundEffect": "Mostrar efeito sonoro na pasta"
@@ -24432,6 +24491,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respostas rápidas com raciocínio ligeiro",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio alargado para problemas complexos",
+      "max": "Raciocínio máximo num único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autónomo prolongado; não cria Subagents automaticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

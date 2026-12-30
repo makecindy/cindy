@@ -9,6 +9,7 @@ import { resolveUserImageTileGeometry } from '@cindy/maker-shared/user-image-str
 import sharp, { type Sharp } from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { markMediaReload } from '../../../shared/mediaReload';
 import * as thumbnails from '../../device-link/chatThumbnail';
 import { readIccCicp, readPngHdrChunks } from '../../hdrAvatarToSdr';
 import * as store from '../blobStore.desktop';
@@ -70,6 +71,29 @@ it.each([
   expect(ordinary).not.toHaveBeenCalled();
   expect(large).toHaveBeenCalledTimes(1);
   expect(Buffer.from(await (await serve(new Request(url))).arrayBuffer())).toEqual(huge);
+});
+
+it('keeps reload marks out of preview parsing and the detail cache key', async () => {
+  vi.spyOn(os, 'freemem').mockReturnValue(16 * 1024 ** 3);
+  const { url } = await fixture(4096, 4096);
+  const large = vi.fn(async () => ({
+    fit: Buffer.from('fit'), hover: Buffer.from('hover'), thumb: Buffer.from('thumb'),
+  }));
+  registerCindyMediaProtocolHandler(undefined, large);
+  const serve = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  const preview = composerImagePreviewUrl(url, 'thumb');
+  expect(await (await serve(new Request(markMediaReload(preview)))).text()).toBe('thumb');
+  const detail = { level: 0, x: 1, y: 2, columns: 2, rows: 1 };
+  const tile = composerImagePreviewUrl(url, detail);
+  for (const address of [markMediaReload(tile), markMediaReload(tile), tile]) {
+    const response = await serve(new Request(address));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('fit');
+  }
+  expect(large).toHaveBeenCalledTimes(2);
+  expect(large).toHaveBeenLastCalledWith(expect.objectContaining({ detail }), expect.anything());
+  expect((await serve(new Request(tile + '#other'))).status).toBe(403);
 });
 
 function largePng(kind: 'animated' | 'hdr') {
