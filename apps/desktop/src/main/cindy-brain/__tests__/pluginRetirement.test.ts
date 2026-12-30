@@ -305,7 +305,8 @@ describe('instance retirement', () => {
       setEnabled(id: string, enabled: boolean): Promise<unknown>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange'],
+      variables: ['retirement', 'activeControlChecks'],
+      functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange', 'restoreAfterRejectedChange'],
       initialize: 'let installationStops = 0, installationChangesInFlight = 0, installationChanges = Promise.resolve(); const delivery = new AbortController();',
     })({
       PluginRetirement, setPluginEnabled, suspended: new Set(), owner: 'owner', current: () => true, getGhost: () => ghost, findGhost: () => ghost,
