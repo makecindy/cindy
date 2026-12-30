@@ -11912,7 +11912,11 @@ test('settings task detail mute updates home and rejects saving after leaving th
 });
 
 test('new task retry uses updated input while keeping session id when host has no session yet', async t => {
+  globalThis.harmonyPorts = { request: async () => assert.fail() };
   t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#new-task-retry-updated-input',
+  );
   const providers = [{
     id: 'src',
     name: 'Source',
@@ -11926,8 +11930,15 @@ test('new task retry uses updated input while keeping session id when host has n
       ],
     },
   }];
-  async function createFixture(tag, defaults, overrides = {}) {
-    const app = await roomFixture(tag, async () => assert.fail());
+  async function createFixture(_tag, defaults, overrides = {}) {
+    const app = new Workspace(() => {}, true);
+    const values = new Map();
+    app.cache = { read: async key => values.get(JSON.stringify(key)), write: async (key, value) => values.set(JSON.stringify(key), value) };
+    app.session = { id: 'room-user' };
+    app.id = 'phone';
+    app.locale = 'zh-CN';
+    app.token = async () => 'test-only';
+    app.companions = new Companions(app);
     const created = [], attempts = [], sent = [], rows = new Map();
     app.show({ device: 'pc', linked: true, task: '' });
     app.invoke = async (channel, args, version) => {
