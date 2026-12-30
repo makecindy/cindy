@@ -831,4 +831,15 @@ it('gates ui/message on browser userActivation with a single-use async grace win
   page(sendMessage(13));
   await vi.advanceTimersByTimeAsync(0);
   expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13]);
+
+  page({ type: 'cindy:resource-interaction' });
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(6_000);
+  page(sendMessage(14));
+  page(sendMessage(15));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 15, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
 });

@@ -122,8 +122,10 @@ window.addEventListener('message',event=>{
   return;
  }
  if(message?.type==='cindy:resource-interaction'){
-  if(!windowPaused&&navigator.userActivation?.isActive)
+  if(!windowPaused&&navigator.userActivation?.isActive){
+   messageGrantUntil=performance.now()+10000;
    localNotice('${mcpAppSandboxNotice.interaction}');
+  }
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
