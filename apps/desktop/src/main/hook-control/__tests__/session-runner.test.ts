@@ -1,4 +1,5 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
+import { readProjectQueryRules } from '../projectQueryRules';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
@@ -8078,7 +8079,7 @@ describe('on-demand official project runner', () => {
   );
 
   it.each([
-    'missing', 'unreadable', 'saving', 'oversized', 'hard-linked',
+    'missing', 'unreadable', 'io error', 'saving', 'oversized', 'hard-linked',
     ...(process.platform === 'win32' ? [] : ['symlinked', 'redirected root'] as const),
   ] as const)(
     'continues the first query when the rules are %s',
@@ -8090,8 +8091,10 @@ describe('on-demand official project runner', () => {
       const rules = path.join(repo, 'AGENTS.md');
       const open = fs.open.bind(fs);
       const openRules = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-        if (file === rules && state === 'unreadable') {
-          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        if (file === rules && (state === 'unreadable' || state === 'io error')) {
+          throw Object.assign(new Error(`Could not read ${rules} (${marker})`), {
+            code: state === 'unreadable' ? 'EACCES' : 'EIO',
+          });
         }
         if (file === rules && state === 'redirected root') {
           await fs.rename(repo, path.join(root, 'original-repo'));
@@ -8129,6 +8132,11 @@ describe('on-demand official project runner', () => {
         expect(session.send).toHaveBeenCalledOnce();
         expect(JSON.stringify(session.send.mock.calls[0][0])).toContain('Read the authorized project');
         expect(JSON.stringify(session.send.mock.calls[0][0])).not.toContain(marker);
+        if (state === 'unreadable' || state === 'io error') await readProjectQueryRules(repo, log);
+        const warnings = log.warn.mock.calls.map(([message]) => String(message))
+          .filter((message) => message.startsWith('hook project query rules unavailable'));
+        expect(warnings).toEqual(state === 'unreadable' ? ['hook project query rules unavailable stage=read-file code=EACCES']
+          : state === 'io error' ? ['hook project query rules unavailable stage=read-file code=EIO'] : []);
       } finally {
         openRules.mockRestore();
         await fs.rm(root, { recursive: true, force: true });

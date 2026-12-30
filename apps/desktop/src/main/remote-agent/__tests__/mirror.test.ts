@@ -1427,7 +1427,7 @@ describe('shadow on the other computer', () => {
           isGitRepo: async () => false,
           newId: randomUUID,
         });
-        const rules = await readProjectQueryRules(project);
+        const rules = await readProjectQueryRules(project, { warn: vi.fn() });
         await handle.send({ type: 'user', content: `${rules}\n\nWhich rules apply?` });
 
         expect(collectProjectFiles).toHaveBeenCalledExactlyOnceWith(scratch);

@@ -2168,7 +2168,7 @@ export function createMakerHookSessionRunner(
       if (projectQuery && access && isFirstTurn) {
         assertAccount?.();
         access.assertCurrent();
-        projectRules = await readProjectQueryRules(access.root);
+        projectRules = await readProjectQueryRules(access.root, log);
       }
       if (session.imProjectQuery) session.imProjectQuery.requested = false;
       const sendContent = projectQuery
