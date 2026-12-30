@@ -551,6 +551,71 @@ it.each(['closed', 'replaced', 'revoked', 'disabled', 'owner switch', 'revocatio
   },
 );
 
+it.each([1012, 1006])(
+  'recovers a companion read after relay %s cleared the host controller table while the direct path stayed alive',
+  async () => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'companion-recovery-owner');
+    const relay = new DispatchTestRelay(true);
+    const options = { retainDirectPathsOnRelayLoss: true };
+    const host = makeDispatchTestClient(relay, 'host', options);
+    const controller = makeDispatchTestClient(relay, 'desktop', options);
+    const unwire = wireInboundDispatch(host);
+    const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const list = { version: COMPANION_LIVE_VERSION, kind: 'list' };
+    const localView = vi.fn(async (guard: () => void) => {
+      guard();
+      return { companions: [{
+        id: 'bot', name: 'Bot', description: '', status: 'idle' as const,
+        home: { isSelf: true, online: true, deviceName: null }, interactions: [], lastReplyAt: null,
+        activity: { phase: 'idle', workingPhase: null, summary: null, startedAt: null, lastActivityAt: null },
+      }], sessions: {}, conversations: {} };
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(createCompanionLiveReadCore({
+      localView,
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    }))!);
+    try {
+      host.start();
+      controller.start();
+      await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()].every(status => status === 'online')).toBe(true));
+      const reopen = vi.fn(() => controller.openLink('host', open));
+      await reopen();
+      const incoming = host.attachDirectPath('desktop', {
+        send: text => queueMicrotask(() => outgoing.receive(text)),
+        close: () => outgoing.closed(),
+      });
+      const outgoing = controller.attachDirectPath('host', {
+        send: text => queueMicrotask(() => incoming.receive(text)),
+        close: () => incoming.closed(),
+      });
+      await expect(controller.invoke('host', { channel: COMPANION_LIVE_CHANNEL, args: [list] }, 2000))
+        .resolves.toMatchObject({ ok: true });
+      deactivateAllControllers('relay-disconnected', 'same-account');
+      let handshake = {};
+      const send = (preSend?: () => void) => controller.invoke('host', {
+        channel: COMPANION_LIVE_CHANNEL, args: [list],
+      }, 2000, { preSend });
+      const result = await recoverCompanionRead(await send(), handshake, () => handshake, () => {}, async () => {
+        await reopen();
+        handshake = {};
+      }, send);
+      expect(result).toMatchObject({ ok: true, result: { companions: [{ id: 'bot', home: { online: true } }] } });
+      expect(reopen).toHaveBeenCalledTimes(2);
+      expect(localView).toHaveBeenCalledTimes(2);
+    } finally {
+      unwire();
+      controller.stop();
+      host.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  },
+);
+
 it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocation version', 'owner switch'] as const)(
   'preserves direct project access across a relay restart and fences an in-flight reply after %s', async (transition) => {
     vi.useRealTimers();
@@ -920,6 +985,72 @@ describe('daemon business dispatch', () => {
     deviceLinkSettings.value.revokedControllers = ['phone'];
     await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   }, 30000);
+
+  it('returns the bridged companion controller refusal after the inbound control session is lost and keeps real refusals distinct', async () => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'daemon-companion-owner');
+    attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    const accept = () => noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    accept();
+    const localView = vi.fn(async (guard: () => void) => {
+      guard();
+      return { companions: [{
+        id: 'bot', name: 'Bot', description: '', status: 'idle' as const,
+        home: { isSelf: true, online: true, deviceName: null }, interactions: [], lastReplyAt: null,
+        activity: { phase: 'idle', workingPhase: null, summary: null, startedAt: null, lastActivityAt: null },
+      }], sessions: {}, conversations: {} };
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(createCompanionLiveReadCore({
+      localView,
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    }))!);
+    const list = { version: COMPANION_LIVE_VERSION, kind: 'list' };
+    const read = () => dispatchDaemonBusinessInvoke('phone', COMPANION_LIVE_CHANNEL, [list]);
+    try {
+      await expect(read()).resolves.toMatchObject({ companions: [{ id: 'bot', home: { online: true } }] });
+      deactivateAllControllers('relay-disconnected', 'all');
+      await expect(read()).rejects.toMatchObject({
+        code: 'ACCESS_REVOKED',
+        message: '[ACCESS_REVOKED] Companion controller changed',
+      });
+      accept();
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      await expect(read()).rejects.toMatchObject({
+        code: 'ACCESS_REVOKED',
+        message: '[ACCESS_REVOKED] access revoked by target device',
+      });
+      deviceLinkSettings.value.revokedControllers = [];
+      deviceLinkSettings.value.remoteControlEnabled = false;
+      await expect(read()).rejects.toMatchObject({
+        code: 'REMOTE_DISABLED',
+        message: '[REMOTE_DISABLED] remote control disabled',
+      });
+      expect(localView).toHaveBeenCalledOnce();
+    } finally {
+      deviceLinkSettings.value = {
+        remoteControlEnabled: true,
+        revokedControllers: [],
+        remoteControlRevocationVersion: 0,
+      };
+      attachDaemonInboundBridge(null);
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  });
 
   it('admits daemon project-context reads without a write fence and enforces read reply guards', async () => {
     const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];

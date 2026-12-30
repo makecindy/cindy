@@ -660,6 +660,69 @@ describe("bundled OpenCLI recipes", () => {
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
+  it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
+    const createFakeJimengPage = () => {
+      const gotos: string[] = [];
+      let clicks = 0;
+      let insertedPrompt = '';
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === '[contenteditable="true"]') return [{ focus: () => {} }];
+          if (selector.includes('dreamina-sign')) {
+            return clicks > 0 ? [{ src: 'https://example.test/dreamina-sign/generated.png' }] : [];
+          }
+          return [];
+        },
+        querySelector: (selector: string) => selector === '.lv-btn.lv-btn-primary[class*="circle"]'
+          ? { click: () => { clicks += 1; } }
+          : null,
+        execCommand: (command: string, _ui: boolean, value?: string) => {
+          if (command === 'insertText' && typeof value === 'string') insertedPrompt = value;
+        },
+      };
+      const page = {
+        goto: async (url: string) => { gotos.push(url); },
+        wait: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+      } as unknown as IPage;
+      return { page, gotos, getClicks: () => clicks, getInsertedPrompt: () => insertedPrompt };
+    };
+
+    for (const model of ['high_aes_general_v40', 'high_aes_general_v50']) {
+      const fixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      await expect(
+        executeAdapter('jimeng/generate', { prompt: '一只猫', model, wait: 1 }, fixture.page, undefined, onStart),
+      ).rejects.toThrow('即梦配方暂不支持指定模型');
+      expect(onStart).not.toHaveBeenCalled();
+      expect(fixture.gotos).toEqual([]);
+      expect(fixture.getClicks()).toBe(0);
+    }
+
+    const recipe = loadRecipes().get('opencli:jimeng/generate');
+    expect(recipe?.inputs?.model?.default).toBeUndefined();
+    expect(recipe?.inputs?.model?.description).toContain('暂不支持指定模型');
+
+    for (const extra of [{}, { model: '' }, { model: '   ' }]) {
+      const okFixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      const result = await executeAdapter('jimeng/generate', { prompt: '一只猫', wait: 1, ...extra }, okFixture.page, undefined, onStart);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(okFixture.gotos).toEqual([
+        'https://jimeng.jianying.com',
+        'https://jimeng.jianying.com/ai-tool/generate?type=image&workspace=0',
+      ]);
+      expect(okFixture.getInsertedPrompt()).toBe('一只猫');
+      expect(okFixture.getClicks()).toBe(1);
+      expect(result).toEqual([{
+        status: 'success',
+        prompt: '一只猫',
+        image_count: 1,
+        image_urls: 'https://example.test/dreamina-sign/generated.png',
+      }]);
+    }
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
