@@ -39,13 +39,19 @@ function expectBox(actual: LoginStageBox, expected: LoginStageBox) {
 }
 
 describe("loginSkin 750 stage 布局引擎", () => {
-  it("多身份使用独立滚动视口：两项内不滚动，四项与五项末项均可完整滚入", () => {
+  it("多身份使用独立滚动视口：两项内不滚动，超过两项无报错时露出第三项顶部，报错时避让错误槽", () => {
+    const idleViewportHeight =
+      LOGIN_ERROR_TEXT.y +
+      LOGIN_ERROR_TEXT.height -
+      LOGIN_ACCOUNT_LIST.bottomInset -
+      LOGIN_METHOD_ROW.firstRowTopSsoOrg;
+    const errorViewportHeight =
+      LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg;
+
     for (const count of [0, 1, 2]) {
       const compact = resolveLoginAccountListLayout(count);
-      expect(compact.viewportHeight).toBe(
-        LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg,
-      );
-      expect(compact.contentHeight).toBe(compact.viewportHeight);
+      expect(compact.viewportHeight).toBe(idleViewportHeight);
+      expect(compact.contentHeight).toBe(idleViewportHeight);
       expect(compact.maxScrollOffset).toBe(0);
     }
 
@@ -55,15 +61,20 @@ describe("loginSkin 750 stage 布局引擎", () => {
         LOGIN_METHOD_ROW.firstRowTopSsoOrg,
       );
       expect(layout.rowTops.slice(0, 2)).toEqual([0, LOGIN_METHOD_ROW.rowStep]);
-      expect(layout.viewportHeight).toBe(
-        LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg,
-      );
+      expect(layout.viewportHeight).toBe(idleViewportHeight);
+      expect(layout.viewportHeight).toBeGreaterThan(layout.rowTops[2]!);
       expect(layout.contentHeight).toBe(
         LOGIN_METHOD_ROW.height + (count - 1) * LOGIN_METHOD_ROW.rowStep,
       );
       expect(layout.maxScrollOffset).toBeGreaterThan(0);
       expect(layout.lastRowTopAtMaxScroll + LOGIN_METHOD_ROW.height).toBe(
         layout.viewportHeight,
+      );
+
+      const withError = resolveLoginAccountListLayout(count, true);
+      expect(withError.viewportHeight).toBe(errorViewportHeight);
+      expect(withError.lastRowTopAtMaxScroll + LOGIN_METHOD_ROW.height).toBe(
+        errorViewportHeight,
       );
     }
   });

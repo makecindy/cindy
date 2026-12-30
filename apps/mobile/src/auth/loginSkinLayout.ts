@@ -312,7 +312,15 @@ export const LOGIN_METHOD_ROW = {
 } as const;
 export const LOGIN_ACCOUNT_LIST = {
   viewportTop: LOGIN_METHOD_ROW.firstRowTopSsoOrg,
-  viewportHeight: LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg,
+  bottomInset: 24,
+  viewportHeight:
+    LOGIN_ERROR_TEXT.y +
+    LOGIN_ERROR_TEXT.height -
+    24 -
+    LOGIN_METHOD_ROW.firstRowTopSsoOrg,
+  viewportHeightWithError:
+    LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg,
+  fadingEdgeLength: 28,
   visibleRowCount: 2,
 } as const;
 
@@ -326,8 +334,12 @@ export interface LoginAccountListLayout {
 
 export function resolveLoginAccountListLayout(
   accountCount: number,
+  hasError = false,
 ): LoginAccountListLayout {
   const count = Math.max(0, Math.floor(accountCount));
+  const viewportHeight = hasError
+    ? LOGIN_ACCOUNT_LIST.viewportHeightWithError
+    : LOGIN_ACCOUNT_LIST.viewportHeight;
   const rowTops = Array.from(
     { length: count },
     (_, index) => index * LOGIN_METHOD_ROW.rowStep,
@@ -336,12 +348,12 @@ export function resolveLoginAccountListLayout(
     count === 0
       ? 0
       : LOGIN_METHOD_ROW.height + (count - 1) * LOGIN_METHOD_ROW.rowStep;
-  const contentHeight = Math.max(LOGIN_ACCOUNT_LIST.viewportHeight, rowsHeight);
-  const maxScrollOffset = contentHeight - LOGIN_ACCOUNT_LIST.viewportHeight;
+  const contentHeight = Math.max(viewportHeight, rowsHeight);
+  const maxScrollOffset = contentHeight - viewportHeight;
   const lastRowTop = rowTops.at(-1) ?? 0;
 
   return {
-    viewportHeight: LOGIN_ACCOUNT_LIST.viewportHeight,
+    viewportHeight,
     contentHeight,
     maxScrollOffset,
     lastRowTopAtMaxScroll: lastRowTop - maxScrollOffset,

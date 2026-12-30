@@ -902,7 +902,10 @@ export function LoginScreen({
   const renderAccountSelection = () => {
     const state = auth.loginState;
     if (state?.step !== 'account-selection') return null;
-    const listLayout = resolveLoginAccountListLayout(state.accounts.length);
+    const listLayout = resolveLoginAccountListLayout(
+      state.accounts.length,
+      errorNode != null,
+    );
     const scrollable =
       state.accounts.length > LOGIN_ACCOUNT_LIST.visibleRowCount;
     return (
@@ -919,6 +922,9 @@ export function LoginScreen({
             width: loginSizes.panelWidth,
           }}
           contentInsetAdjustmentBehavior="never"
+          fadingEdgeLength={
+            scrollable ? LOGIN_ACCOUNT_LIST.fadingEdgeLength : 0
+          }
           indicatorStyle={stageTheme === 'dark' ? 'white' : 'black'}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled

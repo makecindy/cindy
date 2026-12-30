@@ -269,6 +269,7 @@ describe('production login state renderers', () => {
     expect(compactList.scrollEnabled).toBe(false);
     expect(compactList.showsVerticalScrollIndicator).toBe(false);
     expect(compactList.persistentScrollbar).toBe(false);
+    expect(compactList.fadingEdgeLength).toBe(0);
     expect(compactList.contentContainerStyle).toEqual({
       height: loginLayout.LOGIN_ACCOUNT_LIST.viewportHeight,
       width: loginSizes.panelWidth,
@@ -290,6 +291,9 @@ describe('production login state renderers', () => {
     expect(overflowList.scrollEnabled).toBe(true);
     expect(overflowList.showsVerticalScrollIndicator).toBe(true);
     expect(overflowList.persistentScrollbar).toBe(true);
+    expect(overflowList.fadingEdgeLength).toBe(
+      loginLayout.LOGIN_ACCOUNT_LIST.fadingEdgeLength,
+    );
     expect(overflowList.indicatorStyle).toBe('black');
     expect(overflowList.style).toMatchObject({
       height: expectedLayout.viewportHeight,
@@ -312,6 +316,15 @@ describe('production login state renderers', () => {
       type: 'select-account',
       accountId: 'org-3',
     });
+
+    const withError = productionRender(
+      'renderAccountSelection',
+      { step: 'account-selection', accounts: fourAccounts },
+      { errorNode: React.createElement('LoginErrorText', { testID: 'login.error' }, 'Failed') },
+    );
+    expect(control(withError.tree, 'login.accountList').style.height).toBe(
+      loginLayout.LOGIN_ACCOUNT_LIST.viewportHeightWithError,
+    );
   });
 });
 
