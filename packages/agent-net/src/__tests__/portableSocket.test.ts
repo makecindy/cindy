@@ -3017,12 +3017,15 @@ it('rejects replaceClient with AGENT_NET_SOCKET_CLOSED when the socket closes co
   expect(secondUplink.close).toHaveBeenCalled();
 });
 
-it.each(['success', 'failure', 'candidate-restart', 'timeout', 'restart', 'revoked', 'refused', 'shutdown'] as const)(
+it.each(['success', 'failure', 'candidate-restart', 'timeout', 'restart', 'revoked', 'refused', 'shutdown', 'settled', 'retiring-restart', 4401, 4403, 4408, 4410] as const)(
   'isolates relay handoff generations on %s', async mode => {
     vi.useFakeTimers();
-    const identity = generateIdentity('local'), { bootstrap } = createPrivateNetwork('Relay handoff', identity);
+    const identity = generateIdentity('local'), { root, bootstrap } = createPrivateNetwork('Relay handoff', identity);
+    const remote = generateIdentity('remote');
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
     const make = () => Object.assign(new EventEmitter(), {
-      kind: 'agent-net' as const, goaway: new RelayGoaway(), devices: [], delegations: [],
+      kind: 'agent-net' as const, goaway: new RelayGoaway(), delegations: [],
+      devices: [{ certificate, name: 'Remote', online: false, remoteControlEnabled: true, capabilities: [] }],
       send() {}, presence: vi.fn(), onDatagram() {}, close: vi.fn(),
     });
     const old = make(), candidate = make(), fallback = make();
@@ -3030,15 +3033,17 @@ it.each(['success', 'failure', 'candidate-restart', 'timeout', 'restart', 'revok
     const pending = new Promise<typeof candidate>((ok, fail) => { resolve = ok; reject = fail; });
     const connect = vi.fn<(_options?: RelayConnectOptions) => Promise<typeof candidate>>()
       .mockResolvedValueOnce(old).mockReturnValueOnce(pending).mockResolvedValue(fallback);
-    const closed = vi.fn(), replaced = vi.fn(), connected = vi.fn(), failed = vi.fn();
+    const closed = vi.fn(), replaced = vi.fn(), connected = vi.fn(), failed = vi.fn(), refused = vi.fn();
+    let transport!: TransportOptions;
     const socket = await AgentNetSocket.openWithBindings({
       client: { identity, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
         base: 'https://relay.example.test', connect },
       userId: bootstrap.ownerCertificate.subject, onRelayClosed: closed, onRelayReplaced: replaced, onRelayConnected: connected,
-      onRelayConnectFailed: failed,
-      bindings: { verifyCertificate, createTransport: async () => ({
-        id: 'local', dial: {}, async close() {}, async connect() { throw new Error('UNUSED'); },
-      }) },
+      onRelayConnectFailed: failed, onIdentityRefused: refused,
+      bindings: { verifyCertificate, createTransport: async options => {
+        transport = options;
+        return { id: 'local', dial: {}, async close() {}, async connect() { throw new Error('UNUSED'); } };
+      } },
     });
     try {
       socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
@@ -3051,12 +3056,40 @@ it.each(['success', 'failure', 'candidate-restart', 'timeout', 'restart', 'revok
       expect(old.close).not.toHaveBeenCalled();
       const signal = connect.mock.calls[1][0]!.handoff!;
       expect(signal.aborted).toBe(false);
-      if (mode === 'success') {
+      if (typeof mode === 'number' || mode === 'success' || mode === 'settled' || mode === 'retiring-restart') {
         resolve(candidate);
         await vi.advanceTimersByTimeAsync(0);
         expect(candidate.presence).toHaveBeenCalledOnce();
-        old.emit('close', 4409);
-        old.emit('close', 1012);
+        if (typeof mode === 'number') {
+          const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+          const close = vi.fn(), ended = vi.fn();
+          transport.onIncoming({ remoteId, close, send() {}, onData() {}, onClose() {}, path: () => 'direct' });
+          expect(socket.pathTo(remote.deviceId)).toBe('direct');
+          socket.on('close', ended);
+          old.emit('close', mode, 'access unavailable');
+          expect(socket.relayConnected()).toBe(false);
+          expect(close).toHaveBeenCalledOnce();
+          expect(candidate.close).toHaveBeenCalledOnce();
+          candidate.emit('close', 4410);
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(signal.aborted).toBe(true);
+          expect(connect).toHaveBeenCalledTimes(2);
+          expect(closed).toHaveBeenCalledExactlyOnceWith(mode, 'access unavailable', undefined, undefined);
+          expect(refused).toHaveBeenCalledExactlyOnceWith('AGENT_NET_CLOSED_' + mode);
+          expect(ended).toHaveBeenCalledExactlyOnceWith(mode === 4410 ? 4410 : 1006, '');
+          expect(replaced).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === 'settled') {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(old.close).toHaveBeenCalledOnce();
+          old.emit('close', 4410);
+        } else if (mode === 'retiring-restart') {
+          old.emit('close', 1012);
+        } else {
+          old.emit('close', 4409);
+          old.emit('close', 1012);
+        }
         expect(connected).toHaveBeenCalledTimes(1);
         expect(closed).not.toHaveBeenCalled();
         expect(socket.relayConnected()).toBe(true);

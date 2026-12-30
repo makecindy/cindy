@@ -136,7 +136,7 @@ it('keeps both directions live while one device is delayed between relay owners'
   expect(replaced).not.toHaveBeenCalled();
 });
 
-it('migrates a provider guest in the real worker, ignores retired 4409 and reports live 4410 exactly once', async () => {
+it.each(['current', 'retiring', 'expired'] as const)('reports provider guest refusal once in the real worker from %s relay', async source => {
   const owner = generateIdentity('owner'), guest = generateIdentity('guest');
   const { bootstrap } = createPrivateNetwork('Scoped handoff', owner);
   const delegation = createDelegation(owner, bootstrap.ownerCertificate, { guest, kind: 'provider-share', resourceId: 'share',
@@ -167,14 +167,19 @@ it('migrates a provider guest in the real worker, ignores retired 4409 and repor
   peers[0].send('{"type":"goaway","graceMs":3000}');
   await vi.waitFor(() => expect(onDirectory).toHaveBeenCalled());
   expect(requests).toEqual([[API + '/guest/ws', '1', undefined], [API + '/guest/ws', '1', '1']]);
-  const retired = once(peers[0], 'close');
-  peers[0].close(4409, 'replaced');
-  await retired;
-  expect(socket.relayConnected()).toBe(true);
+  if (source === 'current') {
+    const retired = once(peers[0], 'close');
+    peers[0].close(4409, 'replaced');
+    await retired;
+    expect(socket.relayConnected()).toBe(true);
+  }
+  const code = source === 'expired' ? 4408 : 4410;
+  const reason = source === 'expired' ? 'access unavailable' : 'access revoked';
   const closed = once(socket, 'close');
-  peers[1].close(4410, 'access revoked');
+  peers[source === 'current' ? 1 : 0].close(code, reason);
   await closed;
-  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access revoked', undefined, { id: delegation.id, expiresAt: delegation.expiresAt });
+  await vi.waitFor(() => expect(peers.map(ws => ws.readyState)).toEqual([WebSocket.CLOSED, WebSocket.CLOSED]));
+  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(code, reason, undefined, { id: delegation.id, expiresAt: delegation.expiresAt });
   expect(onRelayReplaced).not.toHaveBeenCalled();
   expect(peers).toHaveLength(2);
 });

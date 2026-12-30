@@ -1164,17 +1164,22 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.applyRelayDirectory(uplink);
       });
       uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
-        if (this.retiringRelay() === uplink) { this.finishHandoff(); return; }
-        if (this.uplink !== uplink || this.closed) return;
+        const retiring = this.retiringRelay() === uplink;
+        if (this.closed || (!retiring && this.uplink !== uplink)) return;
+        const authClose = code === 4410 || code === 4401 || code === 4403 || (code === 4408 && !!(delegation || this.handoff));
+        if (retiring && !authClose) { this.finishHandoff(); return; }
         this.cancelHandoff();
-        this.uplink = null;
+        if (!retiring) this.uplink = null;
         this.lastRelayConnectMs = null;
         this.clearRecoveryCheck();
         if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
         const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
         this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
-        if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
-        if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
+        if (authClose) {
+          if (delegation && code !== 4410) this.close(1006);
+          else this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code);
+          return;
+        }
         if (code === 4409) {
           this.options.onRelayReplaced?.();
           if (this.duplicateIdentityCooldown) {
