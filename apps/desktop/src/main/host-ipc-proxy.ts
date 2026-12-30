@@ -873,7 +873,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      const offeredVersions = [`${entry.channel}:v4`, `${entry.channel}:v3`, `${entry.channel}:v2`].filter(name => offered.has(name));
+      const channel = offeredVersions.find(name =>
+        offered.get(name) === hostIpcFingerprint(findHostIpcEntry(name)!) && !mismatched.has(name)) ?? offeredVersions[0];
       if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {

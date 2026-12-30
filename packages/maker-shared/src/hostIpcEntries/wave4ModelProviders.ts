@@ -83,7 +83,7 @@ const preview = object({
   oauth: optional(object({ flow: choice('authorization-code', 'device-code'), authorizeHost: string, tokenHost: string })),
 });
 const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
-type CatalogVersion = 1 | 2 | 3;
+type CatalogVersion = 1 | 2 | 3 | 4;
 const model = (version: CatalogVersion) => object({
   id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
   ...(version >= 2 && { openRouterTextOnly: optional(yes) }),
@@ -153,7 +153,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
     params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
   { ...local, channel: 'maker:provider:detect', result: detected(1, legacyCode), params: [detection] },
   { ...local, channel: 'maker:provider:detect:v2', result: detected(2, legacyCode), params: [detection] },
-  { ...local, channel: 'maker:provider:detect:v3', result: detected(3, code), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v3', result: detected(3, legacyCode), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v4', result: detected(4, code), params: [detection] },
   { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
   { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
   { ...local, channel: 'maker:provider:import:local-scan', result: scan, params: [] },
@@ -163,7 +164,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   ] },
   { ...local, channel: 'maker:provider:models-fetch', result: fetched(1, legacyCode), params: fetchParams },
   { ...local, channel: 'maker:provider:models-fetch:v2', result: fetched(2, legacyCode), params: fetchParams },
-  { ...local, channel: 'maker:provider:models-fetch:v3', result: fetched(3, code), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v3', result: fetched(3, legacyCode), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v4', result: fetched(4, code), params: fetchParams },
   { ...local, channel: 'maker:provider:models-rediscover', result: rediscovered, params: [id] },
   { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
     { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },

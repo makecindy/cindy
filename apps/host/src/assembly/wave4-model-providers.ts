@@ -55,7 +55,7 @@ const endpointFields = {
 } satisfies ResultFields<LocalProviderImportItem['endpoints'][number]>;
 type Cost = NonNullable<DiscoveredModel['discoveredCost']>;
 type Metadata = NonNullable<DiscoveredModel['discoveredMetadata']>;
-type CatalogVersion = 1 | 2 | 3;
+type CatalogVersion = 1 | 2 | 3 | 4;
 function modelFields(path: string, version: CatalogVersion) {
   const prices = { input: opt, output: opt, cacheRead: opt, cacheWrite: opt } satisfies ResultFields<Omit<Cost, 'tiers'>>;
   const model = {
@@ -65,7 +65,7 @@ function modelFields(path: string, version: CatalogVersion) {
   const extended = { ...model, openRouterTextOnly: opt } satisfies ResultFields<Omit<DiscoveredModel, 'nativeApiInferred'>>;
   const current = { ...extended, nativeApiInferred: opt } satisfies ResultFields<DiscoveredModel>;
   return {
-    [path]: version === 3 ? current : version === 2 ? extended : model,
+    [path]: version >= 3 ? current : version === 2 ? extended : model,
     [path + '.discoveredSource']: {
       kind: req, providerId: req, label: opt, discoveredName: opt, snapshotId: opt,
     } satisfies ResultFields<NonNullable<DiscoveredModel['discoveredSource']>>,
@@ -96,7 +96,7 @@ function fetchFields(version: CatalogVersion) {
 }
 
 function catalogForVersion<T extends DetectionCatalog>(catalog: T, version: CatalogVersion): T {
-  if (version === 3 || !catalog.models?.some(m => m.nativeApiInferred)) return catalog;
+  if (version >= 3 || !catalog.models?.some(m => m.nativeApiInferred)) return catalog;
   const models = catalog.models.map(model => {
     if (!model.nativeApiInferred) return model;
     const { nativeApiInferred, ...legacy } = model;
@@ -117,11 +117,11 @@ function detect(ctx: HostAssemblyContext, version: CatalogVersion): HostIpcBindi
     checkId(input.requestId);
     if (!('cancel' in input)) checkEndpoint(input);
     const result = await ctx.providerDocument(caller).diagnostics.detect(caller, input, version >= 2);
-    if (!result.catalog || version === 3) return result;
+    if (!result.catalog || version === 4) return result;
     const catalog = catalogForVersion(result.catalog, version);
     const code = legacyAdmissionCode(catalog);
     const negotiated = code === catalog.code ? catalog : { ...catalog, code };
-    if (version === 2) return { ...result, catalog: negotiated };
+    if (version >= 2) return { ...result, catalog: negotiated };
     const { complete, ...legacy } = negotiated;
     return { ...result, catalog: legacy };
   };
@@ -132,7 +132,7 @@ function fetchModels(ctx: HostAssemblyContext, version: CatalogVersion): HostIpc
     checkEndpoint(input);
     const result = await ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, version >= 2);
     const catalog = catalogForVersion(result, version);
-    if (version === 3) return catalog;
+    if (version === 4) return catalog;
     const code = legacyAdmissionCode(catalog);
     return code === catalog.code ? catalog : { ...catalog, code };
   };
@@ -190,6 +190,7 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:detect': detectFields(1),
     'maker:provider:detect:v2': detectFields(2),
     'maker:provider:detect:v3': detectFields(3),
+    'maker:provider:detect:v4': detectFields(4),
     'maker:provider:import:cancel': { result: okFields },
     'maker:provider:import:local-edit': { result: itemFields, 'result.endpoints[]': endpointFields },
     'maker:provider:import:local-scan': {
@@ -213,6 +214,7 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:models-fetch': fetchFields(1),
     'maker:provider:models-fetch:v2': fetchFields(2),
     'maker:provider:models-fetch:v3': fetchFields(3),
+    'maker:provider:models-fetch:v4': fetchFields(4),
     'maker:provider:models-rediscover': {
       'result|0': okFields,
       'result|1': { ok: req, failure: req } satisfies ResultFields<{ ok: false; failure: ProviderModelDiscoveryFailureView }>,
@@ -233,6 +235,7 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:detect': detect(ctx, 1),
     'maker:provider:detect:v2': detect(ctx, 2),
     'maker:provider:detect:v3': detect(ctx, 3),
+    'maker:provider:detect:v4': detect(ctx, 4),
     'maker:provider:import:cancel': ([id], caller) => {
       ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
@@ -246,6 +249,7 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:models-fetch': fetchModels(ctx, 1),
     'maker:provider:models-fetch:v2': fetchModels(ctx, 2),
     'maker:provider:models-fetch:v3': fetchModels(ctx, 3),
+    'maker:provider:models-fetch:v4': fetchModels(ctx, 4),
     'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
     'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
     'maker:provider:test-connection': testConnection(ctx, true),
