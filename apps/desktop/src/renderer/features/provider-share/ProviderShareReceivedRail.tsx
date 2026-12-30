@@ -73,6 +73,7 @@ function StatusDot({ status }: { status: ReceivedStatus }) {
 const EMPTY_INVITATIONS: readonly ProviderShareInvitation[] = [];
 
 export function ProviderShareReceivedRailGroup({
+  displayShares,
   selectedShareId,
   onSelect,
   hiddenShareIds,
@@ -80,6 +81,7 @@ export function ProviderShareReceivedRailGroup({
   selectedInvitationId,
   onSelectInvitation,
 }: {
+  displayShares?: readonly ProviderShareReceived[];
   selectedShareId: string | null;
   onSelect: (shareId: string) => void;
   hiddenShareIds?: ReadonlySet<string>;
@@ -91,6 +93,7 @@ export function ProviderShareReceivedRailGroup({
   if (invitations === undefined && !source) {
     return (
       <LocalProviderShareReceivedRailGroup
+        displayShares={displayShares}
         selectedShareId={selectedShareId}
         onSelect={onSelect}
         hiddenShareIds={hiddenShareIds}
@@ -101,6 +104,7 @@ export function ProviderShareReceivedRailGroup({
   }
   return (
     <ProviderShareReceivedRailGroupBody
+      displayShares={displayShares}
       selectedShareId={selectedShareId}
       onSelect={onSelect}
       hiddenShareIds={hiddenShareIds}
@@ -112,12 +116,14 @@ export function ProviderShareReceivedRailGroup({
 }
 
 function LocalProviderShareReceivedRailGroup({
+  displayShares,
   selectedShareId,
   onSelect,
   hiddenShareIds,
   selectedInvitationId,
   onSelectInvitation,
 }: {
+  displayShares?: readonly ProviderShareReceived[];
   selectedShareId: string | null;
   onSelect: (shareId: string) => void;
   hiddenShareIds?: ReadonlySet<string>;
@@ -127,6 +133,7 @@ function LocalProviderShareReceivedRailGroup({
   const invitations = useProviderShareInvitations();
   return (
     <ProviderShareReceivedRailGroupBody
+      displayShares={displayShares}
       selectedShareId={selectedShareId}
       onSelect={onSelect}
       hiddenShareIds={hiddenShareIds}
@@ -138,6 +145,7 @@ function LocalProviderShareReceivedRailGroup({
 }
 
 function ProviderShareReceivedRailGroupBody({
+  displayShares,
   selectedShareId,
   onSelect,
   hiddenShareIds,
@@ -145,6 +153,7 @@ function ProviderShareReceivedRailGroupBody({
   selectedInvitationId,
   onSelectInvitation,
 }: {
+  displayShares?: readonly ProviderShareReceived[];
   selectedShareId: string | null;
   onSelect: (shareId: string) => void;
   hiddenShareIds?: ReadonlySet<string>;
@@ -155,7 +164,7 @@ function ProviderShareReceivedRailGroupBody({
   const { t } = useTranslation();
   const source = useProviderShareSource();
   const local = useProviderShareReceived();
-  const { received: all } = source?.received ?? local;
+  const all = displayShares ?? (source?.received ?? local).received;
   const received = hiddenShareIds?.size
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
     : all;
@@ -496,7 +505,13 @@ export function ProviderShareInvitationDetail({
   );
 }
 
-export function ProviderShareReceivedDetail({ share, taskUsage }: { share: ProviderShareReceived; taskUsage?: ProviderTaskUsage }) {
+export function ProviderShareReceivedDetail({ share, displayShares, taskUsage }: {
+  share: ProviderShareReceived;
+  displayShares?: readonly ProviderShareReceived[];
+  taskUsage?: ProviderTaskUsage;
+}) {
+  const providerLabel = displayShares?.find(item => item.shareId === share.shareId
+    && item.memberId === share.memberId && item.providerId === share.providerId)?.providerLabel ?? share.providerLabel;
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
@@ -557,7 +572,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         {
           title: t('providerShare.received.leaveConfirm.title', {
             name: share.owner.displayName,
-            provider: share.providerLabel,
+            provider: providerLabel,
           }),
           description: t('providerShare.received.leaveConfirm.description'),
           confirmText: t('providerShare.received.leaveConfirm.confirm'),
@@ -589,7 +604,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
       toast.success(
         t('providerShare.received.left', {
           name: share.owner.displayName,
-          provider: share.providerLabel,
+          provider: providerLabel,
         }),
       );
     } catch (error) {
@@ -601,7 +616,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   };
 
   const localReceived = useProviderShareReceived();
-  const { received: allReceived } = source?.received ?? localReceived;
+  const allReceived = displayShares ?? (source?.received ?? localReceived).received;
   const noteOwner = useReceivedShareNoteOwner();
   const groupSize = readProviderShareGroupSize(provider);
   const ownerName =
@@ -628,11 +643,11 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   else if (catalog.loading) body = t('providerShare.received.modelsLoading');
   else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
 
-  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: share.providerLabel });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: providerLabel });
   return (
     <div ref={taskHeader.rootRef} data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <ProviderAccountHeader
-        title={share.providerLabel} subtitle={owner}
+        title={providerLabel} subtitle={owner}
         icon={<>{isPluginEngine ? (
                 <PluginEngineIcon
                   size={18}
@@ -645,7 +660,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
                 <ProviderLogoMark providerId={provider.id} routing={provider.routing} size={18} />
               ) : (
                 <span className="text-15 font-medium leading-none">
-                  {providerMonogram(share.providerLabel)}
+                  {providerMonogram(providerLabel)}
                 </span>
               )}</>}
         badges={isPluginEngine ? <PluginHarnessTag engine={{
@@ -673,7 +688,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
               loading={leaving}
               aria-label={t('providerShare.received.leaveAria', {
                 name: share.owner.displayName,
-                provider: share.providerLabel,
+                provider: providerLabel,
               })}
               onClick={() => void leave()}
             >
@@ -713,7 +728,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
             disabled={leaving || !(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
-              provider: share.providerLabel,
+              provider: providerLabel,
             })}
             onCheckedChange={(next) => credentialConsent.update(next)}
           />
@@ -762,7 +777,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
             if (!next) setConfiguringModel(null);
           }}
           provider={provider}
-          providerLabel={share.providerLabel}
+          providerLabel={providerLabel}
           agentDeviceId={catalogDeviceId}
           modelId={configuringModel.id}
           modelName={configuringModel.name}
