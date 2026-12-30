@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-22T00:20:00.000Z",
+  "updatedAt": "2026-12-30T07:10:29.625Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -27744,6 +27744,11 @@
         ],
         "patterns": [
           "(?:^|[/._\\s-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\\s-])"
+        ],
+        "ids": [
+          "~google/gemini-helium-latest",
+          "~google/gemini-carbon-latest",
+          "~google/gemini-neon-latest"
         ]
       },
       {

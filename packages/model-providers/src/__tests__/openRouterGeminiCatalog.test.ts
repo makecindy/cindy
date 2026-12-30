@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '../builtin.js';
 import { isAgentSelectableModel } from '../classification.js';
+import { modelBrand } from '../modelBrand.js';
+import { catalogModelIdentity } from '../catalogModelIdentity.js';
+import { recognizedModelFamily } from '../modelIdentityRules.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
+import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
 import { providerCatalogForPi, providerModelRecord } from '../providerModelCatalog.js';
 import { buildUserProvider } from '../user-provider.js';
 
@@ -18,6 +22,17 @@ const fixtures = [
 ];
 
 describe('OpenRouter Gemini interactive catalog additions', () => {
+  it.each(fixtures)('keeps $id in the Google manufacturer filter', ({ id }) => {
+    expect(recognizedModelFamily(id)).toBe('google');
+    expect(catalogModelIdentity().recognizedFamily(id)).toBe('google');
+    expect(modelBrand({ id })?.key).toBe('google');
+  });
+
+  it.each(['~google/gemini-unlisted', 'custom/gemini-helium-latest'])('does not classify an unregistered private ID %s', id => {
+    expect(recognizedModelFamily(id)).toBeUndefined();
+    expect(catalogModelIdentity().recognizedFamily(id)).toBeUndefined();
+  });
+
   it.each(fixtures)('preserves verified capabilities, Cindy defaults and the exact $id in the Pi projection', fixture => {
     const record = providerModelRecord(fixture.id, baseUrl, 'openai-chat');
     expect(record).toMatchObject({
@@ -97,6 +112,58 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
     } } });
     expect(provider.models.pi![0].supportsChatOutput).toBeUndefined();
     expect(isAgentSelectableModel(provider.models.pi![0], { userProvider: true })).toBe(false);
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('keeps confirmed image withdrawal across refresh and reload in %s', agent => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'openrouter')!;
+    const ids = ['google/gemini-nano-banana-3', 'google/gemini-3.1-flash-lite-image',
+      'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
+    for (const hadImageDiscovery of [false, true]) {
+      const saved = ids.map(id => ({ id, name: id, defaultEnabled: true,
+        ...(hadImageDiscovery ? { discoveredMetadata: { mode: 'image_generation',
+          modalities: { input: ['text', 'image'], output: ['text', 'image'] } } } : {}),
+      }));
+      const response = { data: ids.map(id => ({ id, architecture: {
+        input_modalities: ['text', 'image'], output_modalities: ['text'],
+      }, endpoints: ['/api/v1/chat/completions', '/api/v1/responses'] })) };
+      const incoming = parseModelsListResponse(response, baseUrl + '/models')!;
+      expect(incoming.every(model => model.openRouterTextOnly === true)).toBe(true);
+      const models = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels(saved, incoming, false, true)));
+      const project = (entries = models) => buildUserProvider({ id: 'withdrawal-router', name: 'OpenRouter', runtimes: {
+        [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models: entries },
+      } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      const provider = project();
+      for (const model of provider.models[agent]!) {
+        expect(model).toMatchObject({ mode: 'chat', defaultEnabled: true, modalities: { output: ['text'] } });
+        expect(isAgentSelectableModel(model, { userProvider: true })).toBe(true);
+        expect(provider.imageModels?.some(candidate => candidate.id === model.id) ?? false).toBe(false);
+      }
+      const restored = parseModelsListResponse({ data: ids.map(id => ({ id, architecture: {
+        input_modalities: ['text', 'image'], output_modalities: ['text', 'image'],
+      } })) }, baseUrl + '/models')!;
+      const restoredProvider = project(mergeDiscoveredRuntimeModels(models, restored, false, true));
+      for (const model of restoredProvider.models[agent]!) {
+        expect(model).toMatchObject({ mode: 'image_generation', defaultEnabled: true, supportsChatOutput: true });
+        expect(restoredProvider.imageModels?.some(candidate => candidate.id === model.id)).toBe(true);
+      }
+      const explicit = project(models.map((model: { id: string }) => ({ ...model, mode: 'image_generation' })));
+      expect(explicit.models[agent]!.every(model => model.mode === 'image_generation')).toBe(true);
+    }
+  });
+
+  it('retains image capability when an incomplete OpenRouter response cannot confirm withdrawal', () => {
+    const id = 'google/gemini-nano-banana-3';
+    const saved = [{ id, name: id, defaultEnabled: false, discoveredMetadata: {
+      mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['text', 'image'] },
+    } }];
+    const incoming = parseModelsListResponse({ data: [{ id, architecture: {
+      input_modalities: ['text', 'image'], output_modalities: ['text'],
+    } }] }, baseUrl + '/models', undefined, false)!;
+    expect(incoming[0].openRouterTextOnly).toBeUndefined();
+    const merged = mergeDiscoveredRuntimeModels(saved, incoming, false, true);
+    expect(merged[0]).toMatchObject({ defaultEnabled: false, discoveredMetadata: {
+      mode: 'image_generation', modalities: { output: ['text', 'image'] },
+    } });
   });
 
   it('keeps Gemini batch-only endpoints out of interactive discovery', () => {
