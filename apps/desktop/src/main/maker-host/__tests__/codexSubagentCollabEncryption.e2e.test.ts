@@ -217,16 +217,22 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     proxyUpstream.url = `http://127.0.0.1:${port}`;
     const byokUpstream = `https://llm-api.example.invalid/v1`;
 
-    setActiveCatalog({
+    const initialParentModel = 'byok-openai-codex/gpt-6-luna';
+    const newParentModel = 'byok-openai-codex/gpt-6.2-sol';
+    const provider = makeByokProvider('byok-org-gateway', byokUpstream, [
+      { id: initialParentModel, name: 'GPT-6 Luna', efforts: ['medium', 'high'] },
+      { id: newParentModel, name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high'] },
+    ]);
+    const setGatewayCatalog = (disableInitialModel = false) => setActiveCatalog({
       ...BUNDLED_CATALOG,
-      providers: [
-        ...BUNDLED_CATALOG.providers,
-        makeByokProvider('byok-org-gateway', byokUpstream, [
-          { id: 'byok-openai-codex/gpt-6-luna', name: 'GPT-6 Luna', efforts: ['medium', 'high'] },
-          { id: 'byok-openai-codex/gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high'] },
-        ]) as never,
-      ],
+      providers: [...BUNDLED_CATALOG.providers, {
+        ...provider,
+        models: { codex: provider.models.codex.map(model => ({
+          ...model, disabled: disableInitialModel && model.id === initialParentModel,
+        })) },
+      } as never],
     });
+    setGatewayCatalog();
     setCustomProviderKeyReader((providerId) => (providerId === 'byok-org-gateway' ? 'byok-secret' : null));
     setCodexProxyAuthInjection('provider-oauth');
     await ensureCodexProxyReady();
@@ -289,6 +295,40 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
           },
         )).status,
       ).toBe(200);
+      expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6.2-sol');
+
+      const unofferedModel = 'gpt-5.6-luna';
+      const childHistory = [
+        { type: 'reasoning', summary: [], encrypted_content: 'gAAAA_CHILD_REASONING' },
+        { type: 'compaction', encrypted_content: 'gAAAA_CHILD_COMPACTION' },
+      ];
+      expect((await postResponses({ model: newParentModel, input: [] }, {
+        'thread-id': 'parent-thread',
+      })).status).toBe(200);
+      expect((await postResponses({ model: unofferedModel, input: childHistory }, {
+        'thread-id': 'child-unoffered',
+      })).status).toBe(200);
+      expect(captured.at(-1)?.body).toMatchObject({ model: 'openai-codex/gpt-6-luna', input: childHistory });
+      expect((await postResponses({ model: unofferedModel, input: [] }, {
+        'thread-id': 'child-after-parent-switch',
+        'x-openai-subagent': 'collab_spawn',
+        'x-codex-parent-thread-id': 'parent-thread',
+      })).status).toBe(200);
+      expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6.2-sol');
+      setGatewayCatalog(true);
+      const beforeUnavailable = captured.length;
+      expect((await postResponses({ model: unofferedModel, input: childHistory }, {
+        'thread-id': 'child-unoffered',
+      })).status).toBe(503);
+      expect(captured).toHaveLength(beforeUnavailable);
+      setGatewayCatalog();
+      expect((await postResponses({ model: newParentModel, input: [] }, {
+        'thread-id': 'child-unoffered',
+      })).status).toBe(200);
+      expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6.2-sol');
+      expect((await postResponses({ model: unofferedModel, input: [] }, {
+        'thread-id': 'child-unoffered',
+      })).status).toBe(200);
       expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6.2-sol');
 
       expect(
@@ -463,9 +503,10 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       name: 'Aliases',
       runtimes: { codex: { ...route, models: [parent, childAlias, other, nonGpt].map(id => ({ id, name: id })) } },
     });
-    const selectInterfaces = (parentWire: string) => {
+    const selectInterfaces = (parentWire: string, unavailable = false) => {
       const models = provider.models.codex!.map(model => ({
         ...model,
+        interfaceUnavailable: unavailable && model.id === childAlias,
         selectedInterface: {
           profileId: model.id, providerId: provider.id, revision: '1', api: 'openai-responses' as const,
           wireModelId: model.id === parent ? parentWire : model.id === childAlias ? 'gpt-6' : model.id === other ? 'gpt-5.6' : 'claude-sonnet-4-6',
@@ -507,6 +548,18 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect(received[4]?.input).toEqual([
         { type: 'message', role: 'user', content: [{ type: 'input_text', text: expect.any(String) }] },
       ]);
+      expect((await postResponses({ model: childAlias, input: [] }, parentHeaders)).status).toBe(200);
+      expect((await postResponses({ model: other, input: [] }, parentHeaders)).status).toBe(200);
+      expect(received.at(-1)?.model).toBe('gpt-5.6');
+      selectInterfaces('gpt-5.6', true);
+      for (const model of [childAlias, 'gpt-6-b']) {
+        expect((await postResponses({ model, input: [compaction] }, {
+          'thread-id': `alias-worker-pinned-${model}`,
+          'x-openai-subagent': 'collab_spawn',
+          'x-codex-parent-thread-id': 'alias-parent',
+        })).status).toBe(200);
+        expect(received.at(-1)).toMatchObject({ model: 'gpt-6', input: [compaction] });
+      }
     } finally {
       unregister(sessionId);
       clearSessionProvider(sessionId);

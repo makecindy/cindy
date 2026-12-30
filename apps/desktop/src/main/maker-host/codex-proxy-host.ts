@@ -131,6 +131,8 @@ import {
   getUserProviderIdForSession,
   readProviderOAuthToken,
   providerRoutingServesWireModel,
+  routingServesWireModel,
+  sessionProviderRoutingForModel,
   resolveImplicitLocalBridgeRoute,
   resolveImplicitProviderOAuthRouteDecision,
   resolveProviderOAuthControlRouteDecision,
@@ -405,6 +407,16 @@ const sessionToThreads = new Map<string, Set<string>>();
 const threadToSession = new Map<string, string>();
 const childThreadToParentThread = new Map<string, string>();
 const observedCatalogModelByThread = new Map<string, string>();
+interface ParentAlignedSubagentModel {
+  providerId: string;
+  requestedModel: string;
+  catalogModel: string;
+}
+
+const parentAlignedModelByThread = new Map<string, ParentAlignedSubagentModel>();
+const requestAlignedModel = Symbol('requestAlignedModel');
+type CodexAlignedRequestContext = RequestTransformCtx & { [requestAlignedModel]?: string | null };
+
 interface CollabChannels {
   byAuthor: Map<string, string>;
   byMessageId: Map<string, string>;
@@ -1248,7 +1260,7 @@ function resolveParentAlignedSubagentModel(
   headers: Readonly<Record<string, string>>,
   requestedModel: string,
   url?: string,
-): string | null {
+): (ParentAlignedSubagentModel & { available: boolean }) | null {
   const trimmedModel = requestedModel.trim();
   if (!trimmedModel) return null;
   if (url && isCodexCustomProviderNamespacePath(url)) return null;
@@ -1261,8 +1273,11 @@ function resolveParentAlignedSubagentModel(
   const providerId =
     readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId);
   if (!providerId) return null;
+  const previous = parentAlignedModelByThread.get(threadId);
+  const continued = previous?.providerId === providerId && previous.requestedModel === trimmedModel
+    ? previous : undefined;
   const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
-  if (!provider) return null;
+  if (!provider) return continued ? { ...continued, available: false } : null;
   const codexRouting = provider.routing.codex;
   if (
     codexRouting?.authStrategy === 'oauth-passthrough' ||
@@ -1270,11 +1285,23 @@ function resolveParentAlignedSubagentModel(
   ) {
     return null;
   }
-  const codexModels = (provider.models.codex ?? []).filter(
-    (model) => !model.disabled && !model.interfaceUnavailable,
-  );
-  if (codexModels.length === 0) return null;
-  if (codexModels.some((model) => model.id === trimmedModel)) return null;
+  const isAvailable = (modelId: string): boolean => {
+    const model = provider.models.codex?.find(entry => entry.id === modelId && !entry.disabled);
+    if (!model || isProviderRouteMutationInProgress(providerId)) return false;
+    try {
+      const routing = sessionProviderRoutingForModel(sessionId, provider, 'codex', modelId, { readOnly: true });
+      return routing !== null && routingServesWireModel(routing, modelId);
+    } catch (error) {
+      if (error instanceof Error && (
+        error.message === 'MODEL_INTERFACE_UNAVAILABLE' || error.message === 'MODEL_INTERFACE_RETIRED'
+      )) return false;
+      throw error;
+    }
+  };
+  if (continued) {
+    return { ...continued, available: isAvailable(continued.catalogModel) };
+  }
+  if (isAvailable(trimmedModel)) return null;
 
   const parentModel = parentCatalogModelForCollabThread(headers, sessionId, threadId);
   const candidates: string[] = [];
@@ -1293,9 +1320,10 @@ function resolveParentAlignedSubagentModel(
   }
 
   for (const candidate of candidates) {
-    if (!codexModels.some((model) => model.id === candidate)) continue;
     if (!hostedProviderOffersModel(sessionId, providerId, 'codex', candidate)) continue;
-    return candidate;
+    if (isAvailable(candidate)) {
+      return { providerId, requestedModel: trimmedModel, catalogModel: candidate, available: true };
+    }
   }
   return null;
 }
@@ -1319,7 +1347,7 @@ function providerContextForRequest(
   return {
     sessionId,
     providerId: readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getSessionProvider(sessionId) : null),
-    catalogModel: alignedModel ?? requestModel,
+    catalogModel: alignedModel?.catalogModel ?? requestModel,
   };
 }
 
@@ -1451,7 +1479,10 @@ function createForcedSubagentRequestTransform(): RequestTransform {
       };
       return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
     }
-    const alignedModel = resolveParentAlignedSubagentModel(ctx.headers, requestedModel, ctx.url);
+    const decidedModel = (ctx as CodexAlignedRequestContext)[requestAlignedModel];
+    const alignedModel = decidedModel === undefined
+      ? resolveParentAlignedSubagentModel(ctx.headers, requestedModel, ctx.url)?.catalogModel
+      : decidedModel;
     if (!alignedModel || alignedModel === requestedModel) {
       recordObservedThreadCatalogModel(ctx.headers, requestedModel);
       return null;
@@ -4180,7 +4211,18 @@ function resolveCodexCustomProviderRoutingDecision(
     const alignedSubagentModel = !subagentRoute
       ? resolveParentAlignedSubagentModel(ctx.headers, reportedModel, ctx.url)
       : null;
-    const model = subagentRoute?.catalogModel ?? alignedSubagentModel ?? reportedModel;
+    if (alignedSubagentModel && !alignedSubagentModel.available) {
+      return unresolvedCollabSpawnRouteDecision();
+    }
+    const alignedModel = alignedSubagentModel?.catalogModel ?? null;
+    (ctx as CodexAlignedRequestContext)[requestAlignedModel] = alignedModel;
+    const model = subagentRoute?.catalogModel ?? alignedModel ?? reportedModel;
+    const recordAlignment = () => {
+      if (!requestModel.trim() || ctx.method !== 'POST' || !isResponsesReplayPath(ctx.url)
+        || !isRegisteredCollabSubagentRequest(ctx.headers, sessionId, threadId)) return;
+      if (alignedSubagentModel) parentAlignedModelByThread.set(threadId, alignedSubagentModel);
+      else parentAlignedModelByThread.delete(threadId);
+    };
     recordObservedThreadCatalogModel(ctx.headers, model);
     const poolRoute = readPoolExecutionRoute(sessionId);
     if (poolRoute && model) {
@@ -4188,6 +4230,7 @@ function resolveCodexCustomProviderRoutingDecision(
         && poolAuthorizationProvider(sessionId, poolRoute.connectionId, model) !== null;
       if (!valid() || (subagentRoute && subagentRoute.providerId !== poolRoute.connectionId))
         return codexCustomProviderRouteFailure(403, 'pool_account_route_unavailable');
+      recordAlignment();
       return resolveProviderRouteDecision(poolRoute.connectionId, 'codex', _readGatewayKey(), model, sessionId)
         .then(resolved => resolved?.decision && valid()
           ? { ...resolved.decision, dispatchGenerationValid: valid }
@@ -4255,6 +4298,7 @@ function resolveCodexCustomProviderRoutingDecision(
       }
       return codexCustomProviderRouteFailure(403, 'remote_model_not_allowed');
     }
+    recordAlignment();
     if (model && explicitProviderId && isClaudeSubscriptionProviderId(explicitProviderId)) {
       return claudeSubscriptionCodexRefusalDecision();
     }
@@ -5901,6 +5945,7 @@ function clearSessionThreads(sessionId: string): string[] {
       threadToSession.delete(threadId);
       childThreadToParentThread.delete(threadId);
       observedCatalogModelByThread.delete(threadId);
+      parentAlignedModelByThread.delete(threadId);
       activeResponsesByThread.delete(threadId);
       responsesAttemptsByThread.delete(threadId);
       downshiftByThread.delete(threadId);
@@ -5943,6 +5988,7 @@ function clearSessionThreads(sessionId: string): string[] {
   threadToSession.clear();
   childThreadToParentThread.clear();
   observedCatalogModelByThread.clear();
+  parentAlignedModelByThread.clear();
   collabChannelsBySession.clear();
   activeResponsesByThread.clear();
   responsesAttemptsByThread.clear();
