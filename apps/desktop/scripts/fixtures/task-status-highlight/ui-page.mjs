@@ -154,6 +154,22 @@ export default {
       await page.evaluate(() => window.__startFixtureTask('report'));
       await paneStatus('running').waitFor();
       assert.equal(await page.locator('.session-reminder-frame[data-session-tint="done"]').count(), 0);
+      const ask = (id, pending) =>
+        page.evaluate(([worker, next]) => window.__setFixtureWorkerQuestion(worker, next), [id, pending]);
+      const reminding = page.locator('aside [data-session-id="remote-lead"][data-session-reminder="flash"]');
+      await ask('worker-a', true);
+      await reminding.waitFor();
+      await open('remote-lead');
+      await open('selected');
+      assert.equal(await tint('remote-lead'), 'awaiting');
+      assert.equal(await reminder('remote-lead'), null, 'A viewed worker question stays dismissed');
+      await ask('worker-b', true);
+      await reminding.waitFor();
+      await open('remote-lead');
+      await ask('worker-a', false);
+      await open('selected');
+      assert.equal(await tint('remote-lead'), 'awaiting');
+      assert.equal(await reminder('remote-lead'), null, 'Answering one of two questions is not a new reminder');
     }
   },
 };

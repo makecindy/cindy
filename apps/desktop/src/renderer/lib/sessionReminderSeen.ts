@@ -4,9 +4,8 @@ import {
   getPublishedAutomationScheduleSessionIndex,
   subscribePublishedAutomationScheduleSessionIndex,
 } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
-import { listRetainedWorkerProjections } from '@/features/cc-agent/hooks/workerProjectionStore';
-import { getRemoteOrcaQuestionLeadRows } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
-import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
+import { subscribeAllWorkerProjections } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { listOrcaLeadWorkerSignals } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -14,7 +13,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { Session } from './ccAgent.types';
 import { makerChatStore } from './makerChatStore';
-import { getSessionAttentionKinds, subscribeSessionAttention } from './sessionAttentionStore';
+import { subscribeSessionAttention } from './sessionAttentionStore';
 import { sessionsStore } from './sessionsStore';
 import {
   clearSessionCompletedAway,
@@ -33,7 +32,7 @@ interface SeenReminder {
   activity: Set<string>;
 }
 
-const WORKER_CONDITION = 'worker-now:';
+const WORKER_SIGNAL = 'worker:';
 const seenReminders = new Map<string, SeenReminder>();
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | null = null;
@@ -48,29 +47,14 @@ function currentActivity(session: ReminderSession): Set<string> {
   const statuses = makerChatStore.getRunningSnapshot();
   if (deviceLinkDeviceId) {
     if (getRemoteSessionActivity(id, deviceLinkDeviceId)?.phase === 'running') activity.add('running');
-    if (getRemoteOrcaQuestionLeadRows().has(sessionRowKey(session))) {
-      activity.add(`${WORKER_CONDITION}question`);
-    }
   } else {
     const info = statuses.get(id);
     const requests = info?.pendingRequestKeys ?? [];
     if (info?.isRunning || requests.length > 0) activity.add(`turn:${info?.turnStartedAt ?? ''}`);
     for (const request of requests) activity.add(request);
   }
-  for (const [leadId, { workers }] of listRetainedWorkerProjections()) {
-    if (leadId !== id) continue;
-    for (const { sessionId, executionDevice } of workers) {
-      const chatId = executionDevice?.remoteSessionId ?? sessionId;
-      for (const request of statuses.get(chatId)?.pendingRequestKeys ?? []) {
-        activity.add(`worker:${chatId}:${request}`);
-      }
-      if (executionDevice) {
-        const remote = getRemoteSessionActivity(chatId, executionDevice.deviceId);
-        if (remote?.phase === 'needs-interaction') activity.add(`${WORKER_CONDITION}question:${chatId}`);
-      } else if (getSessionAttentionKinds().get(sessionId) === 'error') {
-        activity.add(`${WORKER_CONDITION}error:${sessionId}`);
-      }
-    }
+  for (const signal of listOrcaLeadWorkerSignals(id, deviceLinkDeviceId)) {
+    activity.add(WORKER_SIGNAL + signal);
   }
   const schedule = deviceLinkDeviceId
     ? remoteProjectsStore.getSessionScheduleInfo(id, deviceLinkDeviceId)
@@ -93,7 +77,7 @@ function dropSupersededReminders(): void {
   for (const [key, seen] of seenReminders) {
     const activity = currentActivity(seen.session);
     for (const item of seen.activity) {
-      if (item.startsWith(WORKER_CONDITION) && !activity.has(item)) seen.activity.delete(item);
+      if (item.startsWith(WORKER_SIGNAL) && !activity.has(item)) seen.activity.delete(item);
     }
     if ([...activity].every((item) => seen.activity.has(item))) continue;
     seenReminders.delete(key);
@@ -114,6 +98,8 @@ function watchActivity(): void {
     subscribeSessionAttention(dropSupersededReminders),
     subscribePublishedAutomationScheduleSessionIndex(dropSupersededReminders),
     remoteProjectsStore.subscribe(dropSupersededReminders),
+    sessionsStore.subscribe(dropSupersededReminders),
+    subscribeAllWorkerProjections(dropSupersededReminders),
     sessionsStore.subscribePatches((id, patch) => forgetRestartedPluginPage({ id }, patch)),
     remoteProjectsStore.subscribePatches((deviceLinkDeviceId, id, patch) =>
       forgetRestartedPluginPage({ id, deviceLinkDeviceId }, patch),

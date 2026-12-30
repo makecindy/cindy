@@ -8,12 +8,8 @@ const mocks = vi.hoisted(() => ({
   remotePhase: null as string | null,
   failedRuns: [] as string[],
   successRuns: [] as string[],
-  attention: new Map<string, string>(),
-  workers: [] as {
-    sessionId: string;
-    executionDevice?: { deviceId: string; remoteSessionId: string };
-  }[],
-  remoteQuestionLeads: new Set<string>(),
+  workerSignals: [] as string[],
+  projectionListeners: new Set<() => void>(),
   listeners: new Set<() => void>(),
   patchListeners: new Set<(id: string, patch: object) => void>(),
 }));
@@ -48,17 +44,20 @@ vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', () => ({
     new Map([['task', { unreadRunIds: mocks.successRuns, unreadFailedRunIds: mocks.failedRuns }]]),
 }));
 vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
-  listRetainedWorkerProjections: () => [['task', { workers: mocks.workers }]],
+  subscribeAllWorkerProjections: (listener: () => void) => {
+    mocks.projectionListeners.add(listener);
+    return () => mocks.projectionListeners.delete(listener);
+  },
 }));
 vi.mock('@/features/cc-agent/lib/orcaLeadWorkerAttention', () => ({
-  getRemoteOrcaQuestionLeadRows: () => mocks.remoteQuestionLeads,
+  listOrcaLeadWorkerSignals: () => mocks.workerSignals,
 }));
 vi.mock('../sessionAttentionStore', () => ({
   subscribeSessionAttention: subscribe,
-  getSessionAttentionKinds: () => mocks.attention,
 }));
 vi.mock('../sessionsStore', () => ({
   sessionsStore: {
+    subscribe,
     subscribePatches: (listener: (id: string, patch: object) => void) => {
       mocks.patchListeners.add(listener);
       return () => mocks.patchListeners.delete(listener);
@@ -66,7 +65,6 @@ vi.mock('../sessionsStore', () => ({
   },
 }));
 
-import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import { useSessionRowHighlight } from '@/features/cc-agent/sidebar/useSessionRowHighlight';
 import {
   forgetReminderSeen,
@@ -119,9 +117,7 @@ beforeEach(() => {
   mocks.remotePhase = null;
   mocks.failedRuns = [];
   mocks.successRuns = [];
-  mocks.attention.clear();
-  mocks.workers = [];
-  mocks.remoteQuestionLeads.clear();
+  mocks.workerSignals = [];
   setStrongReminderEnabled(true);
 });
 
@@ -200,8 +196,7 @@ describe('useRemindersSeen', () => {
 
   it.each([
     ['a new question from a worker', () => {
-      mocks.workers = [{ sessionId: 'worker' }];
-      mocks.local.set('worker', { isRunning: true, turnStartedAt: 1, pendingRequestKeys: ['ask:9'] });
+      mocks.workerSignals = ['worker:ask:9'];
       notify();
     }],
     ['another scheduled run that failed before starting', () => {
@@ -230,61 +225,31 @@ describe('useRemindersSeen', () => {
   });
 
   it('reminds a lead again when a viewed worker failure is retried and fails again', () => {
-    mocks.workers = [{ sessionId: 'worker' }, { sessionId: 'busy' }];
-    mocks.attention.set('worker', 'error');
+    mocks.workerSignals = ['worker:error', 'other:question'];
     act(() => markReminderSeen(task, 'error'));
     const view = render(<RowProbe kind="error" />);
     act(() => {
-      mocks.local.set('busy', { isRunning: true, turnStartedAt: 5, pendingRequestKeys: [] });
+      mocks.workerSignals = ['other:question'];
       notify();
     });
     expect(view.container.textContent).toBe('none');
     act(() => {
-      mocks.attention.delete('worker');
-      notify();
-    });
-    expect(view.container.textContent).toBe('none');
-    act(() => {
-      mocks.attention.set('worker', 'error');
+      mocks.workerSignals = ['worker:error', 'other:question'];
       notify();
     });
     expect(view.container.textContent).toBe('flash');
   });
 
-  it('reminds a lead again when a worker on another device asks a second question', () => {
-    mocks.workers = [
-      { sessionId: 'worker', executionDevice: { deviceId: 'device', remoteSessionId: 'chat' } },
-    ];
-    mocks.remotePhase = 'needs-interaction';
-    act(() => markReminderSeen(task, 'awaiting'));
-    const view = render(<RowProbe kind="awaiting" />);
-    act(() => {
-      mocks.remotePhase = 'running';
-      notify();
-    });
-    expect(view.container.textContent).toBe('none');
-    act(() => {
-      mocks.remotePhase = 'needs-interaction';
-      notify();
-    });
-    expect(view.container.textContent).toBe('flash');
-  });
-
-  it('reminds a remote lead again when its worker asks a second question', () => {
-    const row = sessionRowKey(remoteTask);
-    mocks.remoteQuestionLeads.add(row);
+  it('reminds a lead again when another worker asks before the first question is answered', () => {
+    mocks.workerSignals = ['worker-a:question'];
     act(() => markReminderSeen(remoteTask, 'awaiting'));
     const view = render(<SeenProbe kind="awaiting" sessions={[remoteTask]} />);
     act(() => {
-      mocks.remoteQuestionLeads.delete(row);
-      notify();
-    });
-    expect(view.container.textContent).toBe('true');
-    act(() => {
-      mocks.remoteQuestionLeads.add(row);
-      notify();
+      mocks.workerSignals = ['worker-a:question', 'worker-b:question'];
+      for (const listener of mocks.projectionListeners) listener();
     });
     expect(view.container.textContent).toBe('false');
+    expect(mocks.projectionListeners.size).toBe(0);
   });
 
   it('flashes again for the next queued request but not when one of two requests is answered', () => {

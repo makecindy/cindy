@@ -70,6 +70,7 @@ import {
   formatOrcaWorkerNotificationTitle,
   getOrcaLeadWorkerAttention,
   getRemoteOrcaQuestionLeadRows,
+  listOrcaLeadWorkerSignals,
   pendingOrcaWorkerQuestion,
   getSessionAttentionKindsWithOrcaLeads,
   mergeOrcaLeadAttentionKind,
@@ -173,6 +174,45 @@ it('lights and opens a remote Worker from list patches without an Island activit
   } finally {
     remoteProjectsStore.removeDevice(device);
   }
+});
+
+describe('listOrcaLeadWorkerSignals', () => {
+  it('lists each waiting worker of a remote lead and ignores the same lead on another device', () => {
+    for (const device of ['owner', 'other']) {
+      remoteProjectsStore.setDeviceSessions(device, device, [
+        { id: 'remote-lead', status: 'active', orcaRole: 'lead' },
+        { id: 'a', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' },
+        { id: 'b', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' },
+      ] as Session[]);
+    }
+    try {
+      remoteProjectsStore.applyPatch('owner', 'a', { orcaHasPendingQuestion: true });
+      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner')).toEqual(['a:question']);
+      remoteProjectsStore.applyPatch('owner', 'b', { orcaHasPendingQuestion: true });
+      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner').sort()).toEqual(['a:question', 'b:question']);
+      remoteProjectsStore.applyPatch('owner', 'a', { orcaHasPendingQuestion: false });
+      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner')).toEqual(['b:question']);
+      expect(listOrcaLeadWorkerSignals('remote-lead', 'other')).toEqual([]);
+    } finally {
+      remoteProjectsStore.removeDevice('owner');
+      remoteProjectsStore.removeDevice('other');
+    }
+  });
+
+  it('lists local requests, local failures and questions from workers running on another device', () => {
+    const workers = snapshot('failed', 'asking', 'proxy');
+    workers.workers[2].executionDevice = {
+      deviceId: 'host', remoteSessionId: 'actual', deviceName: 'Host', reachable: true, workingDir: null,
+    };
+    setPending('asking', { hasPendingAskUser: true, pendingRequestKeys: ['ask:1', 'ask:2'] });
+    setPending('actual', { hasPendingAskUser: true, pendingRequestKeys: ['ask:3'] });
+    addSessionAttention('failed', 'error');
+    expect(listOrcaLeadWorkerSignals('lead')).toEqual([]);
+    setProjections([['lead', workers]]);
+    expect(listOrcaLeadWorkerSignals('lead')).toEqual([
+      'failed:error', 'asking:ask:1', 'asking:ask:2', 'proxy:question',
+    ]);
+  });
 });
 
 describe('mergeOrcaLeadAttentionKind', () => {

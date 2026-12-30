@@ -7,6 +7,7 @@ import { SplitGroup } from '../../../src/renderer/features/cc-agent/SplitGroup';
 import { splitGroupStore } from '../../../src/renderer/features/cc-agent/splitGroupStore';
 import { SessionCard } from '../../../src/renderer/features/cc-agent/sidebar/SessionCard';
 import { SessionItem } from '../../../src/renderer/features/cc-agent/sidebar/SessionItem';
+import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import {
   addSessionAttention,
@@ -26,6 +27,7 @@ const fixtureWindow = window as unknown as {
   __finishFixtureTasks: () => void;
   __clearFixtureAttention: (id: string) => void;
   __startFixtureTask: (id: string) => void;
+  __setFixtureWorkerQuestion: (id: string, pending: boolean) => void;
   __openFixtureTask: (id: string | null) => void;
 };
 
@@ -69,6 +71,22 @@ fixtureWindow.__finishFixtureTasks = () => {
 fixtureWindow.__clearFixtureAttention = (id) => clearSessionAttention(id, { intent: 'explicit' });
 fixtureWindow.__startFixtureTask = (id) => markSessionStarting(id);
 
+const remoteDevice = 'fixture-device';
+const remoteRow = (id: string, title: string, extra: Partial<Session>) =>
+  ({ ...sessions[0], id, title, ...extra }) as Session;
+if (ctx.case === 'viewed') {
+  remoteProjectsStore.setDeviceSessions(remoteDevice, 'Studio', [
+    remoteRow('remote-lead', '整理发布清单', { orcaRole: 'lead' }),
+    remoteRow('worker-a', '核对文案', { orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' }),
+    remoteRow('worker-b', '核对截图', { orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' }),
+  ]);
+}
+const remoteLeads = remoteProjectsStore
+  .getVisibleMergedRemoteSessions()
+  .filter((session) => session.id === 'remote-lead');
+fixtureWindow.__setFixtureWorkerQuestion = (id, orcaHasPendingQuestion) =>
+  remoteProjectsStore.applyPatch(remoteDevice, id, { orcaHasPendingQuestion });
+
 if (ctx.case === 'strong' || ctx.case === 'list' || ctx.case === 'viewed') setStrongReminderEnabled(true);
 const showPanes = ctx.case !== 'list';
 if (showPanes && ctx.case !== 'settings') {
@@ -91,7 +109,7 @@ function Surface() {
   return (
     <div data-fixture-ready={ready ? '' : undefined} className="flex h-screen bg-sidebar">
       <aside className="flex w-[280px] shrink-0 flex-col gap-0.5 p-2">
-        {sessions.map((session) => (
+        {[...sessions, ...remoteLeads].map((session) => (
           <Row
             key={session.id}
             {...(ctx.case === 'list' ? { variant: 'list' as const } : {})}
@@ -106,7 +124,7 @@ function Surface() {
           />
         ))}
       </aside>
-      {showPanes && openId && (
+      {showPanes && openId && openId !== 'remote-lead' && (
         <main className="flex min-w-0 flex-1 flex-col bg-content-area">
           <SplitGroup activeSessionId={openId}>{null}</SplitGroup>
         </main>
