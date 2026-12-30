@@ -2587,6 +2587,7 @@ export interface SessionChatState {
   pendingTaskWake: number;
   pendingTaskWakeDuringTurn: number;
   pendingTaskWakeStarted: boolean;
+  awaitingContinuationStart?: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
@@ -7565,6 +7566,7 @@ export function handleStreamEvent(
         const finalized = finalizeStreamingInState(state);
         return {
           ...finalized,
+          awaitingContinuationStart: event.source === 'claude-code' && event.turnScope !== 'background',
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -7644,6 +7646,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        awaitingContinuationStart: false,
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -7831,6 +7834,7 @@ export function handleStreamEvent(
         isStreaming: false,
         activeTurnRetryText: null,
         continuationTurnClientId: null,
+        awaitingContinuationStart: false,
         queueAbortPending: false,
         streamingText: '',
         ...permissionCards([]),
@@ -8546,6 +8550,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
     taskUpdates: stoppedTasks,
+    awaitingContinuationStart: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -8695,7 +8700,7 @@ function applyBackgroundStatus(
 function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
-  opts?: { forceTurnStart?: boolean },
+  opts?: { forceTurnStart?: boolean; providerInitiatedTurn?: boolean },
 ): SessionChatState {
   if (isTurnContinuationBoundaryEvent(update) && update.isRunning === false) {
     return state;
@@ -8731,6 +8736,15 @@ function handleStatusUpdate(
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
+  const isContinuationStart =
+    update.isRunning && state.awaitingContinuationStart === true && opts?.providerInitiatedTurn === true;
+  const startsWake = state.pendingTaskWake > 0 && (
+    isTurnStart ||
+    (isContinuationStart && !state.turnStoppedByUser && hasBackgroundAgentWork(update.sessionId, state))
+  );
+  const wakeFailedBeforeStart =
+    isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning &&
+    state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
 
   const tu = isTurnStart
     ? 0
@@ -8768,15 +8782,10 @@ function handleStatusUpdate(
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
-    pendingTaskWake: isTurnStart ? Math.max(0, state.pendingTaskWake - 1) : isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning && state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted
-        ? Math.max(0, state.pendingTaskWake - 1) :
-      state.pendingTaskWake,
-    pendingTaskWakeDuringTurn: isTurnStart ? 0 : isTurnComplete && state.pendingTaskWakeDuringTurn > 0
-        ? 0 :
-      state.pendingTaskWakeDuringTurn,
-    pendingTaskWakeStarted: isTurnStart && state.pendingTaskWake > 0 ? true :
-      isTurnComplete ? false :
-      state.pendingTaskWakeStarted,
+    awaitingContinuationStart: update.isRunning && !isTurnStart && !isContinuationStart && state.awaitingContinuationStart,
+    pendingTaskWake: startsWake || wakeFailedBeforeStart ? state.pendingTaskWake - 1 : state.pendingTaskWake,
+    pendingTaskWakeDuringTurn: isTurnStart || startsWake || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
+    pendingTaskWakeStarted: startsWake || (!isTurnComplete && state.pendingTaskWakeStarted),
     turnStoppedByUser: isTurnStart ? false : state.turnStoppedByUser,
     agentStatus: {
       status: update.status,
@@ -9710,7 +9719,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               && event.hostTurn.seq > s.lastHostTurn.seq,
           );
           const next = recordHostTurn(
-            handleStatusUpdate(s, update, { forceTurnStart: advancedHostTurn }),
+            handleStatusUpdate(s, update, {
+              forceTurnStart: advancedHostTurn,
+              providerInitiatedTurn: event.source === 'claude-code' && data.providerInitiatedTurn === true,
+            }),
             event.hostTurn,
           );
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
@@ -15149,6 +15161,7 @@ function reloadMessages(
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
+      awaitingContinuationStart: false,
       turnStoppedByUser: false,
       historyLoaded: false,
       hasMoreMessages: false,
@@ -18383,6 +18396,7 @@ function stopSession(
       ...retainedAsync,
       pendingPlanReview: null,
       taskUpdates: stopRunningAgentTasks(s.taskUpdates, 'wake'),
+      awaitingContinuationStart: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -18964,6 +18978,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
           || (message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId)),
       ),
       taskUpdates: new Map(),
+      awaitingContinuationStart: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -19446,9 +19461,7 @@ function answerUserQuestion(
         imageFiles.length ? imageFiles : undefined,
         skippedKeys,
         Boolean(options.onOutcome),
-      ).finally(() => options.onOutcome?.(
-        hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'accepted',
-      ));
+      ).then((outcome) => options.onOutcome?.(outcome));
       return;
     }
   }
@@ -19640,10 +19653,10 @@ async function sendProtectedQuestionSupplement(
   attachments?: AttachedFile[],
   skippedKeys?: string[],
   silent = false,
-): Promise<void> {
+): Promise<InteractionOutcome> {
   const state = getOrCreateState(sessionId);
   const protectedQuestion = state.protectedAskUser;
-  if (protectedQuestion?.pending.requestId !== requestId) return;
+  if (protectedQuestion?.pending.requestId !== requestId) return 'ended';
   const rawImageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
   const hasAttachments = rawImageFiles.length > 0;
   const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers,
@@ -19654,7 +19667,7 @@ async function sendProtectedQuestionSupplement(
     syncAskUserDraftAttachmentUrls();
   };
   const key = questionDecisionInFlightKey(sessionId, requestId);
-  if (questionDecisionsInFlight.has(key)) return;
+  if (questionDecisionsInFlight.has(key)) return 'unconfirmed';
   questionDecisionsInFlight.add(key);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
@@ -19663,11 +19676,12 @@ async function sendProtectedQuestionSupplement(
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
     getStickySessionDeviceId(sessionId) === origin &&
     sessions.get(sessionId)?.protectedAskUser?.pending.requestId === requestId;
+  const unconfirmedOutcome = () => hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'ended';
   try {
     const materializedAttachments = hasAttachments
       ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
       : undefined;
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     const decisionAttachments = materializedAttachments?.length
       ? serializeAskUserImageAttachments(materializedAttachments)
       : undefined;
@@ -19719,7 +19733,7 @@ async function sendProtectedQuestionSupplement(
         return raw;
       }, requestId,
     );
-    if (!current()) return;
+    if (!current()) return resolvedLocally ? 'accepted' : unconfirmedOutcome();
     if (!needsSupplement) {
       bumpInteractionReconcileEpoch(sessionId);
       const winningAnswers = resolvedLocally ? { ...answers } : settledAnswersFromDb?.answers;
@@ -19753,9 +19767,9 @@ async function sendProtectedQuestionSupplement(
           : {}),
       }));
       syncAskUserDraftAttachmentUrls();
-      return;
+      return resolvedLocally ? 'accepted' : 'ended';
     }
-    if (!text && !materializedAttachments?.length) { clear(); return; }
+    if (!text && !materializedAttachments?.length) { clear(); return 'ended'; }
     const session = await getSessionFor(sessionId);
     const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers, { hasAttachments });
     const digestSource = materializedAttachments?.length
@@ -19763,7 +19777,7 @@ async function sendProtectedQuestionSupplement(
       : answerText;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(digestSource));
     const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     const queued = buildQueuedMessage(sessionId,
       formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
       session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, { planMode: false },
@@ -19782,32 +19796,34 @@ async function sendProtectedQuestionSupplement(
         }));
       if (steered === true) {
         if (current()) clear();
-        return;
+        return 'accepted';
       }
       if (steered !== false) throw new Error('Supplement receipt unavailable');
     }
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
         && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
       projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
-    if (!current()) return;
+    if (!current()) return unconfirmedOutcome();
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
+    return 'accepted';
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
-      if (silent) return;
+      if (silent) return 'unconfirmed';
       if (isModelImageInputUnsupportedError(error)) {
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       } else {
         toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
       }
     }
+    return unconfirmedOutcome();
   } finally {
     questionDecisionsInFlight.delete(key);
   }

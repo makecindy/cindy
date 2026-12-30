@@ -1,12 +1,12 @@
 {
   "desktop:mcp:authorize": "f5d7954f3bce57ae",
   "desktop:mcp:disconnect": "46dd2a3af2aa0caa",
-  "maker:mcp:custom:create": "7d4c104828e9dc66",
+  "maker:mcp:custom:create": "62a7e1359d9dfddd",
   "maker:mcp:custom:delete": "0a0492751c72f76e",
-  "maker:mcp:custom:list": "2e2a2c25160c3f1e",
-  "maker:mcp:custom:list:v2": "7900291e49c776ea",
+  "maker:mcp:custom:list": "f97aeb54d7f3605f",
+  "maker:mcp:custom:list:v2": "4c46fd1c00e585d7",
   "maker:mcp:custom:refresh": "7f31829b2d0b5f7b",
-  "maker:mcp:custom:update": "3ed8617b86c6c043",
+  "maker:mcp:custom:update": "079089947d6d3982",
   "maker:mcp:duplicates:choose": "b98525e6b15e8015",
   "maker:mcp:duplicates:list": "455e596978b9d85d"
 }

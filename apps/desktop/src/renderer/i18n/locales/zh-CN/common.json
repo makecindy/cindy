@@ -12347,6 +12347,7 @@
         "server": "服务器出错，请稍后重试。",
         "network": "连接失败，请检查网络和地址。"
       },
+      "headersUnreadable": "已保存的请求头无法在此设备上读取。请编辑并重新填写请求头，或删除该服务器。",
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {
@@ -12372,6 +12373,7 @@
         "tokenSaved": "已保存",
         "tokenHelp": "用于鉴权：Claude 会作为 Authorization: Bearer 头发送；Codex 仅支持 Bearer 型鉴权。",
         "headers": "请求头（可选）",
+        "headersUnreadableHelp": "已保存的请求头无法在此设备上读取。填写新请求头并保存可覆盖恢复；留空保存将保留原加密数据。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "添加请求头",
@@ -21189,6 +21191,7 @@
       "openModelFailed": "打开模型失败",
       "modelLoading": "正在加载 3D 模型…",
       "modelLoadFailed": "加载 3D 模型失败",
+      "modelRemoteOnly": "3D 模型目前只能在任务所在的电脑上旋转查看。",
       "videoCopied": "视频已复制",
       "copyVideo": "复制视频",
       "revealVideo": "打开视频所在目录",
@@ -21198,6 +21201,11 @@
       "audioDescriptionCopied": "描述已复制",
       "revealAudio": "打开音频所在目录",
       "audioUnavailable": "音频不可用",
+      "audioLoading": "正在加载音频，点击可取消",
+      "audioSlow": "网络较慢，仍在加载…",
+      "audioUnreachable": "连不上任务所在的电脑，等它上线后再重试。",
+      "audioMissing": "任务所在的电脑上已经没有这个音频文件了。",
+      "audioLoadFailed": "音频没能加载出来。",
       "audioUntitled": "未命名",
       "soundEffectUntitled": "未命名音效",
       "revealSoundEffect": "打开音效所在目录"
