@@ -1,5 +1,6 @@
 import { generationCapabilities, previousModelGenerations } from './modelGeneration.js';
 import { MODEL_NATIVE_APIS } from './modelAccessBean.js';
+import { registryModelIdentity } from './registryModelIdentity.js';
 import type { CatalogModel } from "./types.js";
 import type {
   ModelRegistry,
@@ -255,14 +256,15 @@ export function resolveModelMetadata(
           catalogDefaults,
           providerDefaults,
         );
+  const identity = registry ? registryModelIdentity(registry) : undefined;
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
     ...previousModelGenerations(ids.at(-1)!, registry?.baseModels?.flatMap(model =>
-      [model.id, ...model.aliases].map(id => ({ id, defaults: model.defaults }))) ?? [], model => model.id)
+      [model.id, ...model.aliases].map(id => ({ id, defaults: model.defaults }))) ?? [], model => model.id, identity)
       .map(model => generationCapabilities(model.defaults)),
     ...previousModelGenerations(modelId,
       registry?.models.flatMap(entry => entry.routes
         .filter(route => route.providerId === providerId && (!agent || agent === 'pi' || route.agents.includes(agent as never)))
-        .map(route => ({ entry, route }))) ?? [], candidate => candidate.route.modelId)
+        .map(route => ({ entry, route }))) ?? [], candidate => candidate.route.modelId, identity)
       .map(({ entry, route }) => generationCapabilities(registryEntryDefaults(registry!, entry, route, agent))),
   );
   const inheritedLiveWindow = live?.[inheritedContextWindow] === true;

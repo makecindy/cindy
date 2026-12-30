@@ -5,7 +5,8 @@ import { isChatEligible } from '../classification.js';
 import { BUNDLED_CATALOG } from '../builtin.js';
 import { providerModelGenerationRecord, providerModelMetadata, providerModelRecord, providerPresetModelRecord, providerModelAdapterId } from '../providerModelCatalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
-import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
+import { mergeDiscoveredRuntimeModels, resolveModelMetadata } from '../modelMetadataLayers.js';
+import { registryModelIdentity } from '../registryModelIdentity.js';
 import type { ModelRegistry } from '../modelAccessBean.js';
 import type { ProviderRuntimeModelConfig, ProviderWireProtocol } from '../types.js';
 
@@ -621,6 +622,208 @@ describe('dated model snapshot inheritance', () => {
       const model = provider.models[agent]![0]!;
       expect(model.api, `${presetId}/${agent}`).toBe(expectedApi);
       if (agent === 'pi') expect(model.piApi, `${presetId}/pi`).toBe(expectedApi);
+    }
+  });
+
+  it('respects published modelIdentity exact IDs during capability inheritance across public, local, and metadata paths', () => {
+    const baseRegistry: ModelRegistry = {
+      schemaVersion: 6,
+      updatedAt: '2026-12-30T00:00:00Z',
+      baseModels: [
+        {
+          id: 'private-1',
+          aliases: [],
+          defaults: {
+            contextWindow: 2_048_000,
+            efforts: ['low', 'high', 'max'],
+            defaultEffort: 'high',
+            supportsImageInput: true,
+          },
+        },
+      ],
+      models: [
+        {
+          id: 'private-1',
+          name: 'Private 1',
+          modelRef: 'private-1',
+          nativeApi: 'openai-completions',
+          routes: [
+            {
+              providerId: 'demo',
+              modelId: 'private-1',
+              agents: ['claude-code', 'codex'],
+            },
+          ],
+        },
+      ],
+    };
+
+    const exactIdentityRegistry: ModelRegistry = {
+      ...baseRegistry,
+      modelIdentity: {
+        families: [
+          { id: 'private-base', label: 'Private Base', ids: ['private-1'] },
+          { id: 'private-1214', label: 'Private 1214', ids: ['private-1-1214'] },
+        ],
+      },
+    };
+
+    const buildWithRegistry = (
+      modelRegistry: ModelRegistry,
+      models: ProviderRuntimeModelConfig[],
+    ) => {
+      const runtime = {
+        baseUrl: 'https://demo.example/v1',
+        wireProtocol: 'openai-chat' as const,
+        models,
+      };
+      return buildUserProvider(
+        {
+          id: 'demo',
+          name: 'Demo',
+          runtimes: { 'claude-code': runtime, codex: runtime, pi: runtime },
+        },
+        { modelRegistry },
+      );
+    };
+
+    const inheritedWithoutExactRule = buildWithRegistry(baseRegistry, [
+      { id: 'private-1-1214', name: 'Private 1 1214' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      expect(inheritedWithoutExactRule.models[agent]![0]).toMatchObject({
+        contextWindow: 2_048_000,
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+        supportsImageInput: true,
+      });
+    }
+
+    const isolatedFromPublic = buildWithRegistry(exactIdentityRegistry, [
+      { id: 'private-1-1214', name: 'Private 1 1214' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = isolatedFromPublic.models[agent]![0]!;
+      expect(model.contextWindow, `public/${agent}`).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+      expect(model.efforts, `public/${agent}`).toEqual([]);
+      expect(model.supportsImageInput, `public/${agent}`).toBeUndefined();
+    }
+
+    const isolatedFromLocal = buildWithRegistry(exactIdentityRegistry, [
+      {
+        id: 'private-1',
+        name: 'Private 1',
+        discoveredMetadata: {
+          contextWindow: 2_048_000,
+          efforts: ['low', 'high', 'max'],
+          supportsImageInput: true,
+        },
+      },
+      { id: 'private-1-1214', name: 'Private 1 1214' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = isolatedFromLocal.models[agent]![1]!;
+      expect(model.contextWindow, `local/${agent}`).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+      expect(model.efforts, `local/${agent}`).toEqual([]);
+      expect(model.supportsImageInput, `local/${agent}`).toBeUndefined();
+    }
+
+    expect(
+      previousModelGenerations(
+        'private-1-1214',
+        ['private-1'],
+        id => id,
+        registryModelIdentity(exactIdentityRegistry),
+      ),
+    ).toEqual([]);
+    const resolvedMetadata = resolveModelMetadata(
+      exactIdentityRegistry,
+      'demo',
+      'private-1-1214',
+      undefined,
+      undefined,
+      'claude-code',
+    );
+    expect(resolvedMetadata.contextWindow).toBeUndefined();
+    expect(resolvedMetadata.efforts).toBeUndefined();
+    expect(resolvedMetadata.supportsImageInput).toBeUndefined();
+
+    const snapshotOfExactRegistry: ModelRegistry = {
+      ...exactIdentityRegistry,
+      baseModels: [
+        ...exactIdentityRegistry.baseModels!,
+        {
+          id: 'private-1-1214',
+          aliases: [],
+          defaults: {
+            contextWindow: 128_000,
+            efforts: ['low'],
+            defaultEffort: 'low',
+          },
+        },
+      ],
+      models: [
+        ...exactIdentityRegistry.models,
+        {
+          id: 'private-1-1214',
+          name: 'Private 1 1214',
+          modelRef: 'private-1-1214',
+          nativeApi: 'openai-completions',
+          routes: [
+            {
+              providerId: 'demo',
+              modelId: 'private-1-1214',
+              agents: ['claude-code', 'codex'],
+            },
+          ],
+        },
+      ],
+    };
+    const snapshotOfExact = buildWithRegistry(snapshotOfExactRegistry, [
+      { id: 'private-1-1214-20260101', name: 'Private 1 1214 Snapshot' },
+    ]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = snapshotOfExact.models[agent]![0]!;
+      expect(model.contextWindow, `exact-snapshot/${agent}`).toBe(128_000);
+      expect(model.efforts, `exact-snapshot/${agent}`).toEqual(['low']);
+      expect(model.supportsImageInput, `exact-snapshot/${agent}`).toBeUndefined();
+    }
+
+    const bailianPreset = BUNDLED_CATALOG.presets!.find(
+      candidate => candidate.id === 'aliyun-bailian-token-plan-cn',
+    )!;
+    const bundledRegistry = BUNDLED_CATALOG.modelRegistry!;
+    const bailianExactRegistry: ModelRegistry = {
+      ...bundledRegistry,
+      modelIdentity: {
+        ...bundledRegistry.modelIdentity,
+        families: [
+          ...(bundledRegistry.modelIdentity?.families ?? []),
+          { id: 'custom-ds-1214', label: 'Custom DS 1214', ids: ['deepseek-v4.1-flash-1214'] },
+        ],
+      },
+    };
+    const bailianIsolated = buildUserProvider(
+      {
+        id: 'fixture-bailian-exact',
+        name: 'Bailian Exact',
+        runtimes: Object.fromEntries(
+          (['claude-code', 'codex', 'pi'] as const).map(agent => [
+            agent,
+            {
+              ...bailianPreset.runtimes[agent]!,
+              catalogPresetId: 'aliyun-bailian-token-plan-cn',
+              models: [{ id: 'deepseek-v4.1-flash-1214', name: 'deepseek-v4.1-flash-1214' }],
+            },
+          ]),
+        ),
+      },
+      { presets: BUNDLED_CATALOG.presets, modelRegistry: bailianExactRegistry },
+    );
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = bailianIsolated.models[agent]![0]!;
+      expect(model.efforts, `bailian-exact/${agent}`).toEqual([]);
+      expect(model.reasoningRequired, `bailian-exact/${agent}`).toBeUndefined();
     }
   });
 });

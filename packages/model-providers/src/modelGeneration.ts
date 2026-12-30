@@ -1,5 +1,6 @@
 import { pickModelMetadata, type ModelMetadata } from './modelMetadataLayers.js';
 import { stripModelVendor } from './modelIdentityRules.js';
+import { bundledModelIdentity, type CatalogModelIdentity } from './registryModelIdentity.js';
 
 export type ModelSnapshotDate =
   | { kind: 'ymd'; value: number }
@@ -28,11 +29,41 @@ export function stripSnapshotDateSuffix(id: string): string {
   return parseSnapshotDateSuffix(id).base;
 }
 
-export function parseModelGeneration(id: string, prefix?: string) {
+function allowsDatedSnapshot(id: string, undatedId: string, identity: CatalogModelIdentity): boolean {
+  if (identity.matchAllowed(id, new Set([undatedId])) === undefined) return false;
+  return identity.recognizedFamily(id) === identity.recognizedFamily(undatedId);
+}
+
+export function snapshotBaseModelId(
+  id: string,
+  identity: CatalogModelIdentity = bundledModelIdentity(),
+): string | undefined {
+  const undated = stripSnapshotDateSuffix(id);
+  if (undated === id) return undefined;
+  if (!allowsDatedSnapshot(id, undated, identity)) return undefined;
+  const lower = id.toLowerCase();
+  const normalized = stripModelVendor(lower);
+  if (normalized !== lower) {
+    const normalizedUndated = stripSnapshotDateSuffix(normalized);
+    if (normalizedUndated !== normalized && !allowsDatedSnapshot(normalized, normalizedUndated, identity)) {
+      return undefined;
+    }
+  }
+  return undated;
+}
+
+export function parseModelGeneration(
+  id: string,
+  prefix?: string,
+  identity: CatalogModelIdentity = bundledModelIdentity(),
+) {
   const lower = id.toLowerCase();
   const normalized = stripModelVendor(lower);
   if (prefix && !normalized.startsWith(prefix)) return undefined;
-  const { base, snapshot } = parseSnapshotDateSuffix(normalized);
+  const parsed = parseSnapshotDateSuffix(normalized);
+  const keepSnapshotSuffix = parsed.snapshot !== undefined && snapshotBaseModelId(id, identity) === undefined;
+  const base = keepSnapshotSuffix ? normalized : parsed.base;
+  const snapshot = keepSnapshotSuffix ? undefined : parsed.snapshot;
   if (/^[a-z][a-z/-]*?\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)?[kmbt](?=[-_/.:]|$)/.test(base)) return undefined;
   const match = /^([a-z][a-z/-]*?)(\d{1,3}(?:[.-]\d{1,3}(?=[.-]|$))*)([^0-9].*|$)/.exec(base);
   if (!match) return undefined;
@@ -75,12 +106,17 @@ export function isPrecedingModelGeneration(
   if (!later.snapshot || earlier.snapshot.kind !== later.snapshot.kind) return false;
   return earlier.snapshot.value < later.snapshot.value;
 }
-export function previousModelGenerations<T>(id: string, candidates: readonly T[], getId: (candidate: T) => string): T[] {
-  const target = parseModelGeneration(id);
+export function previousModelGenerations<T>(
+  id: string,
+  candidates: readonly T[],
+  getId: (candidate: T) => string,
+  identity: CatalogModelIdentity = bundledModelIdentity(),
+): T[] {
+  const target = parseModelGeneration(id, undefined, identity);
   if (!target) return [];
   const earlier: { candidate: T; version: number[]; snapshot?: ModelSnapshotDate }[] = [];
   candidates.forEach(candidate => {
-    const source = parseModelGeneration(getId(candidate), target.prefix);
+    const source = parseModelGeneration(getId(candidate), target.prefix, identity);
     if (source && source.family === target.family && isPrecedingModelGeneration(source, target)) {
       earlier.push({ candidate, version: source.version, snapshot: source.snapshot });
     }

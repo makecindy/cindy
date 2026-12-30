@@ -1,6 +1,7 @@
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { isOpenRouterApiBaseUrl } from './modelDiscovery.js';
 import { previousModelGenerations } from './modelGeneration.js';
+import type { CatalogModelIdentity } from './registryModelIdentity.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
 import { declaredModelInterface } from './providerInterfaceRoutes.js';
@@ -149,7 +150,13 @@ export function providerModelRecord(
   return endpoint === catalogEndpoint ? matches[0] : { ...matches[0], upstream };
 }
 
-export function providerModelGenerationRecord(modelId: string, upstream: string, protocol?: ProviderWireProtocol | PiModelApi, presetId?: string): ProviderModelRecord | undefined {
+export function providerModelGenerationRecord(
+  modelId: string,
+  upstream: string,
+  protocol?: ProviderWireProtocol | PiModelApi,
+  presetId?: string,
+  identity?: CatalogModelIdentity,
+): ProviderModelRecord | undefined {
   const api = protocol === 'openai-chat' ? 'openai-completions' : protocol;
   if (!api) return undefined;
   const { catalog, generationRows, manufacturerGenerationRows } = getCatalogState();
@@ -161,7 +168,7 @@ export function providerModelGenerationRecord(modelId: string, upstream: string,
     .filter(row => row.execution.pi.api === api) : [];
   const candidates = [...manufacturerRows, ...presetRows, ...endpointRows];
   const previous = candidates.filter(row => row.id === modelId).at(-1)
-    ?? previousModelGenerations(modelId, candidates, row => row.id).at(-1);
+    ?? previousModelGenerations(modelId, candidates, row => row.id, identity).at(-1);
   if (!previous) return undefined;
   const { cost: _cost, execution, ...metadata } = previous;
   const { headers: _headers, ...parameters } = execution.pi;

@@ -10,6 +10,7 @@ import {
   type ModelSnapshotDate,
 } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { bundledModelIdentity, registryModelIdentity, type CatalogModelIdentity } from './registryModelIdentity.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
@@ -402,18 +403,25 @@ type PublicGenerationLayer = { version: number[]; snapshot?: ModelSnapshotDate; 
 
 const publicGenerationLayerCache = new WeakMap<
   ModelRegistry,
-  {
-    baseModels: ModelRegistry['baseModels'];
-    baseCount: number;
-    models: ModelRegistry['models'];
-    modelCount: number;
-    updatedAt: string;
-    layers: Map<string, PublicGenerationLayer[]>;
-  }
+  WeakMap<
+    CatalogModelIdentity,
+    {
+      baseModels: ModelRegistry['baseModels'];
+      baseCount: number;
+      models: ModelRegistry['models'];
+      modelCount: number;
+      updatedAt: string;
+      layers: Map<string, PublicGenerationLayer[]>;
+    }
+  >
 >();
 
-function publicGenerationLayersFor(source: ModelRegistry): Map<string, PublicGenerationLayer[]> {
-  const cached = publicGenerationLayerCache.get(source);
+function publicGenerationLayersFor(
+  source: ModelRegistry,
+  identity: CatalogModelIdentity,
+): Map<string, PublicGenerationLayer[]> {
+  let byIdentity = publicGenerationLayerCache.get(source);
+  const cached = byIdentity?.get(identity);
   const baseCount = source.baseModels?.length ?? 0;
   const modelCount = source.models.length;
   if (
@@ -431,7 +439,7 @@ function publicGenerationLayersFor(source: ModelRegistry): Map<string, PublicGen
     const protocol = resolveCatalogModelNativeApi(source, base.id);
     const metadata = generationCapabilities(base.defaults);
     for (const id of [base.id, ...base.aliases]) {
-      const generation = parseModelGeneration(id);
+      const generation = parseModelGeneration(id, undefined, identity);
       if (!generation) continue;
       const key = JSON.stringify([protocol, generation.family]);
       const bucket = layers.get(key) ?? [];
@@ -443,7 +451,11 @@ function publicGenerationLayersFor(source: ModelRegistry): Map<string, PublicGen
       layers.set(key, bucket);
     }
   }
-  publicGenerationLayerCache.set(source, {
+  if (!byIdentity) {
+    byIdentity = new WeakMap();
+    publicGenerationLayerCache.set(source, byIdentity);
+  }
+  byIdentity.set(identity, {
     baseModels: source.baseModels,
     baseCount,
     models: source.models,
@@ -535,6 +547,7 @@ export function buildUserProvider(
     const presetApis = new Set<ProviderRuntimeModelConfig['api']>(followsPreset ? presetRuntime.models.map(model => model.api ?? model.piApi) : []);
     const presetApi = presetApis.size === 1 ? [...presetApis][0] : undefined;
     const interfaceRegistry = options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry;
+    const modelIdentity = interfaceRegistry ? registryModelIdentity(interfaceRegistry) : bundledModelIdentity();
     const openCodeInferenceBase = preset?.id === 'opencode' ? 'https://opencode.ai/inference/openai/v1'
       : preset?.id === 'opencode-go' ? 'https://opencode.ai/inference/go/openai/v1' : undefined;
     const bundledOpenCodeRuntime = openCodeInferenceBase
@@ -558,7 +571,7 @@ export function buildUserProvider(
           .map(model => model.id.slice(0, -4))
       : [];
     const presetGenerationModels = followsPreset ? [...new Set(rt.models.flatMap(model =>
-      previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id),
+      previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id, modelIdentity),
     ))] : [];
     const generationModels = [...presetGenerationModels, ...rt.models];
     const resolvedModels = generationModels.map((storedModel) => {
@@ -648,7 +661,13 @@ export function buildUserProvider(
             ? providerPresetModelRecord(rt.catalogPresetId, m.id, undefined, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
           ?? (sameRoute && presetModelApi && (m.api === presetModelApi || (automaticApi && !m.interfaceUnavailable))
             ? providerPresetModelRecord(preset?.id, m.id, presetModelApi, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
-          ?? providerModelGenerationRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? presetFallbackApi ?? wire, followsPreset ? preset?.id : undefined)
+          ?? providerModelGenerationRecord(
+            m.id,
+            m.route?.baseUrl ?? resolvedBaseUrl,
+            m.api ?? m.piApi ?? presetFallbackApi ?? wire,
+            followsPreset ? preset?.id : undefined,
+            modelIdentity,
+          )
         : undefined;
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
       const discoveredApi = m.discoveredMetadata?.nativeApi;
@@ -674,7 +693,7 @@ export function buildUserProvider(
     type GenerationLayer = { version: number[]; snapshot?: ModelSnapshotDate; model?: ResolvedModel; metadata?: ModelMetadata };
     const groups = new Map<string, { family: string; shared: GenerationLayer[]; local: GenerationLayer[] }>();
     for (const model of resolvedModels) {
-      const generation = parseModelGeneration(model.m.id);
+      const generation = parseModelGeneration(model.m.id, undefined, modelIdentity);
       if (!generation) continue;
       const { m, protocol } = model;
       const endpoint = withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl);
@@ -684,7 +703,7 @@ export function buildUserProvider(
         const familyKey = JSON.stringify([protocol, generation.family]);
         const shared: GenerationLayer[] = [];
         for (const source of registrySources) {
-          const hit = publicGenerationLayersFor(source).get(familyKey);
+          const hit = publicGenerationLayersFor(source, modelIdentity).get(familyKey);
           if (hit) shared.push(...hit);
         }
         group = { family: generation.family, shared, local: [] };
@@ -745,7 +764,7 @@ export function buildUserProvider(
       const { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile } = resolved;
       const baseId = m.id.endsWith('[1m]') ? m.id.slice(0, -4) : m.id;
       const codingPlanDefaults = codingPlanModels.includes(baseId) && protocol === 'anthropic-messages' && followsCodingPlanRoute(m)
-        ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
+        ? [...previousModelGenerations(baseId, codingPlanModels, id => id, modelIdentity), baseId].map(id =>
             generationCapabilities(findBaseModel(interfaceRegistry, id)?.defaults))
         : [];
       const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
@@ -767,7 +786,7 @@ export function buildUserProvider(
       );
       const prior = priorGenerations.get(resolved);
       const importedGeneration = imported?.inheritedFrom && imported.execution.pi.api === protocol
-        ? parseModelGeneration(imported.inheritedFrom) : undefined;
+        ? parseModelGeneration(imported.inheritedFrom, undefined, modelIdentity) : undefined;
       if (prior) {
         const includeImport = importedGeneration?.family === prior.family &&
           isPrecedingModelGeneration(importedGeneration, prior);

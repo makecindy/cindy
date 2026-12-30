@@ -69,3 +69,7 @@ export function registryModelIdentity(registry: ModelRegistry): CatalogModelIden
   byRegistry.set(registry, identity);
   return identity;
 }
+
+export function bundledModelIdentity(): CatalogModelIdentity {
+  return registryModelIdentity(bundledRegistry);
+}

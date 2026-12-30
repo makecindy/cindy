@@ -1,7 +1,7 @@
 import bundled from '../catalog/model-registry.json';
 import { PI_MODEL_APIS } from './types.js';
 import { applyModelMetadata, mergeModelMetadata } from './modelMetadataLayers.js';
-import { stripSnapshotDateSuffix } from './modelGeneration.js';
+import { snapshotBaseModelId } from './modelGeneration.js';
 import { registryModelIdentity } from './registryModelIdentity.js';
 import { providerWireProtocolForApi } from './wireProtocol.js';
 import type { ModelRegistry, ModelRegistryEntry, ModelRegistryRoute, ModelInterfaceProfile, ModelInterfaceBinding } from './modelAccessBean.js';
@@ -89,32 +89,26 @@ function resolveModelInterfaces(
   if (unavailable) return { choices: [], declared };
   let fallbackMatch: { entry: ModelRegistryEntry; route: ModelRegistryRoute } | undefined;
   if (!match) {
-    const undatedModelId = stripSnapshotDateSuffix(modelId);
-    if (undatedModelId !== modelId) {
-      const predecessorModelId = registryModelIdentity(registry).matchAllowed(
-        modelId,
-        new Set([undatedModelId]),
-      );
-      if (predecessorModelId !== undefined) {
-        let fallbackInvalid = false;
-        for (let index = 0; index < models.length; index += 1) {
-          if (!(index in models)) continue;
-          const entry = models[index];
-          const routes = entry.routes;
-          for (let position = 0; position < routes.length; position += 1) {
-            if (!(position in routes)) continue;
-            const route = routes[position];
-            if (route.providerId !== presetId || route.modelId !== predecessorModelId) continue;
-            if (fallbackMatch || entry.status === 'retired') {
-              fallbackInvalid = true;
-              break;
-            }
-            fallbackMatch = { entry, route };
+    const predecessorModelId = snapshotBaseModelId(modelId, registryModelIdentity(registry));
+    if (predecessorModelId !== undefined) {
+      let fallbackInvalid = false;
+      for (let index = 0; index < models.length; index += 1) {
+        if (!(index in models)) continue;
+        const entry = models[index];
+        const routes = entry.routes;
+        for (let position = 0; position < routes.length; position += 1) {
+          if (!(position in routes)) continue;
+          const route = routes[position];
+          if (route.providerId !== presetId || route.modelId !== predecessorModelId) continue;
+          if (fallbackMatch || entry.status === 'retired') {
+            fallbackInvalid = true;
+            break;
           }
-          if (fallbackInvalid) break;
+          fallbackMatch = { entry, route };
         }
-        if (fallbackInvalid) fallbackMatch = undefined;
+        if (fallbackInvalid) break;
       }
+      if (fallbackInvalid) fallbackMatch = undefined;
     }
   }
   const profiles = registry.interfaceProfiles ?? [];
