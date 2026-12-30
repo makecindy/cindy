@@ -847,7 +847,8 @@ configureWindowsAtomicRename({
 const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
   ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
     resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot,
-    key => adoptDesktopCredentialKey(profileDir, key))
+    key => adoptDesktopCredentialKey(profileDir, key), async (profile, hostOwned) =>
+      (await import('./agent/profileCheckCore.js')).checkSharedProfile(profile, hostOwned))
   : undefined;
 const cutoverStartup = managedPhase && process.platform === 'win32'
   ? await captureCutoverStartup(profileDir, true, { enabled: true })

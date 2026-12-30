@@ -11,6 +11,8 @@ import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutov
 import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
 import * as bootIdentity from '../localDb/schemaMigrationBootIdentity';
 import { showStartupErrorBox } from '../desktopStartupLifecycle';
+import { explainRefusedEntry } from '../handoverFailureCore';
+import type { ProfileEntryKind } from '../managedProfileCheckCore';
 import { recoveryFailure, recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
 
 let profile: string;
@@ -28,6 +30,37 @@ async function launch(env: NodeJS.ProcessEnv = {}) {
   expect(authenticatedClientSingleton(profile, env)).toBeUndefined();
   return render(error);
 }
+
+it.each<[string, ProfileEntryKind, boolean]>([
+  ['owners/a/dialogues/d/run.sock', 'socket', true],
+  ['owners/a/bots/b/settings.json', 'link', true],
+  ['run.sock', 'socket', true],
+  ['owners/a/run.sock', 'pipe', true],
+  ['owners/a/dialogues', 'link', false],
+  ['settings.json', 'hard-link', false],
+  ['owners/a/cindy.db-wal', 'hard-link', false],
+  ['owners/a', 'link', false],
+  ['owners', 'link', false],
+  ['.', 'link', false],
+  ['../elsewhere/file', 'socket', false],
+  ['owners/a/bots', 'directory', false],
+  ['owners/a/bots/b/bot.json', 'file', false],
+])('names %s (%s) and only suggests moving what Cindy can do without', (name, kind, movable) => {
+  const error = recoveryFailure('VERIFY');
+  const file = join(profile, name);
+  explainRefusedEntry(error, profile, { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind, path: file });
+  expect(render(error).split('\n\n')).toEqual(movable
+    ? ['profileHandover.ENTRY_REFUSED', file, 'profileHandover.ENTRY_REFUSED_HELP', '[PH-VERIFY]']
+    : ['profileHandover.HANDOVER_UNVERIFIED', file, '[PH-VERIFY]']);
+});
+
+it('keeps the usual guidance when nothing in particular was found', () => {
+  const error = recoveryFailure('VERIFY');
+  explainRefusedEntry(error, profile, { ok: true });
+  explainRefusedEntry(error, profile, { ok: false, operation: 'check-profile', stage: 'timeout', code: 'UNKNOWN', kind: 'unknown' });
+  explainRefusedEntry(error, profile, { ok: false, operation: 'scan-profile', stage: 'read', code: 'ENOENT', kind: 'missing', path: join(profile, 'gone') });
+  expect(render(error)).toBe(expected('HANDOVER_UNVERIFIED', 'VERIFY'));
+});
 
 it('starts a packaged Linux dev desktop without preparing a Host cutover', () => {
   expect(linuxDesktopLaunchPaths(profile, 'dev', { handover: false })).toBeUndefined();
