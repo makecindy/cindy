@@ -1,4 +1,5 @@
 import { GroupManagement } from './groupManagement';
+import { normalizeBotGroupTopicTitle } from './protocol.generated';
 import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
@@ -35,7 +36,6 @@ import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
-import { normalizeBotGroupTopicTitle } from './protocol.generated';
 import { TaskTextStream } from './taskTextStream';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';

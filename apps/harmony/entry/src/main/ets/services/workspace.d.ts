@@ -137,9 +137,6 @@ export interface ViewState {
 export interface VoiceTerm { key: string; text: string; aliases: string[] }
 export interface DictionaryView { rows: VoiceTerm[]; available: boolean }
 export class Workspace {
-  directMessages(id:string):Promise<Row[]>;
-  topicRows():Promise<Row[]>;
-  topicAction(id:string,title?:string):Promise<void>;
   setNetworkUnavailable(value:boolean):void;
   beginCompanionCall():Promise<void>;
   endCompanionCall():Promise<void>;
@@ -180,6 +177,9 @@ export class Workspace {
   takeRoomFocus(key:string,thread:string):string;
   seenCompanionMessage(id:string,key:string,thread:string):void;
   openCompanion(key: string): Promise<void>;
+  directMessages(id:string):Promise<Row[]>;
+  topicRows():Promise<Row[]>;
+  topicAction(id:string,title?:string):Promise<void>;
   refreshCompanions(): Promise<void>;
   retryGroupProfile(): Promise<void>;
   messageLink(task: string, id: string): string;
