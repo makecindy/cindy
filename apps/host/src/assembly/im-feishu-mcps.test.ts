@@ -21,6 +21,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import type { ProfileHold } from '../agent/profile-hold.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { connectProvider, createHarness, type CallerHarnessOptions } from '../test-support/im-channel-mcp-harness.js';
 import { createHostImChannelCaller } from './im-channel-caller.js';
 import { createHostFeishuMcpProviders, type HostFeishuMcpPorts } from './im-feishu-mcps.js';
@@ -122,7 +123,8 @@ async function openDatabase(t: TestContext, root: string, sessionIds: string[] =
   return opened.db;
 }
 
-test('a group member can answer in the current chat and send only files from the task folder', async t => {
+test('a group member can answer in the current chat and send only files from the task folder', async context => {
+  const t = lifoCleanup(context);
   const { h, workDir, outsideDir, bot, connect } = await setup(t);
   const feishu = createFakeFeishu('personal');
   const inside = path.join(workDir, 'note.txt');
@@ -155,7 +157,8 @@ test('a group member can answer in the current chat and send only files from the
   assert.deepEqual(h.authorizePathCalls, []);
 });
 
-test('the bound user needs approval for files outside the task folder and remote tasks cannot send local files', async t => {
+test('the bound user needs approval for files outside the task folder and remote tasks cannot send local files', async context => {
+  const t = lifoCleanup(context);
   const { h, workDir, outsideDir, bot, connect } = await setup(t);
   const feishu = createFakeFeishu('personal');
   const outside = path.join(outsideDir, 'chart.png');
@@ -184,7 +187,8 @@ test('the bound user needs approval for files outside the task folder and remote
   assert.equal(feishu.calls.filter(call => call.method === 'sendFile').length, 1);
 });
 
-test('guests, Desktop taking over, an account change and the end of the turn all stop the tools', async t => {
+test('guests, Desktop taking over, an account change and the end of the turn all stop the tools', async context => {
+  const t = lifoCleanup(context);
   const { h, bot, connect } = await setup(t);
   const feishu = createFakeFeishu('personal');
   const tools = await connect(bot);
@@ -209,7 +213,8 @@ test('guests, Desktop taking over, an account change and the end of the turn all
   assert.equal(feishu.calls.some(call => call.method === 'sendText'), false);
 });
 
-test('a desktop task reaches the bound user and a companion only uses its own bot', async t => {
+test('a desktop task reaches the bound user and a companion only uses its own bot', async context => {
+  const t = lifoCleanup(context);
   const personal = createFakeFeishu('personal');
   const buddy = createFakeFeishu('buddy');
   let companion: FeishuIM | null = buddy.im;
@@ -261,7 +266,8 @@ test('a desktop task reaches the bound user and a companion only uses its own bo
   assert.equal(personal.calls.length, 2);
 });
 
-test('a task started before Feishu connects still has the tool, and it says there is no one to write to', async t => {
+test('a task started before Feishu connects still has the tool, and it says there is no one to write to', async context => {
+  const t = lifoCleanup(context);
   const { root, bot, h, connect } = await setup(t);
   assert.equal(bot.isEnabled?.(h.context), true);
   await openDatabase(t, root, ['sess-1']);
@@ -270,7 +276,8 @@ test('a task started before Feishu connects still has the tool, and it says ther
   assert.equal(reply.body.errorCode, 'NO_CHAT_CONTEXT');
 });
 
-test('past messages stay in the current group and stop for guests and after Desktop takes over', async t => {
+test('past messages stay in the current group and stop for guests and after Desktop takes over', async context => {
+  const t = lifoCleanup(context);
   const { h, root, history, connect } = await setup(t);
   const db = await openDatabase(t, root);
   const insert = db.prepare(`INSERT INTO hook_group_messages
