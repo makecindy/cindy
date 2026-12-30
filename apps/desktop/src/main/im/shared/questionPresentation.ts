@@ -44,7 +44,9 @@ export async function presentImQuestion(args: {
   const im = output.im;
   const initialStatus = im.getStatus?.();
   let revoked = false;
-  const current = () => !revoked && args.current() && (initialStatus?.kind !== 'connected'
+  let paused = false;
+  let resumeKey: string | undefined;
+  const current = () => !revoked && !paused && args.current() && (initialStatus?.kind !== 'connected'
     || im.getStatus?.().kind === 'connected' && (im.getStatus() as { appId?: string }).appId === initialStatus.appId);
   const code = `Q${randomBytes(4).toString('hex')}`;
   const entries = pending.get(im) ?? new Set<Pending>();
@@ -82,9 +84,16 @@ export async function presentImQuestion(args: {
       : card.click(event.buttonId, event.actorIsOwner)).catch(args.warn);
   }) : () => {};
   const unsubscribeStatus = im.onStatusChange?.(status => {
-    if (['idle', 'offline', 'conflict', 'error'].includes(status.kind)
-      || (status.kind === 'connected' && initialStatus?.kind === 'connected' && status.appId !== initialStatus.appId)) {
+    if (status.kind === 'connecting') return;
+    const key = 'resumeKey' in status ? status.resumeKey : undefined;
+    if (status.kind !== 'connected' && key !== undefined) {
+      resumeKey ??= key; paused = true;
+    } else if (status.kind !== 'connected'
+      || (resumeKey !== undefined && key !== resumeKey)
+      || (initialStatus?.kind === 'connected' && status.appId !== initialStatus.appId)) {
       revoked = true; entries.delete(entry); unsubscribe();
+    } else {
+      paused = false;
     }
   });
   const cleanup = () => { entries.delete(entry); unsubscribe(); unsubscribeStatus?.(); };
