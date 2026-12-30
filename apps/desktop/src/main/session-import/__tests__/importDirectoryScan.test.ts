@@ -81,6 +81,7 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(cwd: string) {
+      this.emit('message', { started: true });
       sent.push(cwd);
       if (!recover && cwd === 'failed-helper') {
         queueMicrotask(() => {
@@ -134,6 +135,7 @@ it('retries timed-out Windows directories when a forced scan joins an in-flight 
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(cwd: string) {
+      this.emit('message', { started: true });
       sent.push(cwd);
       if (recover) queueMicrotask(() => this.emit('message', { exists: true, worktreeRoot: null }));
     }
@@ -162,6 +164,7 @@ it('caches unconfirmed Windows directories until a rescan verifies them despite 
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(cwd: string) {
+      this.emit('message', { started: true });
       if (cwd === gone) this.emit('message', { exists: false, worktreeRoot: null });
       else setTimeout(() => this.emit('message', { exists: true, worktreeRoot: null }), delays.shift());
     }
@@ -198,6 +201,7 @@ it('retains confirmed existence when Git lookup stalls and gives an unresolved f
       return true;
     }
     postMessage(cwd: string) {
+      this.emit('message', { started: true });
       this.started = Date.now();
       this.lastRequest = cwd;
       if (cwd === 'git-stalled') this.emit('message', { partial: { exists: true, worktreeRoot: null } });
@@ -233,4 +237,26 @@ it('lists no other-tool sessions in an isolated development sandbox unless host 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it('keeps directories confirmed when the helper process itself starts slowly', async () => {
+  vi.useFakeTimers();
+  const folders = ['first', 'second'];
+  fixtures.sessions = folders.map(cwd => ({
+    source: 'codex', sourceSessionId: cwd, cwd, title: cwd, createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }));
+  class Child extends EventEmitter {
+    kill() { return true; }
+    postMessage() {
+      setTimeout(() => {
+        this.emit('message', { started: true });
+        this.emit('message', { exists: true, worktreeRoot: null });
+      }, 6000);
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  const scan = scanImportSources();
+  await vi.runAllTimersAsync();
+  expect((await scan).candidates.map(c => c.missingDir)).toEqual([false, false]);
 });

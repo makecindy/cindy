@@ -26,6 +26,6 @@ export async function scanCandidateDirectories(
         if (info?.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
       }
     }
-  }, force);
+  }, { waitForSlowDirectory: force });
   await Promise.all([consume(), consume()]);
 }

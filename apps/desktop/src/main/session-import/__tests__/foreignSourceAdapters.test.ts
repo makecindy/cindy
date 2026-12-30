@@ -62,6 +62,7 @@ function mockProjectDecoder(onRequest: (project: string) => string | null | unde
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(request: { encodedProject: string }) {
+      this.emit('message', { started: true });
       const cwd = onRequest(request.encodedProject);
       if (cwd !== undefined) queueMicrotask(() => this.emit('message', cwd));
     }

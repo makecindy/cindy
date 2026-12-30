@@ -13,7 +13,7 @@ import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import { checkImportDirectory } from './checkImportDirectory.js';
+import { withImportDirectoryCheck } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
@@ -584,19 +584,19 @@ async function runJob(job: Job): Promise<void> {
     return true;
   });
   const directories = new Map<string, Promise<boolean | null>>();
-  const checkDirectory = (cwd: string) => {
-    const known = directories.get(cwd);
-    if (known) return known;
-    const pending = checkImportDirectory(cwd, job.controller.signal);
-    directories.set(cwd, pending);
-    return pending;
-  };
-  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => withImportDirectoryCheck(signal, async check => {
+    const checkDirectory = (cwd: string) => {
+      const known = directories.get(cwd);
+      if (known) return known;
+      const pending = check(cwd);
+      directories.set(cwd, pending);
+      return pending;
+    };
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (signal.aborted || !importAdmitted(job)) return;
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
-  });
+  }));
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
   if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {

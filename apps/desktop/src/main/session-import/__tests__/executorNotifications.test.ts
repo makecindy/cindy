@@ -45,7 +45,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
-vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
+vi.mock('../checkImportDirectory.js', () => ({
+  withImportDirectoryCheck: (_signal: AbortSignal, run: (check: typeof h.checkDirectory) => Promise<void>) => run(h.checkDirectory),
+}));
 vi.mock('../../localDb/dialogueWorkspace.js', async original => ({
   ...await original<typeof import('../../localDb/dialogueWorkspace.js')>(),
   ensureDialogueWorkspaceDirAsync: async (sessionId: string, nowMs: number, onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void) => {
