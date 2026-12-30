@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
     "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
     "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。",
-    "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。"
+    "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。",
+    "WINDOW_DATA_COPY_FAILED": "未能带入原来的窗口资料（内嵌浏览器登录、界面设置、草稿和窗口位置等）。原目录里的资料完好无损。可以重试，或先不带过去直接打开 Cindy。",
+    "WINDOW_DATA_COPY_RETRY": "重试",
+    "WINDOW_DATA_COPY_SKIP": "先不带过去",
+    "WINDOW_DATA_COPY_CANCEL": "退出"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -19799,6 +19803,7 @@
       "credentialSwitchDeferred": "模型来源已切换，将在当前任务结束后生效。",
       "effortRuntimeDirty": "推理强度还在更新，稍等一下再发送",
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
+      "clearNotDelivered": "没有清空，请重新执行。",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",

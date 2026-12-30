@@ -2,7 +2,7 @@ import { HostConnectionNotice } from '@/components/HostConnectionNotice';
 import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
-import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { syncHostModelFavoritesForActiveOwner, useModelFavoritesHost } from './state/useModelFavoritesHost';
 import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
@@ -31,11 +31,7 @@ import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginFirstLaunchLightGateBridge } from '@/components/login/LoginFirstLaunchLightGateBridge';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
 import { StartupLogSupport } from '@/components/log-support/StartupLogSupport';
-import {
-  getSecondaryWindowAssignment,
-  isPrewarmedSecondaryWindowQuery,
-  isSecondaryWindow,
-} from '@/lib/secondaryWindow';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPluginCatalog';
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
@@ -223,9 +219,6 @@ function MakerBootstrap() {
 
   useEffect(() => {
     const stopCatalogRecovery = startLocalCatalogRecovery();
-    if (!isPrewarmedSecondaryWindowQuery() && !getSecondaryWindowAssignment()) {
-      makerChatStore.syncActiveTurnsFromMain();
-    }
     const refresh = () => {
       void refreshLocalCatalogSnapshot();
     };
@@ -247,6 +240,10 @@ function MakerBootstrap() {
       locale: effectiveLocale });
   }, [canEnterApp, mode, dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, effectiveLocale]);
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
+  useEffect(() => {
+    if (window.electronAPI?.hostClientMode !== true) return;
+    void syncHostModelFavoritesForActiveOwner(true);
+  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
 }
 
