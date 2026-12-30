@@ -22,9 +22,9 @@ require(input.tsx);
 const { desktopCredentialKey } = require(input.credentialKey);
 app.setPath('userData', input.userData);
 if (app.dock) app.dock.hide();
+const checks = [];
+let created = 0;
 async function run() {
-  const checks = [];
-  let created = 0;
   const credential = desktopCredentialKey(app.getName(), async () => {
     created += 1;
     await app.whenReady();
@@ -38,7 +38,7 @@ async function run() {
   const open = key => decryptOsCryptBytes(sealed, key, MAC_OS_CRYPT_PREFIX).toString('utf8');
   return { appName: app.getName(), created, checks, opened: [open(first), open(again)] };
 }
-run().then(result => ({ result }), error => ({ error: String(error && error.stack || error) })).then(outcome => {
+run().then(result => ({ result }), error => ({ error: String(error && error.stack || error), created, checks })).then(outcome => {
   fs.writeFileSync(input.receipt, JSON.stringify(outcome));
   app.exit(outcome.error ? 1 : 0);
 });
