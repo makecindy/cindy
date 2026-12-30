@@ -2146,6 +2146,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             && reportRevisionAncestors(candidate).has(report.id),
         );
         const matchingCorrections: OrcaTeamMessageRecord[] = [];
+        let affectedCorrectionCount = 0;
+        let lastCoveringRevision: OrcaTeamMessageRecord | null = null;
+        let lastCoveringRevisionIdx = -1;
         for (const corr of validCorrections) {
           if (corr.deliveryStatus === 'rejected' && !report.references?.reviewNotices?.[corr.id]) {
             continue;
@@ -2154,50 +2157,80 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             continue;
           }
           const ancestors = correctionAncestors(corr);
-          let affects = false;
+          const affectedAdoptedIds = new Set<string>();
           for (const anc of ancestors) {
             if (adoptedSet.has(anc)) {
-              affects = true;
-              break;
+              affectedAdoptedIds.add(anc);
             }
           }
-          if (!affects) continue;
+          if (affectedAdoptedIds.size === 0) continue;
+          affectedCorrectionCount += 1;
+          const corrCanonicalId = canonicalId(corr.id);
           const corrIdx = indexById.get(corr.id) ?? -1;
-          const coveredByRevision = supersedingReports.some((rev) => {
-            const revIdx = indexById.get(rev.id) ?? -1;
-            const afterCorr = rev.createdAt > corr.createdAt || (rev.createdAt === corr.createdAt && revIdx > corrIdx);
-            if (!afterCorr) return false;
-            if (rev.adoptedMessageIds.length === 0) return true;
+          const coveringRevision = supersedingReports.find((rev) => {
+            if (rev.adoptedMessageIds.length === 0) return false;
             const revAdopted = new Set<string>();
             for (const id of rev.adoptedMessageIds) {
               revAdopted.add(id);
               revAdopted.add(canonicalId(id));
             }
-            if (revAdopted.has(corr.id) || revAdopted.has(canonicalId(corr.id))) {
+            if (revAdopted.has(corr.id) || revAdopted.has(corrCanonicalId)) {
               return true;
+            }
+            let revKeepsStaleAffected = false;
+            for (const affectedId of affectedAdoptedIds) {
+              if (revAdopted.has(affectedId)) {
+                revKeepsStaleAffected = true;
+                break;
+              }
             }
             for (const adoptedId of revAdopted) {
               const adoptedRec = messagesById.get(adoptedId);
-              if (adoptedRec && correctionAncestors(adoptedRec).has(corr.id)) {
+              if (!adoptedRec) continue;
+              const adoptedAncestors = correctionAncestors(adoptedRec);
+              if (adoptedAncestors.has(corr.id) || adoptedAncestors.has(corrCanonicalId)) {
                 return true;
               }
-            }
-            for (const anc of ancestors) {
-              if (revAdopted.has(anc)) {
-                return false;
+              if (
+                !revKeepsStaleAffected
+                && adoptedRec.channelKind === 'peer'
+                && adoptedRec.messageKind === 'correction'
+                && adoptedRec.senderSessionId === corr.senderSessionId
+              ) {
+                const adoptedIdx = indexById.get(adoptedRec.id) ?? -1;
+                const adoptedAtOrAfterCorr =
+                  adoptedRec.createdAt > corr.createdAt
+                  || (adoptedRec.createdAt === corr.createdAt && adoptedIdx > corrIdx);
+                if (adoptedAtOrAfterCorr) {
+                  for (const affectedId of affectedAdoptedIds) {
+                    if (adoptedAncestors.has(affectedId)) {
+                      return true;
+                    }
+                  }
+                }
               }
             }
-            return true;
+            return false;
           });
-          if (!coveredByRevision) {
+          if (!coveringRevision) {
             matchingCorrections.push(corr);
+          } else {
+            const revIdx = indexById.get(coveringRevision.id) ?? -1;
+            if (revIdx >= lastCoveringRevisionIdx) {
+              lastCoveringRevisionIdx = revIdx;
+              lastCoveringRevision = coveringRevision;
+            }
           }
         }
         const latestSuperseding = supersedingReports.at(-1) ?? null;
+        const resolvedByReport =
+          matchingCorrections.length === 0
+            ? (affectedCorrectionCount > 0 ? lastCoveringRevision : latestSuperseding)
+            : null;
         results.push({
           report,
           pendingCorrections: matchingCorrections,
-          resolvedByReportId: matchingCorrections.length === 0 && latestSuperseding ? latestSuperseding.id : null,
+          resolvedByReportId: resolvedByReport ? resolvedByReport.id : null,
         });
       }
       return results;

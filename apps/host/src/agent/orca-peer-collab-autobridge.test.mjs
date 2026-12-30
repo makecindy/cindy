@@ -7320,3 +7320,269 @@ test('Host resume clearManualInterrupt distinguishes input_stop, abort_session, 
     }
   });
 });
+
+test('Host 4.06 partial revision regression preserves unaddressed corrections on omitted, empty, and unrelated revisions across restart and chained branches', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const setupScenario = async (teamId) => {
+      const h = await openRealHostOrcaEnv();
+      const lead = `lead-${teamId}`;
+      const rep = `rep-${teamId}`;
+      const lin = `lin-${teamId}`;
+      const win = `win-${teamId}`;
+      const rev = `rev-${teamId}`;
+      seedTeam(h.rawDb, teamId, lead, [
+        { workerId: 'w-rep', sessionId: rep, label: 'TotalQA' },
+        { workerId: 'w-lin', sessionId: lin, label: 'LinuxQA' },
+        { workerId: 'w-win', sessionId: win, label: 'WindowsQA' },
+        { workerId: 'w-rev', sessionId: rev, label: 'Reviewer' },
+      ]);
+      for (const [a, b] of [
+        [rep, lin],
+        [rep, win],
+        [rep, rev],
+      ]) {
+        const lk = await h.hub.setTeamLinks({
+          teamId,
+          actor: 'user',
+          changes: [{ memberASessionId: a, memberBSessionId: b, action: 'connect' }],
+        });
+        assert.equal(lk.ok, true);
+      }
+      const drain = async () => {
+        await settleUntil(
+          () => {
+            for (const sid of [rep, lead]) {
+              if (h.maker.getSession(sid)?.isTurnRunning()) {
+                void h.finishTurn(sid, 'Ack');
+                return false;
+              }
+            }
+            return h.input.projection(rep).pendingQueue.length === 0
+              && h.input.projection(lead).pendingQueue.length === 0
+              && !h.input.projection(rep).turnInProgress
+              && !h.input.projection(lead).turnInProgress;
+          },
+          `drain ${teamId}`,
+        );
+      };
+      const sendPeer = async (from, requestId, body, extra = {}) => {
+        const res = await h.hub.sendPeerMessage({
+          senderSessionId: from,
+          recipientSessionId: rep,
+          requestId,
+          body,
+          messageKind: extra.messageKind ?? 'notice',
+          expectsReply: false,
+          ...(extra.correctsMessageId ? { correctsMessageId: extra.correctsMessageId } : {}),
+        });
+        assert.equal(res.ok, true, JSON.stringify(res));
+        await drain();
+        return res.message.id;
+      };
+      const mLin = await sendPeer(lin, `${teamId}-lin-1`, 'Linux 49/50');
+      const mWin = await sendPeer(win, `${teamId}-win-1`, 'Windows 19/20');
+      const mOther = await sendPeer(rev, `${teamId}-rev-1`, 'Reviewer note');
+      const r1 = await h.hub.recordLeadReportAdoption({
+        teamId,
+        reporterSessionId: rep,
+        leadSessionId: lead,
+        reportId: 'R1',
+        adoptedMessageIds: [mLin, mWin],
+        summary: 'R1 Linux and Windows',
+      });
+      assert.equal(r1.ok, true);
+      const cLin = await sendPeer(lin, `${teamId}-clin-1`, 'Linux corrected 47/50', {
+        messageKind: 'correction',
+        correctsMessageId: mLin,
+      });
+      await settleUntil(
+        () =>
+          (h.deliveredTurns.get(lead) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 1
+          && (h.deliveredTurns.get(rep) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 1,
+        `cLin notices ${teamId}`,
+      );
+      await drain();
+      const cWin = await sendPeer(win, `${teamId}-cwin-1`, 'Windows corrected 18/20', {
+        messageKind: 'correction',
+        correctsMessageId: mWin,
+      });
+      await settleUntil(
+        () => {
+          const row = h.rawDb
+            .prepare(`SELECT references_json FROM orca_team_messages WHERE id = ?`)
+            .get(r1.message.id);
+          const refs = row?.references_json ? JSON.parse(row.references_json) : null;
+          const rn = refs?.reviewNotices ?? {};
+          return rn[cLin]?.lead?.state === 'accepted'
+            && rn[cLin]?.reporter?.state === 'accepted'
+            && rn[cWin]?.lead?.state === 'accepted'
+            && rn[cWin]?.reporter?.state === 'accepted';
+        },
+        `persisted review receipts ${teamId}`,
+      );
+      await drain();
+      const noticeCounts = (envObj = h) => ({
+        lead: (envObj.deliveredTurns.get(lead) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length,
+        reporter: (envObj.deliveredTurns.get(rep) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length,
+      });
+      return { h, teamId, lead, rep, lin, win, rev, mLin, mWin, mOther, cLin, cWin, r1Id: r1.message.id, sendPeer, drain, noticeCounts };
+    };
+
+    {
+      const s = await setupScenario('h-pr-omit');
+      try {
+        const r2 = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R2',
+          adoptedMessageIds: [s.cLin],
+          correctsMessageId: s.r1Id,
+          summary: 'Linux only, Windows omitted',
+        });
+        assert.equal(r2.ok, true);
+        const afterR2 = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+        assert.deepEqual(
+          afterR2.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections.map((c) => c.id),
+          [s.cWin],
+        );
+        assert.equal(afterR2.reviews.find((r) => r.report.requestId === 'R1')?.resolvedByReportId, null);
+        assert.deepEqual(s.noticeCounts(), { lead: 2, reporter: 2 });
+
+        const { profileDir, ownerId } = s.h;
+        await s.h.closeWithoutDelete();
+        const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+        try {
+          const afterRestart = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+          assert.deepEqual(afterRestart.reviews[0]?.pendingCorrections.map((c) => c.id), [s.cWin]);
+          assert.equal(afterRestart.reviews[0]?.resolvedByReportId, null);
+          const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+          assert.deepEqual(rec.notifiedReviewKeys, [`${s.r1Id}:${s.cWin}`]);
+          assert.deepEqual(s.noticeCounts(h2), { lead: 0, reporter: 0 });
+
+          const r3 = await h2.hub.recordLeadReportAdoption({
+            teamId: s.teamId,
+            reporterSessionId: s.rep,
+            leadSessionId: s.lead,
+            reportId: 'R3',
+            adoptedMessageIds: [s.cWin],
+            correctsMessageId: r2.message.id,
+            summary: 'Follow-up addresses Windows',
+          });
+          assert.equal(r3.ok, true);
+          const resolved = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+          assert.deepEqual(resolved.reviews[0]?.pendingCorrections, []);
+          assert.equal(resolved.reviews[0]?.resolvedByReportId, r3.message.id);
+          const flushResolved = await h2.hub.flushPendingReviewNotices({ teamId: s.teamId });
+          assert.deepEqual(flushResolved.notifiedReviewKeys, []);
+        } finally {
+          await h2.closeWithoutDelete();
+        }
+      } catch (err) {
+        await s.h.closeWithoutDelete().catch(() => {});
+        throw err;
+      }
+    }
+
+    {
+      const s = await setupScenario('h-pr-empty');
+      try {
+        const rEmpty = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R2-empty',
+          adoptedMessageIds: [],
+          correctsMessageId: s.r1Id,
+          summary: 'Empty revision',
+        });
+        assert.equal(rEmpty.ok, true);
+        const rUnrel = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R3-unrel',
+          adoptedMessageIds: [s.mOther],
+          correctsMessageId: s.r1Id,
+          summary: 'Unrelated citation',
+        });
+        assert.equal(rUnrel.ok, true);
+        const rev = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+        assert.deepEqual(rev.reviews[0]?.pendingCorrections.map((c) => c.id), [s.cLin, s.cWin]);
+        assert.equal(rev.reviews[0]?.resolvedByReportId, null);
+        assert.deepEqual(s.noticeCounts(), { lead: 2, reporter: 2 });
+
+        const { profileDir, ownerId } = s.h;
+        await s.h.closeWithoutDelete();
+        const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+        try {
+          const afterRestart = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+          assert.deepEqual(afterRestart.reviews[0]?.pendingCorrections.map((c) => c.id), [s.cLin, s.cWin]);
+          const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+          assert.deepEqual(rec.notifiedReviewKeys, [`${s.r1Id}:${s.cLin}`, `${s.r1Id}:${s.cWin}`]);
+          assert.deepEqual(s.noticeCounts(h2), { lead: 0, reporter: 0 });
+        } finally {
+          await h2.closeWithoutDelete();
+        }
+      } catch (err) {
+        await s.h.closeWithoutDelete().catch(() => {});
+        throw err;
+      }
+    }
+
+    {
+      const s = await setupScenario('h-pr-chain');
+      try {
+        const rStale = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R2-stale',
+          adoptedMessageIds: [s.mLin, s.mWin],
+          correctsMessageId: s.r1Id,
+          summary: 'Parallel stale sibling',
+        });
+        assert.equal(rStale.ok, true);
+        await s.drain();
+        const rLinOnly = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R3-lin',
+          adoptedMessageIds: [s.cLin],
+          correctsMessageId: s.r1Id,
+          summary: 'Linux only',
+        });
+        assert.equal(rLinOnly.ok, true);
+        const cWin2 = await s.sendPeer(s.win, `${s.teamId}-cwin-2`, 'Windows corrected again 17/20', {
+          messageKind: 'correction',
+          correctsMessageId: s.cWin,
+        });
+        const mid = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+        assert.deepEqual(
+          mid.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections.map((c) => c.id),
+          [s.cWin, cWin2],
+        );
+        const rFinal = await s.h.hub.recordLeadReportAdoption({
+          teamId: s.teamId,
+          reporterSessionId: s.rep,
+          leadSessionId: s.lead,
+          reportId: 'R4-win2',
+          adoptedMessageIds: [cWin2],
+          correctsMessageId: rLinOnly.message.id,
+          summary: 'Covers cWin2 and ancestor cWin',
+        });
+        assert.equal(rFinal.ok, true);
+        const done = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+        assert.deepEqual(done.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections, []);
+        assert.equal(done.reviews.find((r) => r.report.requestId === 'R1')?.resolvedByReportId, rFinal.message.id);
+        assert.deepEqual(
+          done.reviews.find((r) => r.report.requestId === 'R2-stale')?.pendingCorrections.map((c) => c.id),
+          [s.cLin, s.cWin, cWin2],
+        );
+      } finally {
+        await s.h.closeWithoutDelete();
+      }
+    }
+  });
+});

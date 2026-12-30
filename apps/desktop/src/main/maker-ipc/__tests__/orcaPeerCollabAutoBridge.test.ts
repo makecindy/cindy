@@ -9122,4 +9122,394 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(s.leadReceipts()).toHaveLength(2);
     }
   });
+
+  it('4.06 partial revision regression: never clears unaddressed corrections on omitted, empty, or unrelated revisions across restart, chained follow-ups, and parallel branches', async () => {
+    const setupScenario = async (teamId: string) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `orca-pr5-partial-${teamId}-`));
+      const dbPath = path.join(tempDir, 'partial.sqlite');
+      disposers.push(async () => {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      });
+      const h = createDesktopPr4Harness({ dbPath });
+      disposers.push(() => h.dispose(true));
+      const lead = `lead-${teamId}`;
+      const rep = `rep-${teamId}`;
+      const lin = `lin-${teamId}`;
+      const win = `win-${teamId}`;
+      const rev = `rev-${teamId}`;
+      seedTeam(h.rawDb, teamId, lead, [
+        { workerId: 'w-rep', sessionId: rep, label: 'TotalQA' },
+        { workerId: 'w-lin', sessionId: lin, label: 'LinuxQA' },
+        { workerId: 'w-win', sessionId: win, label: 'WindowsQA' },
+        { workerId: 'w-rev', sessionId: rev, label: 'Reviewer' },
+      ]);
+      for (const [a, b] of [
+        [rep, lin],
+        [rep, win],
+        [rep, rev],
+      ] as const) {
+        const lk = await h.hub.setTeamLinks({
+          teamId,
+          actor: 'user',
+          changes: [{ memberASessionId: a, memberBSessionId: b, action: 'connect' }],
+        });
+        expect(lk.ok).toBe(true);
+      }
+      const drain = async () => {
+        await settleUntil(
+          () => {
+            if (h.busySessions.has(rep)) {
+              void h.completeTurn(rep, 'Ack rep');
+              return false;
+            }
+            if (h.busySessions.has(lead)) {
+              h.finishLeadTurn(lead);
+              return false;
+            }
+            return (
+              h.coordinator.getQueueControlSnapshot(rep).pendingQueue.length === 0
+              && h.coordinator.getQueueControlSnapshot(lead).pendingQueue.length === 0
+            );
+          },
+          `drain ${teamId}`,
+        );
+      };
+      const sendPeer = async (
+        from: string,
+        requestId: string,
+        body: string,
+        extra: { messageKind?: 'notice' | 'correction'; correctsMessageId?: string } = {},
+      ) => {
+        const res = await h.hub.sendPeerMessage({
+          senderSessionId: from,
+          recipientSessionId: rep,
+          requestId,
+          body,
+          messageKind: extra.messageKind ?? 'notice',
+          expectsReply: false,
+          ...(extra.correctsMessageId ? { correctsMessageId: extra.correctsMessageId } : {}),
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok) throw new Error(res.message);
+        await drain();
+        return res.message.id;
+      };
+      const mLin = await sendPeer(lin, `${teamId}-lin-1`, 'Linux 49/50');
+      const mWin = await sendPeer(win, `${teamId}-win-1`, 'Windows 19/20');
+      const mOther = await sendPeer(rev, `${teamId}-rev-1`, 'Reviewer check');
+      const r1 = await h.hub.recordLeadReportAdoption({
+        teamId,
+        reporterSessionId: rep,
+        leadSessionId: lead,
+        reportId: 'R1',
+        adoptedMessageIds: [mLin, mWin],
+        summary: 'R1 Linux and Windows',
+      });
+      if (!r1.ok) throw new Error(r1.message);
+      const cLin = await sendPeer(lin, `${teamId}-clin-1`, 'Linux corrected 47/50', {
+        messageKind: 'correction',
+        correctsMessageId: mLin,
+      });
+      await settleUntil(
+        () =>
+          (h.deliveredTurns.get(lead) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 1
+          && (h.deliveredTurns.get(rep) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 1,
+        `cLin notices delivered for ${teamId}`,
+      );
+      await drain();
+      const cWin = await sendPeer(win, `${teamId}-cwin-1`, 'Windows corrected 18/20', {
+        messageKind: 'correction',
+        correctsMessageId: mWin,
+      });
+      await settleUntil(
+        () =>
+          (h.deliveredTurns.get(lead) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 2
+          && (h.deliveredTurns.get(rep) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length === 2,
+        `cWin notices delivered for ${teamId}`,
+      );
+      await drain();
+      const noticeCounts = (harness: ReturnType<typeof createDesktopPr4Harness> = h) => ({
+        lead: (harness.deliveredTurns.get(lead) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length,
+        reporter: (harness.deliveredTurns.get(rep) ?? []).filter((t) => t.clientId.startsWith('orca-peer-review:')).length,
+      });
+      return { dbPath, h, teamId, lead, rep, lin, win, rev, mLin, mWin, mOther, cLin, cWin, r1Id: r1.message.id, sendPeer, drain, noticeCounts };
+    };
+
+    {
+      const s = await setupScenario('d-pr-both');
+      const r2 = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2',
+        adoptedMessageIds: [s.cLin, s.cWin],
+        correctsMessageId: s.r1Id,
+        summary: 'R2 addresses both',
+      });
+      if (!r2.ok) throw new Error(r2.message);
+      const rev = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(rev.reviews[0]?.pendingCorrections).toHaveLength(0);
+      expect(rev.reviews[0]?.resolvedByReportId).toBe(r2.message.id);
+      expect(s.noticeCounts()).toEqual({ lead: 2, reporter: 2 });
+    }
+
+    {
+      const s = await setupScenario('d-pr-omit');
+      const r2 = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2',
+        adoptedMessageIds: [s.cLin],
+        correctsMessageId: s.r1Id,
+        summary: 'R2 addresses Linux only, omits Windows',
+      });
+      if (!r2.ok) throw new Error(r2.message);
+      const afterR2 = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+      expect(afterR2.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin]);
+      expect(afterR2.reviews.find((r) => r.report.requestId === 'R1')?.resolvedByReportId).toBeNull();
+      expect(afterR2.reviews.find((r) => r.report.requestId === 'R2')?.pendingCorrections).toHaveLength(0);
+      const boardReviews = await s.h.hub.listAuthorizedPendingReportReviews({
+        teamId: s.teamId,
+        callerSessionId: s.lead,
+        callerRole: 'lead',
+      });
+      expect(boardReviews.ok).toBe(true);
+      if (boardReviews.ok) {
+        expect(boardReviews.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin]);
+      }
+      expect(s.noticeCounts()).toEqual({ lead: 2, reporter: 2 });
+
+      await s.h.dispose(true);
+      const h2 = createDesktopPr4Harness({ dbPath: s.dbPath });
+      disposers.push(() => h2.dispose(true));
+      const afterRestart = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterRestart.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin]);
+      expect(afterRestart.reviews[0]?.resolvedByReportId).toBeNull();
+      const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+      expect(rec.notifiedReviewKeys).toEqual([`${s.r1Id}:${s.cWin}`]);
+      expect(s.noticeCounts(h2)).toEqual({ lead: 0, reporter: 0 });
+
+      const r3 = await h2.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R3',
+        adoptedMessageIds: [s.cWin],
+        correctsMessageId: r2.message.id,
+        summary: 'R3 addresses Windows',
+      });
+      if (!r3.ok) throw new Error(r3.message);
+      const afterR3 = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterR3.reviews[0]?.pendingCorrections).toHaveLength(0);
+      expect(afterR3.reviews[0]?.resolvedByReportId).toBe(r3.message.id);
+      const flushAfterR3 = await h2.hub.flushPendingReviewNotices({ teamId: s.teamId });
+      expect(flushAfterR3.notifiedReviewKeys).toEqual([]);
+
+      const r4Empty = await h2.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R4-empty',
+        adoptedMessageIds: [],
+        correctsMessageId: r3.message.id,
+        summary: 'Empty follow-up should not steal resolvedByReportId',
+      });
+      expect(r4Empty.ok).toBe(true);
+      const afterR4 = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterR4.reviews[0]?.pendingCorrections).toHaveLength(0);
+      expect(afterR4.reviews[0]?.resolvedByReportId).toBe(r3.message.id);
+    }
+
+    {
+      const s = await setupScenario('d-pr-empty-unrel');
+      const rEmpty = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2-empty',
+        adoptedMessageIds: [],
+        correctsMessageId: s.r1Id,
+        summary: 'Empty revision',
+      });
+      expect(rEmpty.ok).toBe(true);
+      const afterEmpty = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterEmpty.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cLin, s.cWin]);
+      expect(afterEmpty.reviews[0]?.resolvedByReportId).toBeNull();
+
+      const rUnrelated = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R3-unrelated',
+        adoptedMessageIds: [s.mOther],
+        correctsMessageId: s.r1Id,
+        summary: 'Unrelated citation',
+      });
+      expect(rUnrelated.ok).toBe(true);
+      const afterUnrel = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterUnrel.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cLin, s.cWin]);
+      expect(afterUnrel.reviews[0]?.resolvedByReportId).toBeNull();
+      expect(s.noticeCounts()).toEqual({ lead: 2, reporter: 2 });
+
+      await s.h.dispose(true);
+      const h2 = createDesktopPr4Harness({ dbPath: s.dbPath });
+      disposers.push(() => h2.dispose(true));
+      const afterRestart = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterRestart.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cLin, s.cWin]);
+      const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
+      expect(rec.notifiedReviewKeys).toEqual([`${s.r1Id}:${s.cLin}`, `${s.r1Id}:${s.cWin}`]);
+      expect(s.noticeCounts(h2)).toEqual({ lead: 0, reporter: 0 });
+    }
+
+    {
+      const s = await setupScenario('d-pr-chain');
+      const rStale = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2-stale',
+        adoptedMessageIds: [s.mLin, s.mWin],
+        correctsMessageId: s.r1Id,
+        summary: 'Parallel stale sibling',
+      });
+      expect(rStale.ok).toBe(true);
+      await s.drain();
+      const rLinOnly = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R3-lin',
+        adoptedMessageIds: [s.cLin],
+        correctsMessageId: s.r1Id,
+        summary: 'Linux only',
+      });
+      if (!rLinOnly.ok) throw new Error(rLinOnly.message);
+      await s.drain();
+
+      const leadBeforeChain = (s.h.deliveredTurns.get(s.lead) ?? []).length;
+      const cLin2 = await s.sendPeer(s.lin, `${s.teamId}-clin-2`, 'Linux corrected again 46/50', {
+        messageKind: 'correction',
+        correctsMessageId: s.cLin,
+      });
+      const leadAfterLin2 = (s.h.deliveredTurns.get(s.lead) ?? [])
+        .slice(leadBeforeChain)
+        .filter((t) => t.clientId.includes(`:${cLin2}:lead`));
+      expect(leadAfterLin2.some((t) => t.text.includes('report_id: R3-lin'))).toBe(true);
+      expect(leadAfterLin2.some((t) => t.text.includes('report_id: R1'))).toBe(false);
+
+      const leadBeforeWin2 = (s.h.deliveredTurns.get(s.lead) ?? []).length;
+      const cWin2 = await s.sendPeer(s.win, `${s.teamId}-cwin-2`, 'Windows corrected again 17/20', {
+        messageKind: 'correction',
+        correctsMessageId: s.cWin,
+      });
+      const leadAfterWin2 = (s.h.deliveredTurns.get(s.lead) ?? [])
+        .slice(leadBeforeWin2)
+        .filter((t) => t.clientId.includes(`:${cWin2}:lead`));
+      expect(leadAfterWin2.some((t) => t.text.includes('report_id: R2-stale'))).toBe(true);
+      expect(leadAfterWin2.some((t) => t.text.includes('report_id: R1'))).toBe(false);
+
+      const mid = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+      expect(mid.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections.map((c) => c.id)).toEqual([
+        s.cWin,
+        cLin2,
+        cWin2,
+      ]);
+      expect(mid.reviews.find((r) => r.report.requestId === 'R3-lin')?.pendingCorrections.map((c) => c.id)).toEqual([cLin2]);
+
+      const rFinal = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R4-final',
+        adoptedMessageIds: [cLin2, cWin2],
+        correctsMessageId: rLinOnly.message.id,
+        summary: 'Covers latest Linux and Windows corrections',
+      });
+      if (!rFinal.ok) throw new Error(rFinal.message);
+      const finalState = await s.h.hub.listPendingReportReviews({ teamId: s.teamId });
+      expect(finalState.reviews.find((r) => r.report.requestId === 'R1')?.pendingCorrections).toHaveLength(0);
+      expect(finalState.reviews.find((r) => r.report.requestId === 'R1')?.resolvedByReportId).toBe(rFinal.message.id);
+      expect(finalState.reviews.find((r) => r.report.requestId === 'R3-lin')?.pendingCorrections).toHaveLength(0);
+      expect(finalState.reviews.find((r) => r.report.requestId === 'R2-stale')?.pendingCorrections.map((c) => c.id)).toEqual([
+        s.cLin,
+        s.cWin,
+        cLin2,
+        cWin2,
+      ]);
+    }
+
+    {
+      const s = await setupScenario('d-pr-omit-followup');
+      const rLinOnly = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2-lin',
+        adoptedMessageIds: [s.cLin],
+        correctsMessageId: s.r1Id,
+        summary: 'Linux only, omits Windows with no stale sibling',
+      });
+      if (!rLinOnly.ok) throw new Error(rLinOnly.message);
+      const leadBeforeWin2 = (s.h.deliveredTurns.get(s.lead) ?? []).length;
+      const cWin2 = await s.sendPeer(s.win, `${s.teamId}-cwin-2`, 'Windows follow-up 16/20', {
+        messageKind: 'correction',
+        correctsMessageId: s.cWin,
+      });
+      const leadAfterWin2 = (s.h.deliveredTurns.get(s.lead) ?? [])
+        .slice(leadBeforeWin2)
+        .filter((t) => t.clientId.includes(`:${cWin2}:lead`));
+      expect(leadAfterWin2).toHaveLength(1);
+      expect(leadAfterWin2[0]!.text).toContain('report_id: R1');
+      const mid = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(mid.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin, cWin2]);
+      const r3 = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R3-win2',
+        adoptedMessageIds: [cWin2],
+        correctsMessageId: rLinOnly.message.id,
+        summary: 'Covers Windows follow-up',
+      });
+      if (!r3.ok) throw new Error(r3.message);
+      const done = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(done.reviews[0]?.pendingCorrections).toHaveLength(0);
+      expect(done.reviews[0]?.resolvedByReportId).toBe(r3.message.id);
+    }
+
+    {
+      const s = await setupScenario('d-pr-sib');
+      const cLinSibling = await s.sendPeer(s.lin, `${s.teamId}-clin-sib`, 'Linux direct sibling 45/50', {
+        messageKind: 'correction',
+        correctsMessageId: s.mLin,
+      });
+      const rOlderOnly = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R2-older-sib',
+        adoptedMessageIds: [s.cLin],
+        correctsMessageId: s.r1Id,
+        summary: 'Adopts older Linux sibling only',
+      });
+      expect(rOlderOnly.ok).toBe(true);
+      const afterOlder = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterOlder.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin, cLinSibling]);
+
+      const rNewerSib = await s.h.hub.recordLeadReportAdoption({
+        teamId: s.teamId,
+        reporterSessionId: s.rep,
+        leadSessionId: s.lead,
+        reportId: 'R3-newer-sib',
+        adoptedMessageIds: [cLinSibling],
+        correctsMessageId: s.r1Id,
+        summary: 'Adopts newer Linux sibling, omits Windows',
+      });
+      expect(rNewerSib.ok).toBe(true);
+      const afterNewer = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
+      expect(afterNewer.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin]);
+      expect(afterNewer.reviews[0]?.resolvedByReportId).toBeNull();
+    }
+  });
 });
