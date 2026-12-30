@@ -13,6 +13,7 @@ import {
   assertPageManualCommitted,
   assertPublishable,
   buildBuildInfo,
+  readManagedHost,
   createWindowsHotfixZip,
   debianArch,
   extractWindowsHotfixZip,
@@ -625,4 +626,36 @@ test('带 Host 启动检查仅对 macOS 放行，普通包与 Windows/Linux 带 
       `managedHost ${platform}`,
     );
   }
+});
+
+test('build-info 的 managedHost:按打包时是否传 --managed-host 写入,旧包按 false,非布尔报错', () => {
+  const base = { version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [], signing: { mode: 'pending', webAuthnAppleTeamId: null } };
+  const withHost = parsePackageArgs(['--version', '1.2.3', '--arch', 'arm64', '--region', 'global', '--stage', 'build',
+    '--managed-host', '/tmp/host', '--managed-host-key', '/tmp/key'], { platform: 'darwin', arch: 'arm64' });
+  assert.equal(buildBuildInfo({ ...base, managedHost: Boolean(withHost.managedHost) }).managedHost, true);
+  assert.equal(buildBuildInfo(base).managedHost, false);
+  assert.equal(buildBuildInfo({ ...base, managedHost: 'true' }).managedHost, false);
+
+  assert.equal(readManagedHost({ managedHost: true }), true);
+  assert.equal(readManagedHost({ managedHost: false }), false);
+  assert.equal(readManagedHost({}), false);
+  for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
+    assert.throws(() => readManagedHost({ managedHost: bad }), /managedHost 不是布尔值/, JSON.stringify(bad));
+  }
+
+  const unsigned = { role: 'unsigned-app', name: 'cindy-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
+  const files = [{ role: 'installer', name: 'cindy-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
+  const pending = buildBuildInfo({ ...base, files: [unsigned], managedHost: true });
+  assert.equal(signedBuildInfo(pending, { files, teamId: 'ZZZZZ99999' }).managedHost, true);
+  const old = { ...pending };
+  delete old.managedHost;
+  assert.equal(signedBuildInfo(old, { files, teamId: 'ZZZZZ99999' }).managedHost, false);
+  assert.throws(() => signedBuildInfo({ ...pending, managedHost: 'yes' }, { files, teamId: 'ZZZZZ99999' }), /managedHost 不是布尔值/);
+
+  const verified = {
+    ...buildBuildInfo({ ...base, files, signing: { mode: 'developer-id+notarized' }, awaitingStartup: true, managedHost: true }),
+    commitSha: 'c'.repeat(40),
+  };
+  assert.doesNotThrow(() => startupSubject(verified));
+  assert.throws(() => startupSubject({ ...verified, managedHost: 'true' }), /managedHost 不是布尔值/);
 });

@@ -598,6 +598,7 @@ async function main() {
         signing,
         mcpAppsManual,
         vendors,
+        managedHost: Boolean(args.managedHost),
         awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';

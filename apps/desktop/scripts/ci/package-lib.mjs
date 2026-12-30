@@ -325,7 +325,8 @@ export function packagedDesktopLayout(platform, appName) {
  *   signing: Record<string, unknown>,
  *   mcpAppsManual?: { sha256: string, size: number } | null,
  *   awaitingStartup?: boolean,
- * }} ctx  awaitingStartup:正式包先不列入 files,启动检查通过后由 startupVerifiedBuildInfo 移入
+ *   managedHost?: boolean,
+ * }} ctx  managedHost:打包时是否传了 --managed-host(包内带 Host);awaitingStartup:正式包先不列入 files,启动检查通过后由 startupVerifiedBuildInfo 移入
  */
 export function buildBuildInfo(ctx) {
   return {
@@ -349,7 +350,22 @@ export function buildBuildInfo(ctx) {
     signing: ctx.signing,
     mcpAppsManual: ctx.versionless ? null : (ctx.mcpAppsManual ?? null),
     vendors: ctx.vendors ?? null,
+    managedHost: ctx.managedHost === true,
   };
+}
+
+/**
+ * 读 build-info 顶层的 managedHost:旧包没有这个字段,按 false;有就必须是布尔值,否则报错
+ * (更新侧据此在下载项上标记是否带 Host,读不懂的值不能悄悄当成 false)。
+ * @param {Record<string, any>} info
+ * @returns {boolean}
+ */
+export function readManagedHost(info) {
+  if (!('managedHost' in info)) return false;
+  if (typeof info.managedHost !== 'boolean') {
+    throw new Error(`build-info 的 managedHost 不是布尔值: ${JSON.stringify(info.managedHost)}`);
+  }
+  return info.managedHost;
 }
 
 export function pageManualBuildInfo(bytes) {
@@ -387,6 +403,7 @@ export function assertSignableBuildInfo(pending) {
   if (unsigned.length !== 1 || unsigned[0].name !== unsignedName) {
     throw new Error(`build-info 应只记录一个未签名包 ${unsignedName}`);
   }
+  readManagedHost(pending);
   const bakedTeamId = pending.signing.webAuthnAppleTeamId ?? null;
   if (bakedTeamId !== null && !/^[A-Z0-9]{10}$/.test(bakedTeamId)) {
     throw new Error(`build-info 的 webAuthnAppleTeamId 非法: ${JSON.stringify(bakedTeamId)}`);
@@ -411,6 +428,7 @@ export function signedBuildInfo(pending, { files, teamId }) {
   const known = Object.keys(buildBuildInfo({ files: [], signing: {} }));
   return {
     ...Object.fromEntries(known.filter((key) => key in pending).map((key) => [key, pending[key]])),
+    managedHost: readManagedHost(pending),
     files: [],
     unverifiedFiles: files,
     startup: { status: 'pending' },
@@ -431,6 +449,7 @@ export function startupSubject(info) {
     throw new Error(`build-info 的平台非法: ${JSON.stringify(`${platform}-${arch}`)}`);
   }
   if (!SUPPORTED_REGIONS.includes(region)) throw new Error(`build-info 的 region 非法: ${JSON.stringify(region)}`);
+  readManagedHost(info);
   if (info.signing?.mode === 'pending') throw new Error('这是还没签名的包:先在签名机执行 release:sign,再检查签名后的包');
   const status = info.startup?.status;
   if (status !== 'pending' && status !== 'passed') {
