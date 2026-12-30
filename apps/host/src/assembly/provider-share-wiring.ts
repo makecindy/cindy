@@ -490,6 +490,9 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       reconciled() {
         try { return reconciled(); } catch { return false; }
       },
+      reachable() {
+        try { check(); return deps.online(); } catch { return false; }
+      },
       guest() {
         if (!guests || !reconciled() || guests.admission.state().phase !== 'ready') unavailable();
         return guests.guest;

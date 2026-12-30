@@ -1,4 +1,4 @@
-import { providerShareListVaultAgentNet } from '../agent/wave4/providerShareListMergeCore.js';
+import { ownedLegacyList, providerShareListVaultAgentNet } from '../agent/wave4/providerShareListMergeCore.js';
 import { withOwnerPost } from './provider-share-actions.js';
 import { createHostProviderShareOwnerWriteApi, hostProviderShareOwnerRuntime } from '../agent/wave4/providerShareOwnerWriteHostCore.js';
 import type { HostShareUsageLedger } from './provider-share-usage.js';
@@ -66,6 +66,9 @@ type AuthorityInputs = Pick<ShareWriteAuthoritySources, 'lease' | 'leaseProfile'
 type OwnerLocal = NonNullable<ProviderShareLocalPorts['owner-write']>;
 type OwnerInput = HostProviderShareOwnerWriteDeps;
 type Post = Parameters<typeof withOwnerPost>[0];
+type Handle = NonNullable<ReturnType<Post['owner']>>;
+type ShareLocal = ReturnType<typeof composeHostShareLocal>;
+const WITHDRAWALS = new Set(['revoke-link', 'reject', 'set-member']);
 type OwnerGate = {
   local(port: OwnerLocal): OwnerLocal;
   lifecycle(source: OwnerInput['lifecycle']): OwnerInput['lifecycle'];
@@ -165,22 +168,24 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     const grant = authority.capture();
     return () => { management(); grant.check(); };
   };
-  async function freshOwned(check: () => void) {
+  const staleOwned = (): never => throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
+  async function freshRead<T extends { readonly sequence: number }>(check: () => void, read: () => T | null): Promise<T | null> {
     const mark = providerShareOwnedReadSequence();
     await lifecycle.refresh('management');
     check();
-    let raw = lifecycle.rawOwned();
+    let raw = read();
     if (raw && raw.sequence <= mark) {
       await lifecycle.refresh('management');
       check();
-      raw = lifecycle.rawOwned();
+      raw = read();
     }
-    return () => {
-      const shares = raw && raw.sequence > mark && lifecycle.complete() ? raw.complete() : null;
-      if (!raw || !shares) throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
-      return { shares, confirmed: raw.confirmed };
-    };
+    return raw && raw.sequence > mark ? raw : null;
   }
+  async function freshOwned(check: () => void) {
+    const raw = await freshRead(check, lifecycle.rawOwned);
+    return () => { if (!raw?.complete() || !lifecycle.complete()) staleOwned(); };
+  }
+  const freshReachable = async (check: () => void) => await freshRead(check, lifecycle.reachableOwned) ?? staleOwned();
   const writable = () => authority.assertCurrent();
   const guestNetwork = services?.guestNetwork ?? deps.guestNetwork ?? createGuestReceiptNetwork(lists.serverApi);
   const guestRequest = deps.guestRequest && createHostProviderShareGuestLocal({
@@ -336,13 +341,14 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       'guest-read': createHostGuestShareReads({ ...deps.guestRead, receivedShares: access.receivedShares, writable, assertCurrent }),
     } : {}),
   };
+  let withdrawal: ShareLocal | undefined;
   const management = services?.management;
   if (management) {
     const { gate, vault, refresh, onPending } = management;
     if (deps.ownerWrite) {
       const guarded = gate.lifecycle(lifecycle);
       const config = deps.ownerWrite;
-      ports['owner-write'] = gate.local((registration, action) => ({
+      const ownerWrites = (withdrawing: boolean) => gate.local((registration, action) => ({
         registration, assertCurrent,
         async prepare(raw, scope) {
           if (raw.action !== action || scope.registration !== registration) throwIpcError('INVALID_PARAMS', 'Invalid share action');
@@ -353,6 +359,13 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
             if (consumed) throwIpcError('PRECONDITION_FAILED', 'Share request already used');
             consumed = true;
             check();
+            let reached: Awaited<ReturnType<typeof freshReachable>> | undefined, partial: { live: Handle; owner: Handle } | undefined;
+            const owner = () => {
+              const live = guarded.owner();
+              if (!live || !withdrawing) return live;
+              if (partial?.live !== live) partial = { live, owner: { ...live, complete: () => reached?.shares() ?? null } };
+              return partial.owner;
+            };
             const run = async (owner: Post['owner'], routes?: Parameters<Parameters<typeof withOwnerPost>[1]>[1]) => {
               const api = createHostProviderShareOwnerWriteApi({
                 ...lists, authEndpoint: config.authEndpoint, deviceId: owned.selfDeviceId, profileHoldGeneration: owned.profileHoldGeneration,
@@ -363,7 +376,9 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
                 api, agentNet: routes?.agentNet, ownerLinks: routes?.link, link: config.link,
                 ...custodyLinkRouting,
                 memberNotes: gate.memberNotes, approvalWindows: gate.approvalWindows,
-                captureOwner, assertCurrent, listSource: lifecycle.listSource,
+                captureOwner, assertCurrent,
+                listSource: withdrawing ? shareId => reached?.sourceOf(shareId) === ownedLegacyList(lists.endpoint()) ? 'legacy' : 'unknown'
+                  : lifecycle.listSource,
               })(registration, action) ?? throwIpcError('INVALID_PARAMS', 'Unsupported owner command');
               const prepared = await port.prepare(request, scope);
               return 'commit' in prepared ? prepared.commit(check) : prepared.result;
@@ -375,12 +390,19 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
               check();
             }
             return withOwnerPost({
-              action, check, owner: guarded.owner, view: () => gate.requestView(), vault, onPending, refresh,
-              fresh: () => freshOwned(check),
+              action, check, owner, view: () => gate.requestView(), vault, onPending, refresh,
+              async fresh() {
+                if (!withdrawing) return freshOwned(check);
+                const read = reached = await freshReachable(check);
+                return () => { if (!read.shares()) staleOwned(); };
+              },
             }, run);
           } };
         },
       }));
+      ports['owner-write'] = ownerWrites(false);
+      const withdrawals = ownerWrites(true);
+      withdrawal = (registration, action) => WITHDRAWALS.has(action) ? withdrawals(registration, action) : undefined;
     }
     ports.reshare = gate.local(createProviderShareReshareLocal({
       ...deps.reshare, reshares: gate.reshares, abortRuns: gate.abortRuns, assertCurrent,
@@ -521,7 +543,12 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     local,
     guestReceive,
     routes: Object.freeze(Object.keys(ports)),
-    owner: { capture: captureOwner, assertCurrent, list: async () => (await freshOwned(assertCurrent))(),
+    withdrawal: withdrawal && pinShareLocal(withdrawal, pin),
+    owner: { capture: captureOwner, assertCurrent,
+      async list() {
+        const { shares, sourceOf, confirmed } = await freshReachable(assertCurrent);
+        return { shares: shares() ?? staleOwned(), sourceOf, confirmed };
+      },
       forcesLegacy: (providerId: string) => custodyService?.isEverHosted(providerId) === true },
     availability: {
       gate,

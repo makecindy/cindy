@@ -11,7 +11,8 @@ import type { DocumentRegistration } from './request-document.js';
 export const HOST_PROVIDER_SHARE_DELETION_NOTES = {
   role: '供应商删掉再加回来时，旧分享在确认撤完之前一律拒绝。准入、备用发布、建链接和跨电脑执行都从这里问，撤回也从这里发起。',
   shared: '撤回步骤和记录都用桌面那一份：同一个撤回核心、同一个权限文件、同一种分享来源算法，桌面和 Host 换手后接着撤，不从头来。',
-  when: '分享服务每次把名单对完账就试一次，启动、换手、重新上线、解除停写和改加密设置都会走到这里；权限变化时再试一次，另外每分钟补一次。没对完账或停写期间不发请求，记录留着下次再撤。',
+  when: '分享服务每次把名单对完账就试一次，启动、换手、重新上线、解除停写和改加密设置都会走到这里；权限变化时再试一次，另外每分钟补一次。离线或停写期间不发请求，记录留着下次再撤。',
+  source: '各个分享来源各撤各的：一个来源连不上时，其他读得到的来源照常撤、照常确认，连不上的那个继续拦着。所以这里不等整份名单对完账，只用这次刚读到并确认过的来源。',
   link: '建新链接前先把同一来源的旧分享撤完，在进分享库事务之前做，否则两边会互相等。撤不完就拒绝，不建链接。企业托管过的供应商，新链接固定走普通通道，所以有旧分享没撤完时先问清走哪条，再看那一条。',
   turn: '来源要从分享库解密，准入又一层层反复核对，所以同一段同步代码里每个分享只读一次。',
 } as const;
@@ -24,9 +25,9 @@ export type HostShareAccess = Pick<ReturnType<typeof createRemoteProviderAccessS
 
 export interface HostShareDeletionService {
   current(): {
-    reconciled(): boolean;
+    reachable(): boolean;
     check(): void;
-    readonly command: Pick<HostProviderShareCommand, 'local' | 'owner' | 'ownerStamp'>;
+    readonly command: Pick<HostProviderShareCommand, 'withdrawal' | 'owner' | 'ownerStamp'>;
     readonly vault: { readonly routeView: Pick<ReturnType<typeof createVaultRouteView>, 'source' | 'nextSource' | 'lists'> };
   } | undefined;
 }
@@ -55,7 +56,6 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
   let closed = false;
   let sequence = 0;
   let turn: Map<string, string> | null = null;
-  let timer: ReturnType<typeof setInterval> | undefined;
   let followed: HostShareAccess | null = null;
   let unfollow: Check | undefined;
 
@@ -80,7 +80,7 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
     const finished = new AbortController();
     const registration: DocumentRegistration = { connection, document: `deletion:${++sequence}`, owner, signal: finished.signal };
     try {
-      const port = command.local(registration, request.action) ?? unavailable();
+      const port = command.withdrawal?.(registration, request.action) ?? unavailable();
       const check = () => { assertCurrent(); port.assertCurrent(); };
       const prepared = await port.prepare(request, { registration, signal: finished.signal, assertCurrent: check });
       if (!('commit' in prepared)) unavailable();
@@ -103,9 +103,10 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
     blocked,
     deviceId: deps.selfDeviceId,
     async listOwned() {
-      const { shares, confirmed } = await live().command.owner.list();
-      return { shares, sourceOf: shareId => routes().source(shareId),
-        confirmed: source => shareSourceConfirmed(routes().lists(deps.endpoint()), source, confirmed) };
+      const { shares, sourceOf, confirmed } = await live().command.owner.list();
+      const lists = routes().lists(deps.endpoint());
+      return { shares, sourceOf: shareId => lists.find(list => list.key === sourceOf(shareId))?.source ?? routes().source(shareId),
+        confirmed: source => shareSourceConfirmed(lists, source, confirmed) };
     },
     revokeLink: (linkId, check) => write({ action: 'revoke-link', linkId }, check),
     rejectRequest: (requestId, check) => write({ action: 'reject', requestId }, check),
@@ -115,7 +116,7 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
   });
 
   async function withdraw(run: () => Promise<void> = cleanup.run): Promise<void> {
-    if (!closed && active()?.reconciled() && blocked().length > 0) await run();
+    if (!closed && active()?.reachable() && blocked().length > 0) await run();
   }
   const attempt = (run?: () => Promise<void>) => { void withdraw(run).catch(() => undefined); };
 
@@ -126,6 +127,8 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
     followed = next;
     unfollow = next?.onRemoteProviderAccessChanged(() => attempt());
   }
+
+  const timer = setInterval(() => { follow(); attempt(cleanup.retry); }, RETRY_MS).unref();
 
   return {
     shareAllowed: (providerId: string, shareId: string) => (!pluginEngineKeyFromProviderId(providerId) || deps.pluginOffered(providerId))
@@ -143,7 +146,6 @@ export function createHostShareDeletion(deps: HostShareDeletionDeps) {
     },
     ready(): void {
       if (closed) return;
-      timer ??= setInterval(() => { follow(); attempt(cleanup.retry); }, RETRY_MS).unref();
       follow();
       attempt();
     },

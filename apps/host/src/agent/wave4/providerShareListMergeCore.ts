@@ -73,6 +73,7 @@ export function ownedShareLists(net: Pick<ProviderShareListAgentNet, 'selected' 
   const routes = [...listOrigins(net, false, net.selected(), net.known(), net.services()).values(), ...net.allowsLegacy() ? [null] : []];
   return routes.map(route => ({ source: providerShareSource(route, region), key: listKeyAt(false, endpoint, route) }));
 }
+export const ownedLegacyList = (endpoint: string) => listKeyAt(false, endpoint);
 const resourceRoute = (origin: AgentNetSharingRoute, resourceId: string, hostDeviceId: string): AgentNetSharingRoute => ({ v: origin.v,
   kind: 'provider-share', resourceId, server: origin.server, networkId: origin.networkId, rootPublicKey: origin.rootPublicKey,
   region: origin.region, hostDeviceId });

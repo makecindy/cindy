@@ -25,14 +25,16 @@ async function fixture(t: TestContext) {
   const share = (shareId: string, memberId: string) => ({ shareId, providerId: PROVIDER, hostDeviceId: DEVICE,
     members: [{ memberId }], requests: [], links: [] }) as unknown as ProviderShareOwned;
   const state = {
-    store: openStore() as ReturnType<typeof openStore> | null, reconciled: true, offered: true, unread: '', reads: 0, lists: 0,
+    store: openStore() as ReturnType<typeof openStore> | null, reachable: true, offered: true, unread: '', reads: 0, lists: 0,
     shares: [share('old', 'old-member'), share('sealed', 'sealed-member')], removed: [] as string[], refuse: false,
     hosted: false, routeLoads: 0,
   };
   const keys = { [LEGACY]: 'legacy-list', [ENCRYPTED]: 'encrypted-list' };
+  const sourceOf = (id: string) => id === 'sealed' ? keys[ENCRYPTED] : keys[LEGACY];
+  const confirmed = (key: string) => key !== state.unread;
   const instance = {
-    reconciled: () => state.reconciled,
-    check() { if (!state.reconciled) throw new Error('not ready'); },
+    reachable: () => state.reachable,
+    check() { if (!state.reachable) throw new Error('not ready'); },
     vault: { routeView: {
       source(id: string) { state.reads++; return id === 'sealed' ? ENCRYPTED : LEGACY; },
       nextSource: () => ENCRYPTED,
@@ -42,9 +44,12 @@ async function fixture(t: TestContext) {
       ownerStamp: () => ({ dataOwnerId: 'share-deletion-owner', ownerGeneration: 1 }),
       owner: {
         capture: () => () => {}, assertCurrent() {}, forcesLegacy: () => state.routeLoads > 0 && state.hosted,
-        async list() { state.lists++; return { shares: structuredClone(state.shares), confirmed: (key: string) => key !== state.unread }; },
+        async list() {
+          state.lists++;
+          return { shares: structuredClone(state.shares.filter(row => confirmed(sourceOf(row.shareId)))), sourceOf, confirmed };
+        },
       },
-      local: (registration, action) => ({
+      withdrawal: (registration, action) => ({
         registration, assertCurrent() {},
         async prepare(raw) {
           return { async commit() {
@@ -131,20 +136,20 @@ test('a plugin engine admits guests only while it is offered to them, and a dele
   assert.equal(f.deletion.shareAllowed(PLUGIN, 'old'), false);
 });
 
-test('a refused withdrawal is tried again on the timer, waits while the list is not settled, and stops once it is closed', async t => {
+test('a refused withdrawal is tried again on the timer alone, waits while the service is out of reach, and stops once it is closed', async t => {
   const f = await fixture(t);
   f.state.refuse = true;
-  f.deletion.ready();
   await f.deleteAndAddBack();
+  t.mock.timers.tick(60_000);
   await f.settle();
-  assert.deepEqual([f.state.removed, answers(f).old], [[], false]);
+  assert.deepEqual([f.state.lists > 0, f.state.removed, answers(f).old], [true, [], false]);
   f.state.refuse = false;
-  f.state.reconciled = false;
+  f.state.reachable = false;
   const asked = f.state.lists;
   t.mock.timers.tick(60_000);
   await f.settle();
   assert.equal(f.state.lists, asked);
-  f.state.reconciled = true;
+  f.state.reachable = true;
   f.state.store = f.openStore();
   for (let minutes = 0; minutes < 8; minutes++) {
     t.mock.timers.tick(60_000);
