@@ -1147,3 +1147,90 @@ it("exports expression-backed charts with custom labelKey and valueKey inside re
     expect(output).not.toContain(unavailable);
   }
 });
+
+it("keeps selected awaited tab from falling back to an unselected tab while still skipping hidden tabs and awaited row items", () => {
+  const ops = [
+    {
+      id: "runCall",
+      kind: "button",
+      props: {
+        label: "查询",
+        call: { plugin: "demo", tool: "fetch", args: {}, result: "receipt" },
+      },
+    },
+    { id: "switcher", kind: "tabs" },
+    { id: "tabA", kind: "stack", parent: "switcher", props: { label: "默认页" } },
+    { id: "tabAText", kind: "text", parent: "tabA", props: { text: "未选中的备用页内容" } },
+    {
+      id: "tabB",
+      kind: "text",
+      parent: "switcher",
+      props: { label: "回执页", text: { ref: "receipt.name" } },
+    },
+    { id: "hiddenTabs", kind: "tabs" },
+    {
+      id: "hiddenTab",
+      kind: "text",
+      parent: "hiddenTabs",
+      props: { label: "隐藏页", text: "隐藏页签内容", hidden: true },
+    },
+    {
+      id: "visibleTab",
+      kind: "text",
+      parent: "hiddenTabs",
+      props: { label: "可见页", text: "可见页签内容" },
+    },
+    { id: "row", kind: "row", props: { weights: [1, 1] } },
+    { id: "rowAwaited", kind: "text", parent: "row", props: { text: { ref: "receipt.note" } } },
+    { id: "rowShown", kind: "text", parent: "row", props: { text: "同行可见内容" } },
+  ];
+  const body =
+    "```cindy-ui\n" +
+    ops
+      .map((node, index) =>
+        JSON.stringify({ version: 1, seq: index + 1, op: "create", ...node }),
+      )
+      .join("\n") +
+    "\n```";
+  const messages = [
+    {
+      clientId: "awaited-tab",
+      kind: "assistant" as const,
+      body,
+      richValues: { 0: { switcher: "tabB" } },
+    },
+  ];
+  const colors = {
+    background: lightColors.surface,
+    border: lightColors.border,
+    codeSurface: lightColors.chatCodeSurface,
+    inlineCode: lightColors.chatInlineCodeText,
+    surfaceChip: lightColors.surfaceChip,
+    surfaceElevated: lightColors.surfaceElevated,
+    textPrimary: lightColors.textPrimary,
+    textSecondary: lightColors.textSecondary,
+    textTertiary: lightColors.textTertiary,
+    syntax: {},
+  };
+  const html = buildConversationShareHtml({
+    allShareableIds: ["awaited-tab"],
+    colors,
+    contentWidth: 390,
+    selectedMessages: messages,
+  });
+  const svg = buildConversationShareSvgLayout({
+    allShareableIds: ["awaited-tab"],
+    colors,
+    width: 390,
+    messages,
+  })
+    .bubbles.flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+    .join("");
+  for (const output of [html, svg]) {
+    expect(output).not.toContain("未选中的备用页内容");
+    expect(output).not.toContain("默认页");
+    expect(output).not.toContain("隐藏页签内容");
+    expect(output).toContain("可见页签内容");
+    expect(output).toContain("同行可见内容");
+  }
+});

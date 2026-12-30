@@ -104,7 +104,10 @@ export function shareRichDocument(
       const item = original.nodes.get(child);
       if (!item) return false;
       const shown = richLaidOut(item, scope);
-      return richHidden(shown) || richReadsAwaited(shown, awaited);
+      return (
+        richHidden(shown) ||
+        (laidOut.kind !== "tabs" && richReadsAwaited(shown, awaited))
+      );
     };
     const node = SHOWN_LAYOUT_KINDS.has(laidOut.kind)
       ? richShownLayout(laidOut, isHidden)
