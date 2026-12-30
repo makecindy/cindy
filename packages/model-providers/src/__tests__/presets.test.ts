@@ -1497,6 +1497,25 @@ describe('官方渠道预设契约', () => {
           efforts, defaultEffort: 'high',
         });
       }
+
+      const bundled = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === id)!;
+      for (const [agent, api] of [
+        ['claude-code', 'openai-completions'],
+        ['codex', 'openai-responses'],
+        ['pi', 'openai-completions'],
+      ] as const) {
+        const runtime = bundled.runtimes[agent]!;
+        const bundledModel = runtime.models.find(candidate => candidate.id === modelId)!;
+        for (const storedModel of [bundledModel, { id: modelId, name: model!.name }]) {
+          const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+            [agent]: { ...runtime, catalogPresetId: id, models: [storedModel] },
+          } }, BUNDLED_CATALOG);
+          expect(provider.models[agent]?.[0], `${id}/${agent}/${modelId}`).toMatchObject({
+            api, efforts, defaultEffort: 'high',
+          });
+          if (agent === 'claude-code') expect(provider.models[agent]?.[0]?.route).toEqual(model!.route);
+        }
+      }
     },
   );
 
