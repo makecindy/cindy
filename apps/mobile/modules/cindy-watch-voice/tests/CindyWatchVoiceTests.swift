@@ -623,4 +623,45 @@ final class CindyWatchVoiceTests: XCTestCase {
     let laterPhoneUnmute = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: false)
     XCTAssertEqual(laterPhoneUnmute, CindyWatchMutedReconciliation(muted: false, retryMute: nil))
   }
+
+  func testPendingPhoneCallControlsInvalidateFailedMuteSendMarker() {
+    var controls = CindyWatchPendingPhoneCallControls()
+
+    let failedMute = controls.recordMute(callId: "call-1", muted: true)
+    controls.markMuteSent(failedMute)
+    controls.markMuteSendFailed(failedMute)
+
+    let unmute = controls.recordMute(callId: "call-1", muted: false)
+    controls.markMuteSent(unmute)
+
+    let confirmedUnmute = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: false)
+    XCTAssertEqual(confirmedUnmute, CindyWatchMutedReconciliation(muted: false, retryMute: nil))
+    XCTAssertNil(controls.pendingMute)
+
+    let phoneMutedLater = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: true)
+    XCTAssertEqual(phoneMutedLater, CindyWatchMutedReconciliation(muted: true, retryMute: nil))
+
+    let delayedFailMute = controls.recordMute(callId: "call-1", muted: true)
+    controls.markMuteSent(delayedFailMute)
+    let secondUnmute = controls.recordMute(callId: "call-1", muted: false)
+    controls.markMuteSent(secondUnmute)
+    let heldUnmute = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: false)
+    XCTAssertEqual(heldUnmute, CindyWatchMutedReconciliation(muted: false, retryMute: nil))
+    XCTAssertEqual(controls.pendingMute, secondUnmute)
+
+    controls.markMuteSendFailed(delayedFailMute)
+    XCTAssertNil(controls.pendingMute)
+
+    let phoneMutedAfterLateError = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: true)
+    XCTAssertEqual(phoneMutedAfterLateError, CindyWatchMutedReconciliation(muted: true, retryMute: nil))
+
+    let staleMute = controls.recordMute(callId: "call-1", muted: true)
+    controls.markMuteSent(staleMute)
+    let interimUnmute = controls.recordMute(callId: "call-1", muted: false)
+    controls.markMuteSent(interimUnmute)
+    let latestMute = controls.recordMute(callId: "call-1", muted: true)
+    controls.markMuteSent(latestMute)
+    controls.markMuteSendFailed(staleMute)
+    XCTAssertFalse(controls.muteNeedsSend)
+  }
 }

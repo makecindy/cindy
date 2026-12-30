@@ -1128,7 +1128,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func sendPendingMute(_ mute: CindyWatchPendingMuteCommand) {
     if sendCommand(mute.payload, onError: { [weak self] in
-      self?.pendingPhoneCallControls.markMuteNeedsSend(mute)
+      self?.pendingPhoneCallControls.markMuteSendFailed(mute)
     }) {
       pendingPhoneCallControls.markMuteSent(mute)
     } else {
