@@ -2234,14 +2234,16 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+  it('publishes a rename and keeps the cloud avatar when the local black cat is selected', async () => {
     const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
     const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
     const imageFetch = await import('../../../im/publicImageFetch');
     const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
     try {
-      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
-      const restored = await restoreCloudAvatar(actor.avatar);
+      const cloudAvatar = 'https://cdn.example/old.png';
+      const cloudSource = 'a'.repeat(64);
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: cloudAvatar, avatarSource: cloudSource };
+      const restored = await restoreCloudAvatar(cloudAvatar);
       expect(restored).toEqual({ portable: '🤖', fallback: true });
       if (!('portable' in restored)) throw new Error('Expected a portable fallback');
       const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
@@ -2249,17 +2251,19 @@ describe('Bot canonical Session lifecycle', () => {
       await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
       expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
 
-      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, name: 'Renamed buddy' });
       const { api, calls } = fakeApi(() => ({}));
       const saved = await readCompanionActorProfile(bot.id);
-      await publishCompanionActorProfile({
+      expect(saved).toMatchObject({ keepCloudAvatar: false, profile: { avatar: cat } });
+      const publishInput = {
         actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
-      });
-      expect(calls).toContainEqual({
+      };
+      await publishCompanionActorProfile(publishInput);
+      await publishCompanionActorProfile(publishInput);
+      expect(calls).toEqual([{
         route: '/actors/cloud-actor/profile', method: 'POST',
-        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
-      });
-      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+        data: { name: 'Renamed buddy', avatar: cloudAvatar, avatarSource: cloudSource }, actorId: undefined,
+      }]);
       expect(download).toHaveBeenCalledTimes(1);
     } finally { download.mockRestore(); }
   });
