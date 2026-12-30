@@ -509,3 +509,40 @@ test('a control stop accepted but not yet started does not make a Windows shutdo
   assert.deepEqual(counts, { clean: 1, close: 1, failed: 0, errors: 0 });
   assert.equal(wired.claimStop('user').status, 'stopping');
 });
+
+test('withdrawing an accepted control stop claim leaves later ordinary stops able to record clean exit', async () => {
+  let listener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const drainedOwners: HostStopOwner[] = [];
+  const counts = { clean: 0, close: 0, afterClose: 0, failed: 0 };
+  const wired = wireHostWindowsShutdown({
+    target: signals(),
+    source: {
+      subscribe(onEvent) {
+        listener = onEvent as (raw: unknown) => Promise<unknown>;
+        return () => { listener = undefined; };
+      },
+    },
+    profileOccupancy: {
+      async finishCleanShutdown() { counts.clean++; },
+      async closeAfterShutdown() { counts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain(owner) { drainedOwners.push(owner); },
+    onAfterClose() { counts.afterClose++; },
+    report: { error() {}, fail() { counts.failed++; } },
+  });
+
+  const claim = wired.claimStop('user');
+  assert.equal(claim.status, 'accepted');
+  await listener!({ type: 'query', queryId: 'w-withdraw', endsSession: false });
+  claim.withdraw();
+  await listener!({ type: 'cancel', queryId: 'w-withdraw' });
+
+  const nextClaim = wired.claimStop('upgrade');
+  assert.equal(nextClaim.status, 'accepted');
+  nextClaim.start();
+  await wired.ordinaryStopSettled();
+  assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: false }]);
+  assert.deepEqual(counts, { clean: 1, close: 1, afterClose: 1, failed: 0 });
+});
