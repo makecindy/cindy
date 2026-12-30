@@ -146,7 +146,12 @@ export function McpRow({
             )}
           </div>
         )}
-        {config.initializeIssue && (
+        {config.headersUnreadable && (
+          <span role="status" className="text-13 text-[var(--text-danger)]">
+            {t('settings.mcp.headersUnreadable')}
+          </span>
+        )}
+        {!config.headersUnreadable && config.initializeIssue && (
           <span role="status" className="text-13 text-[var(--text-danger)]">
             {config.initializeIssue.httpStatus && `HTTP ${config.initializeIssue.httpStatus} · `}
             {t(`settings.mcp.initialize.${config.initializeIssue.category}`)}

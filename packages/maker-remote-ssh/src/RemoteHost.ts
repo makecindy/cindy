@@ -336,37 +336,37 @@ function wrapChannel(channel: ClientChannel): ExecStreamHandle {
 
   channel.on('data', (chunk: Buffer) => {
     if (stdoutBytesListeners.size > 0) {
-      for (const cb of stdoutBytesListeners) cb(chunk);
+      for (const cb of [...stdoutBytesListeners]) cb(chunk);
     }
     if (stdoutListeners.size > 0) {
       const s = stdoutDecoder.write(chunk);
       if (s.length > 0) {
-        for (const cb of stdoutListeners) cb(s);
+        for (const cb of [...stdoutListeners]) cb(s);
       }
     }
   });
   channel.stderr.on('data', (chunk: Buffer) => {
     const s = stderrDecoder.write(chunk);
     if (s.length > 0) {
-      for (const cb of stderrListeners) cb(s);
+      for (const cb of [...stderrListeners]) cb(s);
     }
   });
   channel.on('close', (code: number | null, signal: string | null) => {
     const tail = stdoutDecoder.end();
     if (tail.length > 0) {
-      for (const cb of stdoutListeners) cb(tail);
+      for (const cb of [...stdoutListeners]) cb(tail);
     }
     const tailErr = stderrDecoder.end();
     if (tailErr.length > 0) {
-      for (const cb of stderrListeners) cb(tailErr);
+      for (const cb of [...stderrListeners]) cb(tailErr);
     }
-    for (const cb of closeListeners) cb({ code, signal });
+    for (const cb of [...closeListeners]) cb({ code, signal });
   });
   channel.on('error', (err: Error) => {
-    for (const cb of errorListeners) cb(err);
+    for (const cb of [...errorListeners]) cb(err);
   });
   channel.on('drain', () => {
-    for (const cb of drainListeners) cb();
+    for (const cb of [...drainListeners]) cb();
   });
 
   return {
@@ -578,30 +578,64 @@ export class RemoteHost {
       let active: ClientChannel | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
-      const complete = () => {
+      let activeStopped = false;
+      let removeChannelListeners: (() => void) | undefined;
+      const guardedChannels = new WeakSet<ClientChannel>();
+      const swallowTeardownError = () => undefined;
+      const guardClosingChannel = (channel: ClientChannel | undefined) => {
+        if (!channel || guardedChannels.has(channel)) return;
+        guardedChannels.add(channel);
+        const onTeardownClose = () => {
+          channel.off('error', swallowTeardownError);
+          channel.off('close', onTeardownClose);
+        };
+        channel.on('error', swallowTeardownError);
+        channel.once('close', onTeardownClose);
+      };
+      const complete = (channelClosed = false) => {
         if (settled) return false;
         settled = true;
         clearTimeout(timer);
         opts?.signal?.removeEventListener('abort', abort);
+        if (active && !channelClosed) {
+          guardClosingChannel(active);
+        }
+        removeChannelListeners?.();
         return true;
       };
       const close = (channel: ClientChannel | undefined) => {
-        try { channel?.signal('TERM'); } catch { }
-        try { channel?.close(); } catch { }
+        guardClosingChannel(channel);
+        try {
+          channel?.signal('TERM');
+        } catch {
+          swallowTeardownError();
+        }
+        try {
+          channel?.close();
+        } catch {
+          swallowTeardownError();
+        }
+      };
+      const stopActive = () => {
+        if (!active || activeStopped) return;
+        activeStopped = true;
+        close(active);
       };
       const fail = (error: unknown, stop = false) => {
         if (!complete()) return;
-        if (stop) close(active);
+        if (stop) stopActive();
         reject(error);
       };
       const abort = () => fail(opts?.signal?.reason, true);
       const timeOut = () => fail(new Error(`${label} timed out after ${timeoutMs}ms`), true);
 
       const onChannel = (err: Error | undefined, channel: ClientChannel) => {
-        if (settled) { close(channel); return; }
+        if (settled || active) {
+          if (channel !== active) close(channel);
+          return;
+        }
         if (err) { fail(err); return; }
         active = channel;
-        timer ??= setTimeout(timeOut, timeoutMs);
 
         let stdout = '';
         let stderr = '';
@@ -612,8 +646,7 @@ export class RemoteHost {
         const teardownOnCap = (): void => {
           if (truncated) return;
           truncated = true;
-          try { channel.signal('TERM'); } catch { }
-          try { channel.close(); } catch { }
+          stopActive();
         };
         const takeCapped = (chunk: Buffer, usedBytes: number): Buffer | null => {
           if (!capActive) return chunk;
@@ -625,43 +658,53 @@ export class RemoteHost {
 
         const stdoutDecoder = new StringDecoder('utf8');
         const stderrDecoder = new StringDecoder('utf8');
-        channel.on('data', (chunk: Buffer) => {
+        const onStdout = (chunk: Buffer) => {
           const kept = takeCapped(chunk, stdoutBytes);
           if (!kept) return;
           stdoutBytes += kept.length;
           stdout += stdoutDecoder.write(kept);
-        });
-        channel.stderr.on('data', (chunk: Buffer) => {
+        };
+        const onStderr = (chunk: Buffer) => {
           const kept = takeCapped(chunk, stderrBytes);
           if (!kept) return;
           stderrBytes += kept.length;
           stderr += stderrDecoder.write(kept);
-        });
-        channel.on('close', (exitCode: number | null, signal: string | null) => {
-          if (!complete()) return;
+        };
+        const onClose = (exitCode: number | null, signal: string | null) => {
+          if (!complete(true)) return;
           stdout += stdoutDecoder.end();
           stderr += stderrDecoder.end();
           resolve({ stdout, stderr, exitCode, signal, ...(truncated ? { truncated: true } : {}) });
-        });
-        channel.on('error', (error: Error) => fail(error));
+        };
+        const onError = (error: Error) => fail(error);
+        removeChannelListeners = () => {
+          channel.off('data', onStdout);
+          channel.stderr.off('data', onStderr);
+          channel.off('close', onClose);
+          channel.off('error', onError);
+        };
+        channel.on('data', onStdout);
+        channel.stderr.on('data', onStderr);
+        channel.on('close', onClose);
+        channel.on('error', onError);
 
         if (opts?.input != null) {
           try {
             opts.signal?.throwIfAborted();
             opts.beforeInput?.();
+            if (settled) return;
             channel.write(opts.input);
-            channel.end();
+            if (!settled) channel.end();
           } catch (error) {
             fail(error, true);
           }
         }
       };
       try {
-        if (opts?.signal) {
-          opts.signal.addEventListener('abort', abort, { once: true });
-          timer = setTimeout(timeOut, timeoutMs);
-        }
+        opts?.signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(timeOut, timeoutMs);
         opts?.beforeDispatch?.();
+        if (settled) return;
         client.exec(cmd, { env: opts?.env }, onChannel);
       } catch (error) {
         fail(error);

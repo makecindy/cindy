@@ -1,5 +1,6 @@
 import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import type { SharedCommandHandoff } from '../remote-agent/controller/sharedBackgroundHandoff.js';
 import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
@@ -384,6 +385,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface CapturedSharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
@@ -632,6 +634,7 @@ type ResolveSessionResult =
   | { kind: 'failure'; result: DesktopMakerSendResult };
 
 export interface SharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   error: unknown;
   clientId: string;
   shareDeviceId: string;
@@ -1989,6 +1992,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           });
         }
       };
+      if (requestedSendOpts.signal?.aborted) {
+        await cleanupRejectedMaterialization();
+        return toCompatibleMakerSendResult(
+          toDesktopSessionDispatchOutcome(
+            { accepted: false, reason: 'cancelled-before-dispatch' },
+            { source: 'maker-ipc', context: `SEND/${sessionId}/materialize` },
+          ),
+        );
+      }
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
@@ -3137,6 +3149,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
+                      commands: reconnect.commands,
                       ...(liveQuota ? { liveQuotaNativeId } : {}),
                       ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
                       ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),

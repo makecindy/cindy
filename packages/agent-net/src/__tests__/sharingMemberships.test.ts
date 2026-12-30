@@ -89,6 +89,8 @@ it('reports rate limits with their retry time, renews the card after a rejection
   server.setResponse(() => json(200, { memberships: [membership, membership] }));
   await expect(server.reader.read(base)).rejects.toThrow('INVALID_PROVIDER_SHARE_MEMBERSHIPS');
   expect(server.issueCard).toHaveBeenCalledTimes(2);
+  server.setResponse(() => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('closed')); } }), { status: 403 }));
+  await expect(server.reader.read(base)).rejects.toMatchObject({ status: 403, code: 'AGENT_NET_SHARING_FAILED' });
 });
 
 it('stops waiting for a slow identity card when the caller gives up, then reuses the card once it arrives', async () => {
