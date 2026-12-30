@@ -87,7 +87,11 @@ export function connectGuestNetwork(app,client,options) {
     runtime ??= bindAgentNetGuest(ports,client,options);
     return runtime;
   };
-  const ready=cache.read(key('active')).catch(()=>false);
+  const readMarker=()=>cache.read(key('active')).catch(()=>{
+    ready=undefined;
+    return false;
+  });
+  let ready=readMarker();
   return {
     async join(input,name) {
       guard();
@@ -95,9 +99,13 @@ export function connectGuestNetwork(app,client,options) {
       return enable().join(input,name);
     },
     async request(path,params,legacy) {
-      const enabled=await ready;
       guard();
-      return runtime || enabled ? enable().request(path,params,legacy) : legacy();
+      if (!runtime) {
+        const active=await (ready ??= readMarker());
+        guard();
+        if (active) enable();
+      }
+      return runtime ? runtime.request(path,params,legacy) : legacy();
     },
     mediaTarget(peer) {guard();return runtime?.mediaTarget(peer);},
     close() { closed=true; runtime?.close(); runtime=undefined; }

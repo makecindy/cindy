@@ -930,7 +930,7 @@ test('settings appearance, classical script, voice and diagnostics restore saved
   assert.equal(applied.at(-1), 'lzh');
 });
 
-test('guest activation read failures keep ordinary sharing available without rerouting AgentNet joins', async () => {
+async function loadGuestNetworkFixture() {
   const modules = {
     '@ohos.net.webSocket': 'export default {}',
     '@ohos.net.http': 'export default {}',
@@ -948,36 +948,79 @@ test('guest activation read failures keep ordinary sharing available without rer
     } }],
   });
   const { connectGuestNetwork } = await import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64'));
+  return read => {
+    const app = {
+      session: { id: 'owner' }, id: 'phone', authEpoch: 1, client: {}, settings: { relays: {} },
+      localCache: { read, async write() { throw Error('cannot enable guest network'); } },
+    };
+    const runtime = {
+      async join() { throw Error('network admission rejected'); },
+      async request() { return 'dedicated'; },
+      close() {},
+    };
+    const network = connectGuestNetwork(app, app.client, { runtime });
+    const list = '/api/device-link/shared-tasks';
+    const calls = [];
+    const get = (path = list) => network.request(path, { method: 'GET' }, async () => { calls.push(path); return 'ordinary'; });
+    return { app, network, list, calls, get };
+  };
+}
+
+test('guest activation read failures keep ordinary sharing available without rerouting AgentNet joins', async () => {
+  const createGuest = await loadGuestNetworkFixture();
   const reads = [];
-  const app = {
-    session: { id: 'owner' }, id: 'phone', authEpoch: 1, client: {}, settings: { relays: {} },
-    localCache: {
-      async read(key) {
-        reads.push(key);
-        throw Error('cache temporarily unavailable');
-      },
-      async write() { throw Error('cannot enable guest network'); },
-    },
-  };
-  const runtime = {
-    async join() { throw Error('network admission rejected'); },
-    async request() { return 'dedicated'; },
-    close() {},
-  };
-  const network = connectGuestNetwork(app, app.client, { runtime });
-  const list = '/api/device-link/shared-tasks';
-  const calls = [];
-  const get = path => network.request(path, { method: 'GET' }, async () => { calls.push(path); return 'ordinary'; });
+  const { app, network, list, calls, get } = createGuest(async key => {
+    reads.push(key);
+    throw Error('cache temporarily unavailable');
+  });
   assert.equal(await get(list), 'ordinary');
   assert.equal(await get(list + '/task-1'), 'ordinary');
   await assert.rejects(network.join('fixture', 'visitor'), /cannot enable guest network/);
   await assert.rejects(network.request(list, {}, async () => { throw Error('sharing not available'); }), /sharing not available/);
-  assert.deepEqual(reads, [['owner', 'phone', 'agent-net-guest', 'active']]);
+  const marker = ['owner', 'phone', 'agent-net-guest', 'active'];
+  assert.deepEqual(reads, [marker, marker, marker]);
   app.localCache.write = async () => {};
   await assert.rejects(network.join('fixture', 'visitor'), /network admission rejected/);
   assert.equal(await get(list), 'dedicated');
   app.authEpoch++;
   await assert.rejects(get(list), /AGENT_NET_OWNER_CHANGED/);
   assert.deepEqual(calls, [list, list + '/task-1']);
+  assert.equal(reads.length, 3);
+  network.close();
+});
+
+test('shared tasks retry a failed guest marker once per concurrent batch and cache both active and absent results', async () => {
+  const createGuest = await loadGuestNetworkFixture();
+  for (const marker of [true, null]) {
+    let reads = 0;
+    const { network, get, list, calls } = createGuest(async () => {
+      if (++reads === 1) throw Error('cache temporarily unavailable');
+      return marker;
+    });
+    assert.equal(await get(list), 'ordinary');
+    const expected = marker ? 'dedicated' : 'ordinary';
+    assert.deepEqual(await Promise.all([get(list), get(list + '/task-1')]), [expected, expected]);
+    assert.equal(await get(list), expected);
+    assert.equal(reads, 2);
+    assert.deepEqual(calls, marker ? [list] : [list, list, list + '/task-1', list]);
+    network.close();
+  }
+});
+
+test('a late guest marker retry cannot route requests after the account changes', async () => {
+  const createGuest = await loadGuestNetworkFixture();
+  const retry = Promise.withResolvers();
+  let reads = 0;
+  const { app, network, get, calls, list } = createGuest(async () => {
+    if (++reads === 1) throw Error('cache temporarily unavailable');
+    return retry.promise;
+  });
+  assert.equal(await get(), 'ordinary');
+  const pending = get();
+  assert.equal(reads, 2);
+  app.authEpoch++;
+  retry.resolve(true);
+  await assert.rejects(pending, /AGENT_NET_OWNER_CHANGED/);
+  assert.deepEqual(calls, [list]);
   network.close();
 });
