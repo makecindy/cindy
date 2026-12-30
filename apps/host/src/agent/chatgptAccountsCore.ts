@@ -71,11 +71,12 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
     };
   }
 
-  async function discover(accountId: string, accountKey: string, check = ports.captureCheck()): Promise<CatalogModel[]> {
+  async function discover(accountId: string, accountKey: string, check = ports.captureCheck(), signal?: AbortSignal): Promise<CatalogModel[]> {
     const engine = ports.engine();
     if (!engine) throw new Error('Codex is not ready');
     const configDir = directoryOf(accountId);
     const assertCurrent = () => {
+      signal?.throwIfAborted();
       check();
       if (!config(accountId) || directoryOf(accountId) !== configDir) throw new Error('Subscription account changed during model discovery');
     };
@@ -88,6 +89,7 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
     try {
       await engine.refreshLocalModels({
         providerId: 'openai', credentialMode: 'oauth-bearer', [NATIVE_SUBSCRIPTION_ACCOUNT]: account, assertCurrent,
+        ...(signal ? { signal } : {}),
         onModelsListed: items => { models = mapCodexAppServerModelsToCatalog(items); },
       });
     } finally {
@@ -100,15 +102,18 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
     return models;
   }
 
-  function discovery(accountId: string, accountKey: string, check?: () => void): Promise<CatalogModel[] | undefined> {
+  function discovery(accountId: string, accountKey: string, check?: () => void, signal?: AbortSignal): Promise<CatalogModel[] | undefined> {
     const key = JSON.stringify([accountId, accountKey]);
     const pending = discoveries.get(key);
     if (pending) return pending;
-    const flight = discover(accountId, accountKey, check).then(models => {
+    const guard = check ?? ports.captureCheck();
+    const flight = discover(accountId, accountKey, guard, signal).then(models => {
       failedAt.delete(key);
       return models;
     }, (error: unknown) => {
-      failedAt.set(key, now());
+      let checkValid = true;
+      try { guard(); } catch { checkValid = false; }
+      if (!signal?.aborted && checkValid) failedAt.set(key, now());
       log.warn('ChatGPT account model discovery failed', { error: error instanceof Error ? error.name : typeof error });
       return undefined;
     }).finally(() => { discoveries.delete(key); });
@@ -129,9 +134,9 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
       assertCurrent();
       return { configDir, ...(separate ? { historyDir } : {}), readCodexTokens: (renew?: boolean) => tokens(accountId, assertCurrent, renew) };
     },
-    async discoverModels(accountId: string, accountKey: string): Promise<CatalogModel[] | undefined> {
-      if ((failedAt.get(JSON.stringify([accountId, accountKey])) ?? -Infinity) + DISCOVERY_RETRY_MS > now()) return undefined;
-      return discovery(accountId, accountKey);
+    async discoverModels(accountId: string, accountKey: string, signal?: AbortSignal, force = false): Promise<CatalogModel[] | undefined> {
+      if (!force && (failedAt.get(JSON.stringify([accountId, accountKey])) ?? -Infinity) + DISCOVERY_RETRY_MS > now()) return undefined;
+      return discovery(accountId, accountKey, undefined, signal);
     },
     async rediscover(providerId: string, accounts: readonly { id: string; known: { accountKey?: string } | null }[], check: () => void,
       refreshLegacy: (providerId: string, assertCurrent: () => void) => ReturnType<BaseAgent['refreshLocalModels']>,

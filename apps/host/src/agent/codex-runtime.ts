@@ -275,7 +275,10 @@ export function createHostCodexRuntime(options: {
       loginInProgress: () => options.config.codexAccounts.isCodexAccountLoginActive('openai'),
       isCurrent: current,
       disposeLocalHost: () => authBoundary.afterLogout(),
-      onInvalidated: credentialScope => authBoundary.afterInvalidation(reason, credentialScope) });
+      onInvalidated: credentialScope => {
+        options.config.nativeModelDiscovery?.authChanged('openai', false);
+        authBoundary.afterInvalidation(reason, credentialScope);
+      } });
   };
   const engineLogins = () => {
     const ports = createHostEngineLoginPorts({ native, accounts, invalidateNative, isProfileHeld: options.isProfileHeld, refusals: heldLogins });
@@ -287,7 +290,10 @@ export function createHostCodexRuntime(options: {
   };
   const modelContext = createHostModelContext({ readGatewayKey: credential, hasCodexOAuthLogin: native.hasLogin,
     codexAccountState: id => options.config.codexAccounts.codexAccountState(id),
-    projectCatalog: options.config.piGoogleAiUltra?.projectCatalog, check });
+    projectCatalog: options.config.piGoogleAiUltra?.projectCatalog,
+    readSubscriptionPoolCodexModels: options.config.nativeModelDiscovery?.readSubscriptionPoolCodexModels,
+    readSubscriptionPoolClaudeModels: options.config.nativeModelDiscovery?.readSubscriptionPoolClaudeModels,
+    check });
   const spawnProxy: typeof proxy = {
     ...proxy,
     getCodexProxyEndpoint: () => inbound.track(proxy.getCodexProxyEndpoint(), proxy.isCodexProxyHandleReady()),
@@ -313,11 +319,18 @@ export function createHostCodexRuntime(options: {
     },
   });
   const threadStorage = createHostCodexThreadStorage({ profileDir: options.profileDir, accounts, check });
+  const codexLocalModelSink = createCodexLocalModelSink(options.config.list);
   const deps = {
     ...threadStorage.deps,
     prepareCodexExtraSpawnConfig: async (...args) => { check(); const value = inbound.withToken(await prepare(...args)); check(); return value; },
     disableCodexPluginRuntime: true,
-    onCodexLocalModelsListed: createCodexLocalModelSink(options.config.list),
+    onCodexLocalModelsListed: async (models, providerId) => {
+      if (!providerId && options.config.nativeModelDiscovery) {
+        options.config.nativeModelDiscovery.noteCodexModels(models);
+        return;
+      }
+      await codexLocalModelSink(models, providerId);
+    },
     resolveCodexSubagentRoutingSignature: createCodexRoutingSignature(() => options.config.publicViews(Boolean(credential()))),
     resolveCodexLocalAuthPolicy: captureCodexLocalAuthPolicy,
     isCodexAccountProvider: id => id !== 'openai' && options.config.codexAccounts.isCodexAccountProvider(id),

@@ -1,0 +1,1131 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { AuthState, CodexModelListItem, Maker } from '@cindy/maker-core';
+import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
+
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostAgentAuth } from '../agent/auth-service.ts';
+import { createHostModelContext } from '../agent/model-context.ts';
+import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import {
+  getActiveCatalog,
+  setAnthropicDiscoveredModels,
+  setDiscoveredCodexModels,
+} from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
+import {
+  publishClaudeCliLoginStatus,
+  resetClaudeCliLoginStatusForTest,
+} from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
+import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.ts';
+import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { createAnthropicModelDiscovery } from '../../../desktop/src/main/maker-host/model-discovery/anthropicDiscoveryCore.ts';
+import { createHostNativeModelDiscovery } from './native-model-discovery.ts';
+
+const TEST_TIMEOUT_MS = 120_000;
+let ownerSeq = 0;
+
+function fakeJwt(accountId: string, email: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({
+    sub: accountId,
+    email,
+    'https://api.openai.com/auth': { chatgpt_account_id: accountId },
+  })).toString('base64url');
+  return `${header}.${body}.sig`;
+}
+
+function codexItem(slug: string, name: string): CodexModelListItem {
+  return {
+    id: slug,
+    model: slug,
+    displayName: name,
+    description: `${name} description`,
+    hidden: false,
+    supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }, { reasoningEffort: 'high', description: '' }],
+    defaultReasoningEffort: 'high',
+    additionalSpeedTiers: [],
+    serviceTiers: [],
+    isDefault: false,
+  };
+}
+
+async function setupHostFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const ownerId = `owner-native-discovery-${process.pid}-${++ownerSeq}`;
+  const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-native-discovery-')));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profileDir,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle({
+    db: opened.db,
+    drizzle: opened.drizzle,
+    dispose: async () => { opened.db.close(); },
+  });
+  setCurrentDbClient(client, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    await client.dispose().catch(() => undefined);
+  });
+  resetClaudeCliLoginStatusForTest();
+  setAnthropicDiscoveredModels([]);
+  setDiscoveredCodexModels([]);
+  t.after(() => {
+    resetClaudeCliLoginStatusForTest();
+    setAnthropicDiscoveredModels([]);
+    setDiscoveredCodexModels([]);
+  });
+  const credentials = await createCredentialStore({
+    userDataDir: profileDir,
+    codec: {
+      encrypt: value => Buffer.from(value).toString('base64'),
+      decrypt: value => Buffer.from(value, 'base64').toString(),
+    },
+  });
+  let held = false;
+  let holdGen = 0;
+  const pushes: { channel: string; payload: unknown }[] = [];
+  const config = createHostProviderConfig({
+    profileDir,
+    ownerId,
+    credentials,
+    openExternal: async () => { throw new Error('fixture never opens browser'); },
+    isProfileHeld: () => held,
+    profileHoldGeneration: () => holdGen,
+    publish: (channel, payload) => { pushes.push({ channel, payload }); },
+  });
+  t.after(async () => { await config.close().catch(() => undefined); });
+  const modelContext = createHostModelContext({
+    readGatewayKey: () => null,
+    hasCodexOAuthLogin: () => true,
+    codexAccountState: id => config.codexAccounts.codexAccountState(id),
+    projectCatalog: config.piGoogleAiUltra.projectCatalog,
+    readSubscriptionPoolCodexModels: config.nativeModelDiscovery.readSubscriptionPoolCodexModels,
+    readSubscriptionPoolClaudeModels: config.nativeModelDiscovery.readSubscriptionPoolClaudeModels,
+  });
+  return {
+    ownerId,
+    profileDir,
+    config,
+    modelContext,
+    pushes,
+    setHeld(next: boolean) {
+      if (held !== next) {
+        held = next;
+        holdGen += 1;
+        if (next) config.nativeModelDiscovery.pauseForHold();
+      }
+    },
+    bumpHoldGen() {
+      holdGen += 1;
+    },
+    holdGen: () => holdGen,
+  };
+}
+
+test('Host offline startup reuses Desktop anthropic-models.json cache and aligns window/mobile views with Host selectable catalog', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'offline@example.test' });
+  const cacheDir = path.join(f.profileDir, 'model-discovery');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'anthropic-models.json'), JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    models: [
+      {
+        id: 'claude-opus-4-6',
+        name: 'Claude Opus 4.6',
+        group: 'anthropic',
+        contextWindow: 1_000_000,
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+        status: 'active',
+      },
+      {
+        id: 'claude-sonnet-4-6',
+        name: 'Claude Sonnet 4.6',
+        group: 'anthropic',
+        contextWindow: 1_000_000,
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+        status: 'active',
+      },
+    ],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  const views = await f.config.publicViews();
+  const anthropicView = views.find(v => v.id === 'anthropic');
+  const selectable = f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'anthropic');
+
+  assert.equal(anthropicView?.connected, true);
+  assert.deepEqual(
+    anthropicView?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-6', 'claude-sonnet-4-6'],
+  );
+  assert.deepEqual(
+    selectable?.models['claude-code']?.map(m => m.id),
+    anthropicView?.models['claude-code']?.map(m => m.id),
+  );
+});
+
+test('Claude discovery lists models, preserves list on failure or shrink, refreshes on account switch, and clears on logout', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'user-a@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  let mode: 'full' | 'shrink' | 'fail' | 'account-b' = 'full';
+  let accountBApplied = Promise.withResolvers<void>();
+  const changedProviders: string[] = [];
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        if (mode === 'fail') throw new Error('network down');
+        const rows = mode === 'full'
+          ? [
+              { value: 'claude-opus-4-7', displayName: 'Opus 4.7', supportsFastMode: true },
+              { value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7' },
+              { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5', supportsEffort: false },
+            ]
+          : mode === 'shrink'
+            ? [{ value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7', supportsFastMode: true }]
+            : [{ value: 'claude-sonnet-4-8', displayName: 'Sonnet 4.8' }];
+        options?.onSupportedModels?.(rows);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+    onModelsChanged: providerId => {
+      changedProviders.push(providerId);
+      if (mode === 'account-b' && getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.some(m => m.id === 'claude-sonnet-4-8')) {
+        accountBApplied.resolve();
+      }
+    },
+  });
+
+  await f.config.nativeModelDiscovery.resume();
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  const cacheFile = path.join(f.profileDir, 'model-discovery', 'anthropic-models.json');
+  assert.equal(fs.existsSync(cacheFile), true);
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-7', 'claude-haiku-4-5'],
+  );
+  assert.ok(changedProviders.includes('anthropic'));
+
+  mode = 'fail';
+  assert.equal(await f.config.nativeModelDiscovery.refresh('anthropic', { force: true }), false);
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-7', 'claude-haiku-4-5'],
+    'failure keeps previous Claude list',
+  );
+
+  mode = 'shrink';
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-7', 'claude-sonnet-4-7', 'claude-haiku-4-5'],
+    'fewer models returned preserves previous Claude list instead of shrinking',
+  );
+
+  mode = 'account-b';
+  accountBApplied = Promise.withResolvers<void>();
+  f.config.nativeModelDiscovery.authChanged('anthropic', true, { email: 'user-b@example.test' });
+  await accountBApplied.promise;
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-sonnet-4-8'],
+  );
+
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  f.config.nativeModelDiscovery.authChanged('anthropic', false);
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+  );
+  assert.equal(
+    f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length ?? 0,
+    0,
+  );
+  assert.equal(fs.existsSync(cacheFile), false);
+});
+
+test('extra Claude subscription accounts merge with Desktop pool rules across main and separate providers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const extraDir = path.join(f.profileDir, 'extra-claude-home');
+  const sepDir = path.join(f.profileDir, 'sep-claude-home');
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.mkdirSync(sepDir, { recursive: true });
+  const prefix = accountOwnerPrefix();
+  const extraId = `cindy-${prefix}-22222222-2222-2222-2222-222222222222`;
+  const sepId = `cindy-${prefix}-33333333-3333-3333-3333-333333333333`;
+  const sepProviderId = 'anthropic-sub-abcdef12';
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  const placementFile = ownerScopedUserDataPath('subscription-account-placement.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      anthropic: {
+        strategy: 'round-robin',
+        accounts: [
+          { id: 'default', paused: false, limit: 4, weight: 1 },
+          { id: extraId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'extra@example.test' } },
+          { id: sepId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: sepDir, identity: 'sep@example.test' } },
+        ],
+      },
+    },
+    bindings: {},
+  }));
+  fs.writeFileSync(placementFile, JSON.stringify({
+    accounts: { [`anthropic:${sepId}`]: sepProviderId },
+    providers: { [sepProviderId]: { kind: 'anthropic', name: 'Claude Team', account: sepId } },
+    strategies: {},
+  }));
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'main@example.test' });
+
+  await f.config.loadCatalog({ disableFetch: true });
+
+  const factsByAccount = new Map<string, { authenticated: boolean; identity?: string }>([
+    ['default', { authenticated: true, identity: 'main@example.test' }],
+    [extraId, { authenticated: true, identity: 'extra@example.test' }],
+    [sepId, { authenticated: true, identity: 'sep@example.test' }],
+  ]);
+  const discovery = createHostNativeModelDiscovery({
+    profileDir: f.profileDir,
+    codexHome: () => path.join(f.profileDir, 'codex-home'),
+    subscriptionAccounts: () => ({
+      connected: () => true,
+      warm: async () => {},
+      facts: {
+        known: (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        facts: async (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        onAccountChange: () => () => {},
+      },
+    }),
+    isCurrent: () => true,
+    isHeld: () => false,
+    holdGeneration: () => 0,
+  });
+  t.after(() => discovery.close());
+  discovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        const account = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+        if (account?.defaultProfile) {
+          options?.onSupportedModels?.([
+            { value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' },
+            { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5', supportsEffort: false },
+          ]);
+        } else if (account?.configDir === extraDir) {
+          options?.onSupportedModels?.([
+            { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
+            { value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' },
+          ]);
+        } else if (account?.configDir === sepDir) {
+          options?.onSupportedModels?.([
+            { value: 'claude-opus-4-8', displayName: 'Opus 4.8' },
+          ]);
+        }
+        return true;
+      },
+    },
+  });
+
+  assert.equal(await discovery.refresh('anthropic', { force: true }), true);
+  assert.deepEqual(
+    discovery.readSubscriptionPoolClaudeModels('anthropic')?.map(m => m.id),
+    ['claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-opus-4-7'],
+  );
+  assert.deepEqual(
+    discovery.readSubscriptionPoolClaudeModels(sepProviderId)?.map(m => m.id),
+    ['claude-opus-4-8'],
+  );
+  const pooledContext = createHostModelContext({
+    readGatewayKey: () => null,
+    hasCodexOAuthLogin: () => false,
+    codexAccountState: () => ({ authenticated: false }),
+    readSubscriptionPoolClaudeModels: discovery.readSubscriptionPoolClaudeModels,
+    readSubscriptionPoolCodexModels: discovery.readSubscriptionPoolCodexModels,
+  });
+  const catalog = pooledContext.getSelectableCatalog();
+  assert.deepEqual(
+    catalog.providers.find(p => p.id === 'anthropic')?.models['claude-code']?.map(m => m.id).sort(),
+    ['claude-haiku-4-5', 'claude-opus-4-7', 'claude-sonnet-4-6'],
+  );
+  assert.deepEqual(
+    catalog.providers.find(p => p.id === sepProviderId)?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-8'],
+  );
+});
+
+test('ChatGPT primary account (no extra accounts): offline startup cache, live refresh, shrink retention, and logout clear', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-primary', 'primary@example.test') },
+  }));
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    fetched_at: new Date().toISOString(),
+    client_version: '0.180.0',
+    models: [
+      { slug: 'gpt-5.4', display_name: 'GPT-5.4', visibility: 'list', supported_in_api: true, priority: 1, context_window: 272_000 },
+      { slug: 'gpt-5.4-mini', display_name: 'GPT-5.4 Mini', visibility: 'list', supported_in_api: true, priority: 2, context_window: 272_000 },
+    ],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  const views = await f.config.publicViews();
+  const openaiView = views.find(v => v.id === 'openai');
+  const selectable = f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'openai');
+
+  assert.equal(openaiView?.connected, true);
+  assert.deepEqual(openaiView?.models.codex?.map(m => m.id), ['gpt-5.4', 'gpt-5.4-mini']);
+  assert.deepEqual(selectable?.models.codex?.map(m => m.id), ['gpt-5.4', 'gpt-5.4-mini']);
+  assert.ok((openaiView?.models['claude-code']?.length ?? 0) > 0, 'chatgpt/* bridge models are projected from Codex list');
+
+  let probeMode: 'shrink' | 'expand' = 'shrink';
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'codex') return false;
+        await options?.onModelsListed?.(
+          probeMode === 'shrink'
+            ? [codexItem('gpt-5.4', 'GPT-5.4')]
+            : [codexItem('gpt-5.4', 'GPT-5.4'), codexItem('gpt-5.4-mini', 'GPT-5.4 Mini'), codexItem('gpt-5.5', 'GPT-5.5')],
+        );
+        return true;
+      },
+    },
+    codexAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  await f.config.nativeModelDiscovery.refresh('openai', { force: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini'],
+    'fewer Codex models returned preserves previous list',
+  );
+
+  probeMode = 'expand';
+  await f.config.nativeModelDiscovery.refresh('openai', { force: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5'],
+  );
+
+  f.config.nativeModelDiscovery.authChanged('openai', false);
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex ?? [],
+    [],
+  );
+  assert.deepEqual(
+    f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'openai')?.models.codex ?? [],
+    [],
+  );
+});
+
+test('ChatGPT with extra accounts: Host exposes merged Codex snapshots on startup before any manual refresh', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  const extraDir = path.join(f.profileDir, 'extra-codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: {
+      access_token: fakeJwt('acct-default', 'main@example.test'),
+      id_token: fakeJwt('acct-default', 'main@example.test'),
+      account_id: 'acct-default',
+    },
+  }));
+  fs.writeFileSync(path.join(extraDir, 'auth.json'), JSON.stringify({
+    tokens: {
+      access_token: fakeJwt('acct-extra', 'extra@example.test'),
+      id_token: fakeJwt('acct-extra', 'extra@example.test'),
+      account_id: 'acct-extra',
+    },
+  }));
+  const defaultKey = codexAccountDisplayKey('main@example.test', 'acct-default')!;
+  const extraKey = codexAccountDisplayKey('extra@example.test', 'acct-extra')!;
+  const extraAccountId = `cindy-${accountOwnerPrefix()}-11111111-1111-1111-1111-111111111111`;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      openai: {
+        legacyCodexDefault: true,
+        strategy: 'round-robin',
+        accounts: [
+          { id: 'default', paused: false, limit: 4, weight: 1 },
+          { id: extraAccountId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'extra@example.test', accountKey: extraKey } },
+        ],
+      },
+    },
+    bindings: {},
+  }));
+  await saveCodexModelSnapshot('default', defaultKey, {
+    confirmedAt: Date.now(),
+    models: [{ id: 'gpt-5.4', name: 'GPT-5.4', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['medium', 'high'], defaultEffort: 'high', status: 'active' }],
+  }, () => true);
+  await saveCodexModelSnapshot(extraAccountId, extraKey, {
+    confirmedAt: Date.now(),
+    models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['medium', 'high'], defaultEffort: 'high', status: 'active' }],
+  }, () => true);
+
+  await f.config.loadCatalog({ disableFetch: true });
+  const views = await f.config.publicViews();
+  const openaiView = views.find(v => v.id === 'openai');
+  const selectable = f.modelContext.getSelectableCatalog().providers.find(p => p.id === 'openai');
+
+  assert.equal(openaiView?.connected, true);
+  assert.deepEqual(openaiView?.models.codex?.map(m => m.id), ['gpt-5.4', 'gpt-5.4-mini']);
+  assert.deepEqual(selectable?.models.codex?.map(m => m.id), ['gpt-5.4', 'gpt-5.4-mini']);
+});
+
+test('profile hold aborts probes without writing disk, and release resumes discovery and reflects Desktop changes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'hold@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  const cacheFile = path.join(f.profileDir, 'model-discovery', 'anthropic-models.json');
+  let probeStarts = 0;
+  const firstProbeEntered = Promise.withResolvers<void>();
+  const blockedProbe = Promise.withResolvers<void>();
+  let probeAborted = false;
+
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        probeStarts += 1;
+        if (probeStarts === 1) {
+          options?.signal?.addEventListener('abort', () => { probeAborted = true; }, { once: true });
+          firstProbeEntered.resolve();
+          await blockedProbe.promise;
+          options?.onSupportedModels?.([{ value: 'claude-stale-while-held', displayName: 'Stale' }]);
+          return true;
+        }
+        options?.onSupportedModels?.([
+          { value: 'claude-opus-4-6', displayName: 'Opus 4.6' },
+          { value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' },
+        ]);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  const firstProbe = f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await firstProbeEntered.promise;
+  assert.equal(probeStarts, 1);
+
+  f.setHeld(true);
+  assert.equal(probeAborted, true);
+  blockedProbe.resolve();
+  await firstProbe;
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.equal(fs.existsSync(cacheFile), false, 'held profile never writes cache file');
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'aborted probe result never publishes into catalog',
+  );
+
+  assert.equal(await f.config.nativeModelDiscovery.refresh('anthropic', { force: true }), false);
+  assert.equal(probeStarts, 1, 'no new probe starts while held');
+
+  f.setHeld(false);
+  await f.config.nativeModelDiscovery.onProfileWritable();
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.equal(probeStarts, 2, 'releasing hold resumes discovery');
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-6', 'claude-sonnet-4-6'],
+  );
+  assert.equal(fs.existsSync(cacheFile), true);
+
+  f.setHeld(true);
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  f.setHeld(false);
+  await f.config.nativeModelDiscovery.onProfileWritable();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'logout that happened during Desktop hold clears stale Host models on release',
+  );
+});
+
+test('owner switch and close drop in-flight results without deleting persisted Desktop cache', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'switch@example.test' });
+  const cacheDir = path.join(f.profileDir, 'model-discovery');
+  const cacheFile = path.join(cacheDir, 'anthropic-models.json');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    models: [{
+      id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', group: 'anthropic',
+      contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', status: 'active',
+    }],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  assert.equal(getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length, 1);
+
+  await f.config.close();
+  assert.equal(getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length ?? 0, 0);
+  assert.equal(fs.existsSync(cacheFile), true, 'closing Host runtime preserves Desktop disk cache');
+});
+
+test('Host auth service forwards Claude and Codex login/logout transitions to native model discovery', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  const events: Array<[string, boolean, unknown]> = [];
+  let pendingLogin = Promise.withResolvers<AuthState>();
+  let loginEntered = Promise.withResolvers<void>();
+  const service = createHostAgentAuth({
+    nativeModels: {
+      authChanged: (id, authenticated, opts) => { events.push([id, authenticated, opts]); },
+    },
+    readApiKey: () => null,
+    publish: () => {},
+    maker: {
+      triggerAgentLogin: async () => {
+        pendingLogin = Promise.withResolvers<AuthState>();
+        loginEntered.resolve();
+        return pendingLogin.promise;
+      },
+      cancelAgentLogin: async () => {},
+      getAgentAuthState: async () => ({ authenticated: false }),
+      refreshAgentLocalModels: async () => false,
+      logoutAgent: async () => {},
+    } as unknown as Maker,
+  });
+  t.after(() => service.close());
+
+  loginEntered = Promise.withResolvers<void>();
+  const claudeLogin = service.invoke('maker:auth:trigger-login', ['claude-code'], 'win:1');
+  await loginEntered.promise;
+  pendingLogin.resolve({ authenticated: true, authSource: 'oauth', identity: 'a@example.test' });
+  await claudeLogin;
+  await service.invoke('maker:auth:logout', ['claude-code'], 'win:1');
+
+  loginEntered = Promise.withResolvers<void>();
+  const codexLogin = service.invoke('maker:auth:trigger-login', ['codex'], 'win:1');
+  await loginEntered.promise;
+  pendingLogin.resolve({ authenticated: true, authSource: 'oauth' });
+  await codexLogin;
+  await service.invoke('maker:auth:logout', ['codex'], 'win:1');
+
+  assert.deepEqual(events, [
+    ['anthropic', true, { email: 'a@example.test' }],
+    ['anthropic', false, { email: undefined }],
+    ['openai', true, { liveModelsApplied: false }],
+    ['openai', false, { liveModelsApplied: false }],
+  ]);
+});
+
+test('signing-in account skips model probes and keeps its previous list intact until login finishes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const extraDir = path.join(f.profileDir, 'signing-in-claude');
+  fs.mkdirSync(extraDir, { recursive: true });
+  const extraId = `cindy-${accountOwnerPrefix()}-44444444-4444-4444-4444-444444444444`;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      anthropic: {
+        strategy: 'round-robin',
+        accounts: [
+          { id: 'default', paused: false, limit: 4, weight: 1 },
+          { id: extraId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'extra@example.test' } },
+        ],
+      },
+    },
+    bindings: {},
+  }));
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'main@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  const signingInSet = new Set<string>();
+  const probedDirs: string[] = [];
+  const discovery = createHostNativeModelDiscovery({
+    profileDir: f.profileDir,
+    codexHome: () => path.join(f.profileDir, 'codex-home'),
+    subscriptionAccounts: () => ({
+      connected: () => true,
+      warm: async () => {},
+      signingIn: (kind, accountId) => signingInSet.has(`${kind}:${accountId}`),
+      facts: {
+        known: () => ({ authenticated: true, identity: 'extra@example.test' }),
+        facts: async () => ({ authenticated: true, identity: 'extra@example.test' }),
+        onAccountChange: () => () => {},
+      },
+    }),
+    isCurrent: () => true,
+    isHeld: () => false,
+    holdGeneration: () => 0,
+  });
+  t.after(() => discovery.close());
+  discovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        const account = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+        probedDirs.push(account?.defaultProfile ? 'default' : (account?.configDir ?? 'unknown'));
+        if (account?.defaultProfile) {
+          options?.onSupportedModels?.([{ value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' }]);
+        } else {
+          options?.onSupportedModels?.([{ value: 'claude-opus-4-7', displayName: 'Opus 4.7' }]);
+        }
+        return true;
+      },
+    },
+  });
+
+  assert.equal(await discovery.refresh('anthropic', { force: true }), true);
+  assert.deepEqual(
+    discovery.readSubscriptionPoolClaudeModels('anthropic')?.map(m => m.id),
+    ['claude-sonnet-4-6', 'claude-opus-4-7'],
+  );
+
+  probedDirs.length = 0;
+  signingInSet.add(`anthropic:${extraId}`);
+  await discovery.refresh('anthropic', { force: true });
+  assert.deepEqual(probedDirs, ['default'], 'signing-in account is not probed');
+  assert.deepEqual(
+    discovery.readSubscriptionPoolClaudeModels('anthropic')?.map(m => m.id),
+    ['claude-sonnet-4-6', 'claude-opus-4-7'],
+    'signing-in account preserves its previous model list',
+  );
+});
+
+test('pool account login and removal flow from changed notification to window provider views', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const extraDir = path.join(f.profileDir, 'pool-change-claude');
+  fs.mkdirSync(extraDir, { recursive: true });
+  const extraId = `cindy-${accountOwnerPrefix()}-55555555-5555-5555-5555-555555555555`;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      anthropic: {
+        strategy: 'round-robin',
+        accounts: [
+          { id: 'default', paused: false, limit: 4, weight: 1 },
+          { id: extraId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'extra@example.test' } },
+        ],
+      },
+    },
+    bindings: {},
+  }));
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'main@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  const factsByAccount = new Map<string, { authenticated: boolean; identity?: string }>([
+    ['default', { authenticated: true, identity: 'main@example.test' }],
+    [extraId, { authenticated: true, identity: 'extra@example.test' }],
+  ]);
+  let changedGate = Promise.withResolvers<void>();
+  const discovery = createHostNativeModelDiscovery({
+    profileDir: f.profileDir,
+    codexHome: () => path.join(f.profileDir, 'codex-home'),
+    subscriptionAccounts: () => ({
+      connected: () => true,
+      warm: async () => {},
+      facts: {
+        known: (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        facts: async (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        onAccountChange: () => () => {},
+      },
+    }),
+    isCurrent: () => true,
+    isHeld: () => false,
+    holdGeneration: () => f.holdGen(),
+    onModelsChanged: () => changedGate.resolve(),
+  });
+  t.after(() => discovery.close());
+  discovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        const account = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+        if (account?.defaultProfile) {
+          options?.onSupportedModels?.([{ value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' }]);
+        } else if (account?.configDir === extraDir) {
+          options?.onSupportedModels?.([{ value: 'claude-opus-4-7', displayName: 'Opus 4.7' }]);
+        }
+        return true;
+      },
+    },
+  });
+  const modelContext = createHostModelContext({
+    readGatewayKey: () => null,
+    hasCodexOAuthLogin: () => false,
+    codexAccountState: () => ({ authenticated: false }),
+    readSubscriptionPoolClaudeModels: discovery.readSubscriptionPoolClaudeModels,
+    readSubscriptionPoolCodexModels: discovery.readSubscriptionPoolCodexModels,
+  });
+
+  changedGate = Promise.withResolvers<void>();
+  await discovery.resume();
+  await changedGate.promise;
+  await discovery.waitForIdleForTest();
+  assert.deepEqual(
+    modelContext.getSelectableCatalog().providers.find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id).sort(),
+    ['claude-opus-4-7', 'claude-sonnet-4-6'],
+  );
+
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      anthropic: {
+        strategy: 'round-robin',
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      },
+    },
+    bindings: {},
+  }));
+  f.bumpHoldGen();
+  changedGate = Promise.withResolvers<void>();
+  discovery.onPoolChanged('anthropic');
+  await changedGate.promise;
+  await discovery.waitForIdleForTest();
+  assert.deepEqual(
+    modelContext.getSelectableCatalog().providers.find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-sonnet-4-6'],
+    'removing extra account updates selectable catalog to remaining account models',
+  );
+});
+
+test('offline CLI status failure preserves hydrated anthropic-models.json, while revoked binding and native-oauth commit sync state', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  const cacheDir = path.join(f.profileDir, 'model-discovery');
+  const cacheFile = path.join(cacheDir, 'anthropic-models.json');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    models: [{
+      id: 'claude-opus-4-6', name: 'Claude Opus 4.6', group: 'anthropic',
+      contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', status: 'active',
+    }],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: { refreshAgentLocalModels: async () => false },
+    claudeAuth: async () => ({ authenticated: false, errorReason: 'not_connected' }),
+  });
+
+  await f.config.publicViews();
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.equal(fs.existsSync(cacheFile), true, 'offline/failed claude auth status does not delete anthropic-models.json');
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-6'],
+    'offline/failed claude auth status keeps hydrated Claude models in memory',
+  );
+
+  f.config.onNativeOAuthCommitted('maker:claude-oauth:logout');
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'attached-window logout commit clears in-memory Claude models immediately',
+  );
+  assert.equal(fs.existsSync(cacheFile), true, 'logout commit leaves disk removal to Desktop commit or revoked cleanup');
+
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.equal(getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.length, 1);
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  await f.config.publicViews();
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code'] ?? [],
+    [],
+    'revoked unbound Claude auth clears stale Host models on publicViews early return',
+  );
+});
+
+test('profile hold ABA generation fence prevents queued pre-hold writes or deletes from clobbering Desktop cache', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  const cacheFile = path.join(f.profileDir, 'model-discovery', 'anthropic-models.json');
+  let held = false;
+  let writeGen = 1;
+  const discovery = createAnthropicModelDiscovery({
+    cacheFilePath: () => cacheFile,
+    hasConnectedClaudeAccount: () => true,
+    hasConnectedSubscriptionPool: () => false,
+    hasSubscriptionPool: () => false,
+    refreshSubscriptionPoolModels: async () => false,
+    resetDefaultSubscriptionDiscovery: () => {},
+    setSubscriptionPoolProbe: () => {},
+    applyDiscoveredModels: () => {},
+    canWriteDisk: () => !held,
+    writeGeneration: () => writeGen,
+  });
+
+  const modelA = [{
+    id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', group: 'anthropic',
+    contextWindow: 1_000_000, efforts: ['high'] as ['high'], defaultEffort: 'high' as const, status: 'active' as const,
+  }];
+  const desktopFresh = [{
+    id: 'claude-opus-4-7', name: 'Claude Opus 4.7', group: 'anthropic',
+    contextWindow: 1_000_000, efforts: ['high'] as ['high'], defaultEffort: 'high' as const, status: 'active' as const,
+  }];
+
+  const firstWrite = discovery.persistDiskCache(modelA);
+  const secondWrite = discovery.persistDiskCache([{ ...modelA[0]!, id: 'claude-stale-pre-hold' }]);
+  held = true;
+  writeGen += 1;
+  await firstWrite;
+  fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify({ fetchedAt: new Date().toISOString(), models: desktopFresh }));
+  held = false;
+  writeGen += 1;
+  await secondWrite;
+  await discovery.waitForIdleForTest();
+
+  const onDisk = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as { models: Array<{ id: string }> };
+  assert.deepEqual(onDisk.models.map(m => m.id), ['claude-opus-4-7'], 'post-ABA pre-hold queued write must not overwrite Desktop cache');
+});
+
+test('onProfileWritable reflects Desktop Codex account shrink and pool logout, while live noteCodexModels preserves shrink retention', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-a', 'a@example.test') },
+  }));
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    fetched_at: new Date().toISOString(),
+    client_version: '0.180.0',
+    models: [
+      { slug: 'gpt-5.4', display_name: 'GPT-5.4', visibility: 'list', supported_in_api: true, priority: 1, context_window: 272_000 },
+      { slug: 'gpt-5.4-mini', display_name: 'GPT-5.4 Mini', visibility: 'list', supported_in_api: true, priority: 2, context_window: 272_000 },
+    ],
+  }));
+
+  await f.config.loadCatalog({ disableFetch: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini'],
+  );
+
+  assert.equal(f.config.nativeModelDiscovery.noteCodexModels([codexItem('gpt-5.4', 'GPT-5.4')]), false);
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.4-mini'],
+    'live noteCodexModels preserves previous list on shrink',
+  );
+
+  f.setHeld(true);
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    fetched_at: new Date().toISOString(),
+    client_version: '0.180.0',
+    models: [
+      { slug: 'gpt-5.4-mini', display_name: 'GPT-5.4 Mini', visibility: 'list', supported_in_api: true, priority: 1, context_window: 272_000 },
+    ],
+  }));
+  f.setHeld(false);
+  await f.config.nativeModelDiscovery.onProfileWritable();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-mini'],
+    'post-hold hydration reflects Desktop switch to a ChatGPT account with fewer models',
+  );
+});
+
+test('ChatGPT pool startup runs background refresh with AbortSignal and pool changed queues follow-up when refresh is in flight', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  const extraDir = path.join(f.profileDir, 'extra-codex-bg');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: {
+      access_token: fakeJwt('acct-bg-1', 'bg1@example.test'),
+      id_token: fakeJwt('acct-bg-1', 'bg1@example.test'),
+      account_id: 'acct-bg-1',
+    },
+  }));
+  fs.writeFileSync(path.join(extraDir, 'auth.json'), JSON.stringify({
+    tokens: {
+      access_token: fakeJwt('acct-bg-2', 'bg2@example.test'),
+      id_token: fakeJwt('acct-bg-2', 'bg2@example.test'),
+      account_id: 'acct-bg-2',
+    },
+  }));
+  const defaultKey = codexAccountDisplayKey('bg1@example.test', 'acct-bg-1')!;
+  const extraKey = codexAccountDisplayKey('bg2@example.test', 'acct-bg-2')!;
+  const extraId = `cindy-${accountOwnerPrefix()}-66666666-6666-6666-6666-666666666666`;
+  const poolFile = ownerScopedUserDataPath('subscription-accounts.json');
+  fs.mkdirSync(path.dirname(poolFile), { recursive: true });
+  fs.writeFileSync(poolFile, JSON.stringify({
+    pools: {
+      openai: {
+        legacyCodexDefault: true,
+        strategy: 'round-robin',
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      },
+    },
+    bindings: {},
+  }));
+  await saveCodexModelSnapshot('default', defaultKey, {
+    confirmedAt: Date.now(),
+    models: [{ id: 'gpt-5.4', name: 'GPT-5.4', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' }],
+  }, () => true);
+
+  await f.config.loadCatalog({ disableFetch: true });
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4'],
+    'cached pool snapshot is available immediately before background probe finishes',
+  );
+
+  const defaultProbeEntered = Promise.withResolvers<void>();
+  const defaultProbeRelease = Promise.withResolvers<void>();
+  const extraProbeDone = Promise.withResolvers<void>();
+  const seenSignals: boolean[] = [];
+
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: { refreshAgentLocalModels: async () => false },
+    discoverPoolCodexAccount: async (accountId, _key, signal) => {
+      seenSignals.push(Boolean(signal));
+      if (accountId === 'default') {
+        defaultProbeEntered.resolve();
+        await defaultProbeRelease.promise;
+        return [
+          { id: 'gpt-5.4', name: 'GPT-5.4', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' },
+          { id: 'gpt-5.5', name: 'GPT-5.5', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' },
+        ];
+      }
+      extraProbeDone.resolve();
+      return [
+        { id: 'gpt-5.5-pro', name: 'GPT-5.5 Pro', group: 'gpt', contextWindow: 272_000, contextWindowVerified: true, efforts: ['high'], defaultEffort: 'high', status: 'active' },
+      ];
+    },
+  });
+
+  await f.config.nativeModelDiscovery.resume();
+  await defaultProbeEntered.promise;
+
+  await updatePool('openai', current => ({
+    ...current,
+    accounts: [
+      ...current.accounts,
+      { id: extraId, paused: false, limit: 4, weight: 1, linkedLogin: { directory: extraDir, identity: 'bg2@example.test', accountKey: extraKey } },
+    ],
+  }));
+  f.config.nativeModelDiscovery.onPoolChanged('openai');
+  defaultProbeRelease.resolve();
+  await extraProbeDone.promise;
+  await f.config.nativeModelDiscovery.refresh('openai', { force: false });
+
+  assert.ok(seenSignals.length >= 2 && seenSignals.every(Boolean), 'AbortSignal is threaded into discoverPoolCodexAccount');
+  const openaiView = (await f.config.publicViews()).find(v => v.id === 'openai');
+  assert.deepEqual(
+    openaiView?.models.codex?.map(m => m.id),
+    ['gpt-5.4', 'gpt-5.5', 'gpt-5.5-pro'],
+    'follow-up pool refresh after in-flight changed notification surfaces newly added account models in window provider views',
+  );
+});
+
+test('publicViews coalesces with in-flight Claude probe and post-hold Claude account switch allows smaller model list', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'acct-large@example.test' });
+  await f.config.loadCatalog({ disableFetch: true });
+
+  let probeCount = 0;
+  let aborted = false;
+  let mode: 'large' | 'small' = 'large';
+  const probeStarted = Promise.withResolvers<void>();
+  const probeRelease = Promise.withResolvers<void>();
+
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, options) => {
+        if (kind !== 'claude-code') return false;
+        probeCount += 1;
+        if (mode === 'large') {
+          options?.signal?.addEventListener('abort', () => { aborted = true; }, { once: true });
+          probeStarted.resolve();
+          await probeRelease.promise;
+          options?.onSupportedModels?.([
+            { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
+            { value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7' },
+            { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5', supportsEffort: false },
+          ]);
+          return true;
+        }
+        options?.onSupportedModels?.([
+          { value: 'claude-sonnet-4-7', displayName: 'Sonnet 4.7' },
+        ]);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  const first = f.config.nativeModelDiscovery.refresh('anthropic');
+  await probeStarted.promise;
+  await f.config.publicViews();
+  assert.equal(aborted, false, 'publicViews must not abort an in-flight Claude discovery probe');
+  assert.equal(probeCount, 1);
+  probeRelease.resolve();
+  await first;
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.equal((await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.length, 3);
+
+  f.setHeld(true);
+  mode = 'small';
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'acct-small@example.test' });
+  f.setHeld(false);
+  await f.config.nativeModelDiscovery.onProfileWritable();
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: false });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-sonnet-4-7'],
+    'post-hold Claude account switch clears prior account shrink baseline',
+  );
+});

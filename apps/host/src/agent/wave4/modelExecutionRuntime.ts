@@ -62,7 +62,9 @@ type ModelExecutionPorts = ExecutionOwnerPorts &
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
     catalog: Publication<{ changed: boolean }>;
-    discovery: Record<'anthropic' | 'openaiMedia' | 'xai' | 'xaiMedia', Publication<boolean>>;
+    discovery: Record<'anthropic' | 'openaiMedia' | 'xai' | 'xaiMedia', Publication<boolean>> & {
+      openai?: Publication<boolean>;
+    };
     prepareCodexModels(...args: Parameters<OwnerRefreshPorts['onCodexModels']>): Promise<() => void>;
   };
 
@@ -122,12 +124,13 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
     onClaudeModels(id, models) { current().admit(); ports.onClaudeModels(id, models); },
     refreshCatalog: scope => publish(ports.catalog, scope),
     refreshProvider(id, scope) {
-      const discover = (kind: keyof typeof ports.discovery) => publish(ports.discovery[kind], scope);
+      const discover = (kind: Exclude<keyof typeof ports.discovery, 'openai'>) => publish(ports.discovery[kind], scope);
       return refreshBuiltinProviderModels(id, {
         refreshXd: () => execution.listProviders({ ...scope, ownerId: owner.ownerId, force: true,
           gateway: ports.modelAccess.gateway }).then(result => { if (result.error) throw new Error(result.error); }),
         refreshAnthropic: () => discover('anthropic'),
         refreshOpenAi() {
+          if (ports.discovery.openai) return publish(ports.discovery.openai, scope);
           scope.assertBeforeCommit();
           return maker.refreshAgentLocalModels('codex', {
             credentialMode: 'oauth-bearer', signal: scope.signal,
