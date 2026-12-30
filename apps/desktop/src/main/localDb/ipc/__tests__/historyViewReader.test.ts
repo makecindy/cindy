@@ -767,6 +767,40 @@ describe('paging a running turn by the rows it shows', () => {
     expect(ids(older.items).at(-1)).toBe(source[source.findIndex((r) => r.id === latest.nextCursor) - 1].id);
   });
 
+  it('reads folded bodies only up to the page byte budget, on the latest and on older pages', async () => {
+    const { source, prompt, call, next } = runningTurn(0);
+    for (let step = 0; step < 600; step++) {
+      source.push(next('assistant', { content: `Progress ${step}` }), ...call('Bash', `bash-${step}`, { command: 'ls' }),
+        ...call('Agent', `agent-${step}`, { description: 'Check' }));
+    }
+    for (const message of source) if (message.role === 'tool_result') message.content = `{"ok":true}${' '.repeat(40_000)}`;
+    const base = reader(source);
+    const outline = async (sid: string, opts: { limit: number; before?: string }) =>
+      (await base.list(sid, opts)).map((message) => message.role === 'tool_result' ? { ...message, content: '{"ok":true}' } : message);
+    const hydrate = vi.fn(async (_sid: string, requested: string[]) => source.filter((message) => requested.includes(message.id)));
+    const api = createHistoryViewReader({ list: base.list, outline, hydrate,
+      anchor: async (_sid, id) => source.find((message) => message.id === id)!, running: () => true });
+    const bytesRead = () => hydrate.mock.calls.flatMap(([, requested]) => requested)
+      .reduce((total, id) => total + Buffer.byteLength(JSON.stringify(source.find((message) => message.id === id)), 'utf8'), 0);
+    const budget = 1024 * 1024 + 64 * 41_000;
+    const latest = await api.page('s', undefined, true);
+    expect(bytesRead()).toBeLessThan(budget);
+    expect(Buffer.byteLength(JSON.stringify(latest))).toBeLessThan(1024 * 1024);
+    expect(latest.hasMore).toBe(true);
+    hydrate.mockClear();
+    let cursor = latest.nextCursor;
+    const reached: string[] = [];
+    for (let pages = 0; cursor && pages < 40 && !reached.includes(prompt.id); pages++) {
+      const older = await api.page('s', cursor, true);
+      expect(bytesRead()).toBeLessThan(budget);
+      expect(Buffer.byteLength(JSON.stringify(older))).toBeLessThan(1024 * 1024);
+      reached.push(...ids(older.items));
+      cursor = older.nextCursor;
+      hydrate.mockClear();
+    }
+    expect(reached).toContain(prompt.id);
+  });
+
   it('never exceeds the page byte limit inside an oversized folded run', async () => {
     const { source, next } = runningTurn(0);
     for (let step = 0; step < 2500; step++) {

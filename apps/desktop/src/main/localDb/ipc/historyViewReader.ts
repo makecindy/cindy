@@ -15,6 +15,7 @@ export const HISTORY_OUTLINE_BATCH_SIZE = 1000;
 const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
 const LATEST_PAGE_FOLD_BYTES = 128 * 1024;
+const HYDRATE_BATCH_IDS = 64;
 const WORK_LINE_SOURCE_BATCH = 24;
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
@@ -342,17 +343,33 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let hydratedStart = 0;
       if (outlined) {
         hydratedStart = historyPageStart(items, safeStarts, !before, processFolds, !before);
-        const candidate = items.slice(hydratedStart);
-        const ids: string[] = [];
-        mapHistoryViewMessages(candidate, (rows) => {
-          ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
-          return rows;
+        const bodiesOf = (item: HistoryViewItem<T>): string[] => {
+          const ids: string[] = [];
+          mapHistoryViewMessages([item], (rows) => {
+            ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
+            return rows;
+          });
+          return ids;
+        };
+        const hydrated = new Map<string, T>();
+        await measureTraceOperation('local-db:messages:hydrate', async () => {
+          let hydratedBytes = 0;
+          let reached = items.length;
+          while (reached > hydratedStart && hydratedBytes <= HISTORY_VIEW_PAGE_BYTES) {
+            const batch: string[] = [];
+            while (reached > hydratedStart && batch.length < HYDRATE_BATCH_IDS) batch.unshift(...bodiesOf(items[--reached]));
+            for (const row of await deps.hydrate!(sessionId, [...new Set(batch)])) {
+              hydrated.set(row.id, row);
+              hydratedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+            }
+          }
+          if (reached > hydratedStart) {
+            const safe = items.findIndex((item, index) => index >= reached && safeStarts.has(firstId(item)));
+            hydratedStart = safe >= 0 ? safe : reached;
+          }
         });
-        const bodies = await measureTraceOperation('local-db:messages:hydrate', () =>
-          deps.hydrate!(sessionId, [...new Set(ids)]));
-        const hydrated = new Map(bodies.map((row) => [row.id, row]));
-        items.splice(items.length - candidate.length, candidate.length,
-          ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+        items.splice(hydratedStart, items.length - hydratedStart,
+          ...mapHistoryViewMessages(items.slice(hydratedStart), (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       }
       if (options.workLines && !before) {
         const rows = [...raw, ...live];
