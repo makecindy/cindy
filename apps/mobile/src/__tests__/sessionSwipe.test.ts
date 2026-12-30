@@ -513,7 +513,7 @@ describe('会话元数据写的设备解析(首页与会话页同口径)', () =>
 
   it('会话页乐观 patch / 对账 / 回滚落物理 shard,出网沿用路由设备', () => {
     const source = read('app/sessions/[sessionId].tsx');
-    const start = source.indexOf('const patchSessionMeta = useCallback((');
+    const start = source.indexOf('const patchSessionMeta = (');
     const block = source.slice(start, source.indexOf('const previewRewindAtMessage', start));
     expect(block).toContain('resolveSessionWriteDevices(sessionId, session, deviceId)');
     expect(block).toContain('remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);');

@@ -1,4 +1,4 @@
-import type { ProviderGroupPersistedCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import type { ProviderGroupCoolingRecovery, ProviderGroupPersistedCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 
 type Scheduling = Pick<ProviderGroupRuntimePorts,
@@ -10,7 +10,7 @@ export type ProviderGroupShareRecovery = (agentDeviceIds: readonly string[]) => 
 export interface ProviderGroupSchedulingSources {
   onSubscriptionAccountsChanged(listener: AccountsListener): () => void;
   prepareGroup(providerId: string, check: () => void): Promise<void>;
-  writeCooling(value: ProviderGroupPersistedCooling, check: () => void): Promise<void>;
+  writeCooling(value: ProviderGroupPersistedCooling, check: () => void, recovered?: ProviderGroupCoolingRecovery): Promise<void>;
 }
 
 export interface ProviderGroupSchedulingOwner {
@@ -36,9 +36,9 @@ export function createProviderGroupScheduling(sources: ProviderGroupSchedulingSo
       await sources.prepareGroup(providerId, owner.check);
       owner.check();
     },
-    writeCooling(value) {
+    writeCooling(value, recovered) {
       if (!owner.live()) return;
-      void sources.writeCooling(value, owner.check).catch(() => {
+      void sources.writeCooling(value, owner.check, recovered).catch(() => {
         if (owner.live()) owner.coolingWriteFailed();
       });
     },
