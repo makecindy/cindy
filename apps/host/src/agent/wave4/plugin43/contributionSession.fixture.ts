@@ -44,6 +44,7 @@ export function runPeer(root: string, payload: object): Promise<Record<string, u
 type Decision = 'allow' | 'deny';
 interface LiveSession {
   permissionMode: string;
+  reviewAction?: () => Promise<{ verdict: 'allow' | 'block' | 'ask' }>;
   current: boolean;
   allowed: boolean;
 }
@@ -107,7 +108,7 @@ export async function createSessionHarness(context: TestContext, options: { rout
   const database = () => getCurrentDbClientSnapshot()?.client ?? assert.fail('Expected the owner database');
 
   const decisions: Decision[] = [];
-  const confirmations: Array<{ sessionId: string; input: Record<string, unknown>; metadata: unknown }> = [];
+  const confirmations: Array<{ sessionId: string; title?: string; input: Record<string, unknown>; metadata: unknown }> = [];
   let onConfirm: () => void = () => {};
   const { contributionAccountAllowed, ...contributionPorts } = createContributionSessionGatewayPorts(
     () => boot.owners.sessionContribution(), (id, instance) => hostDeps.getLiveSessionGrantState(id, instance));
@@ -117,12 +118,13 @@ export async function createSessionHarness(context: TestContext, options: { rout
       if (!live) return null;
       return {
         permissionMode: live.permissionMode, remoteHostId: null,
+        reviewAction: live.reviewAction,
         isCurrent: () => live.current,
         contributionAccountAllowed: contributionAccountAllowed(id, instance),
       };
     },
-    async requestHostPermission(sessionId: string, _instance: string, request: { input: Record<string, unknown>; metadata?: unknown }) {
-      confirmations.push({ sessionId, input: request.input, metadata: request.metadata });
+    async requestHostPermission(sessionId: string, _instance: string, request: { title?: string; input: Record<string, unknown>; metadata?: unknown }) {
+      confirmations.push({ sessionId, title: request.title, input: request.input, metadata: request.metadata });
       onConfirm();
       const behavior = decisions.shift() ?? 'deny';
       return { kind: 'permission', behavior };
@@ -153,6 +155,9 @@ export async function createSessionHarness(context: TestContext, options: { rout
       submit: (id: string) => call({ action: 'submit', id }),
       status: (id: string) => call({ action: 'status', id }),
       cancel: (id: string) => call({ action: 'cancel', id }),
+      readReviews: (query: Record<string, unknown>) => call({ action: 'read-reviews', query }),
+      markReviewRead: (pluginId: string, kind: 'review' | 'reply') => call({ action: 'mark-review-read', pluginId, kind }),
+      reply: (reviewRef: string, text: string, anonymous?: boolean) => call({ action: 'reply-to-review', reviewRef, text, ...(anonymous !== undefined ? { anonymous } : {}) }),
       list: (cursor?: string) => call({ action: 'list', ...(cursor ? { cursor } : {}) }),
       detail: (pluginId: string) => call({ action: 'detail', pluginId }),
       submission: (pluginId: string, submissionId: string) => call({ action: 'submission', pluginId, submissionId }),
