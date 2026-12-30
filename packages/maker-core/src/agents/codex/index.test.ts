@@ -38505,6 +38505,177 @@ describe('CodexAgent plan mode', () => {
       vi.useRealTimers();
     }
   });
+
+  it('releases unconfirmed stopped plan retry gate on transport disconnect when turnStarted arrived before stop', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return retryTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) return interruptPending.promise;
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: 'session-plan-retry-stop-transport-started',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: 'session-plan-retry-stop-transport-started',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await session.send('make a plan', { planMode: true });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        scope: 'transport',
+        error: { message: 'transport disconnected' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      interruptPending.reject(new Error('transport disconnected'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary after transport disconnect' });
+      expect(host.subscribeThread).toHaveBeenCalledTimes(2);
+      const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases unconfirmed stopped plan retry gate on transport disconnect when stopped before turnStarted and does not re-gate on late turn/start reply', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStart = deferred<{ turn: { id: string } }>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return retryTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) return Promise.reject(new Error('transport disconnected'));
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: 'session-plan-retry-stop-transport-before-started',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: 'session-plan-retry-stop-transport-before-started',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await session.send('make a plan', { planMode: true });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      expect(turnStartCalls(host)).toHaveLength(2);
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        scope: 'transport',
+        error: { message: 'transport disconnected' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.send('ordinary after transport disconnect');
+      const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {

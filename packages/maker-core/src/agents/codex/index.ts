@@ -5451,6 +5451,7 @@ assertRouteCurrent();
     const unconfirmedStoppedPlanTurnIds = new Set<string>();
     const unconfirmedStoppedPlanStartSeqs = new Set<number>();
     const confirmedInterruptedPlanTurnIds = new Set<string>();
+    let transportDisconnectGeneration = 0;
     const hasActivePlanExecution = (): boolean =>
       planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
     const clearUnconfirmedStoppedPlanTurns = (): void => {
@@ -5480,6 +5481,7 @@ assertRouteCurrent();
     ): void => {
       if (
         closed
+        || subscriptionInvalidatedByTransport
         || completedTurnIds.has(turnId)
         || turnsCompletedBeforeStartResp.has(turnId)
         || confirmedInterruptedPlanTurnIds.has(turnId)
@@ -12573,7 +12575,7 @@ assertRouteCurrent();
       },
     ): boolean => {
       if (closed || overloadRetry !== state) return false;
-      const keepPlanGate = hasActivePlanExecution();
+      const keepPlanGate = !subscriptionInvalidatedByTransport && hasActivePlanExecution();
       const activeTurnId = currentTurnId;
       const activeOrigin = activeTurnId ? turnOriginByTurnId.get(activeTurnId) : undefined;
       const activeStartSeq =
@@ -13707,6 +13709,10 @@ assertRouteCurrent();
         }
       },
       error: (params) => {
+        if (params.scope === 'transport') {
+          transportDisconnectGeneration += 1;
+          clearUnconfirmedStoppedPlanTurns();
+        }
         if (manualCompact && (params.scope === 'transport' || !params.turnId || ownsManualCompact(params.turnId))) {
           manualCompact.error = new Error(params.error?.message ?? 'Codex compact failed');
           if (params.scope === 'transport') {
@@ -14555,6 +14561,7 @@ assertRouteCurrent();
             assertCurrentHost('turn/start overload retry');
             resubscribeAfterTransportErrorIfNeeded();
             state.inFlight = true;
+            const retryTransportGen = transportDisconnectGeneration;
             const retryStartSeq = beginTurnStart(
               state.sendGen,
               capabilitySelectionText,
@@ -14583,7 +14590,10 @@ assertRouteCurrent();
                   terminalErroredTurnIds.add(staleTurnId);
                   if (threadId && !skipIfStaleHost('turn/interrupt')) {
                     const interruptPromise = host.request(Method.TurnInterrupt, { threadId, turnId: staleTurnId });
-                    if (wasUnconfirmedPlanStart || (turnStartsInPlanMode && !closed)) {
+                    if (
+                      (wasUnconfirmedPlanStart || (turnStartsInPlanMode && !closed))
+                      && retryTransportGen === transportDisconnectGeneration
+                    ) {
                       trackStoppedPlanTurnUntilInterrupted(staleTurnId, interruptPromise);
                     }
                     interruptPromise.catch((e: unknown) => {
@@ -14660,6 +14670,7 @@ assertRouteCurrent();
         }
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
+        let initialStartTransportGen = transportDisconnectGeneration;
         try {
           admission?.beforeDispatch();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
@@ -14682,7 +14693,12 @@ assertRouteCurrent();
           }
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-          isolateCancelledTurnStart(resp, sendOpts, 'after turn/start', turnStartsInPlanMode);
+          isolateCancelledTurnStart(
+            resp,
+            sendOpts,
+            'after turn/start',
+            turnStartsInPlanMode && initialStartTransportGen === transportDisconnectGeneration,
+          );
           if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start')) {
             return;
           }
@@ -14763,6 +14779,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               publishModelRequestRetry();
+              initialStartTransportGen = transportDisconnectGeneration;
               admission?.beforeDispatch();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
@@ -14770,7 +14787,12 @@ assertRouteCurrent();
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
-              isolateCancelledTurnStart(resp, sendOpts, 'after turn/start retry', turnStartsInPlanMode);
+              isolateCancelledTurnStart(
+                resp,
+                sendOpts,
+                'after turn/start retry',
+                turnStartsInPlanMode && initialStartTransportGen === transportDisconnectGeneration,
+              );
               if (rejectClosedOrCancelledSend(sendOpts, 'after turn/start retry')) {
                 return;
               }
@@ -14824,7 +14846,10 @@ assertRouteCurrent();
           }
           quarantineTurnsAfterStartFailure('original turn/start failed', {
             ownsSession: sendGeneration === mySendGen,
-            gatePlanTurnsUntilInterrupted: sendGeneration === mySendGen && turnStartsInPlanMode,
+            gatePlanTurnsUntilInterrupted:
+              sendGeneration === mySendGen
+              && turnStartsInPlanMode
+              && initialStartTransportGen === transportDisconnectGeneration,
           });
           log.error('turn/start failed', { error: String(finalErr) });
           if (initialStartSettledByCancel) {
