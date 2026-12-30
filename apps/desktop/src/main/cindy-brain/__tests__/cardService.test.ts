@@ -186,10 +186,11 @@ describe('GhostCardService', () => {
       animatedHtml: null,
       height: 300,
       state: null,
+      updatedAt: 1_000_000,
     });
     await Promise.resolve();
     expect(persist).toHaveBeenCalledWith(
-      expect.objectContaining({ callId: 'c1', ghostId: 'g1', sessionId: 's1', height: 300, v: 1 }),
+      expect.objectContaining({ callId: 'c1', ghostId: 'g1', sessionId: 's1', height: 300, v: 1, updatedAt: 1_000_000 }),
     );
     expect(svc.finalizeCall('c1')).toBe(true);
   });

@@ -16,6 +16,7 @@ export interface RsbPluginPreview {
   reuseExisting?: true;
   slot?: string;
   reload?: true;
+  pauseWhenHidden?: true;
   remoteCard?: 'relay' | 'external';
   ownerStamp: DataOwnerPushStamp;
 }

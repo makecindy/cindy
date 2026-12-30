@@ -2,6 +2,8 @@ import { stripCodexHttpDiagnosticTrailer, unwrapUpstreamErrorBody } from './erro
 
 export const CONTEXT_OVERFLOW_REASON = 'context-overflow';
 export const PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON = 'context_length_exceeded';
+export const PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE =
+  'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.';
 
 export function isContextOverflowReason(reason: unknown): boolean {
   return reason === CONTEXT_OVERFLOW_REASON || reason === PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON;

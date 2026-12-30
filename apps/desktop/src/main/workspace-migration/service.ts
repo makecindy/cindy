@@ -985,6 +985,11 @@ async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): P
 export class WorkspaceResourceError extends Error {}
 
 export async function captureWorkspaceResources(ownerRoot: string, botId: string) {
+  const { directory, completedRedirect, assertCurrent } = await captureWorkspaceWithIdentity(ownerRoot, botId);
+  return { directory, completedRedirect, assertCurrent };
+}
+
+export async function captureWorkspaceWithIdentity(ownerRoot: string, botId: string) {
   const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
   const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
   try {
@@ -1027,6 +1032,11 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
       directory: redirect ?? workspacePath(ownerRoot, botId),
       completedRedirect: receipt?.phase === 'completed' && !!redirect,
       assertCurrent,
+      assertPinnedRoot(stat: import('node:fs').BigIntStats) {
+        if (!expected || !stat.isDirectory() || workspaceEntryIdentity(stat) !== expected) {
+          throw new WorkspaceResourceError(message);
+        }
+      },
     };
   } catch { throw new WorkspaceResourceError(message); }
 }
