@@ -6,7 +6,10 @@ import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
-import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import {
+  WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  wireHostWindowsShutdown,
+} from './assembly/windows-shutdown.ts';
 import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
@@ -7521,8 +7524,8 @@ const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
   eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
 });
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
-const runStop = (owner: HostStopOwner) => {
-  if (shuttingDown) return;
+const runDrain = (owner: HostStopOwner): Promise<void> => {
+  if (shuttingDown) return Promise.resolve();
   const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
     identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
@@ -7537,11 +7540,8 @@ const runStop = (owner: HostStopOwner) => {
   hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  const shutdown = async () => {
-    await plugins?.flushPluginCalls().catch(() => undefined);
-    return shutdownAfterUsage();
-  };
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
+    requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&
@@ -7576,15 +7576,21 @@ const runStop = (owner: HostStopOwner) => {
     },
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
-  void finishHostStop(owner, {
-    shutdown,
-    finishClean: () => profileOccupancy.finishCleanShutdown(removeEndpoint),
-    closeAfter: () => profileOccupancy.closeAfterShutdown(releaseService),
-    ownershipLost: () => cutoverSignal?.aborted === true,
-  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } })
-    .finally(() => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); });
+  return (async () => {
+    await plugins?.flushPluginCalls().catch(() => undefined);
+    return shutdownAfterUsage();
+  })();
 };
-const hostStop = assembleHostStop(runStop, process, cutoverSignal);
+const hostStop = wireHostWindowsShutdown({
+  target: process,
+  ownership: cutoverSignal,
+  directoryPinBinary: layout.directoryPinBinary,
+  profileOccupancy,
+  removeEndpoint: () => { removeEndpoint?.(); },
+  releaseService,
+  runDrain,
+  onAfterClose: () => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); },
+});
 const stop = hostStop.stop;
 if (!shuttingDown) {
   linuxInstallWatch = startLinuxInstallWatch({

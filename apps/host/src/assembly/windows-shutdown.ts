@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import type { HostStopOwner } from '../agent/hostStopCore.js';
 import {
   createWindowsShutdownCoordinator,
   parseWindowsShutdownSignal,
@@ -6,6 +7,7 @@ import {
   type WindowsShutdownCoordinator,
   type WindowsShutdownDispatchResult,
 } from '../agent/windowsShutdownLifecycleCore.js';
+import { assembleHostStop, finishHostStop } from './host-stop.js';
 
 export const WINDOWS_SHUTDOWN_REQUIRED_NATIVE_EXPORTS = Object.freeze(['createShutdownWatcher'] as const);
 
@@ -17,6 +19,15 @@ export const WINDOWS_SHUTDOWN_MISSING_NATIVE_SPEC = Object.freeze([
 ] as const);
 
 export const DEFAULT_WINDOWS_SHUTDOWN_DRAIN_TIMEOUT_MS = 4_000;
+export const WINDOWS_SHUTDOWN_REQUEST_GRACE_MS = 1_500;
+export const WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV = 'CINDY_HOST_ENABLE_WINDOWS_SHUTDOWN_WATCHER';
+
+const WINDOWS_SHUTDOWN_OWNER: HostStopOwner = Object.freeze({
+  source: 'windows-shutdown',
+  intent: null,
+  handoff: false,
+});
+const WINDOWS_SHUTDOWN_PREEMPTED_CODE = 'WINDOWS_SHUTDOWN_PREEMPTED';
 
 export interface WindowsNativeShutdownWatcher {
   close(): void;
@@ -558,4 +569,105 @@ export function createManagedHostStop(options: ManagedHostStopOptions): (() => v
   });
   const stop = Object.assign(() => { void attachment.requestStop().catch(() => {}); }, { attachment });
   return stop;
+}
+
+export interface HostWindowsShutdownWiringOptions {
+  readonly target: Parameters<typeof assembleHostStop>[1];
+  readonly ownership?: AbortSignal;
+  readonly platform?: NodeJS.Platform;
+  readonly directoryPinBinary?: string;
+  readonly enableNativeWatcher?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly loadAddon?: (binaryPath: string) => Record<string, unknown>;
+  readonly source?: WindowsShutdownEventSource;
+  readonly drainTimeoutMs?: number;
+  readonly now?: () => number;
+  readonly scheduleTimeout?: (onTimeout: () => void, ms: number) => () => void;
+  readonly profileOccupancy: ManagedHostStopOccupancy;
+  removeEndpoint(): void;
+  releaseService(): void;
+  runDrain(owner: HostStopOwner): Promise<void>;
+  onAfterClose?(): void | Promise<void>;
+  report?: { error(message: string): void; fail(): void };
+}
+
+export function wireHostWindowsShutdown(options: HostWindowsShutdownWiringOptions) {
+  const report = options.report ?? {
+    error: (message: string) => console.error(message),
+    fail: () => { process.exitCode = 1; },
+  };
+  let attachment: HostShutdownAttachment | undefined;
+  let windowsShutdownOwned = false;
+  let preemptedByOrdinaryStop = false;
+  let ordinaryStopFlight: Promise<unknown> | undefined;
+
+  const runOrdinaryStop = (owner: HostStopOwner) => {
+    attachment?.dispose();
+    ordinaryStopFlight = finishHostStop(
+      owner,
+      {
+        shutdown: () => options.runDrain(owner),
+        finishClean: () => options.profileOccupancy.finishCleanShutdown(options.removeEndpoint),
+        closeAfter: () => options.profileOccupancy.closeAfterShutdown(options.releaseService),
+        ownershipLost: () => options.profileOccupancy.signal?.aborted === true,
+        canRecordCleanExit: () => attachment ? attachment.canRecordCleanExitForHostStop() : true,
+      },
+      report,
+    ).finally(() => {
+      void options.onAfterClose?.();
+    });
+  };
+
+  const hostStop = assembleHostStop(runOrdinaryStop, options.target, options.ownership);
+  const env = options.env ?? process.env;
+  const watcherEnabled = !hostStop.running() && (
+    options.enableNativeWatcher ?? env[WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV] === '1'
+  );
+
+  attachment = attachHostWindowsShutdown({
+    platform: options.platform,
+    directoryPinBinary: options.directoryPinBinary,
+    enableNativeWatcher: watcherEnabled,
+    loadAddon: options.loadAddon,
+    source: hostStop.running() ? undefined : options.source,
+    drainTimeoutMs: options.drainTimeoutMs,
+    now: options.now,
+    scheduleTimeout: options.scheduleTimeout,
+    isBarrierCurrent: () => !options.profileOccupancy.signal?.aborted,
+    drainHost: () => {
+      if (!hostStop.beginWindowsShutdown()) {
+        preemptedByOrdinaryStop = true;
+        const preempted = new Error(WINDOWS_SHUTDOWN_PREEMPTED_CODE);
+        preempted.name = WINDOWS_SHUTDOWN_PREEMPTED_CODE;
+        return Promise.reject(preempted);
+      }
+      windowsShutdownOwned = true;
+      return options.runDrain(WINDOWS_SHUTDOWN_OWNER);
+    },
+    recordCleanExit: (guard) => options.profileOccupancy.finishCleanShutdown(
+      options.removeEndpoint,
+      guard.assertCanPublish,
+      guard.markBarrierReleased,
+    ),
+    closeHost: async () => {
+      if (!windowsShutdownOwned) return;
+      try {
+        await options.profileOccupancy.closeAfterShutdown(options.releaseService);
+      } finally {
+        await options.onAfterClose?.();
+      }
+    },
+    onError: (error) => {
+      if (preemptedByOrdinaryStop) return;
+      report.error('cindy-host shutdown failed: ' + (error instanceof Error ? error.message : String(error)));
+      report.fail();
+    },
+  });
+
+  return {
+    claimStop: hostStop.claimStop,
+    stop: hostStop.stop,
+    attachment,
+    ordinaryStopSettled: () => ordinaryStopFlight ?? Promise.resolve(),
+  };
 }

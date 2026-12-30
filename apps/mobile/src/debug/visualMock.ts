@@ -61,6 +61,7 @@ import {
   type RemoteModelFavorite,
   type RemoteResource,
   type RemoteResourceRef,
+  DL_VOICE_CALL_CHANNEL,
 } from '@cindy/device-link';
 import type { MobileAgentNetSharedTaskTransportBlocker } from '@/device-link/agentNetSharing';
 import type { DeviceConnectionReading } from '@/device-link/deviceManagementConnection';
@@ -120,6 +121,7 @@ import {
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
 import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
+import { visualMockVoiceSettings } from '@/debug/visualMockVoiceSettings';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -847,6 +849,7 @@ async function visualMockInvoke<T = unknown>(
   }
   try { opts?.preSend?.(); } catch (error) { opts?.onNotSent?.(); throw error; }
   opts?.onRequestWritten?.();
+  if (channel === DL_VOICE_CALL_CHANNEL) return visualMockVoiceSettings(_deviceId, args[0]) as T;
   if (channel === MACHINE_STATUS_CHANNEL) {
     return visualMockMachineStatus(_deviceId) as T;
   }
