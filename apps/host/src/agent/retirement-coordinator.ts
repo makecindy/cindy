@@ -12,6 +12,7 @@ import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-loc
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
+import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
@@ -372,6 +373,13 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
       if (managedCodexTarget !== null) {
         hash.update(encodeFields(path, stat));
         hash.update(JSON.stringify(['managed-codex-link', path, managedCodexTarget]));
+        continue;
+      }
+      const linkKind = stat.isSymbolicLink() ? profileLinkKind(root, path) : null;
+      if (linkKind) {
+        const target = await readProfileLink(root, path, stat, linkKind);
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify([linkKind + '-link', path, target]));
         continue;
       }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
