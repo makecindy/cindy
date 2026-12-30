@@ -379,13 +379,8 @@ async function listMatchingFilesAsync(
 
 async function getTrackedFiles(baseRepo: string): Promise<Set<string>> {
   try {
-    const { stdout } = await gitExec(['ls-files'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
-    const set = new Set<string>();
-    for (const line of stdout.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed) set.add(trimmed);
-    }
-    return set;
+    const { stdout } = await gitExec(['ls-files', '-z'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    return new Set(stdout.split('\0').filter(Boolean));
   } catch {
     return new Set<string>();
   }
@@ -400,20 +395,381 @@ async function getHeadTreeFiles(root: string): Promise<Set<string>> {
   }
 }
 
-function trackedPathConflict(tracked: Iterable<string>): (rel: string) => boolean {
-  const files = new Set(tracked);
-  const dirs = new Set<string>();
-  for (const file of files) {
+function foldSegment(segment: string): string {
+  return segment.normalize('NFC').toLowerCase().toUpperCase();
+}
+
+function foldPath(relpath: string): string {
+  return relpath.split('/').map(foldSegment).join('/');
+}
+
+function toAsciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+function differsOnlyByAsciiCase(a: string, b: string): boolean {
+  return a !== b && toAsciiLower(a) === toAsciiLower(b);
+}
+
+function flipAsciiCase(value: string): string {
+  return value.replace(/[A-Za-z]/g, (ch) =>
+    ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch.toLowerCase(),
+  );
+}
+
+function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+function pathsConflict(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+type TrackedConflictOutcome =
+  | { kind: 'none' }
+  | { kind: 'conflict' }
+  | { kind: 'unknown'; error: Error };
+
+type DiskPathResolution =
+  | {
+      kind: 'resolved';
+      realPath: string;
+      existingDepth: number;
+      stoppedAtNonDir: boolean;
+      deepestRealDir: string;
+    }
+  | { kind: 'unknown'; error: Error };
+
+type DirCaseProbeOutcome =
+  | { kind: 'insensitive' }
+  | { kind: 'sensitive' }
+  | { kind: 'unknown'; error: Error };
+
+function createTrackedConflictChecker(
+  root: string,
+  tracked: Iterable<string>,
+): (rel: string) => Promise<TrackedConflictOutcome> {
+  const exactFiles = new Set<string>();
+  const exactDirs = new Set<string>();
+  const foldedFiles = new Map<string, string[]>();
+  const foldedDirs = new Map<string, Set<string>>();
+
+  for (const file of tracked) {
+    if (!file || exactFiles.has(file)) continue;
+    exactFiles.add(file);
+    const fFile = foldPath(file);
+    const fileBucket = foldedFiles.get(fFile);
+    if (fileBucket) fileBucket.push(file);
+    else foldedFiles.set(fFile, [file]);
+
     for (let end = file.lastIndexOf('/'); end > 0; end = file.lastIndexOf('/', end - 1)) {
-      dirs.add(file.slice(0, end));
+      const dir = file.slice(0, end);
+      if (exactDirs.has(dir)) continue;
+      exactDirs.add(dir);
+      const fDir = foldPath(dir);
+      let dirBucket = foldedDirs.get(fDir);
+      if (!dirBucket) {
+        dirBucket = new Set<string>();
+        foldedDirs.set(fDir, dirBucket);
+      }
+      dirBucket.add(dir);
     }
   }
-  return (rel) => {
-    if (dirs.has(rel)) return true;
+
+  const hasExactConflict = (rel: string): boolean => {
+    if (exactDirs.has(rel)) return true;
     for (let end = rel.length; end > 0; end = rel.lastIndexOf('/', end - 1)) {
-      if (files.has(rel.slice(0, end))) return true;
+      if (exactFiles.has(rel.slice(0, end))) return true;
     }
     return false;
+  };
+
+  const collectCandidates = (rel: string): string[] => {
+    const candidates = new Set<string>();
+    const underDir = foldedDirs.get(foldPath(rel));
+    if (underDir) {
+      for (const dir of underDir) candidates.add(dir);
+    }
+    for (let end = rel.length; end > 0; end = rel.lastIndexOf('/', end - 1)) {
+      const matched = foldedFiles.get(foldPath(rel.slice(0, end)));
+      if (matched) {
+        for (const file of matched) candidates.add(file);
+      }
+    }
+    return [...candidates];
+  };
+
+  const dirListingCache = new Map<string, string[]>();
+  const sensitivityCache = new Map<string, DirCaseProbeOutcome>();
+
+  const readDirCached = async (dir: string, forceRefresh = false): Promise<string[]> => {
+    if (!forceRefresh) {
+      const cached = dirListingCache.get(dir);
+      if (cached) return cached;
+    }
+    const names = await fsPromises.readdir(dir);
+    dirListingCache.set(dir, names);
+    return names;
+  };
+
+  const resolveOnDisk = async (rel: string): Promise<DiskPathResolution> => {
+    const segs = rel.split('/');
+    const out: string[] = [];
+    let dir = root;
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      let names: string[];
+      try {
+        names = await readDirCached(dir);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return {
+            kind: 'resolved',
+            realPath: [...out, ...segs.slice(i)].join('/'),
+            existingDepth: i,
+            stoppedAtNonDir: false,
+            deepestRealDir: dir,
+          };
+        }
+        return { kind: 'unknown', error: toError(err) };
+      }
+
+      let real: string | undefined = names.includes(seg) ? seg : undefined;
+      let stat: fs.Stats | undefined;
+
+      if (real === undefined) {
+        try {
+          stat = await fsPromises.lstat(path.join(dir, seg));
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            return {
+              kind: 'resolved',
+              realPath: [...out, ...segs.slice(i)].join('/'),
+              existingDepth: i,
+              stoppedAtNonDir: false,
+              deepestRealDir: dir,
+            };
+          }
+          return { kind: 'unknown', error: toError(err) };
+        }
+        try {
+          names = await readDirCached(dir, true);
+        } catch (err) {
+          return { kind: 'unknown', error: toError(err) };
+        }
+        if (names.includes(seg)) {
+          real = seg;
+        } else {
+          const foldedSeg = foldSegment(seg);
+          const matches = names.filter((name) => foldSegment(name) === foldedSeg);
+          if (matches.length !== 1) {
+            return {
+              kind: 'unknown',
+              error: new Error(
+                `Unable to resolve unique on-disk entry for "${seg}" in "${dir}" (matches: ${matches.length})`,
+              ),
+            };
+          }
+          real = matches[0];
+        }
+      }
+
+      out.push(real);
+      const nextAbs = path.join(dir, real);
+      if (i < segs.length - 1) {
+        if (stat === undefined) {
+          try {
+            stat = await fsPromises.lstat(nextAbs);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+              return {
+                kind: 'resolved',
+                realPath: [...out.slice(0, -1), ...segs.slice(i)].join('/'),
+                existingDepth: i,
+                stoppedAtNonDir: false,
+                deepestRealDir: dir,
+              };
+            }
+            return { kind: 'unknown', error: toError(err) };
+          }
+        }
+        if (!stat.isDirectory()) {
+          return {
+            kind: 'resolved',
+            realPath: [...out, ...segs.slice(i + 1)].join('/'),
+            existingDepth: i + 1,
+            stoppedAtNonDir: true,
+            deepestRealDir: dir,
+          };
+        }
+        dir = nextAbs;
+      }
+    }
+    return {
+      kind: 'resolved',
+      realPath: out.join('/'),
+      existingDepth: segs.length,
+      stoppedAtNonDir: false,
+      deepestRealDir: dir,
+    };
+  };
+
+  const probeDirCaseSensitivity = async (dir: string): Promise<DirCaseProbeOutcome> => {
+    const cached = sensitivityCache.get(dir);
+    if (cached) return cached;
+
+    let names: string[];
+    try {
+      names = await readDirCached(dir);
+    } catch (err) {
+      const result: DirCaseProbeOutcome = { kind: 'unknown', error: toError(err) };
+      sensitivityCache.set(dir, result);
+      return result;
+    }
+
+    const seenAsciiLower = new Map<string, string>();
+    for (const name of names) {
+      const lower = toAsciiLower(name);
+      const prev = seenAsciiLower.get(lower);
+      if (prev !== undefined && prev !== name) {
+        const result: DirCaseProbeOutcome = { kind: 'sensitive' };
+        sensitivityCache.set(dir, result);
+        return result;
+      }
+      seenAsciiLower.set(lower, name);
+    }
+
+    const nameSet = new Set(names);
+    const ordered = nameSet.has('.git') ? ['.git', ...names.filter((n) => n !== '.git')] : names;
+    let flipped: string | undefined;
+    for (const name of ordered) {
+      if (!/[A-Za-z]/.test(name)) continue;
+      const candidate = flipAsciiCase(name);
+      if (candidate !== name && !nameSet.has(candidate)) {
+        flipped = candidate;
+        break;
+      }
+    }
+
+    if (!flipped) {
+      const result: DirCaseProbeOutcome = {
+        kind: 'unknown',
+        error: new Error(`Unable to determine case sensitivity of directory "${dir}"`),
+      };
+      sensitivityCache.set(dir, result);
+      return result;
+    }
+
+    try {
+      await fsPromises.lstat(path.join(dir, flipped));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const result: DirCaseProbeOutcome =
+        code === 'ENOENT'
+          ? { kind: 'sensitive' }
+          : { kind: 'unknown', error: toError(err) };
+      sensitivityCache.set(dir, result);
+      return result;
+    }
+
+    try {
+      const refreshed = await readDirCached(dir, true);
+      const result: DirCaseProbeOutcome = refreshed.includes(flipped)
+        ? { kind: 'sensitive' }
+        : { kind: 'insensitive' };
+      sensitivityCache.set(dir, result);
+      return result;
+    } catch (err) {
+      const result: DirCaseProbeOutcome = { kind: 'unknown', error: toError(err) };
+      sensitivityCache.set(dir, result);
+      return result;
+    }
+  };
+
+  return async (rel: string): Promise<TrackedConflictOutcome> => {
+    if (exactFiles.size === 0) return { kind: 'none' };
+    if (hasExactConflict(rel)) return { kind: 'conflict' };
+
+    const candidates = collectCandidates(rel);
+    if (candidates.length === 0) return { kind: 'none' };
+
+    const relRes = await resolveOnDisk(rel);
+    if (relRes.kind === 'unknown') return relRes;
+
+    let firstUnknown: { kind: 'unknown'; error: Error } | undefined;
+    for (const cand of candidates) {
+      const candRes = await resolveOnDisk(cand);
+      if (candRes.kind === 'unknown') {
+        firstUnknown ??= candRes;
+        continue;
+      }
+
+      if (pathsConflict(relRes.realPath, candRes.realPath)) {
+        return { kind: 'conflict' };
+      }
+
+      const relSegs = relRes.realPath.split('/');
+      const candSegs = candRes.realPath.split('/');
+      const minLen = Math.min(relSegs.length, candSegs.length);
+      let firstDiff = -1;
+      for (let i = 0; i < minLen; i += 1) {
+        if (relSegs[i] !== candSegs[i]) {
+          firstDiff = i;
+          break;
+        }
+      }
+      if (firstDiff < 0) return { kind: 'conflict' };
+
+      if (relRes.existingDepth > firstDiff || candRes.existingDepth > firstDiff) {
+        continue;
+      }
+      if (relRes.stoppedAtNonDir || candRes.stoppedAtNonDir) {
+        continue;
+      }
+
+      const probe = await probeDirCaseSensitivity(relRes.deepestRealDir);
+      if (probe.kind === 'sensitive') continue;
+      if (probe.kind === 'unknown') {
+        firstUnknown ??= probe;
+        continue;
+      }
+
+      let asciiOnly = true;
+      for (let i = firstDiff; i < minLen; i += 1) {
+        if (relSegs[i] === candSegs[i]) continue;
+        if (!differsOnlyByAsciiCase(relSegs[i], candSegs[i])) {
+          asciiOnly = false;
+          break;
+        }
+      }
+      if (asciiOnly) return { kind: 'conflict' };
+      firstUnknown ??= {
+        kind: 'unknown',
+        error: new Error(
+          `Cannot determine non-ASCII case conflict for "${relRes.realPath}" against tracked "${candRes.realPath}"`,
+        ),
+      };
+    }
+
+    return firstUnknown ?? { kind: 'none' };
+  };
+}
+
+function combineTrackedConflictCheckers(
+  checkBase: (rel: string) => Promise<TrackedConflictOutcome>,
+  checkDest: (rel: string) => Promise<TrackedConflictOutcome>,
+): (rel: string) => Promise<TrackedConflictOutcome> {
+  return async (rel: string): Promise<TrackedConflictOutcome> => {
+    const baseOutcome = await checkBase(rel);
+    if (baseOutcome.kind === 'conflict') return baseOutcome;
+    const destOutcome = await checkDest(rel);
+    if (destOutcome.kind === 'conflict') return destOutcome;
+    if (baseOutcome.kind === 'unknown') return baseOutcome;
+    if (destOutcome.kind === 'unknown') return destOutcome;
+    return { kind: 'none' };
   };
 }
 
@@ -462,7 +818,10 @@ async function copyMatchedFiles(
     getHeadTreeFiles(destRoot),
     fsPromises.realpath(destRoot).catch(() => null),
   ]);
-  const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDestHead]);
+  const checkTrackedConflict = combineTrackedConflictCheckers(
+    createTrackedConflictChecker(baseRepo, trackedInBase),
+    createTrackedConflictChecker(destRoot, trackedInDestHead),
+  );
   const destRootResolved = path.resolve(destRoot);
   const results: IncludeFileResult[] = [];
 
@@ -484,8 +843,17 @@ async function copyMatchedFiles(
       continue;
     }
 
-    if (conflictsWithTracked(rel)) {
+    const trackedConflict = await checkTrackedConflict(rel);
+    if (trackedConflict.kind === 'conflict') {
       results.push({ relpath: rel, status: 'skipped-tracked' });
+      continue;
+    }
+    if (trackedConflict.kind === 'unknown') {
+      results.push({
+        relpath: rel,
+        status: 'failed',
+        error: trackedConflict.error.message,
+      });
       continue;
     }
 
@@ -638,18 +1006,28 @@ export async function listChangedWorktreeIncludeFiles(
   const matcher = await readIncludeRuleMatcher(baseRepo);
   if (!matcher) return [];
 
-  const [trackedInBase, trackedInDest, srcFiles, destFiles] = await Promise.all([
+  const [trackedInBase, trackedInDest, trackedInDestHead, srcFiles, destFiles] = await Promise.all([
     getTrackedFiles(baseRepo),
     getTrackedFiles(destRoot),
+    getHeadTreeFiles(destRoot),
     listMatchingFilesAsync(baseRepo, matcher),
     listMatchingFilesAsync(destRoot, matcher),
   ]);
-  const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDest]);
+  const checkDestTracked = createTrackedConflictChecker(destRoot, [
+    ...trackedInDest,
+    ...trackedInDestHead,
+  ]);
+  const checkTrackedConflict = combineTrackedConflictCheckers(
+    createTrackedConflictChecker(baseRepo, trackedInBase),
+    checkDestTracked,
+  );
   const changed: ChangedIncludeFile[] = [];
   const destRootResolved = path.resolve(destRoot);
 
   for (const rel of srcFiles) {
-    if (conflictsWithTracked(rel)) continue;
+    const trackedConflict = await checkTrackedConflict(rel);
+    if (trackedConflict.kind === 'conflict') continue;
+    if (trackedConflict.kind === 'unknown') throw trackedConflict.error;
 
     const srcAbs = path.join(baseRepo, rel);
     const destAbs = path.join(destRoot, rel);
@@ -705,7 +1083,9 @@ export async function listChangedWorktreeIncludeFiles(
   const srcSet = new Set(srcFiles);
   for (const rel of destFiles) {
     if (srcSet.has(rel)) continue;
-    if (trackedInDest.has(rel)) continue;
+    const destConflict = await checkDestTracked(rel);
+    if (destConflict.kind === 'conflict') continue;
+    if (destConflict.kind === 'unknown') throw destConflict.error;
 
     let destStat: fs.Stats;
     try {

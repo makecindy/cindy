@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -957,6 +957,547 @@ describe('includePatternsEngine directory pruning and streaming comparison', () 
       ]);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('case-conflict tracked file protection', () => {
+  function initRepo(dir: string): void {
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, 'init');
+    git(dir, 'config', 'user.email', 'test@example.com');
+    git(dir, 'config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'init\n');
+    git(dir, 'add', 'README.md');
+    git(dir, 'commit', '-m', 'init');
+  }
+
+  function isDirCaseSensitive(dir: string): boolean {
+    const probeA = path.join(dir, `.cs-probe-Aa-${process.pid}`);
+    const probeB = path.join(dir, `.cs-probe-aA-${process.pid}`);
+    fs.writeFileSync(probeA, '');
+    try {
+      return !fs.existsSync(probeB);
+    } finally {
+      fs.rmSync(probeA, { force: true });
+    }
+  }
+
+  function setDirCaseSensitive(dir: string, enable: boolean): boolean {
+    if (process.platform !== 'win32') return false;
+    const res = spawnSync(
+      'fsutil',
+      ['file', 'setCaseSensitiveInfo', dir, enable ? 'enable' : 'disable'],
+      { stdio: 'pipe' },
+    );
+    if (res.status !== 0) return false;
+    const actualSensitive = isDirCaseSensitive(dir);
+    return enable ? actualSensitive : !actualSensitive;
+  }
+
+  function snapshotTree(dir: string): Array<[string, string]> {
+    const entries: Array<[string, string]> = [];
+    const walk = (abs: string, rel: string) => {
+      for (const name of fs.readdirSync(abs).sort()) {
+        if (rel === '' && name === '.git') continue;
+        const childAbs = path.join(abs, name);
+        const childRel = rel ? `${rel}/${name}` : name;
+        const stat = fs.lstatSync(childAbs);
+        if (stat.isDirectory()) {
+          entries.push([childRel, 'dir']);
+          walk(childAbs, childRel);
+        } else if (stat.isSymbolicLink()) {
+          entries.push([childRel, `symlink:${fs.readlinkSync(childAbs)}`]);
+        } else if (stat.isFile()) {
+          entries.push([childRel, `file:${fs.readFileSync(childAbs, 'utf8')}`]);
+        }
+      }
+    };
+    walk(dir, '');
+    return entries;
+  }
+
+  it('does not overwrite tracked Config.txt with incoming config.txt on a case-insensitive dir', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-main-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      const trackedAbs = path.join(dst, 'Config.txt');
+      const incomingDest = path.join(dst, 'config.txt');
+      fs.writeFileSync(trackedAbs, 'ORIGINAL');
+      git(dst, 'add', '--', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+      fs.writeFileSync(path.join(src, 'config.txt'), 'INCOMING');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), 'config.txt\n');
+
+      const same = fs.existsSync(incomingDest);
+      const result = await copyWorktreeIncludeFiles(src, dst, ['config.txt']);
+      expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL');
+      if (same) {
+        expect(result).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+        expect(await listChangedWorktreeIncludeFiles(src, dst)).toEqual([]);
+      } else {
+        expect(result).toEqual([{ relpath: 'config.txt', status: 'copied' }]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('CE1: EIO during tracked-candidate probe fails closed without overwriting and throws on dirty check', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-ce1-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      const trackedAbs = path.join(dst, 'Config.txt');
+      fs.writeFileSync(trackedAbs, 'ORIGINAL');
+      git(dst, 'add', '--', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+      fs.writeFileSync(path.join(src, 'config.txt'), 'INCOMING');
+      fs.writeFileSync(path.join(src, 'untracked-missing.env'), 'MISSING=1\n');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), 'config.txt\nuntracked-missing.env\n');
+
+      const origLstat = fs.promises.lstat;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, ...args: unknown[]) => {
+        if (path.resolve(String(p)) === path.resolve(dst, 'config.txt')) {
+          throw Object.assign(new Error('temporary lstat EIO'), { code: 'EIO' });
+        }
+        return (origLstat as (p: fs.PathLike, ...rest: unknown[]) => Promise<fs.Stats>)(p, ...args);
+      }) as typeof fs.promises.lstat);
+
+      try {
+        const copyResult = await copyWorktreeIncludeFiles(src, dst, ['config.txt']);
+        expect(copyResult).toHaveLength(1);
+        expect(copyResult[0]?.relpath).toBe('config.txt');
+        expect(copyResult[0]?.status).toBe('failed');
+        expect(copyResult[0]?.error).toContain('temporary lstat EIO');
+        expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL');
+
+        await expect(listChangedWorktreeIncludeFiles(src, dst)).rejects.toThrow('temporary lstat EIO');
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      const wtUnchecked = path.join(root, 'wt-unchecked');
+      git(dst, 'branch', 'feature');
+      git(dst, 'worktree', 'add', '--no-checkout', wtUnchecked, 'feature');
+      const dotGitSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, ...args: unknown[]) => {
+        if (path.resolve(String(p)) === path.resolve(wtUnchecked, '.GIT')) {
+          throw Object.assign(new Error('temporary .GIT probe EIO'), { code: 'EIO' });
+        }
+        return (origLstat as (p: fs.PathLike, ...rest: unknown[]) => Promise<fs.Stats>)(p, ...args);
+      }) as typeof fs.promises.lstat);
+      try {
+        const absentCopy = await copyWorktreeIncludeFiles(src, wtUnchecked, ['config.txt']);
+        expect(absentCopy[0]?.status).toBe('failed');
+        expect(absentCopy[0]?.error).toContain('temporary .GIT probe EIO');
+        expect(fs.existsSync(path.join(wtUnchecked, 'config.txt'))).toBe(false);
+        await expect(listChangedWorktreeIncludeFiles(src, wtUnchecked)).rejects.toThrow(
+          'temporary .GIT probe EIO',
+        );
+      } finally {
+        dotGitSpy.mockRestore();
+      }
+
+      const dirtyAfterRecovery = await listChangedWorktreeIncludeFiles(src, dst);
+      const same = fs.existsSync(path.join(dst, 'config.txt'));
+      expect(dirtyAfterRecovery).toEqual(
+        same
+          ? [{ relpath: 'untracked-missing.env', reason: 'missing' }]
+          : [
+              { relpath: 'config.txt', reason: 'missing' },
+              { relpath: 'untracked-missing.env', reason: 'missing' },
+            ],
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['outer-sensitive-inner-insensitive', 'outer-insensitive-inner-sensitive'] as const)(
+    'CE2 (%s): resolves case sensitivity per real parent directory for mixed fsutil trees',
+    async (mode) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-ce2-'));
+      const src = path.join(root, 'base');
+      const dst = path.join(root, 'dest');
+      try {
+        fs.mkdirSync(dst, { recursive: true });
+        if (mode === 'outer-sensitive-inner-insensitive') {
+          if (!setDirCaseSensitive(dst, true)) return;
+        }
+        initRepo(src);
+        initRepo(dst);
+        const dstFolder = path.join(dst, 'folder');
+        fs.mkdirSync(dstFolder, { recursive: true });
+        fs.mkdirSync(path.join(src, 'folder'), { recursive: true });
+        if (mode === 'outer-sensitive-inner-insensitive') {
+          if (!setDirCaseSensitive(dstFolder, false)) return;
+        } else {
+          if (!setDirCaseSensitive(dstFolder, true)) return;
+        }
+
+        const trackedRel = 'folder/Config.txt';
+        const rel = 'folder/config.txt';
+        const trackedAbs = path.join(dst, trackedRel);
+        const destAbs = path.join(dst, rel);
+        fs.writeFileSync(trackedAbs, 'ORIGINAL');
+        git(dst, 'add', '--', trackedRel);
+        git(dst, 'commit', '-m', 'track nested Config.txt');
+        fs.writeFileSync(path.join(src, rel), 'INCOMING');
+        fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), `${rel}\n`);
+
+        const same = fs.existsSync(destAbs);
+        if (mode === 'outer-sensitive-inner-insensitive') expect(same).toBe(true);
+        else expect(same).toBe(false);
+
+        const copyResult = await copyWorktreeIncludeFiles(src, dst, [rel]);
+        if (!same) fs.writeFileSync(destAbs, 'LOCAL-ONLY');
+        const changed = await listChangedWorktreeIncludeFiles(src, dst);
+        expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL');
+        if (same) {
+          expect(copyResult).toEqual([{ relpath: rel, status: 'skipped-tracked' }]);
+          expect(changed).toEqual([]);
+        } else {
+          expect(copyResult).toEqual([{ relpath: rel, status: 'copied' }]);
+          expect(changed).toEqual([{ relpath: rel, reason: 'content-differs' }]);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { label: 'kelvin', tracked: 'folder/K.env', rel: 'folder/\u212A.env' },
+    { label: 'sigma', tracked: 'folder/\u03A3.env', rel: 'folder/\u03C2.env' },
+  ])(
+    'CE3 ($label): Unicode case-folding mismatch does not conflate distinct on-disk files and fails closed when absent on insensitive dir',
+    async ({ label, tracked, rel }) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-ce3-'));
+      const src = path.join(root, 'base');
+      const dst = path.join(root, 'dest');
+      const uncheckedWt = path.join(root, 'wt-unchecked');
+      try {
+        initRepo(src);
+        initRepo(dst);
+        fs.mkdirSync(path.join(src, 'folder'), { recursive: true });
+        fs.mkdirSync(path.join(dst, 'folder'), { recursive: true });
+        const trackedAbs = path.join(dst, tracked);
+        const destAbs = path.join(dst, rel);
+        fs.writeFileSync(trackedAbs, 'ORIGINAL');
+        git(dst, 'add', '--', tracked);
+        git(dst, 'commit', '-m', `track ${label}`);
+        fs.writeFileSync(path.join(src, rel), 'INCOMING');
+        fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), `${rel}\n`);
+
+        const same = fs.existsSync(destAbs);
+        const copyResult = await copyWorktreeIncludeFiles(src, dst, [rel]);
+        if (!same) fs.writeFileSync(destAbs, 'LOCAL-ONLY');
+        const changed = await listChangedWorktreeIncludeFiles(src, dst);
+        expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL');
+        if (!same) {
+          expect(copyResult).toEqual([{ relpath: rel, status: 'copied' }]);
+          expect(changed).toEqual([{ relpath: rel, reason: 'content-differs' }]);
+        } else {
+          expect(copyResult).toEqual([{ relpath: rel, status: 'skipped-tracked' }]);
+          expect(changed).toEqual([]);
+        }
+
+        git(dst, 'branch', 'feature');
+        git(dst, 'worktree', 'add', '--no-checkout', uncheckedWt, 'feature');
+        const absentResult = await copyWorktreeIncludeFiles(src, uncheckedWt, [rel]);
+        if (!isDirCaseSensitive(uncheckedWt)) {
+          expect(absentResult[0]?.status).toBe('failed');
+          expect(fs.existsSync(path.join(uncheckedWt, rel))).toBe(false);
+        } else {
+          expect(absentResult).toEqual([{ relpath: rel, status: 'copied' }]);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('skips unchecked-out tracked case conflict so subsequent git read-tree checks out every tracked file', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-nocheckout-'));
+    const repo = path.join(root, 'repo');
+    const wt = path.join(root, 'wt');
+    try {
+      initRepo(repo);
+      git(repo, 'branch', 'feature');
+      const prepWt = path.join(root, 'prep');
+      git(repo, 'worktree', 'add', prepWt, 'feature');
+      fs.writeFileSync(path.join(prepWt, 'Config.txt'), 'TRACKED-CONFIG');
+      fs.writeFileSync(path.join(prepWt, 'zzz-after.txt'), 'AFTER-CONFIG');
+      git(prepWt, 'add', 'Config.txt', 'zzz-after.txt');
+      git(prepWt, 'commit', '-m', 'track Config.txt and zzz-after.txt');
+      git(repo, 'worktree', 'remove', '--force', prepWt);
+
+      fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'config.txt\n');
+      fs.writeFileSync(path.join(repo, 'config.txt'), 'INCOMING-LOCAL');
+      git(repo, 'worktree', 'add', '--no-checkout', wt, 'feature');
+
+      const wtSensitive = isDirCaseSensitive(wt);
+      const copyResult = await applyWorktreeIncludeFile(repo, wt);
+      if (!wtSensitive) {
+        expect(copyResult).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+        expect(fs.existsSync(path.join(wt, 'config.txt'))).toBe(false);
+      } else {
+        expect(copyResult).toEqual([{ relpath: 'config.txt', status: 'copied' }]);
+      }
+
+      git(wt, 'read-tree', '-m', '-u', '-v', '--no-recurse-submodules', 'HEAD');
+      expect(fs.readFileSync(path.join(wt, 'Config.txt'), 'utf8')).toBe('TRACKED-CONFIG');
+      expect(fs.readFileSync(path.join(wt, 'zzz-after.txt'), 'utf8')).toBe('AFTER-CONFIG');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks source-repo tracked files against baseRepo even when destRoot is an empty staging directory', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-empty-dest-'));
+    const src = path.join(root, 'base');
+    const staging = path.join(root, 'staging');
+    try {
+      initRepo(src);
+      fs.mkdirSync(staging, { recursive: true });
+      fs.writeFileSync(path.join(src, 'Config.txt'), 'TRACKED');
+      git(src, 'add', 'Config.txt');
+      git(src, 'commit', '-m', 'track Config.txt in base');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), 'config.txt\n');
+
+      const srcSensitive = isDirCaseSensitive(src);
+      if (!srcSensitive) {
+        fs.renameSync(path.join(src, 'Config.txt'), path.join(src, 'config.txt'));
+        const res = await applyWorktreeIncludeFile(src, staging);
+        expect(res).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+        expect(fs.readdirSync(staging)).toEqual([]);
+      } else {
+        fs.writeFileSync(path.join(src, 'config.txt'), 'UNTRACKED');
+        const res = await applyWorktreeIncludeFile(src, staging);
+        expect(res).toEqual([{ relpath: 'config.txt', status: 'copied' }]);
+        expect(fs.readFileSync(path.join(staging, 'config.txt'), 'utf8')).toBe('UNTRACKED');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('detects conflict when disk uses a third casing different from both tracked and incoming paths', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-third-case-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      fs.writeFileSync(path.join(dst, 'Config.txt'), 'ORIGINAL');
+      git(dst, 'add', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+      fs.writeFileSync(path.join(src, 'config.txt'), 'INCOMING');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), '*.txt\n');
+
+      if (!isDirCaseSensitive(dst)) {
+        fs.renameSync(path.join(dst, 'Config.txt'), path.join(dst, 'CONFIG.txt'));
+        const res = await copyWorktreeIncludeFiles(src, dst, ['config.txt']);
+        expect(res).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+        expect(fs.readdirSync(dst)).toContain('CONFIG.txt');
+        expect(fs.readFileSync(path.join(dst, 'CONFIG.txt'), 'utf8')).toBe('ORIGINAL');
+        expect(await listChangedWorktreeIncludeFiles(src, dst)).toEqual([]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('detects conflict when only an ancestor directory differs in case (both checked out and --no-checkout)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-parent-case-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    const wtUnchecked = path.join(root, 'wt-unchecked');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      fs.mkdirSync(path.join(dst, 'Config'), { recursive: true });
+      fs.writeFileSync(path.join(dst, 'Config', 'app.env'), 'TRACKED=1\n');
+      git(dst, 'add', 'Config/app.env');
+      git(dst, 'commit', '-m', 'track Config/app.env');
+      fs.mkdirSync(path.join(src, 'config'), { recursive: true });
+      fs.writeFileSync(path.join(src, 'config', 'app.env'), 'INCOMING=1\n');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), 'config/app.env\n');
+
+      const same = fs.existsSync(path.join(dst, 'config', 'app.env'));
+      const resCheckedOut = await copyWorktreeIncludeFiles(src, dst, ['config/app.env']);
+      expect(fs.readFileSync(path.join(dst, 'Config', 'app.env'), 'utf8')).toBe('TRACKED=1\n');
+      if (same) {
+        expect(resCheckedOut).toEqual([{ relpath: 'config/app.env', status: 'skipped-tracked' }]);
+        expect(await listChangedWorktreeIncludeFiles(src, dst)).toEqual([]);
+      } else {
+        expect(resCheckedOut).toEqual([{ relpath: 'config/app.env', status: 'copied' }]);
+      }
+
+      git(dst, 'branch', 'feature');
+      git(dst, 'worktree', 'add', '--no-checkout', wtUnchecked, 'feature');
+      const resUnchecked = await copyWorktreeIncludeFiles(src, wtUnchecked, ['config/app.env']);
+      if (!isDirCaseSensitive(wtUnchecked)) {
+        expect(resUnchecked).toEqual([{ relpath: 'config/app.env', status: 'skipped-tracked' }]);
+        expect(fs.existsSync(path.join(wtUnchecked, 'config'))).toBe(false);
+        git(wtUnchecked, 'read-tree', '-m', '-u', '-v', '--no-recurse-submodules', 'HEAD');
+        expect(
+          fs.readFileSync(path.join(wtUnchecked, 'Config', 'app.env'), 'utf8').replace(/\r\n/g, '\n'),
+        ).toBe('TRACKED=1\n');
+      } else {
+        expect(resUnchecked).toEqual([{ relpath: 'config/app.env', status: 'copied' }]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not unlink a tracked case-conflicting file when the incoming source entry is a symlink', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-symlink-src-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      const trackedAbs = path.join(dst, 'Config.txt');
+      fs.writeFileSync(trackedAbs, 'ORIGINAL-TRACKED');
+      git(dst, 'add', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+
+      fs.writeFileSync(path.join(src, 'target.txt'), 'SYMLINK-TARGET');
+      const srcLink = path.join(src, 'config.txt');
+      let realSymlink = true;
+      try {
+        fs.symlinkSync('target.txt', srcLink);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+        realSymlink = false;
+        fs.writeFileSync(srcLink, 'placeholder');
+      }
+
+      const origLstat = fs.promises.lstat.bind(fs.promises);
+      const lstatSpy = realSymlink
+        ? undefined
+        : vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, opts) => {
+            const stat = await origLstat(target, opts as never);
+            if (path.resolve(String(target)) === path.resolve(srcLink)) {
+              return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+                isSymbolicLink: () => true,
+                isFile: () => false,
+              });
+            }
+            return stat;
+          });
+      const readlinkSpy = realSymlink
+        ? undefined
+        : vi.spyOn(fs.promises, 'readlink').mockResolvedValue('target.txt' as never);
+      const unlinkSpy = vi.spyOn(fs.promises, 'unlink');
+      const symlinkSpy = vi.spyOn(fs.promises, 'symlink');
+      try {
+        const same = fs.existsSync(path.join(dst, 'config.txt'));
+        const res = await copyWorktreeIncludeFiles(src, dst, ['config.txt']);
+        expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL-TRACKED');
+        if (same) {
+          expect(res).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+          expect(unlinkSpy).not.toHaveBeenCalled();
+          expect(symlinkSpy).not.toHaveBeenCalled();
+        }
+      } finally {
+        lstatSpy?.mockRestore();
+        readlinkSpy?.mockRestore();
+        unlinkSpy.mockRestore();
+        symlinkSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('returns skipped-tracked before skipped-existing under overwriteExisting: false', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-no-overwrite-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      const trackedAbs = path.join(dst, 'Config.txt');
+      fs.writeFileSync(trackedAbs, 'ORIGINAL');
+      git(dst, 'add', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+      fs.writeFileSync(path.join(src, 'config.txt'), 'INCOMING');
+
+      const same = fs.existsSync(path.join(dst, 'config.txt'));
+      const res = await copyWorktreeIncludeFiles(src, dst, ['config.txt'], {
+        overwriteExisting: false,
+      });
+      expect(fs.readFileSync(trackedAbs, 'utf8')).toBe('ORIGINAL');
+      if (same) {
+        expect(res).toEqual([{ relpath: 'config.txt', status: 'skipped-tracked' }]);
+      } else {
+        expect(res).toEqual([{ relpath: 'config.txt', status: 'copied' }]);
+        expect(
+          await copyWorktreeIncludeFiles(src, dst, ['config.txt'], { overwriteExisting: false }),
+        ).toEqual([{ relpath: 'config.txt', status: 'skipped-existing' }]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps both source and destination directories byte-for-byte unchanged during dirty check', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-846-dirty-readonly-'));
+    const src = path.join(root, 'base');
+    const dst = path.join(root, 'dest');
+    const wtUnchecked = path.join(root, 'wt-unchecked');
+    try {
+      initRepo(src);
+      initRepo(dst);
+      fs.writeFileSync(path.join(dst, 'Config.txt'), 'ORIGINAL');
+      git(dst, 'add', 'Config.txt');
+      git(dst, 'commit', '-m', 'track Config.txt');
+      fs.writeFileSync(path.join(src, 'config.txt'), 'INCOMING');
+      fs.writeFileSync(path.join(src, 'extra.env'), 'EXTRA=1\n');
+      fs.writeFileSync(path.join(src, '.xdtworktreeinclude'), 'config.txt\nextra.env\n');
+
+      git(dst, 'branch', 'feature');
+      git(dst, 'worktree', 'add', '--no-checkout', wtUnchecked, 'feature');
+
+      for (const target of [dst, wtUnchecked]) {
+        const targetSensitive = isDirCaseSensitive(target);
+        const srcBefore = snapshotTree(src);
+        const targetBefore = snapshotTree(target);
+        const mkdtempSpy = vi.spyOn(fs.promises, 'mkdtemp');
+        const writeFileSpy = vi.spyOn(fs.promises, 'writeFile');
+        const mkdirSpy = vi.spyOn(fs.promises, 'mkdir');
+        const unlinkSpy = vi.spyOn(fs.promises, 'unlink');
+        const rmSpy = vi.spyOn(fs.promises, 'rm');
+        try {
+          const dirty = await listChangedWorktreeIncludeFiles(src, target);
+          if (!targetSensitive) {
+            expect(dirty).toEqual([{ relpath: 'extra.env', reason: 'missing' }]);
+          }
+          expect(mkdtempSpy).not.toHaveBeenCalled();
+          expect(writeFileSpy).not.toHaveBeenCalled();
+          expect(mkdirSpy).not.toHaveBeenCalled();
+          expect(unlinkSpy).not.toHaveBeenCalled();
+          expect(rmSpy).not.toHaveBeenCalled();
+        } finally {
+          mkdtempSpy.mockRestore();
+          writeFileSpy.mockRestore();
+          mkdirSpy.mockRestore();
+          unlinkSpy.mockRestore();
+          rmSpy.mockRestore();
+        }
+        expect(snapshotTree(src)).toEqual(srcBefore);
+        expect(snapshotTree(target)).toEqual(targetBefore);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
