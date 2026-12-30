@@ -42,7 +42,7 @@ function handleScanRequest(): void {
   const nativeRows = listWin32ProcessesNative({
     includeMemory: true,
     includeCommandLine: true,
-    includeExecutablePath: false,
+    includeExecutablePath: true,
   });
   if (nativeRows !== null) {
     workerPort.postMessage({

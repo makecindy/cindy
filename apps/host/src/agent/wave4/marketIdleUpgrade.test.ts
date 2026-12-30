@@ -18,6 +18,7 @@ import {
   PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS,
   PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS,
 } from '../../../../desktop/src/main/plugin-market/idleUpgradePolicy.js';
+import { pendingUpdateForGhost } from '../../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { PluginMarketLedger } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -129,6 +130,8 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
     generation: 0,
     token: 'synthetic-a',
     nowMs: 1_000_000,
+    pluginBusy: false,
+    detailFailure: undefined as 'offline' | 'rate' | undefined,
     syncGlobalBusy: false,
     asyncGlobalBusy: false,
     lastInteractiveAt: null as number | null,
@@ -288,6 +291,7 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
   const originalUpdate = runtime.updateLocalPackage;
   const wrappedRuntime = {
     ...runtime,
+    isPluginBusy: (id: string) => (id === installedGhostStoragePart(installedV1.ghost) && state.pluginBusy) || runtime.isPluginBusy(id),
     ...(options.omitActivityReaders
       ? { readPluginLastActivityAt: undefined, readPluginLastAutonomousActivityAt: undefined }
       : {}),
@@ -384,6 +388,8 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
       });
     }
     if (target.origin === serverRoot && target.pathname === `/api/plugins/${pluginId}`) {
+      if (state.detailFailure === 'offline') throw new Error('offline');
+      if (state.detailFailure === 'rate') return Response.json({}, { status: 429, headers: { 'Retry-After': '120' } });
       return Response.json({
         schemaVersion: 2,
         plugin: { ...summaryV2, currentRelease: { ...summaryV2.currentRelease, manifest: { ...v2.manifest, namespace: null } } },
@@ -519,7 +525,7 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
   };
 }
 
-test('defers stateful resident plugin fail-closed when system idle telemetry is missing without blocking default install or org removal, then recovers exactly once', async t => {
+test('stages a busy resident plugin even when system idle telemetry is missing without blocking default install or org removal, then recovers exactly once', async t => {
   const cleanupSteps: string[] = [];
   const f = await createIdleFixture(t, {
     includeDefaultAndRemoval: true,
@@ -542,14 +548,16 @@ test('defers stateful resident plugin fail-closed when system idle telemetry is 
     assert.equal(f.ownerDb?.db.open, false);
     assert.equal(existsSync(f.base), false);
   });
+  f.state.pluginBusy = true;
   const first = await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(first.outcome, 'completed');
-  assert.equal(f.state.downloads, 0);
+  assert.equal(f.state.downloads, 1);
   assert.equal(f.state.updates, 0);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
   assert.equal(f.state.activeTimers.size, 1);
   assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '1.0.0');
 
+  assert.deepEqual(pendingUpdateForGhost(f.installedV1), { pluginId, releaseId: relV2, version: '2.0.0' });
   assert.equal(f.state.defaultDownloads, 1);
   assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === f.defaultGhostId)?.manifest.version, '1.0.0');
   assert.equal(f.manager.listReadOnly().some(g => g.manifest.id === f.removedGhostId), false);
@@ -562,19 +570,21 @@ test('defers stateful resident plugin fail-closed when system idle telemetry is 
 
   f.ownerService.recordSystemIdleSample({ idleState: 'active', idleTimeSeconds: 0 });
   await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
+  assert.equal(f.state.downloads, 1);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
 
   f.ownerService.recordSystemIdleSample({ idleState: 'idle', idleTimeSeconds: 180 });
   f.state.nowMs += 20_000;
   await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
+  assert.equal(f.state.downloads, 1);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
 
   f.ownerService.recordSystemIdleSample({ idleState: 'idle', idleTimeSeconds: 180 });
+  f.state.pluginBusy = false;
   await f.ownerService.runIdleUpgradeCheck();
   assert.equal(f.state.downloads, 1);
   assert.equal(f.state.updates, 1);
+  assert.equal(pendingUpdateForGhost(f.installedV1), undefined);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 0);
   assert.equal(f.state.activeTimers.size, 0);
   assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '2.0.0');
@@ -585,58 +595,21 @@ test('defers stateful resident plugin fail-closed when system idle telemetry is 
   assert.equal(f.state.updates, 1);
 });
 
-test('enforces recent use, autonomous activity, global busy quiet period, system resume cooldown, screen lock, and async idle probe recovery', async t => {
-  let probed: HostMarketSystemIdleSample | null = null;
-  let resolveDownloadStarted!: () => void;
-  const downloadStarted = new Promise<void>(resolve => { resolveDownloadStarted = resolve; });
+test('blocks on owner activity but allows recent use, autonomous activity and an active screen after release', async t => {
   const f = await createIdleFixture(t, {
-    idleUpgrade: {
-      probeSystemIdleAsync: async () => probed,
-    },
-    onDownloadRequest() {
-      resolveDownloadStarted();
-    },
+    idleUpgrade: { probeSystemIdleAsync: async () => ({ idleState: 'active', idleTimeSeconds: 0 }) },
   });
-  f.state.lastInteractiveAt = f.state.nowMs;
+  f.state.syncGlobalBusy = true;
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(f.state.downloads, 0);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
-
-  probed = { idleState: 'idle', idleTimeSeconds: 300 };
-  f.state.nowMs += PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS - 1_000;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
-  f.state.nowMs += 2_000;
-  f.state.lastAutonomousAt = f.state.nowMs;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
-  f.state.nowMs += PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS;
-  f.state.syncGlobalBusy = true;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
   f.state.syncGlobalBusy = false;
   f.ownerService.notifyIdleGlobalBusyActivity();
-  f.state.nowMs += PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS - 1_000;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
-  f.state.nowMs += 2_000;
   f.ownerService.notifyIdleSystemResume();
-  f.state.nowMs += PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS - 1_000;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
-  f.state.nowMs += 2_000;
-  probed = null;
-  await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
-
-  f.ownerService.notifyIdleScreenLocked();
-  await downloadStarted;
-  await f.ownerService.withWriteLock(async () => {});
+  f.state.lastInteractiveAt = f.state.nowMs - PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS + 1;
+  f.state.lastAutonomousAt = f.state.nowMs - PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS + 1;
+  f.state.nowMs += PLUGIN_IDLE_UPDATE_RESUME_COOLDOWN_MS - 1;
+  f.state.lastAutonomousAt = f.state.nowMs;
   await f.ownerService.runIdleUpgradeCheck();
   assert.equal(f.state.downloads, 1);
   assert.equal(f.state.updates, 1);
@@ -644,10 +617,86 @@ test('enforces recent use, autonomous activity, global busy quiet period, system
   assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '2.0.0');
 });
 
-test('fails closed when runtime activity readers are unavailable', async t => {
-  const f = await createIdleFixture(t, { stateful: false, omitActivityReaders: true });
+test('an unrelated turn allows preparation and activation after the target plugin is released', async t => {
+  const f = await createIdleFixture(t, {
+    idleUpgrade: { readSyncGlobalBusy: activityOnly => !activityOnly },
+  });
+  f.state.pluginBusy = true;
+  await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 0);
+  f.state.pluginBusy = false;
+  await f.ownerService.runIdleUpgradeCheck();
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 1);
+});
+
+test('resumes preparation while the plugin is busy once the account boundary clears', async t => {
+  const f = await createIdleFixture(t);
+  f.state.syncGlobalBusy = true;
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(f.state.downloads, 0);
+  f.state.syncGlobalBusy = false;
+  f.state.pluginBusy = true;
+  await f.ownerService.runIdleUpgradeCheck();
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 0);
+  assert.equal(pendingUpdateForGhost(f.installedV1)?.version, '2.0.0');
+  await f.ownerService.runIdleUpgradeCheck();
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 0);
+  f.state.pluginBusy = false;
+  await f.ownerService.runIdleUpgradeCheck();
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 1);
+});
+
+for (const failure of ['offline', 'rate'] as const) {
+  test(`a released plugin stops reporting busy and reuses its download after ${failure}`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await createIdleFixture(t, { stateful: false });
+    f.state.pluginBusy = true;
+    await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
+    assert.equal(pendingUpdateForGhost(f.installedV1)?.version, '2.0.0');
+    f.state.pluginBusy = false;
+    f.state.detailFailure = failure;
+    await f.ownerService.runIdleUpgradeCheck();
+    assert.equal(f.state.updates, 0);
+    assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
+    assert.equal(pendingUpdateForGhost(f.installedV1), undefined);
+    const { ctx } = f.openLocalContext();
+    assert.deepEqual(await f.ownerService['plugin-market:pending-updates'](ctx), []);
+    f.state.detailFailure = undefined;
+    await f.ownerService.runIdleUpgradeCheck();
+    assert.equal(f.state.updates, 0);
+    now += 301_000;
+    await f.ownerService.runIdleUpgradeCheck();
+    assert.equal(f.state.updates, 1);
+    assert.equal(f.state.downloads, 1);
+    assert.equal(f.ownerService.pendingIdleUpgradeCount(), 0);
+  });
+}
+
+test('waits for an open plugin page to close without blocking the download', async t => {
+  const f = await createIdleFixture(t, { stateful: false });
+  const close = f.runtime.bindPluginPageViews(() => { throw new Error('unexpected page resolution'); },
+    id => id === f.runtimeId);
+  await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 0);
+  assert.equal(pendingUpdateForGhost(f.installedV1)?.version, '2.0.0');
+  close();
+  await f.ownerService.runIdleUpgradeCheck();
+  assert.equal(f.state.updates, 1);
+  assert.equal(f.state.downloads, 1);
+});
+
+test('uses live busy checks without timestamp readers', async t => {
+  const f = await createIdleFixture(t, { stateful: false, omitActivityReaders: true });
+  f.state.pluginBusy = true;
+  await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
+  assert.equal(f.state.downloads, 1);
   assert.equal(f.state.updates, 0);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
   assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '1.0.0');
@@ -664,7 +713,7 @@ test('re-checks idle gate after download wait, before runtime stop, and before d
         onDownloadRequest() {
           if (stage === 'during-download' && !tripped) {
             tripped = true;
-            f.state.systemIdle = { idleState: 'active', idleTimeSeconds: 0 };
+            f.state.pluginBusy = true;
           }
         },
         onBeforeStopInUpdate() {
@@ -676,7 +725,7 @@ test('re-checks idle gate after download wait, before runtime stop, and before d
         onBeforeCommitInUpdate() {
           if (stage === 'before-commit' && !tripped) {
             tripped = true;
-            f.state.lastInteractiveAt = f.state.nowMs;
+            f.state.pluginBusy = true;
           }
         },
       });
@@ -687,13 +736,14 @@ test('re-checks idle gate after download wait, before runtime stop, and before d
       assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '1.0.0', stage);
       assert.equal(f.ledger.installationForPlugin({ ghostId, namespace: null })?.releaseId, relV1, stage);
       assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1, stage);
+      if (stage === 'before-stop') assert.equal(pendingUpdateForGhost(f.installedV1), undefined);
       if (stage === 'during-download') {
         assert.equal(f.state.updates, 0);
       }
 
       f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
       f.state.syncGlobalBusy = false;
-      f.state.lastInteractiveAt = null;
+      f.state.pluginBusy = false;
       f.state.nowMs += PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS + 1_000;
       await f.ownerService.runIdleUpgradeCheck();
       assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '2.0.0', stage);
@@ -702,7 +752,7 @@ test('re-checks idle gate after download wait, before runtime stop, and before d
   }
 });
 
-test('holds automatic idle upgrades with zero side effects, recovers on resume without 5m backoff, and keeps stateful idle guard on resume', async t => {
+test('holds automatic idle upgrades with zero side effects, recovers on resume without 5m backoff, and keeps live activity protection on resume', async t => {
   let triggerHoldDuringDownload = true;
   const f = await createIdleFixture(t, {
     idleUpgrade: {
@@ -731,6 +781,7 @@ test('holds automatic idle upgrades with zero side effects, recovers on resume w
   f.state.held = false;
   f.state.generation += 1;
   f.state.systemIdle = { idleState: 'active', idleTimeSeconds: 0 };
+  f.state.pluginBusy = true;
   const resumed = await f.ownerService.onWriteAuthorityResumed();
   assert.equal(resumed?.outcome, 'completed');
   assert.equal(f.state.updates, 0);
@@ -738,6 +789,7 @@ test('holds automatic idle upgrades with zero side effects, recovers on resume w
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
 
   f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
+  f.state.pluginBusy = false;
   f.state.nowMs += PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS + 1_000;
   await f.ownerService.runIdleUpgradeCheck();
   assert.equal(f.state.updates, 1);
@@ -747,6 +799,7 @@ test('holds automatic idle upgrades with zero side effects, recovers on resume w
 
 test('clears pending idle timers on close, rejects retired owner generation, and isolates sibling accounts', async t => {
   const f = await createIdleFixture(t);
+  f.state.syncGlobalBusy = true;
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
   assert.equal(f.state.activeTimers.size, 1);
@@ -772,6 +825,7 @@ test('clears pending idle timers on close, rejects retired owner generation, and
 
 test('foreground explicit install clears pending idle upgrade and prevents duplicate automatic install', async t => {
   const f = await createIdleFixture(t);
+  f.state.syncGlobalBusy = true;
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
   assert.equal(f.state.activeTimers.size, 1);
@@ -871,7 +925,7 @@ test('foreground explicit install clears pending idle upgrade and prevents dupli
   assert.equal(f.state.updates, 0);
 });
 
-test('tracks real Host plugin engine turn activity in createHostPluginRuntime and drains after cooldown', async t => {
+test('tracks real Host plugin engine turn activity in createHostPluginRuntime and drains without a cooldown', async t => {
   const f = await createIdleFixture(t, { stateful: false });
   let running = true;
   const untrack = trackPluginEngineSession(f.runtimeId, { isTurnRunning: () => running });
@@ -879,7 +933,7 @@ test('tracks real Host plugin engine turn activity in createHostPluginRuntime an
 
   assert.equal(f.runtime.readPluginLastActivityAt(f.runtimeId), null);
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
-  assert.equal(f.state.downloads, 0);
+  assert.equal(f.state.downloads, 1);
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1);
 
   running = false;
@@ -889,7 +943,8 @@ test('tracks real Host plugin engine turn activity in createHostPluginRuntime an
   assert.equal(typeof recordedAt, 'number');
   f.state.nowMs = recordedAt! + PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS - 1_000;
   await f.ownerService.runIdleUpgradeCheck();
-  assert.equal(f.state.downloads, 0);
+  assert.equal(f.state.downloads, 1);
+  assert.equal(f.state.updates, 1);
 
   f.state.nowMs = recordedAt! + PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS + 1_000;
   await f.ownerService.runIdleUpgradeCheck();

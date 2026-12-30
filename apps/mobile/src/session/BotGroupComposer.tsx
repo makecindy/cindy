@@ -16,7 +16,12 @@ import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'rea
 import { GeometryContext } from '@/platform/geometryContext';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { randomUUID } from 'expo-crypto';
-import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
+import { buildBotGroupPluginCard, type BotGroupPluginCard } from '@cindy/maker-shared/botGroupChat';
+import { useAuth } from '@/auth/AuthContext';
+import { readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { GroupPluginPicker } from './GroupPluginShare';
+import { Camera, Puzzle, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
 import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
@@ -83,6 +88,7 @@ const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
 const PICKER_VISIBLE_ROWS = BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS;
 
 export interface BotGroupSendInput {
+  pluginCard?: BotGroupPluginCard;
   text: string;
   title?: string;
   mentions: BotGroupMention;
@@ -120,7 +126,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, pluginCardsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
@@ -149,6 +155,7 @@ export function BotGroupComposer({
   stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
   attachmentsSupported: boolean;
+  pluginCardsSupported: boolean;
   supportsOutboxUploadHandoff?: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
@@ -161,6 +168,7 @@ export function BotGroupComposer({
   onStop(): Promise<void>;
 }) {
   const { t } = useTranslation();
+  const { apiFetch } = useAuth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState('');
@@ -170,6 +178,8 @@ export function BotGroupComposer({
   const [caret, setCaret] = useState(0);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
+  const focusedRef = useRef(false);
+  const suppressBlurAutocorrectRef = useRef(false);
   const trackedMentions = useRef<BotGroupTrackedMention[]>([]);
   const [alsoSendToMain, setAlsoSendToMain] = useState(false);
   const [sending, setSending] = useState(false);
@@ -189,21 +199,12 @@ export function BotGroupComposer({
   };
   const titleInput = useTopicTitleInput(title, updateTitle);
   const topicComposerOpenRef = useRef(topicComposerOpen);
-  const topicEditorEpochRef = useRef(0);
-  useLayoutEffect(() => {
-    if (!screenFocused) return;
-    return () => {
-      topicEditorEpochRef.current += 1;
-    };
-  }, [screenFocused]);
   const updateTopicComposerOpen = (open: boolean) => {
-    if (open && !topicComposerOpenRef.current) topicEditorEpochRef.current += 1;
     topicComposerOpenRef.current = open;
     setTopicComposerOpen(open);
   };
   const showTopicTitleControls = topicMode && !topic;
   useLayoutEffect(() => {
-    topicEditorEpochRef.current += 1;
     if (!showTopicTitleControls) {
       updateTitle('');
       updateTopicComposerOpen(false);
@@ -217,6 +218,13 @@ export function BotGroupComposer({
   const stoppingRef = useRef(false);
   const attemptRef = useRef<BotGroupSendAttempt | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [choosingPlugin, setChoosingPlugin] = useState(false);
+  const [plugin, setPlugin] = useState<{ pluginId: string; name: string; organization: boolean }>();
+  const pluginDraft = useRef(false);
+  useLayoutEffect(() => {
+    pluginDraft.current = true;
+    return () => { pluginDraft.current = false; };
+  }, [groupId, deviceId, topic]);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
   const tray = useBotGroupComposerAttachments({
@@ -283,10 +291,12 @@ export function BotGroupComposer({
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
-  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || hasAttachments)
+  const canPickPlugin = pluginCardsSupported && conversationKind !== 'direct';
+  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || !!plugin || hasAttachments)
+    && (!plugin || canPickPlugin)
     && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
   const canSend = canSendDraft(outgoingText);
-  const showStop = canStop && running && outgoingText.length === 0 && !hasAttachments;
+  const showStop = !plugin && canStop && running && outgoingText.length === 0 && !hasAttachments;
   const adaptive = useContext(GeometryContext);
   const window = useWindowDimensions();
   const viewportHeight = adaptive?.height ?? window.height;
@@ -299,7 +309,7 @@ export function BotGroupComposer({
   const pill = useComposerPillOpen(Platform.OS === 'ios' && online && hasMembers, () => inputRef.current?.focus());
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(focused, () => inputRef.current?.focus());
-  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen || (showTopicTitleControls && topicComposerOpen)
+  const cardActive = !!plugin || focused || pill.opening || composerDragOpen || sheetOpen || (showTopicTitleControls && topicComposerOpen)
     || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
   useComposerCardTransition(cardActive, keyboard, sheetOpen);
   const shell = buildSessionNativeShellLayout({
@@ -435,18 +445,39 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    if (!keepEditor) {
-      inputRef.current?.blur();
-      setFocused(false);
-      Keyboard.dismiss();
+    if (plugin?.organization) {
+      const owner = getMobileAuthOwner();
+      try {
+        await readOrganizationGroupPlugin(plugin.pluginId, apiFetch);
+        if (!pluginDraft.current || !isMobileAuthOwnerCurrent(owner) || textRef.current !== draft) {
+          sendingRef.current = false;
+          setSending(false);
+          return;
+        }
+      } catch {
+        sendingRef.current = false;
+        setSending(false);
+        tray.setError(t('groupChat.composer.sendFailed'));
+        return;
+      }
     }
     updateText('');
     setSelectionQuotes([]);
     updateTitle('');
     updateTopicComposerOpen(false);
-    const sendEditorEpoch = topicEditorEpochRef.current;
     setCaret(0);
     trackedMentions.current = [];
+    inputRef.current?.clear?.();
+    if (!keepEditor) {
+      pill.finishOpening();
+      if (Platform.OS === 'ios' && focusedRef.current) {
+        suppressBlurAutocorrectRef.current = true;
+      }
+      inputRef.current?.blur();
+      focusedRef.current = false;
+      setFocused(false);
+      Keyboard.dismiss();
+    }
     const restoreDraft = () => {
       setSelectionQuotes(current => [...draftQuotes, ...current]);
       if (textRef.current) return;
@@ -482,12 +513,12 @@ export function BotGroupComposer({
         setWaitingUploads(false);
         if (discarded) return;
         attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
-        if (failedCount > 0 || (!draftText && attachments.length === 0)) {
+        if (failedCount > 0 || (!draftText && !plugin && attachments.length === 0)) {
           restoreDraft();
           return;
         }
       }
-      if (!draftText && attachments.length === 0 && pendingUploads.length === 0) {
+      if (!draftText && !plugin && attachments.length === 0 && pendingUploads.length === 0) {
         restoreDraft();
         return;
       }
@@ -501,8 +532,10 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
+      const pluginCard = plugin ? buildBotGroupPluginCard(plugin.pluginId, plugin.organization ? 'organization' : 'public',
+        plugin.name, t(plugin.organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')) : undefined;
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined, pluginCard,
       );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
@@ -513,6 +546,7 @@ export function BotGroupComposer({
       };
       await onSend({
         text: attempt.text,
+        ...(pluginCard ? { pluginCard } : {}),
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
         mentions,
         clientId: attempt.clientId,
@@ -530,13 +564,9 @@ export function BotGroupComposer({
       });
       if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
+      setPlugin(undefined);
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!showTopicTitleControls && !keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
-        inputRef.current?.blur();
-        setFocused(false);
-        Keyboard.dismiss();
-      }
     } catch {
       restoreDraft();
     } finally {
@@ -591,7 +621,11 @@ export function BotGroupComposer({
     testID="botGroup.composer.more">
     <Plus size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
   </Pressable>;
-  const plus = attachmentsSupported ? plusButton(() => { tray.armMediaTap(); setSheetOpen(true); }) : null;
+  const plus = attachmentsSupported || canPickPlugin ? plusButton(() => {
+    if (attachmentsSupported) tray.armMediaTap();
+    setChoosingPlugin(false);
+    setSheetOpen(true);
+  }) : null;
   const leading = hasAttachments ? <View style={styles.leading}>
     {plus}
     <ComposerAttachmentCollapsedBadge attachments={tray.attachments} previews={tray.previews} pendingUploads={tray.pendingUploads}
@@ -758,6 +792,10 @@ export function BotGroupComposer({
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
       onChangeText={(value: string) => {
+        if (suppressBlurAutocorrectRef.current) {
+          suppressBlurAutocorrectRef.current = false;
+          return;
+        }
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
@@ -775,8 +813,17 @@ export function BotGroupComposer({
         setForcedSelection(undefined);
         setCaret(event.nativeEvent.selection.end);
       }}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
+      onFocus={() => {
+        suppressBlurAutocorrectRef.current = false;
+        focusedRef.current = true;
+        setFocused(true);
+        pill.finishOpening();
+      }}
+      onBlur={() => {
+        suppressBlurAutocorrectRef.current = false;
+        focusedRef.current = false;
+        setFocused(false);
+      }}
       onPasteImages={(uris) => {
         if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
         if (uris.length > 0) tray.addPastedImages(uris);
@@ -787,7 +834,7 @@ export function BotGroupComposer({
       }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
-      accessoryAbove={hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
+      accessoryAbove={plugin || hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
           <TextInput
             {...titleInput}
@@ -817,6 +864,12 @@ export function BotGroupComposer({
             <X size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
           </Pressable>
         </View> : null}
+        {plugin ? <Pressable accessibilityRole="button" accessibilityLabel={t('groupChat.composer.removePlugin')} disabled={sending}
+          onPress={() => setPlugin(undefined)} style={styles.pickerChip} testID="botGroup.pluginDraft">
+          <Puzzle size={iconSize.sm} color={colors.textSecondary} />
+          <Text numberOfLines={1} style={styles.pickerChipName}>{plugin.name}</Text>
+          <X size={iconSize.sm} color={colors.textSecondary} />
+        </Pressable> : null}
         {hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
           onPreviewPending={pendingImagePreview.open}
           pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
@@ -841,18 +894,24 @@ export function BotGroupComposer({
     <ContextSheet
       visible={sheetOpen}
       onClose={() => setSheetOpen(false)}
-      title={moreLabel}
+      title={choosingPlugin ? t('groupChat.composer.sendPlugin') : moreLabel}
+      onBack={choosingPlugin ? () => setChoosingPlugin(false) : undefined}
       keyboardAvoidingBehavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       error={tray.error}
-      media={mediaLibraryEnabled && attachmentsEnabled ? <RecentPhotosStrip busyAssetIds={tray.busyAssetIds}
+      media={!choosingPlugin && mediaLibraryEnabled && attachmentsEnabled ? <RecentPhotosStrip busyAssetIds={tray.busyAssetIds}
         enabled={sheetOpen} onToggleAsset={tray.toggleMediaAsset} selectedAssetIds={tray.selectedAssetIds}
         selection={mediaSelection} testID="botGroup.contextSheetPhotos" /> : null}
-      footer={mediaLibraryEnabled && attachmentsEnabled && mediaSelection.assets.length > 0
+      footer={!choosingPlugin && mediaLibraryEnabled && attachmentsEnabled && mediaSelection.assets.length > 0
         ? <ContextSheetMediaAddButton onAddAssets={tray.addMediaAssets} selection={mediaSelection}
           testID="botGroup.contextSheetAddPhotosButton" />
         : undefined}
       testID="botGroup.contextSheet"
     >
+      {sheetOpen && choosingPlugin ? <GroupPluginPicker onPick={item => {
+        setPlugin({ pluginId: item.id, name: item.name, organization: item.scope === 'organization' });
+        setSheetOpen(false);
+        focusInput();
+      }} /> : <>
       {attachmentsEnabled ? <ContextSheetGroup label={Platform.OS === 'ios' && mediaLibraryEnabled ? '' : t('session.common.groupAdd')}>
         <ContextSheetRow dismissBeforePress
           icon={<ImageIcon color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
@@ -864,6 +923,11 @@ export function BotGroupComposer({
           icon={<Folder color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.file')} onPress={() => void tray.addDocument()} testID="botGroup.contextSheetFileRow" />
       </ContextSheetGroup> : null}
+      {canPickPlugin ? <ContextSheetGroup label="">
+        <ContextSheetRow icon={<Puzzle color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+          label={t('groupChat.composer.sendPlugin')} disabled={sending} onPress={() => setChoosingPlugin(true)} testID="botGroup.contextSheetPluginRow" />
+      </ContextSheetGroup> : null}
+      </>}
     </ContextSheet>
     {pendingImagePreview.host}
     {previewId ? <ComposerAttachmentPreview attachments={tray.attachments} images={tray.galleryImages} temporary={pendingImagePreview.temporary} selectedId={previewId}

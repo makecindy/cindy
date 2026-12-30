@@ -147,6 +147,16 @@ export default {
       await ready();
       assert.equal(await dialog.getByRole('slider').count(), 0);
       await ui.capture('summary');
+      await chapter(6).click();
+      await ready();
+      assert.equal(await dialog.getByRole('slider').count(), 0);
+      await ui.capture('final');
+      await (await key('prism')).click();
+      await ready();
+      await ui.capture('prism');
+      await (await key('lanterns')).click();
+      await ready();
+      await ui.capture('lanterns');
       return;
     }
     await chapter(2).click();

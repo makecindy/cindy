@@ -10,6 +10,9 @@ export default {
     'src/renderer/contexts/AuthContext': {
       partial: 'export function useAuth() { return { dataOwnerId: "fixture-owner", isAuthenticated: true }; }',
     },
+    'src/renderer/features/right-sidebar/lib/openSideChatTab': {
+      partial: 'export async function openSideChatTab(sessionId, options) { (window.__fixtureSideChatCalls ??= []).push({ sessionId, options }); return true; }',
+    },
   },
   cases: {
     default: { about: 'Archive and Delete remain visible before scrolling a short menu' },
@@ -50,6 +53,26 @@ export default {
     await page.keyboard.press('ArrowRight');
     await page.getByRole('menu').nth(1).waitFor();
     await page.keyboard.press('Escape');
+
+    const sideChatLabel = await ui.t('chat.sideChat.title');
+    const newWindowLabel = await ui.t('ccAgent.sidebar.sessionMenu.openInNewWindow');
+    if (!(await menu.isVisible())) await trigger.click();
+    await menu.waitFor();
+    const visibleItems = await menu.getByRole('menuitem').allTextContents();
+    assert.equal(
+      visibleItems.indexOf(sideChatLabel) + 1,
+      visibleItems.indexOf(newWindowLabel),
+      `New side chat sits directly above Open in new window: ${JSON.stringify(visibleItems)}`,
+    );
+    const sideChat = page.getByRole('menuitem', { name: sideChatLabel, exact: true });
+    await sideChat.click();
+    await page.waitForFunction(() => (window.__fixtureSideChatCalls?.length ?? 0) === 1);
+    const calls = await page.evaluate(() => window.__fixtureSideChatCalls);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].sessionId, 'fixture-task');
+    assert.equal(calls[0].options.deviceId, null);
+    assert.equal(calls[0].options.activateTargetSession, true);
+    assert.equal(calls[0].options.parentSession?.id, 'fixture-task');
 
     if (ui.case !== 'project') return;
     const settingsLabel = await ui.t('projectSettings.title');

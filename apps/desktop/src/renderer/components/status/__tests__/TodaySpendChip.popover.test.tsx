@@ -99,6 +99,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.turnCostUnavailable': '本轮费用暂无法估算',
         'quotaCard.tokenLabel': 'Token',
         'quotaCard.tokenBreakdown': '（输入 {{input}} · 输出 {{output}}）',
+        'usageHistory.byModel.col.hitRate': '缓存命中率',
         'quotaCard.cacheLabel': '缓存',
         'quotaCard.timeLabel': '耗时',
         'quotaCard.timeAndRateValue': '{{duration}} 速度：{{rate}} token/秒',
@@ -318,6 +319,43 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it.each([
+  { loaded: true, outputOnly: false, expected: '60%' },
+  { loaded: true, outputOnly: true, expected: null },
+  { loaded: false, outputOnly: false, expected: null },
+])('shows the weighted session cache rate only for complete input ($loaded, $outputOnly)', ({
+  loaded, outputOnly, expected,
+}) => {
+  mocks.codexAuthInjection = 'env-key';
+  mocks.displaySnapshot.historyLoaded = loaded;
+  mocks.sessionTokens = 420;
+  mocks.displaySnapshot.messages = ['openai', 'deepseek'].map((providerId, index) => {
+    const totalTokens = index ? 310 : 110;
+    const counts = {
+      inputTokens: outputOnly ? 0 : index ? 40 : 100,
+      cacheReadTokens: !outputOnly && index ? 240 : 0,
+      cacheCreateTokens: !outputOnly && index ? 20 : 0,
+      outputTokens: outputOnly ? totalTokens : 10,
+    };
+    return {
+      clientId: providerId, role: 'assistant',
+      turnUsageDetails: {
+        providerId, ...counts, totalTokens, cacheHitRate: outputOnly ? null : index ? 0.8 : 0,
+        perModelTokens: index ? [{ model: 'deepseek-reasoner', ...counts }] : undefined,
+      },
+    };
+  });
+
+  render(<TodaySpendChip vendorKey="codex" modelId="gpt-6-astra" sessionId="session-1" />);
+  const usage = within(openCardFromHover().card).getByTestId('quota-session-usage');
+  if (expected) {
+    expect(within(usage).getByTestId('quota-provider-breakdown')).toBeTruthy();
+    expect(usage.textContent).toContain(`缓存命中率 ${expected}`);
+  } else {
+    expect(usage.textContent).not.toContain('缓存命中率');
+  }
 });
 
 it.each([
@@ -1391,7 +1429,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
   it('Tab 离开卡片后自然保留下一控件的焦点', () => {
     render(
-      <>
+      <div className="wallpaper-composer-zone">
         <TodaySpendChip
           vendorKey="cc"
           providerId="anthropic"
@@ -1399,22 +1437,121 @@ describe('TodaySpendChip Claude subscription popover', () => {
           sessionId="session-1"
         />
         <button type="button">下一控件</button>
-      </>,
+      </div>,
     );
     const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
-    const dashboardButton = within(screen.getByTestId('quota-hover-card')).getByRole('button', {
+    const card = screen.getByTestId('quota-hover-card');
+    const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+    expect(wrapper?.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')?.contains(wrapper)).toBe(false);
+
+    const dashboardButton = within(card).getByRole('button', {
       name: '打开 Claude 用量页面',
     });
     const nextButton = screen.getByRole('button', { name: '下一控件' });
     expect(document.activeElement).toBe(dashboardButton);
 
-    act(() => nextButton.focus());
+    const cardRegion = within(card).getByRole('region');
+    act(() => cardRegion.focus());
+    fireEvent.keyDown(cardRegion, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(cardRegion);
+
+    const focusableInCard = Array.from(
+      card.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex="0"]'),
+    );
+    const lastFocusable = focusableInCard[focusableInCard.length - 1]!;
+    act(() => lastFocusable.focus());
+    fireEvent.keyDown(lastFocusable, { key: 'Tab' });
+    expect(document.activeElement).toBe(nextButton);
+
     act(() => vi.advanceTimersByTime(200));
 
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
     expect(document.activeElement).toBe(nextButton);
+  });
+
+  it('宿主视图隐藏时立即关闭 body 浮层，切回可见时不自动复弹', () => {
+    const view = render(
+      <>
+        <TodaySpendChip
+          visible
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const otherTabButton = screen.getByRole('button', { name: '其他标签焦点' });
+
+    act(() => trigger.focus());
+    expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+
+    act(() => otherTabButton.focus());
+    view.rerender(
+      <>
+        <TodaySpendChip
+          visible={false}
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(document.activeElement).toBe(otherTabButton);
+
+    view.rerender(
+      <>
+        <TodaySpendChip
+          visible
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  });
+
+  it('位于右侧边栏宿主内时为 body 浮层透传 data-rsb-territory，主聊天区不标记', () => {
+    const mainView = render(
+      <main data-panel-drag-root="chat-main">
+        <TodaySpendChip
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+      </main>,
+    );
+    act(() => screen.getByTestId('task-usage-trigger').focus());
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).toBeNull();
+    mainView.unmount();
+
+    render(
+      <aside data-panel-drag-root="right-tabs">
+        <TodaySpendChip
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+      </aside>,
+    );
+    act(() => screen.getByTestId('task-usage-trigger').focus());
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).not.toBeNull();
   });
 
   it('指针可在宽限期内移入卡片并点击看板动作', () => {

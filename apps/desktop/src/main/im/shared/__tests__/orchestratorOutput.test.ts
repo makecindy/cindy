@@ -214,6 +214,24 @@ describe('background output route recovery', () => {
     expect(mocks.attach).not.toHaveBeenCalled();
     expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
   });
+  it.each(['other-task', 'scheduled-followup'] as const)('routes a taken-over desktop direct-root %s reply by validated reply input without bypassing binding checks', async (source) => {
+    mocks.limit.mockResolvedValue([{ source: 'desktop', status: 'active' }]);
+    mocks.binding.mockReturnValue({ channel: 'feishu', botContextId: 'bot', userId: 'ou_owner' });
+    const request = { sessionId: session.id, clientId: 'direct-root-A' };
+    const input = { im: 'feishu', feishuReply: { botContextId: 'bot', ownerId: 'ou_owner',
+      scopeKey: 'feishu-root:om_top:oc_private' } };
+    mocks.replyInput.mockResolvedValue(input);
+    mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+    await withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request);
+    expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'ou_owner', {
+      attached: false, scopeKey: input.feishuReply.scopeKey, replyInputBound: true, replyRequest: request,
+    }, source);
+    mocks.attach.mockClear();
+    mocks.resolveReplyInput.mockResolvedValue(null);
+    await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(mocks.attach).not.toHaveBeenCalled();
+  });
   it('reauthorizes pending attachments against the active original lane and source root', async () => {
     let authorize!: Parameters<NonNullable<ImChannelAdapter['startFileRecovery']>>[0];
     const realpath = vi.spyOn(fs, 'realpath').mockResolvedValue('/task');

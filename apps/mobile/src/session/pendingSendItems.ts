@@ -196,10 +196,14 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
       return renderHistoryGroupTimelineOrder(item.children, item.deferred);
     case 'subagent_group':
       return renderHistoryGroupTimelineOrder(item.childItems, item.deferred);
+    case 'silent_turns':
+      return renderGroupTimelineOrder(item.turns.flatMap(turn => turn.items.map(renderItemTimelineOrder)));
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
+    case 'history_gap':
     case 'bot_started_tasks':
+    case 'turn_changes':
       return undefined;
   }
 }
@@ -230,6 +234,10 @@ function renderItemMatchesClientIds(
       return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
         : item.type === 'subagent_group' && item.sourceClientId !== undefined && targets.has(item.sourceClientId);
     }
+    case 'silent_turns': {
+      const lastChild = item.turns.at(-1)?.items.at(-1);
+      return lastChild !== undefined && renderItemMatchesClientIds(lastChild, targets);
+    }
     case 'pending_send':
       return Boolean(item.historyAnchor) && targets.has(item.clientId);
     default:
@@ -248,7 +256,8 @@ function insertAnchoredOutboxItems(
 
   for (const item of anchored) {
     if (item.historyAnchor) {
-      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      let insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      while (result[insertAt]?.type === 'turn_changes') insertAt += 1;
       result.splice(insertAt, 0, item);
       minCursor = insertAt + 1;
       continue;
@@ -272,6 +281,7 @@ function insertAnchoredOutboxItems(
       renderItemTimelineOrder, item => idSet.size > 0 && renderItemMatchesClientIds(item, idSet));
     while (
       insertAt < end && (result[insertAt]?.type === 'bot_started_tasks'
+        || result[insertAt]?.type === 'turn_changes'
         || isAgentSwitchRenderItem(result[insertAt]))
     ) {
       insertAt += 1;

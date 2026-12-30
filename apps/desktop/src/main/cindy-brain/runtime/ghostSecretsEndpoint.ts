@@ -1,5 +1,6 @@
 import { GHOST_SECRET_VALUE_MAX_CHARS } from '../../../shared/ghost.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER, ghostSavedCredentialReferenceKey } from '../../../shared/pluginAccountReuse.js';
+import { credentialErrorCode } from '../../secrets/ghostSecretStoreCore.js';
 import { GhostKvError } from '../ghostKvStore.js';
 import { assertGhostProtocolTargetCurrent, GhostProtocolTargetChangedError } from './ghostProtocolTargetGuard.js';
 
@@ -76,7 +77,7 @@ export async function handleGhostSecretsRequest(args: {
       }));
       return { status: 200, body: JSON.stringify([...userList, ...identityList, ...managedList]) };
     } catch (err) {
-      log?.warn('ghost secrets 状态回查失败', { instanceKey, err: String(err) });
+      log?.warn('ghost secrets 状态回查失败', { instanceKey, stage: 'status-read', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }

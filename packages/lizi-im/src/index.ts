@@ -56,6 +56,7 @@ export type {
   IMSecretReadResult,
   InteractiveCardButton,
   InteractiveCardSpec,
+  InteractiveCardVerbatim,
   StreamingTextHandle,
   StreamingReplaceOptions,
   StreamingFinalizeOptions,

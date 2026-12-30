@@ -28,7 +28,7 @@ import type { TFunction } from 'i18next';
 import { summarizeCodexRateLimitReset } from '@cindy/maker-shared/session-controls';
 
 import { cn } from '@/lib/utils';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { TASK_USAGE_ACCOUNT, type UsageAccountLocation } from '@/lib/usageAccountLocation';
 import {
   DAILY_SOFT_LIMIT_FACTOR,
@@ -38,6 +38,7 @@ import {
 } from '@/lib/usageFormat';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -561,6 +562,7 @@ function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: Re
 function toQuotaHoverCardSessionUsage(
   sessionUsage: SessionUsageMoney,
   sessionTokens: number | null,
+  cacheHitRateText: string | null,
 ): QuotaHoverCardSessionUsage | null {
   const { actualMoney, estimatedValueMoney, totalMoney } = sessionUsage;
   if (
@@ -572,6 +574,7 @@ function toQuotaHoverCardSessionUsage(
 
   return {
     costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+    cacheHitRateText,
     tokensText: hasPositiveSessionTokens(sessionTokens)
       ? formatCompactTokens(Math.floor(sessionTokens!))
       : null,
@@ -718,6 +721,7 @@ interface TodaySpendChipProps {
   mixedBalance?: RouteBalance | null;
   modelName?: string | null;
   routingContext?: SessionQuotaRoutingContext | null;
+  visible?: boolean;
 }
 
 export function TodaySpendChip({
@@ -735,6 +739,7 @@ export function TodaySpendChip({
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
   routingContext = null,
+  visible = true,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -1114,7 +1119,7 @@ export function TodaySpendChip({
   const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
     stripContextWindowSuffix(modelId?.trim() ?? ''),
   );
-  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, sessionCacheHitRateText } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
     routingContext: effectiveRoutingContext,
@@ -1129,7 +1134,7 @@ export function TodaySpendChip({
     sessionUsage,
     sessionTokens,
   });
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal);
+  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal, sessionCacheHitRateText);
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm
@@ -1155,10 +1160,8 @@ export function TodaySpendChip({
         usesOpenCodeGoForm ||
         usesZhipuCodingPlanForm),
   });
-  const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
-    null,
-  );
   const [resetListOpen, setResetListOpen] = React.useState(false);
+  const [inRightSidebar, setInRightSidebar] = React.useState(false);
   const quotaPopoverOpenTimerRef = React.useRef<number | null>(null);
   const quotaPopoverCloseTimerRef = React.useRef<number | null>(null);
   const quotaPopoverPointerInsideRef = React.useRef(false);
@@ -1166,6 +1169,8 @@ export function TodaySpendChip({
   const quotaPopoverOpenSourceRef = React.useRef<'hover' | 'focus' | null>(null);
   const quotaPopoverFocusTakenRef = React.useRef(false);
   const quotaPopoverRestoringFocusRef = React.useRef(false);
+  const visibleRef = React.useRef(visible);
+  visibleRef.current = visible;
   const quotaPopoverTriggerRef = React.useRef<HTMLElement>(null);
   const quotaPopoverContentRef = React.useRef<HTMLDivElement>(null);
   const quotaPopoverDashboardButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -1192,7 +1197,7 @@ export function TodaySpendChip({
     const shouldRestoreFocus = quotaPopoverFocusTakenRef.current;
     quotaPopoverFocusTakenRef.current = false;
     quotaPopoverOpenSourceRef.current = null;
-    if (!shouldRestoreFocus) return;
+    if (!shouldRestoreFocus || !visibleRef.current) return;
     const activeElement = document.activeElement;
     const focusStillOwned =
       quotaPopoverTriggerRef.current === activeElement ||
@@ -1205,6 +1210,7 @@ export function TodaySpendChip({
     quotaPopoverRestoringFocusRef.current = false;
   }, []);
   const openQuotaPopoverImmediately = React.useCallback(() => {
+    if (!visibleRef.current) return;
     keepQuotaPopoverOpen();
     quotaPopoverOpenSourceRef.current = 'focus';
     setWindowLabelNowMs(Date.now());
@@ -1216,10 +1222,12 @@ export function TodaySpendChip({
     restoreQuotaPopoverFocus();
   }, [keepQuotaPopoverOpen, restoreQuotaPopoverFocus]);
   const scheduleQuotaPopoverOpen = React.useCallback(() => {
+    if (!visibleRef.current) return;
     clearQuotaPopoverCloseTimer();
     clearQuotaPopoverOpenTimer();
     quotaPopoverOpenTimerRef.current = window.setTimeout(() => {
       quotaPopoverOpenTimerRef.current = null;
+      if (!visibleRef.current) return;
       quotaPopoverOpenSourceRef.current = 'hover';
       setWindowLabelNowMs(Date.now());
       setQuotaPopoverOpen(true);
@@ -1270,6 +1278,22 @@ export function TodaySpendChip({
     }
     statusCardHandleRef.current?.request();
   }, [quotaPopoverOpen]);
+  React.useEffect(() => {
+    if (visible) return;
+    keepQuotaPopoverOpen();
+    quotaPopoverPointerInsideRef.current = false;
+    quotaPopoverFocusInsideRef.current = false;
+    quotaPopoverFocusTakenRef.current = false;
+    quotaPopoverOpenSourceRef.current = null;
+    setQuotaPopoverOpen(false);
+    setResetListOpen(false);
+    statusCardHandleRef.current?.release();
+  }, [visible, keepQuotaPopoverOpen]);
+  React.useLayoutEffect(() => {
+    if (visible && (quotaPopoverOpen || resetListOpen)) {
+      setInRightSidebar(isInRightSidebarTerritory(quotaPopoverTriggerRef.current ?? chipRef.current));
+    }
+  }, [visible, quotaPopoverOpen, resetListOpen]);
 
   const quotaPopoverContextRef = React.useRef({
     identity: JSON.stringify([
@@ -2073,7 +2097,7 @@ export function TodaySpendChip({
       }}
     >
       <Popover
-        open={quotaPopoverOpen && !resetListOpen}
+        open={visible && quotaPopoverOpen && !resetListOpen}
         onOpenChange={(open) => {
           if (!open) closeQuotaPopoverImmediately();
         }}
@@ -2099,9 +2123,15 @@ export function TodaySpendChip({
               scheduleQuotaPopoverClose();
             }}
             onKeyDown={(event) => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              closeQuotaPopoverImmediately();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeQuotaPopoverImmediately();
+                return;
+              }
+              if (event.key === 'Tab' && handOffTabIntoCard(quotaPopoverContentRef.current, event)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
             }}
             className={buttonClass}
             aria-label={t('quotaCard.usageTitle')}
@@ -2110,15 +2140,14 @@ export function TodaySpendChip({
             {labelNode}
           </button>
         </PopoverTrigger>
-        <div ref={setQuotaPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={quotaPopoverContentRef}
-          portalContainer={quotaPopoverPortalHost}
+          data-rsb-territory={inRightSidebar ? '' : undefined}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;
             if (!(cardRoot instanceof HTMLElement)) return;
-            if (handOffTabFromCard(cardRoot, event)) {
+            if (handOffTabFromCard(cardRoot, event, quotaPopoverTriggerRef.current)) {
               event.preventDefault();
               event.stopPropagation();
             }
@@ -2212,11 +2241,12 @@ export function TodaySpendChip({
           </QuotaHoverCard>
         </PopoverContent>
       </Popover>
-      <Dialog.Root open={resetListOpen && usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage} onOpenChange={setResetListOpen}>
+      <Dialog.Root open={visible && resetListOpen && usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage} onOpenChange={setResetListOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content
             aria-describedby={undefined}
+            data-rsb-territory={inRightSidebar ? '' : undefined}
             onPointerDownOutside={(event) => event.preventDefault()}
             className="modal-panel fixed left-1/2 top-1/2 z-modal w-[400px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 p-4"
             onCloseAutoFocus={(event) => {

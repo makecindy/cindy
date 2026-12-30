@@ -61,7 +61,10 @@ export function configureHostPluginSourceArchive(runtime: Awaited<ReturnType<typ
                 return relocatePluginImBindings(restore ? b : a, restore ? a : b, restore, check);
               },
               tasks: (a, b) => relocatePluginTaskOwnership(db, a, b),
-              secrets: (a, b) => { runtime.secret.migrateGhostSecrets(a, b); },
+              secrets: (a, b) => {
+                runtime.secret.migrateGhostSecrets(a, b);
+                authorization.oauth.relocateReconnectHints(a, b);
+              },
               libraryBinding: (a, b) => bindingStore.relocateBinding(a, b),
               async libraryMeta(a, b) {
                 const binding = await bindingStore.getBinding(b, { strict: true });

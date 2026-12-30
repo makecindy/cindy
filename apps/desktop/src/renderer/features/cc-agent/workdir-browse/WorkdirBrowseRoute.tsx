@@ -1,7 +1,22 @@
 import { readBindingActionState } from '../lib/sessionBindingAction';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react';
+import {
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -23,7 +38,12 @@ import {
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
 import { sessionsStore } from '@/lib/sessionsStore';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
@@ -49,6 +69,7 @@ import { useChatRailResize } from './hooks/useChatRailResize';
 import { useChatRailCollapsed } from './hooks/useChatRailCollapsed';
 import { FileBodyView, type FileBodyHandle } from './FileBodyView';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { allowDocModeNavigation, isDocModeNavigationAllowed } from './lib/activeFileBodyHandle';
 import { FileTabsBar } from './FileTabsBar';
 import { SessionTabsBar } from './SessionTabsBar';
 import { addTab as storeAddTab } from './lib/openTabsStore';
@@ -59,6 +80,121 @@ import {
 } from './lib/fileSelectionParams';
 
 const log = createLogger('cc-agent.workdir-browse.route');
+
+function isLeavingCurrentDocFile(
+  currentLocation: { pathname: string; search: string },
+  nextLocation: { pathname: string; search: string },
+): boolean {
+  if (currentLocation.pathname !== nextLocation.pathname) return true;
+  const currentParams = new URLSearchParams(currentLocation.search);
+  const nextParams = new URLSearchParams(nextLocation.search);
+  return (
+    currentParams.get('file') !== nextParams.get('file') ||
+    currentParams.get('device') !== nextParams.get('device')
+  );
+}
+
+function isDocOwnerActive(owner: ReturnType<typeof getDataOwnerGeneration>): boolean {
+  return isDataOwnerGenerationCurrent(owner)
+    || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner));
+}
+
+function DocModeLeaveBlocker({
+  fileBodyRef,
+  selectedPath,
+  confirmSwitchAway,
+}: {
+  fileBodyRef: RefObject<FileBodyHandle | null>;
+  selectedPath: string | null;
+  confirmSwitchAway: (
+    currentRelPath: string | null,
+    nextRelPath: string | null,
+    reason?: 'switch' | 'close',
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
+}) {
+  const mountedOwnerRef = useRef(getDataOwnerGeneration());
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (isDocModeNavigationAllowed()) return false;
+    if (!isDocOwnerActive(mountedOwnerRef.current)) return false;
+    if (!selectedPath || !fileBodyRef.current?.isDirty()) return false;
+    return isLeavingCurrentDocFile(currentLocation, nextLocation);
+  });
+
+  const pendingConfirmRef = useRef<{ promise: Promise<boolean>; abort: () => void } | null>(null);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
+
+  useEffect(
+    () => () => {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+      return;
+    }
+    const owner = mountedOwnerRef.current;
+    if (!isDocOwnerActive(owner)) {
+      pendingConfirmRef.current?.abort();
+      pendingConfirmRef.current = null;
+      if (blockerRef.current.state === 'blocked') {
+        blockerRef.current.reset();
+      }
+      return;
+    }
+    let active = true;
+    let pending = pendingConfirmRef.current;
+    if (!pending) {
+      const controller = new AbortController();
+      const promise = confirmSwitchAway(selectedPath, null, 'switch', controller.signal);
+      pending = { promise, abort: () => controller.abort() };
+      pendingConfirmRef.current = pending;
+    }
+    const currentPending = pending;
+    const unsubscribeOwner = subscribeDataOwnerGeneration(() => {
+      if (isDocOwnerActive(owner)) return;
+      currentPending.abort();
+      if (blockerRef.current.state === 'blocked') {
+        blockerRef.current.reset();
+      }
+    });
+    void currentPending.promise
+      .then(
+        (allowed) => {
+          if (!active) return;
+          const currentBlocker = blockerRef.current;
+          if (currentBlocker.state !== 'blocked') return;
+          if (!isDocOwnerActive(owner)) {
+            currentBlocker.reset();
+            return;
+          }
+          if (allowed) currentBlocker.proceed();
+          else currentBlocker.reset();
+        },
+        () => {
+          if (!active) return;
+          const currentBlocker = blockerRef.current;
+          if (currentBlocker.state !== 'blocked') return;
+          currentBlocker.reset();
+        },
+      )
+      .finally(() => {
+        if (pendingConfirmRef.current === currentPending) pendingConfirmRef.current = null;
+      });
+    return () => {
+      active = false;
+      unsubscribeOwner();
+    };
+  }, [blocker.state, blocker.location, confirmSwitchAway, selectedPath]);
+
+  return null;
+}
 
 export function WorkdirBrowseRoute() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -181,14 +317,17 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
   const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
+  const dataRouterContext = useContext(UNSAFE_DataRouterContext);
 
   const handleActivate = useCallback(
     async (relPath: string) => {
       if (!(await confirmSwitchAway(selectedPath, relPath))) return;
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(browsableWorkdir, relPath);
       storeAddTab(browsableWorkdir, relPath);
     },
@@ -197,10 +336,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
   const handleActivateAfterClose = useCallback(
     (relPath: string) => {
-      setSearchParams(
-        (prev) => buildNormalFileSelectionParams(prev, relPath),
-        { replace: true },
-      );
+      allowDocModeNavigation(() => {
+        setSearchParams(
+          (prev) => buildNormalFileSelectionParams(prev, relPath),
+          { replace: true },
+        );
+      });
       saveSelectedFile(browsableWorkdir, relPath);
       storeAddTab(browsableWorkdir, relPath);
     },
@@ -221,7 +362,9 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
       const next = sessionsHook.sessions.find((s) => s.id === nextId);
       if (next?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
       const search = searchParams.toString();
-      navigate(`/cc-agent/files/${nextId}${search ? `?${search}` : ''}`, { replace: true });
+      allowDocModeNavigation(() => {
+        navigate(`/cc-agent/files/${nextId}${search ? `?${search}` : ''}`, { replace: true });
+      });
     },
     [navigate, searchParams, sessionId, sessionsHook.sessions, browsableWorkdir, confirmSwitchAway, selectedPath],
   );
@@ -258,7 +401,9 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
       });
       if (!navigationOwner || navigationOwner !== createSessionNavigationOwner.current) return;
       const search = searchParams.toString();
-      navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
+      allowDocModeNavigation(() => {
+        navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
+      });
     } catch (err) {
       log.error('failed to create session in doc mode', err);
     }
@@ -337,11 +482,13 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
       if (closingId === sessionId) {
         const search = searchParams.toString();
-        if (neighborId) {
-          navigate(`/cc-agent/files/${neighborId}${search ? `?${search}` : ''}`, { replace: true });
-        } else {
-          navigate('/cc-agent', { replace: true });
-        }
+        allowDocModeNavigation(() => {
+          if (neighborId) {
+            navigate(`/cc-agent/files/${neighborId}${search ? `?${search}` : ''}`, { replace: true });
+          } else {
+            navigate('/cc-agent', { replace: true });
+          }
+        });
       }
     },
     [browsableWorkdir, confirmSwitchAway, confirmTaskArchive, navigate, searchParams, selectedPath, sessionId, sessionsHook, t],
@@ -363,14 +510,16 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   );
 
   const handleClear = useCallback(() => {
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('file');
-        return next;
-      },
-      { replace: true },
-    );
+    allowDocModeNavigation(() => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('file');
+          return next;
+        },
+        { replace: true },
+      );
+    });
     saveSelectedFile(browsableWorkdir, null);
   }, [setSearchParams, browsableWorkdir]);
 
@@ -402,6 +551,13 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         rail.isDragging && 'select-none cursor-col-resize',
       )}
     >
+      {dataRouterContext ? (
+        <DocModeLeaveBlocker
+          fileBodyRef={fileBodyRef}
+          selectedPath={selectedPath}
+          confirmSwitchAway={confirmSwitchAway}
+        />
+      ) : null}
       <div className="relative flex-1 min-w-0 h-full overflow-hidden border-r border-[var(--cmd-palette-border)] bg-background [contain:layout_paint_style]">
         <div className="flex h-full w-full flex-col">
           <FileTabsBar

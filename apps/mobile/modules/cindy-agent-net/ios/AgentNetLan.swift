@@ -8,18 +8,28 @@ final class AgentNetLan: NSObject, NetServiceDelegate, NetServiceBrowserDelegate
   private let id: String
   private var peers: [String: NetService] = [:]
   private var closed = false
+  private var advertised = false
   init(id: String, port: Int, txt: [String: Data], emit: @escaping ([String: Any]) -> Void) {
     self.id = id; self.emit = emit
     service = NetService(domain: "local.", type: "_cindy-agentnet._udp.", name: "cindy-" + id, port: Int32(port))
     super.init()
-    service.setTXTRecord(NetService.data(fromTXTRecord: txt))
     service.delegate = self; browser.delegate = self
-    service.publish(); browser.searchForServices(ofType: "_cindy-agentnet._udp.", inDomain: "local.")
+    update(txt)
+    browser.searchForServices(ofType: "_cindy-agentnet._udp.", inDomain: "local.")
   }
-  func update(_ txt: [String: Data]) { if !closed { service.setTXTRecord(NetService.data(fromTXTRecord: txt)) } }
+  func update(_ txt: [String: Data]) {
+    guard !closed else { return }
+    service.setTXTRecord(NetService.data(fromTXTRecord: txt))
+    if !advertised { advertised = true; service.publish() }
+  }
+  func withdraw() {
+    guard advertised else { return }
+    advertised = false
+    service.stop()
+  }
   func close() {
     if closed { return }; closed = true
-    browser.stop(); browser.delegate = nil; service.stop(); service.delegate = nil
+    browser.stop(); browser.delegate = nil; withdraw(); service.delegate = nil
     for peer in peers.values { peer.stopMonitoring(); peer.stop(); peer.delegate = nil }
     peers.removeAll()
   }

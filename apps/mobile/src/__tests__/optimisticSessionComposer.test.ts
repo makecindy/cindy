@@ -18,7 +18,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
     expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
-    expect(remove).toContain("const cancellation = { cancelRequested: true, state: 'confirming' } as const");
+    expect(remove).toContain("const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const");
     expect(remove).toContain('await mobileDurableOutbox.update(latest, cancellation)');
     expect(remove).toContain("error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()");
     expect(remove).toContain('await mobileDurableOutbox.update(current, cancellation)');
@@ -130,7 +130,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(latchStart).toBeGreaterThan(-1);
     expect(latchEnd).toBeGreaterThan(latchStart);
     const latch = source.slice(latchStart, latchEnd);
-    const syncStart = source.indexOf('const syncSession = useCallback(async');
+    const syncStart = source.indexOf('const syncSession = async');
     const syncCatchStart = source.indexOf('    } catch (err) {', syncStart);
     const syncCatchEnd = source.indexOf('    } finally {', syncCatchStart);
     const syncCatch = source.slice(syncCatchStart, syncCatchEnd);
@@ -435,14 +435,13 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('locks the agent-switch writer, not just the runControlAction callers', () => {
     const screen = readSource(SCREEN);
-    const fnStart = screen.indexOf('const writeSessionAgentSwitchIntent = useCallback(async (');
+    const fnStart = screen.indexOf('const writeSessionAgentSwitchIntent = async (');
     expect(fnStart).toBeGreaterThan(-1);
     const fnEnd = screen.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', fnStart);
     expect(fnEnd).toBeGreaterThan(fnStart);
     const fn = screen.slice(fnStart, fnEnd);
     expect(fn).toContain('if (!canUseRemoteSessionControls) return false;');
-    expect(fn).toContain('outboxConnectionDispatchBlocked,');
-    expect(fn).toContain('canUseRemoteSessionControls,');
+    expect(fn).toContain('outboxConnectionDispatchBlocked');
   });
 
   it('binds sticky/locked derived state to the thing it belongs to', () => {

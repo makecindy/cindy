@@ -10,6 +10,7 @@ import type { SharedWiringServices } from '../../assembly/wiring/services.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { HistoryWriteIsolation } from '../history-write-isolation.js';
 import { openSessionHistoryForkSources, type SettledFork } from '../m9/sessionHistoryForkSources.js';
+import { inheritTaskAccount } from '../turnProviderCore.js';
 
 type Sources = Awaited<ReturnType<typeof openSessionHistoryForkSources>>;
 type SourcePorts = Parameters<typeof openSessionHistoryForkSources>[0];
@@ -78,8 +79,16 @@ function sideChatError(error: unknown): never {
   throw sideChatIpcError(error);
 }
 
+const remote = async (): Promise<never> => throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+
+export function createHostForks(ports: Pick<ForkOrchestrationPorts, 'getMaker' | 'resolveHandoffWindow'>) {
+  return createForkOrchestration({
+    ...ports, inheritTaskAccount,
+    sharedTask: { authorizeHistory: remote, authorizeExecutor: remote, release: remote, invoke: remote },
+  });
+}
+
 export function createSessionBranchExecutor(ports: SessionBranchServices) {
-  const remote = async (): Promise<never> => throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
   let runtime: { graph: Graph; executor: Executor; value: HistoryRuntime } | undefined;
   let opened: { snapshot: Snapshot; lease: Lease; hold: number; sources: Promise<Sources>; isolation?: HistoryWriteIsolation } | undefined;
   let retiring = Promise.resolve();
@@ -112,10 +121,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
       if (!model || remoteHostId || agentKind === 'acp') return null;
       return graph.contextRecovery.resolveHandoffWindow(id, { agentKind, model, providerId, agentDeviceId });
     };
-    const branches = createForkOrchestration({
-      getMaker: () => maker, resolveHandoffWindow,
-      sharedTask: { authorizeHistory: remote, authorizeExecutor: remote, release: remote, invoke: remote },
-    });
+    const branches = createHostForks({ getMaker: () => maker, resolveHandoffWindow });
     const value: HistoryRuntime = {
       branches, executor, pendingHandoff: ports.pendingHandoff,
       getSession: id => maker.getSession(id),

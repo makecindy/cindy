@@ -491,8 +491,44 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(onSessionDone).not.toHaveBeenCalled();
   });
 
+  it('keeps only the viewed completion quiet when focus leaves during debounce', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const onSessionDone = vi.fn();
+    renderHook(() => useSessionRunningStatus('viewed', { onSessionDone }));
+
+    await emitSnapshot(new Map([['viewed', status(true)], ['other', status(true)]]));
+    await emitSnapshot(new Map([['viewed', status(false)], ['other', status(false)]]));
+    focus.mockReturnValue(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(onSessionDone).toHaveBeenCalledExactlyOnceWith('other');
+    expect(addSessionAttention).not.toHaveBeenCalledWith('viewed', 'done');
+    expect(addSessionAttention).toHaveBeenCalledWith('other', 'done');
+  });
+
+  it('notifies for the selected session if focus leaves before completion', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const onSessionDone = vi.fn();
+    renderHook(() => useSessionRunningStatus('selected', { onSessionDone }));
+
+    await emitSnapshot(new Map([['selected', status(true)]]));
+    focus.mockReturnValue(false);
+    await emitSnapshot(new Map([['selected', status(false)]]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(onSessionDone).toHaveBeenCalledExactlyOnceWith('selected');
+    expect(addSessionAttention).not.toHaveBeenCalledWith('selected', 'done');
+  });
+
   it('does not restore done attention after leaving a session that was active when it completed', async () => {
     vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const onSessionDone = vi.fn();
     const initialProps: { activeSessionId: string | undefined } = {
       activeSessionId: 'session-active-at-completion',

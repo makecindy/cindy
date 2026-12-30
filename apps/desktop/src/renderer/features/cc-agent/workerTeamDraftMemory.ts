@@ -18,6 +18,7 @@ interface FavoriteDraftBaseline {
   revision: number;
   signature: string;
   justSavedSignature?: string;
+  persistedSignature?: string;
 }
 
 export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {

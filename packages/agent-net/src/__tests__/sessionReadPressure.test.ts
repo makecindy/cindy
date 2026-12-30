@@ -6,6 +6,8 @@ import type { SessionLane } from '../session/lanes.js';
 
 function setup(path: 'direct' | 'relay' | null = 'relay', rttMs: number | null = 220) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  const info = vi.fn<(message: string) => void>();
+  const warn = vi.fn<(message: string) => void>();
   const calls: { channel: string; respond: (value: string) => void; timeout: () => void; expired: () => void }[] = [];
   const session: SessionHandle = {
     bufferedAmount: 0, closedReason: null, open: async () => ({}),
@@ -22,9 +24,9 @@ function setup(path: 'direct' | 'relay' | null = 'relay', rttMs: number | null =
   const links = new AgentNetSessionLinks({
     session: () => live, connectionEpoch: () => 1, selfDeviceId: () => 'self',
     path: () => path, rttMs: () => rttMs, onRelayStall: relay, onDirectStall: direct, onSuspendWakeDetected: wake,
-    log: { info() {}, debug() {}, warn() {}, error() {} },
+    log: { info, debug() {}, warn, error() {} },
   });
-  return { calls, links, relay, direct, wake, session,
+  return { calls, links, relay, direct, wake, session, info, warn,
     replace: () => { live = { ...session }; },
     switchToDirect: () => { path = 'direct'; },
     switchToRelay: () => { path = 'relay'; },
@@ -370,6 +372,41 @@ it.each(['write', 'late', 'session', 'twice', 'local-timeout', 'cancelled'] as c
     links.stop();
   },
 );
+
+it('counts fast and timed out interactive requests on the original path without logging arguments', async () => {
+  const { links, calls, info, warn, switchToDirect, relay } = setup('relay');
+  const channel = 'maker:close-session';
+  const payload = { channel, args: ['SECRET_SESSION'] };
+  const fast = links.invoke('peer-device', payload);
+  calls[0]!.respond('SECRET_REPLY');
+  await fast;
+  const late = links.invoke('peer-device', payload, 10_000).catch(error => error);
+  await vi.advanceTimersByTimeAsync(9_500);
+  switchToDirect();
+  calls[1]!.timeout();
+  await expect(late).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+  expect(relay).not.toHaveBeenCalled();
+  const slow = links.invoke('peer-device', payload);
+  await vi.advanceTimersByTimeAsync(1_500);
+  calls[2]!.respond('SECRET_REPLY');
+  await slow;
+  links.stop();
+  const events = info.mock.calls.map(([line]) => line).filter(line => line.startsWith('device-link diagnostic '))
+    .map(line => JSON.parse(line.slice('device-link diagnostic '.length)));
+  const timeout = events.find(event => event.stage === 'request');
+  expect(timeout).toMatchObject({ channel, outcome: 'timeout', elapsedMs: 9_500, admissionMs: 0, path: 'relay' });
+  expect(warn.mock.calls[0]?.[0]).toContain(`request=${timeout.request} path=relay`);
+  const summaries = events.filter(event => event.stage === 'interaction-summary');
+  expect(summaries).toHaveLength(2);
+  expect(summaries[0]).toMatchObject({ dst: 'peer-dev', path: 'relay', channels: { [channel]: {
+    completed: 1, timeout: 1, failed: 0, slowCompleted: 0, maxRequestMs: 9_500,
+  } } });
+  expect(summaries[1]).toMatchObject({ dst: 'peer-dev', path: 'direct', channels: { [channel]: {
+    completed: 1, timeout: 0, failed: 0, slowCompleted: 1, maxRequestMs: 1_500,
+  } } });
+  expect(JSON.stringify([info.mock.calls, warn.mock.calls])).not.toContain('SECRET');
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it.each(['unchanged', 'route', 'session'])('attributes a timeout only to the original session and route (%s)', async change => {
   const { links, calls, direct, relay, switchToDirect, replace } = setup();

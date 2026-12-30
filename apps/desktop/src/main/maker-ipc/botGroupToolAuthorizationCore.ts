@@ -8,6 +8,8 @@ export type GroupToolOperation = 'read-self' | 'owner-action';
 export interface GroupToolAuthority {
   botId: string;
   sourceGroup?: MessageSourceGroup;
+  requesterId?: string;
+  deliveredImages?(): readonly string[];
   mode: 'owner' | 'chat' | 'tools';
   validate(): Promise<void>;
   isCurrent(): boolean;
@@ -110,7 +112,8 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
       assertCurrent();
     };
     await refresh();
-    return { assertCurrent, mode: authority!.mode, sourceGroup: authority!.sourceGroup, refresh };
+    return { assertCurrent, mode: authority!.mode, sourceGroup: authority!.sourceGroup, requesterId: authority!.requesterId,
+      deliveredImages: authority!.deliveredImages, refresh };
   }
 
   function reportGroupTaskCreated(sessionId: string, task: GroupTaskCreated, clientId?: string): void {
@@ -123,5 +126,11 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
     return authority?.isCurrent() && authority.mode === 'owner' ? authority.sourceGroup : undefined;
   }
 
-  return { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated, readGroupToolSource };
+  async function authorizeGroupAvatar(sessionId: string, clientId: string) {
+    const entry = findEntry(sessionId, clientId);
+    if (!entry || entry.authority.mode !== 'owner') throw deny();
+    return authorizeGroupTool(sessionId, entry.authority.botId, 'owner-action', clientId);
+  }
+
+  return { registerGroupToolAuthority, authorizeGroupAvatar, authorizeGroupTool, reportGroupTaskCreated, readGroupToolSource };
 }

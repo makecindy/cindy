@@ -22,6 +22,18 @@ function downloadLlamaCppAsset(...args: [Parameters<typeof transferAsset>[0], st
   return transferAsset(asset, file, source, signal, progress, resume, events, ports);
 }
 
+const metadataWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (original) => {
+  const logger = await original<typeof import('../../logger.js')>();
+  return {
+    ...logger,
+    createLogger: (scope: string) => ({
+      ...logger.createLogger(scope),
+      ...(scope === 'llamacpp-download' ? { warn: metadataWarn } : {}),
+    }),
+  };
+});
+
 const fsMocks = vi.hoisted(() => ({ stat: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),
@@ -551,6 +563,25 @@ describe('managed llama.cpp downloads', () => {
     const result = await resolveRepository('owner/repo', new AbortController().signal, ports);
     expect(result.revision).toBe('b'.repeat(40));
     expect(result.files.map((f) => f.name)).toEqual(['a.gguf']);
+  });
+  it('logs only a throttled diagnostic for malformed repository JSON', async () => {
+    vi.useFakeTimers();
+    metadataWarn.mockClear();
+    try {
+      const fetchMock = vi.fn<typeof fetch>(async () => new Response('private response'));
+      const lookup = () => resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock });
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn).not.toHaveBeenCalled();
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn.mock.calls).toEqual([['HF_METADATA_INVALID_JSON']]);
+      vi.advanceTimersByTime(60_000);
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('classifies repository metadata failures without exposing the raw transport error', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('fetch failed'));

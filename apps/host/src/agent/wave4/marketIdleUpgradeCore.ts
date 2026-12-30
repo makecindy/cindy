@@ -17,7 +17,7 @@ export interface HostMarketSystemIdleSample {
 }
 
 export interface HostMarketIdleUpgradePorts {
-  readonly readSyncGlobalBusy?: () => boolean;
+  readonly readSyncGlobalBusy?: (activityOnly: boolean) => boolean;
   readonly readAsyncGlobalBusy?: () => Promise<boolean>;
   readonly readPluginLastActivityAt?: (runtimeId: string) => number | null;
   readonly readPluginLastAutonomousActivityAt?: (runtimeId: string) => number | null;
@@ -85,18 +85,18 @@ export function createHostMarketIdleUpgradeGate(deps: HostMarketIdleUpgradeGateD
     return disposed || deps.isClosed() || !deps.isOwnerCurrent();
   }
 
-  function readSyncGlobalBusy(): boolean {
+  function readSyncGlobalBusy(activityOnly: boolean): boolean {
     if (isGateInactive() || isAppSessionBoundaryPending() || deps.isWriteHeld()) return true;
     if (!ports?.readSyncGlobalBusy) return false;
     try {
-      return Boolean(ports.readSyncGlobalBusy());
+      return Boolean(ports.readSyncGlobalBusy(activityOnly));
     } catch {
       return true;
     }
   }
 
-  async function readAsyncGlobalBusy(): Promise<boolean> {
-    if (readSyncGlobalBusy()) return true;
+  async function readAsyncGlobalBusy(activityOnly: boolean): Promise<boolean> {
+    if (readSyncGlobalBusy(activityOnly)) return true;
     if (ports?.readAsyncGlobalBusy) {
       try {
         if (await ports.readAsyncGlobalBusy()) return true;
@@ -104,7 +104,8 @@ export function createHostMarketIdleUpgradeGate(deps: HostMarketIdleUpgradeGateD
         return true;
       }
     }
-    if (readSyncGlobalBusy()) return true;
+    if (readSyncGlobalBusy(activityOnly)) return true;
+    if (activityOnly) return false;
     if (!ports?.readSystemIdle && ports?.probeSystemIdleAsync) {
       try {
         const probed = await ports.probeSystemIdleAsync(statefulThresholdSeconds);
@@ -122,7 +123,7 @@ export function createHostMarketIdleUpgradeGate(deps: HostMarketIdleUpgradeGateD
         }
       }
     }
-    return readSyncGlobalBusy();
+    return readSyncGlobalBusy(activityOnly);
   }
 
   function readPluginLastActivityAt(runtimeId: string): number | null {

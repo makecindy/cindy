@@ -1,3 +1,4 @@
+import type { ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import type { Effort, PermissionMode, ReasoningDisplay } from './common.js';
 
 export type CapabilityStatus =
@@ -59,6 +60,11 @@ export interface ManualCompactResult {
   tokensBefore?: number;
   estimatedTokensAfter?: number;
   noop?: boolean;
+}
+
+export interface ManualCompactReading {
+  contextTokens?: number;
+  contextWindow?: number;
 }
 
 export type SessionTreeEntryKind =
@@ -136,6 +142,8 @@ export interface ModelDescriptor {
   defaultEffortUnknown?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;
+  speeds?: readonly ModelSpeed[];
+  speedsUnknown?: boolean;
   group?: string;
   sortOrder?: number;
   mode?: string;

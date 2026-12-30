@@ -22,6 +22,10 @@ export async function closeInvalidImportedConnections(): Promise<void> {
   }));
 }
 
+export async function closeImportedConnections(): Promise<void> {
+  await Promise.all([...liveConnections].map(connection => connection.close()));
+}
+
 export const IMPORTED_TOOL_LIMIT = 1000;
 
 export async function listImportedTools(client: Pick<Client, 'listTools'>, limit = IMPORTED_TOOL_LIMIT): Promise<Tool[]> {

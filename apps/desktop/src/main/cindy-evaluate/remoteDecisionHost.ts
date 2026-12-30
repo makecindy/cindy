@@ -1,6 +1,7 @@
 import { getMaker } from '../maker-host/index.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
+import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import { listOwnDecisionModels, resolveOwnDecisionModel } from './ownModels.js';
 import { evaluationFailure, ownModelFailure } from './ownModelFailure.js';
@@ -57,12 +58,16 @@ export async function runHostedDecision(options: {
   if (options.executionMode === 'native' && own.execution_mode !== 'native') {
     return evaluationFailure('MODEL_NOT_AUTHORIZED', '所选模型的原生决策连接已变化，请重新选择模型');
   }
+  const reservePercent = resolveDesktopHostedReservePercent({
+    providerId: own.provider_id,
+    guest: options.ownComputer !== true,
+  }) ?? 0;
   if (own.execution_mode === 'native') {
     let usage: RemoteDecisionUsage | undefined;
     const result = await runOpenAiNativeDecisions({
       model: own, questions: options.questions, state: options.state,
       context: { assertCurrent: options.assertAllowed, readImage: readInlineDecisionImage, signal: options.signal },
-      remote: { ownComputer: options.ownComputer === true },
+      remote: { ownComputer: options.ownComputer === true, ...(reservePercent > 0 ? { reservePercent } : {}) },
       onUsage: nativeUsage => {
         usage = { kind: own.agentKind, samples: [{
           model: own.id, turns: 1, sdkCostUsd: 0, ...nativeDecisionUsageTokens(nativeUsage),
@@ -124,6 +129,7 @@ export async function runHostedDecision(options: {
     timeoutMs: HOSTED_DECISION_TIMEOUT_MS,
     disableReasoning: true,
     signal: options.signal,
+    ...(reservePercent > 0 ? { reservePercent } : {}),
     onUsage: (tokens, route) => {
       const inputTokens = positiveInt(tokens.inputTokens);
       const outputTokens = positiveInt(tokens.outputTokens);

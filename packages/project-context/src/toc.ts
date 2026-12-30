@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { CONTEXT_DIR, type ResolvedPaths } from './config.js';
+import { writeFileAtomically } from './knowledge.js';
 import { readManifest } from './manifest.js';
 
 const MAX_TOC_BYTES = 10 * 1024;
@@ -53,17 +54,14 @@ export function renderToc(paths: ResolvedPaths): RenderTocResult {
 
 export function writeToc(paths: ResolvedPaths): RenderTocResult {
   const result = renderToc(paths);
-  const tmpPath = `${paths.tocPath}.tmp`;
-  fs.mkdirSync(path.dirname(paths.tocPath), { recursive: true });
-  fs.writeFileSync(tmpPath, result.body, 'utf8');
-  fs.renameSync(tmpPath, paths.tocPath);
+  writeFileAtomically(paths.tocPath, result.body);
   return result;
 }
 
 function extractSummary(raw: string): string {
   let body: string;
   try {
-    body = matter(raw).content;
+    body = parseFrontmatterDocument(raw).content;
   } catch {
     body = raw;
   }

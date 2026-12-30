@@ -10,7 +10,7 @@ import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '.
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { withSessionRouteLocks } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { migrationScope } from '../../../../desktop/src/main/task-migration/journal.js';
-import { createTaskSourceInspection, estimateTaskSource, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
+import { createTaskSourceInspection, estimateTaskSource, persistedQueuedInputState, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
 import { taskPeerRefusal } from './taskCopyWindowCore.js';
@@ -37,7 +37,7 @@ type Db = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
 type Observation = { record: PendingCopy; revision?: string; members: SourceSession[]; generation: number; db: Db };
 type Offer = { session: string; generation: number; db: Db; turn: Turn };
 type Grant = { registration: object; signal: AbortSignal; assertCurrent(): void; assertBeforeCommit(): void };
-type Job = { prior: Observation; turn: Turn };
+type Job = { prior: Observation; turn: Turn; authority: TaskSettlement };
 type Live = {
   record: OutgoingCopy;
   db: Db;
@@ -141,7 +141,9 @@ export function createTaskCopySource(input: {
     const operation = currentDeviceOperation();
     let settlement: TaskSettlement | undefined;
     let peerCheck: (() => void) | undefined;
+    let waitAuthority: (() => void) | undefined;
     const delivery = () => {
+      waitAuthority?.();
       peerCheck?.();
       settlement?.delivery();
       grant.assertCurrent();
@@ -163,13 +165,13 @@ export function createTaskCopySource(input: {
       peerCheck = peer.delivery;
       const preSend = () => { check(); peer.writable(); };
       preSend();
-      const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps' }], { preSend });
+      const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps', peerMove: 1 }], { preSend });
       preSend();
       if (!reply.ok) {
         const reason = taskPeerRefusal(reply.error);
         throw new Error(waitJob && reason === 'MIGRATION_PEER_REJECTED' ? taskWaitFailure(reply.error) : reason);
       }
-      const view = reply.result as TaskMigrationView;
+      const view = reply.result as TaskMigrationView & { peerMove?: unknown };
       if (view?.supported !== true || view.deviceId !== id) unsupported();
       return view;
     };
@@ -180,6 +182,7 @@ export function createTaskCopySource(input: {
         return {
           supported: true, deviceId: id,
           ...(view.copyEstimate && { copyEstimate: true }),
+          ...(view.taskMove === true && view.peerMove === 1 && { taskMove: true }),
           ...(Array.isArray(view.agents) && { agents: view.agents.filter(agent => agent === 'acp') }),
           ...(Array.isArray(view.acpProviders) && { acpProviders: view.acpProviders }),
           ...(Array.isArray(view.projects) && { projects: view.projects.filter(item => typeof item === 'string') }),
@@ -204,7 +207,7 @@ export function createTaskCopySource(input: {
         const acpProviders = [...providers()];
         check();
         if (!link() || !source.version) return { ...local, copyEstimate: true };
-        return { ...local, copyEstimate: true, agents: acpProviders.length ? ['acp'] : [], acpProviders };
+        return { ...local, copyEstimate: true, taskMove: true, agents: acpProviders.length ? ['acp'] : [], acpProviders };
       }
       if (action.action === 'start' && (action.targetDeviceId === source.device || !source.version)) unsupported();
       if (action.action !== 'estimate' && action.action !== 'status' && action.action !== 'cancel' &&
@@ -214,11 +217,13 @@ export function createTaskCopySource(input: {
       if (action.action !== 'estimate') observed.delete(document);
       const scope = { db: db.client, assertCurrent: check };
       const polling = action.action !== 'start' || !!action.move?.whenRunning;
+      const allowQueued = action.action === 'status' ||
+        ((action.action === 'cancel' || action.action === 'retry') && (!!waitJob || !!observation?.record.peerWait));
       const group = createTaskSourceInspection((member, allowRunning) => {
         check();
         if (!allowRunning && source.busy(member)) throw new Error('MIGRATION_TASK_RUNNING');
       }, async () => unsupported());
-      const members = await group(scope, id, polling);
+      const members = await group(scope, id, polling, allowQueued);
       check();
       if (members.length !== 1 || !path.isAbsolute(members[0].workingDir)) unsupported();
       const recheck = async (allowRunning = polling) => {
@@ -421,21 +426,24 @@ export function createTaskCopySource(input: {
           if (generation !== input.holdGeneration() || db !== getCurrentDbClientSnapshot() || db.userId !== owner ||
               !isDeepStrictEqual(pins, dirs.map(directory))) denied();
         };
-        const valid = () => { localCurrent(); authority.checkWaiting(); };
         const waitingStill = () => {
-          valid();
+          localCurrent();
           if (fileIdentity(file) !== revision || fileIdentity(file + '.bak')) denied();
+        };
+        const stopStill = () => {
+          waitingStill();
+          authority.checkWaiting();
         };
         const entry = { stop: () => controller.abort() };
         watches.set(waiting.id, entry);
         const prior = { record: waiting, revision, members, generation, db };
         const waited = withoutDeviceOperation(() => runOutsideDeviceLinkInvokeContext(async () => {
           try {
-            if (stop) await turn.stop(waitingStill);
-            await turn.idle(signal, waitingStill);
+            if (stop) await turn.stop(stopStill);
+            await turn.idle(signal, stopStill);
             waitingStill();
             await run(null, { action: 'retry', sessionId: id }, owner,
-              { registration: prior, signal, assertCurrent: valid, assertBeforeCommit: valid }, undefined, { prior, turn });
+              { registration: prior, signal, assertCurrent: localCurrent, assertBeforeCommit: localCurrent }, undefined, { prior, turn, authority });
           } catch (error) {
             const sameWait = () => {
               localCurrent();
@@ -443,12 +451,24 @@ export function createTaskCopySource(input: {
                   !isDeepStrictEqual(journal.read(id), waiting)) denied();
             };
             sameWait();
-            const code = taskWaitFailure(error);
-            const failed: OutgoingCopy = validTaskWaitError(code)
-              ? { ...waiting, peerWaitError: code }
-              : { ...withoutWait(waiting), stage: 'cancelled', error: code };
             await locked(async () => {
               sameWait();
+              let queuedInput = !!source.turns?.queued(id);
+              if (!queuedInput) {
+                try {
+                  await source.drain();
+                  queuedInput = await taskWaitInputs(db.client, id, sameWait) !== waiting.peerWait?.inputs ||
+                    !!source.turns?.queued(id) ||
+                    await persistedQueuedInputState({ db: db.client, assertCurrent: sameWait }, id) === 'queued';
+                } catch {
+                  sameWait();
+                }
+              }
+              sameWait();
+              const code = queuedInput ? 'MIGRATION_KEPT_HERE' : taskWaitFailure(error);
+              const failed: OutgoingCopy = validTaskWaitError(code)
+                ? { ...waiting, peerWaitError: code }
+                : { ...withoutWait(waiting), stage: 'cancelled', error: code };
               journal.save(failed, sameWait);
             }, sameWait, signal);
           }
@@ -549,11 +569,14 @@ export function createTaskCopySource(input: {
       if (action.action === 'status') {
         const found = read();
         const saved = found?.record;
-        const open = !!found && (found.transferring || found.waiting);
+        const queued = (!!found?.transferring || !!live?.upload) && await persistedQueuedInputState(scope, id) !== 'none';
+        const transferring = !!found?.transferring && !queued;
+        const open = !!found && (transferring || found.waiting);
         if (open) observed.set(document, { record: found.record, revision: found.revision, members, generation, db });
         if (live && !(found?.finished && saved?.id === live.record.id)) {
           const record = saved?.id === live.record.id && saved.stage !== 'preparing' ? saved : live.record;
-          if (live.upload && (!found || found.finished)) {
+          const cancellableUpload = !!live.upload && !live.cancelling && !queued;
+          if (live.upload && cancellableUpload && (!found || found.finished)) {
             live.upload.check();
             observed.set(document, { record, members, generation, db });
           }
@@ -561,7 +584,7 @@ export function createTaskCopySource(input: {
             ...snapshot(source.device, record),
             ...((live.upload || !live.cancelling) && { running: true }),
             ...(live.cancelling && { cancelling: true }),
-            ...(live.upload && !live.cancelling && { cancellable: true }),
+            ...(cancellableUpload && { cancellable: true }),
             ...(live.progress && { progress: live.progress }),
           };
         }
@@ -572,9 +595,12 @@ export function createTaskCopySource(input: {
       if (action.action === 'cancel' && live?.upload && observation?.record.id === live.record.id) {
         if (observation.db !== db || observation.generation !== generation || observation.record.sessionId !== id ||
             !isDeepStrictEqual(observation.members, members)) denied();
+        const upload = live.upload;
+        if (await persistedQueuedInputState(scope, id) !== 'none') throw new Error('MIGRATION_TASK_QUEUED');
         current();
-        live.upload.check();
-        return live.upload.cancel();
+        if (active.get(id) !== live || live.upload !== upload) throw new Error('MIGRATION_CANNOT_CANCEL');
+        upload.check();
+        return upload.cancel();
       }
 
       if (waitJob || observation?.record.peerWait) {
@@ -599,20 +625,52 @@ export function createTaskCopySource(input: {
         }
         if (action.action !== 'retry' || (!waitJob && watches.has(waiting.id))) throw new Error('MIGRATION_ALREADY_STARTED');
         const member = members[0];
+        const readQueueState = async (guard: () => void) => {
+          if (await taskWaitInputs(db.client, id, guard) !== waiting.peerWait?.inputs || source.turns?.queued(id))
+            return 'queued' as const;
+          const persisted = await persistedQueuedInputState({ db: db.client, assertCurrent: guard }, id);
+          return source.turns?.queued(id) ? 'queued' as const : persisted;
+        };
+        keep();
+        await source.drain();
+        const initialQueueState = await readQueueState(keep);
+        if (initialQueueState === 'queued') {
+          const earlyKept = await locked(async () => {
+            keep();
+            await source.drain();
+            const state = await readQueueState(keep);
+            if (state === 'queued') return keepHere(waiting, keep, 'MIGRATION_KEPT_HERE');
+            if (state === 'corrupt') throw new Error('MIGRATION_TASK_QUEUED');
+            return null;
+          });
+          if (earlyKept) return earlyKept;
+        } else if (initialQueueState === 'corrupt') {
+          throw new Error('MIGRATION_TASK_QUEUED');
+        }
+        if (waitJob) {
+          waitAuthority = () => waitJob.authority.checkWaiting();
+          waitAuthority();
+        }
         const caps = await remoteCaps(waiting.targetDeviceId);
         check();
         if (!member.providerId || !caps.acpProviders?.includes(member.providerId)) unsupported();
         if (waiting.targetProject && !caps.projects?.includes(waiting.targetProject)) throw new Error('MIGRATION_TARGET_UNKNOWN');
-        const authority = captureTaskSettlement(waiting, link);
+        const authority = waitJob?.authority ?? captureTaskSettlement(waiting, link);
         settlement = authority;
-        authority.writable();
+        if (waitJob) authority.checkWaiting();
+        else authority.writable();
         const rearm: { turn?: Turn } = {};
         transferJob = locked(async () => {
-          const guard = () => { keep(); authority.writable(); };
+          const guard = () => {
+            keep();
+            if (waitJob) authority.checkWaiting();
+            else authority.writable();
+          };
           guard();
           await source.drain();
-          const inputs = await taskWaitInputs(db.client, id, guard);
-          if (inputs !== waiting.peerWait?.inputs || source.turns?.pending(id)) return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
+          const lockedQueueState = await readQueueState(guard);
+          if (lockedQueueState === 'queued') return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
+          if (lockedQueueState === 'corrupt') throw new Error('MIGRATION_TASK_QUEUED');
           if (taskWaitWitness(owner, waiting, directory(member.workingDir) ?? denied(), member.providerId) !== waiting.peerWait?.witness)
             changed();
           if (source.busy(id)) {

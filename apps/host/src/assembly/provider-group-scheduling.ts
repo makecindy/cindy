@@ -34,6 +34,6 @@ export function hostProviderGroupScheduling(events: ProviderGroupAccountEvents, 
       if (!legacyPool.pending(providerId)) return;
       await storage.withWriter(() => legacyPool.prepare(providerId, check));
     },
-    writeCooling: (value, check) => writeProviderGroupCooling(value, check),
+    writeCooling: (value, check, recovered) => writeProviderGroupCooling(value, check, recovered),
   };
 }
