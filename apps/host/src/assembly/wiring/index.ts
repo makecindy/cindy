@@ -18,7 +18,7 @@ import { wirePluginTaskRecovery, type PluginTaskRecoveryServices } from './plugi
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
-import { wireProviderGroupFamily } from '../provider-group/provider-group.js';
+import { wireProviderGroup } from './provider-group.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
@@ -130,7 +130,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wirePluginTaskRecovery(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
-    ...wireProviderGroupFamily(ports),
+    ...wireProviderGroup(ports),
     ...wireSafeStorage(ports),
     ...wireSelfHostedRelay(ports),
     ...wireSessionHistoryOps(ports),

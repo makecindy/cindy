@@ -1,5 +1,5 @@
 import {
-  PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC_ENTRIES,
+  PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC,
   type HostIpcEntry, type HostIpcHandlerContext,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
@@ -27,7 +27,7 @@ import type { HostIpcBinding } from './index.js';
 
 export { PROVIDER_GROUP_HOST_READ_ACTIONS };
 export const PROVIDER_GROUP_COMMAND_CHANNEL = PROVIDER_GROUP_HOST_COMMAND;
-export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = PROVIDER_GROUP_IPC_ENTRIES[0];
+export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = PROVIDER_GROUP_IPC[0];
 
 export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
   family: 'provider-group',

@@ -26,7 +26,8 @@ import {
 import { createHostProviderGroupContinuityHoldHooks } from './provider-group-continuity-ports.ts';
 import { createHostProviderGroupSessionSwitch } from './provider-group-session-switch.ts';
 import { closeHostOwners, retireHostOwners } from './provider-group/owner-lifecycle.ts';
-import { registerHostProviderGroupOwner, wireProviderGroupFamily } from './provider-group/provider-group.ts';
+import { registerHostProviderGroupOwner } from './provider-group/provider-group.ts';
+import { wireProviderGroup } from './wiring/provider-group.ts';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { createHostProviderGroupHost, hostProviderGroupOwnerSources, type HostProviderGroupHostServices } from './provider-group/provider-group-host.ts';
 
@@ -58,7 +59,7 @@ test('the owner is retired and closed through the wiring lifecycle hook exactly 
 test('the provider group family reads the registered owner and forgets it once unregistered', async () => {
   const host = {};
   const calls: string[] = [];
-  const family = wireProviderGroupFamily(host);
+  const family = wireProviderGroup(host);
   assert.equal(family.providerGroupCommand(), null);
   const registered = owner(calls);
   const off = registerHostProviderGroupOwner(host, registered.owner);

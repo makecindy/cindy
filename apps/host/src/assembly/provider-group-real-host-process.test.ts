@@ -119,6 +119,7 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
 
   const engineLog = path.join(root, 'engine.jsonl'), engine = path.join(root, 'claude');
   fs.writeFileSync(engine, standInClaude(engineLog), { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'rg'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const turns = () => (fs.existsSync(engineLog) ? fs.readFileSync(engineLog, 'utf8').trim().split('\n').filter(Boolean) : [])
     .map(line => JSON.parse(line) as Turn);
 
@@ -126,7 +127,7 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
   const windowSpki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
   const start = async () => {
     const host = await launchUnsupervisedRealHost({ t, profileDir: profile, windowSpki, preload,
-      env: { CINDY_TEST_CLAUDE_BINARY: engine, CINDY_TEST_CLAUDE_MODEL: MODEL, ...account.env,
+      env: { CINDY_TEST_CLAUDE_BINARY: engine, CINDY_TEST_CLAUDE_MODEL: MODEL, CINDY_TEST_SEARCH_DIR: root, ...account.env,
         ...(account.mode === 'cloud' ? { CINDY_TEST_COMPUTER_LOG: engineLog } : {}) } });
     await waitForRuntimeState(profile, host.endpoint.instanceId!, ['ready'], 150_000);
     const window = await connectRealHostClient({

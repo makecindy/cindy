@@ -12,6 +12,7 @@ const sessionModule = new URL('../../../desktop/src/main/appSessionState.ts', im
 const catalogModule = new URL('../../../desktop/src/main/maker-host/active-catalog.ts', import.meta.url).href;
 const engineModule = new URL('../agent/harness-binary.ts', import.meta.url).href;
 const linkModule = new URL('../device-link.ts', import.meta.url).href;
+const configModule = new URL('../../../desktop/src/main/maker-host/runtimeConfigsCore.ts', import.meta.url).href;
 const shareModule = new URL('../assembly/provider-group-share-read.ts', import.meta.url).href;
 const computerModule = new URL('./stand-in-computer.ts', import.meta.url).href;
 const signedInModules = new Set(['../credentials/store.mjs', '../auth-fetch.mjs'].map(file => new URL(file, import.meta.url).href));
@@ -20,7 +21,8 @@ const groupWrapper = 'cindy:observed-provider-group';
 const engineWrapper = 'cindy:stand-in-engine';
 const linkWrapper = 'cindy:stand-in-link';
 const shareWrapper = 'cindy:nothing-shared';
-const wrappers = new Map([[groupModule, groupWrapper], [engineModule, engineWrapper], [linkModule, linkWrapper], [shareModule, shareWrapper]]
+const configWrapper = 'cindy:stand-in-search';
+const wrappers = new Map([[groupModule, groupWrapper], [engineModule, engineWrapper], [linkModule, linkWrapper], [shareModule, shareWrapper], [configModule, configWrapper]]
   .map(([module, wrapper]) => [module.replace(/\.ts$/, ''), wrapper]));
 
 export function resolve(
@@ -56,6 +58,12 @@ export function load(
         },
       };
     }
+  ` };
+  if (url === configWrapper) return { format: 'module', shortCircuit: true, source: `
+    import * as real from ${JSON.stringify(configModule + '?original')};
+    export * from ${JSON.stringify(configModule + '?original')};
+    export const createAgentRuntimeConfigs = ports => real.createAgentRuntimeConfigs(process.env.CINDY_TEST_SEARCH_DIR
+      ? { ...ports, ripgrepCandidates: () => [process.env.CINDY_TEST_SEARCH_DIR] } : ports);
   ` };
   if (url === linkWrapper) return { format: 'module', shortCircuit: true, source: `
     import * as real from ${JSON.stringify(linkModule + '?original')};

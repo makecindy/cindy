@@ -6,7 +6,7 @@ export const PROVIDER_GROUP_HOST_READ_ACTIONS = [
   'list', 'session-group', 'rebalance-suggestion', 'account-list', 'account-detail', 'get', 'candidates', 'remote-view',
 ] as const;
 
-export const PROVIDER_GROUP_IPC_ENTRIES = [{
+export const PROVIDER_GROUP_IPC = [{
   channel: PROVIDER_GROUP_HOST_COMMAND,
   audience: ['local'], nativeOnly: true, documentScope: 'connection', sender: 'trusted-app-renderer',
   access: 'write', readActions: PROVIDER_GROUP_HOST_READ_ACTIONS, contractVersion: 1,
