@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 const ENTRY_PREFIX_CHARS = 4096;
 const ENTRY_SUFFIX_CHARS = 512;
+const MAX_FULL_LINE_CHARS = 64 * 1024;
 const TAIL_ID_PARENT_RE =
   /,\s*"id"\s*:\s*"([^"\\]+)"\s*,\s*"parentId"\s*:\s*(null|"([^"\\]*)")\s*,\s*"timestamp"\s*:\s*"[^"\\]*"\s*\}\s*$/;
 
@@ -12,8 +13,23 @@ export interface PiSessionJsonlScan {
   activeBranchUserEntryIds: string[] | null;
 }
 
+type EntryBranchStatus = 'parsed' | 'skip' | 'head-tail' | 'unreliable';
+
+interface ExtractedEntryMeta {
+  branchStatus: EntryBranchStatus;
+  type?: string;
+  version?: number;
+  id?: string;
+  parentId?: string | null;
+  role?: string;
+  customType?: string;
+  planEnabled?: boolean;
+}
+
 function recordOf(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function firstQuoted(field: string, prefix: string): string | undefined {
@@ -46,25 +62,15 @@ function stripTrailingCr(value: string): string {
   return value.endsWith('\r') ? value.slice(0, -1) : value;
 }
 
-function extractEntryMeta(
-  line: string,
-  truncatedSuffix?: string,
-): {
-  type?: string;
-  version?: number;
-  id?: string;
-  parentId?: string | null;
-  role?: string;
-  customType?: string;
-  planEnabled?: boolean;
-} {
-  if (truncatedSuffix === undefined && line.length <= 64 * 1024) {
+function extractEntryMeta(line: string, truncatedSuffix?: string): ExtractedEntryMeta {
+  if (truncatedSuffix === undefined) {
     try {
       const entry = recordOf(JSON.parse(line));
-      if (!entry) return {};
+      if (!entry) return { branchStatus: 'skip' };
       const message = recordOf(entry.message);
       const data = recordOf(entry.data);
       return {
+        branchStatus: 'parsed',
         type: typeof entry.type === 'string' ? entry.type : undefined,
         version: typeof entry.version === 'number' ? entry.version : undefined,
         id: typeof entry.id === 'string' ? entry.id : undefined,
@@ -74,15 +80,19 @@ function extractEntryMeta(
         planEnabled: typeof data?.enabled === 'boolean' ? data.enabled : undefined,
       };
     } catch {
+      return { branchStatus: 'skip' };
     }
   }
   const prefix = line.length > ENTRY_PREFIX_CHARS ? line.slice(0, ENTRY_PREFIX_CHARS) : line;
-  const suffix = truncatedSuffix ?? (line.length > ENTRY_SUFFIX_CHARS ? line.slice(-ENTRY_SUFFIX_CHARS) : line);
+  if (!prefix.trimStart().startsWith('{') || !truncatedSuffix.trimEnd().endsWith('}')) {
+    return { branchStatus: 'unreliable' };
+  }
   const type = firstQuoted('type', prefix);
   const customType = firstQuoted('customType', prefix);
   if (type === 'custom' || type === 'custom_message') {
-    const tail = tailIdAndParent(suffix);
+    const tail = tailIdAndParent(truncatedSuffix);
     return {
+      branchStatus: 'head-tail',
       type,
       id: tail.id,
       parentId: tail.parentId,
@@ -90,6 +100,7 @@ function extractEntryMeta(
     };
   }
   return {
+    branchStatus: 'head-tail',
     type,
     id: firstQuoted('id', prefix),
     parentId: firstNullableQuoted('parentId', prefix),
@@ -111,9 +122,14 @@ function applyEntry(
   truncatedSuffix?: string,
 ): void {
   const trimmed = stripTrailingCr(line);
-  if (trimmed.length === 0) return;
+  if (truncatedSuffix === undefined && trimmed.trim().length === 0) return;
   const cleanSuffix = truncatedSuffix === undefined ? undefined : stripTrailingCr(truncatedSuffix);
   const meta = extractEntryMeta(trimmed, cleanSuffix);
+  if (meta.branchStatus === 'skip') return;
+  if (meta.branchStatus === 'unreliable') {
+    tracker.valid = false;
+    return;
+  }
   if (meta.type === 'session') {
     if (meta.version === 1) tracker.valid = false;
     return;
@@ -198,7 +214,7 @@ export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSession
         }
         const newlineIndex = buffer.indexOf('\n');
         if (newlineIndex === -1) {
-          if (buffer.length > ENTRY_PREFIX_CHARS) {
+          if (buffer.length > MAX_FULL_LINE_CHARS) {
             prefix = buffer.slice(0, ENTRY_PREFIX_CHARS);
             suffix = buffer.slice(-ENTRY_SUFFIX_CHARS);
             buffer = '';

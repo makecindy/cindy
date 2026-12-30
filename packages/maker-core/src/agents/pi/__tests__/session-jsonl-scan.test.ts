@@ -11,12 +11,16 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function sessionFile(lines: string[]): Promise<string> {
+async function rawSessionFile(content: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'pi-session-scan-'));
   dirs.push(dir);
   const file = path.join(dir, 'session.jsonl');
-  await writeFile(file, `${lines.join('\n')}\n`);
+  await writeFile(file, content);
   return file;
+}
+
+async function sessionFile(lines: string[]): Promise<string> {
+  return rawSessionFile(`${lines.join('\n')}\n`);
 }
 
 describe('scanPiSessionJsonl', () => {
@@ -210,5 +214,89 @@ describe('scanPiSessionJsonl', () => {
     ]);
     const unreliableScan = await scanPiSessionJsonl(unreliableFile);
     expect(unreliableScan?.activeBranchUserEntryIds).toBeNull();
+  });
+
+  it.each([
+    { label: 'short', content: 'half', expected: ['u1', 'u2'] },
+    { label: '~5,000 chars', content: 'M'.repeat(5_000), expected: ['u1', 'u2'] },
+    { label: '~70,000 chars', content: 'L'.repeat(70_000), expected: null },
+  ])('handles a torn trailing user record ($label)', async ({ content, expected }) => {
+    const baseLines = [
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"two"}}',
+      '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"assistant","content":[]}}',
+    ];
+    const torn = `{"type":"message","id":"u3","parentId":"a2","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"user","content":"${content}`;
+    const scan = await scanPiSessionJsonl(await rawSessionFile(`${[...baseLines, torn].join('\n')}`));
+    expect(scan?.activeBranchUserEntryIds).toEqual(expected);
+  });
+
+  it('handles torn trailing custom records without miscounting or falsely linking', async () => {
+    const baseLines = [
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"two"}}',
+      '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"assistant","content":[]}}',
+    ];
+    const tornCustomShort = '{"type":"custom","customType":"cindy-state","data":{"blob":"half';
+    const tornCustomLong = `{"type":"custom","customType":"cindy-state","data":{"id":"nested","parentId":"a2","blob":"${'C'.repeat(70_000)}`;
+
+    const shortCustomScan = await scanPiSessionJsonl(await rawSessionFile(`${[...baseLines, tornCustomShort].join('\n')}`));
+    expect(shortCustomScan?.activeBranchUserEntryIds).toEqual(['u1', 'u2']);
+
+    const longCustomScan = await scanPiSessionJsonl(await rawSessionFile(`${[...baseLines, tornCustomLong].join('\n')}`));
+    expect(longCustomScan?.activeBranchUserEntryIds).toBeNull();
+  });
+
+  it('skips a torn record followed by a newline and a valid subsequent record', async () => {
+    const file = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"two"}}',
+      '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"custom","customType":"cindy-state","data":{"blob":"broken',
+      '{"type":"message","id":"u3-torn","parentId":"a2","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"user","content":"half',
+      '   ',
+      '{"type":"message","id":"u4","parentId":"a2","timestamp":"2026-12-30T00:00:05.000Z","message":{"role":"user","content":"four"}}',
+    ]);
+
+    const scan = await scanPiSessionJsonl(file);
+    expect(scan?.activeBranchUserEntryIds).toEqual(['u1', 'u2', 'u4']);
+  });
+
+  it('counts valid long user messages at EOF without a trailing newline', async () => {
+    const baseLines = [
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"two"}}',
+      '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"assistant","content":[]}}',
+    ];
+    const validMedium = JSON.stringify({
+      type: 'message',
+      id: 'u3-medium',
+      parentId: 'a2',
+      timestamp: '2026-12-30T00:00:04.000Z',
+      message: { role: 'user', content: 'V'.repeat(5_000) },
+    });
+    const validLong = JSON.stringify({
+      type: 'message',
+      id: 'u3-long',
+      parentId: 'a2',
+      timestamp: '2026-12-30T00:00:04.000Z',
+      message: { role: 'user', content: 'W'.repeat(70_000) },
+    });
+
+    const mediumScan = await scanPiSessionJsonl(await rawSessionFile(`${[...baseLines, validMedium].join('\n')}`));
+    expect(mediumScan?.activeBranchUserEntryIds).toEqual(['u1', 'u2', 'u3-medium']);
+    expect(mediumScan?.userEntryIds.has('u3-medium')).toBe(true);
+
+    const longScan = await scanPiSessionJsonl(await rawSessionFile(`${[...baseLines, validLong].join('\n')}`));
+    expect(longScan?.activeBranchUserEntryIds).toEqual(['u1', 'u2', 'u3-long']);
+    expect(longScan?.userEntryIds.has('u3-long')).toBe(true);
   });
 });
