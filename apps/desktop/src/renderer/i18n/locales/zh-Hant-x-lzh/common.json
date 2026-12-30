@@ -40,6 +40,7 @@
     "HANDOVER_UNVERIFIED": "配置所在或背景服務身分未明。請留原件，核其所在，以下碼告客服。",
     "HOST_OFFLINE": "未接 Cindy 背景服務。請先啟本機背景服務，再開 Cindy。",
     "HOST_BUSY": "Cindy 背景服務初啟或正忙。請稍候再試，若仍未應，以下碼告客服。",
+    "KEYCHAIN_UNREADABLE": "Cindy 未能讀此 Mac 所存登入之信，故未啟。登入與資料皆如舊。請解鎖 Mac，重開 Cindy。若系統問可否用鑰匙圈，請允之。若仍見此示，以下碼告客服。",
     "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。",
     "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。",
     "WINDOW_DATA_COPY_FAILED": "未能攜入舊窗資料（內嵌瀏覽器登入、介面設定、草稿與窗位等）。原處資料無損。可重試，或暫不攜入而徑啟 Cindy。",
