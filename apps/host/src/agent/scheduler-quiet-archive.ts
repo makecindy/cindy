@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
+import { pendingPrPublishFallback } from '../../../desktop/src/main/cindy-brain/prPublishFallback.js';
 import { createQuietRunArchive, type QuietRunArchivePorts } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 
 type HostQuietArchivePorts = Pick<
@@ -10,6 +11,7 @@ type HostQuietArchivePorts = Pick<
   | 'isBusy'
   | 'hasPendingInput'
   | 'hasInflightScheduledRun'
+  | 'pendingTurnEndWork'
   | 'flushQueueSnapshots'
   | 'afterDeleteUnused'
   | 'shouldKeepOpen'
@@ -29,6 +31,7 @@ export function createHostQuietRunArchive(ports: HostQuietArchivePorts) {
     }
   };
   return createQuietRunArchive({
+    pendingTurnEndWork: (id: string) => pendingPrPublishFallback(id),
     ...ports,
     async waitForSettlement(id, isUnattended, excludeRunId) {
       for (let attempt = 0; attempt < 40; attempt++) {

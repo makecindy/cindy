@@ -2069,6 +2069,30 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('', recentWorkspaces, '   ')).toBe('/repo/latest');
   });
 
+  it('keeps an archived-only unregistered project in recent workspaces while excluding deleted', () => {
+    const options = buildRecentWorkspaceOptions([
+      remoteSession('archived-only', {
+        workingDir: '/repo/archived-only',
+        status: 'archived',
+        userSendAt: '2026-01-01T00:05:00.000Z',
+        deviceLinkDeviceId: 'mac-a',
+      }),
+      remoteSession('deleted-only', {
+        workingDir: '/repo/deleted-only',
+        status: 'deleted',
+        userSendAt: '2026-01-01T00:06:00.000Z',
+        deviceLinkDeviceId: 'mac-a',
+      }),
+    ], 'mac-a');
+
+    expect(options).toEqual([{
+      workingDir: '/repo/archived-only',
+      title: 'archived-only',
+      sessionCount: 1,
+      lastActivityAt: '2026-01-01T00:05:00.000Z',
+    }]);
+  });
+
   it('keeps a registered project in the project list after all of its tasks are archived (#13362)', () => {
     expect(buildNewSessionProjectOptions({ sessions: [] })).toEqual([]);
 

@@ -29,7 +29,7 @@ import {
 import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } from "../base-agent.js";
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
-import { isInputItemLimitRejection } from "@cindy/maker-shared/context-overflow-error";
+import { isInputItemLimitRejection, proxyRequestBodyLimit, REQUEST_BODY_TOO_LARGE_PHRASE_RE } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
@@ -6067,17 +6067,151 @@ export default async function cindyBridge(piApi: any) {
     }
     return contents === payload.contents ? payload : { ...payload, contents };
   }
-  function fitToolRequest(payload: any, model: any) {
-    const window = model?.contextWindow;
-    if (!Number.isSafeInteger(window) || window <= 0) return payload;
+  let confirmedFitRequestTrust: { signature: string; rowsLength: number; rowsFingerprint: string; responseFingerprint: string; usageTokens: number } | null = null;
+  let pendingFitRequestTrust: { signature: string; rowsLength: number; rowsFingerprint: string; usageBefore: number | null } | null = null;
+  function fitRowsOf(payload: any) {
     const field = Array.isArray(payload?.messages) ? 'messages'
       : Array.isArray(payload?.input) ? 'input' : Array.isArray(payload?.contents) ? 'contents' : null;
-    if (!field) return payload;
+    if (!field) return null;
+    return { field, rows: payload[field], config: field === 'contents' ? payload.config : undefined };
+  }
+  function fitLastAssistant(rows: any[]) {
+    const assistantRow = (row: any) => row?.role === 'assistant' || row?.role === 'model'
+      || row?.type === 'function_call' || row?.type === 'reasoning'
+      || (row?.type === 'message' && row?.role === 'assistant');
+    for (let i = rows.length - 1; i >= 0; i--) if (assistantRow(rows[i])) return i;
+    return -1;
+  }
+  function fitUsageTokens(ctx: any) {
+    const usage = ctx?.getContextUsage?.();
+    return Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
+  }
+  let fitRequestRowHashes: WeakMap<object, string> | null = null;
+  let fitImageIdentities: WeakMap<object, string> | null = null;
+  function refreshFitRequestTrust(ctx: any, payload: any, rawPayload: any) {
+    const tokens = fitUsageTokens(ctx);
+    const pending = pendingFitRequestTrust;
+    if (!pending || tokens === null || tokens === pending.usageBefore) return;
+    const current = fitRowsOf(payload);
+    const raw = fitRowsOf(rawPayload);
+    if (!current || !raw || current.rows.length < pending.rowsLength || raw.rows.length < pending.rowsLength) return;
+    if (fitRowsFingerprint(current.rows, 0, pending.rowsLength) !== pending.rowsFingerprint) return;
+    if (fitRowsFingerprint(raw.rows, 0, pending.rowsLength) !== pending.rowsFingerprint) return;
+    const lastAssistant = fitLastAssistant(current.rows);
+    if (lastAssistant < pending.rowsLength) return;
+    const responseLength = lastAssistant + 1 - pending.rowsLength;
+    if (raw.rows.length < pending.rowsLength + responseLength) return;
+    const responseFingerprint = fitRowsFingerprint(current.rows, pending.rowsLength, lastAssistant + 1);
+    if (fitRowsFingerprint(raw.rows, pending.rowsLength, pending.rowsLength + responseLength) !== responseFingerprint) return;
+    confirmedFitRequestTrust = {
+      signature: pending.signature,
+      rowsLength: pending.rowsLength,
+      rowsFingerprint: pending.rowsFingerprint,
+      responseFingerprint,
+      usageTokens: tokens,
+    };
+  }
+  function fitImageIdentity(item: any) {
+    if (fitImageIdentities && item && typeof item === 'object') {
+      const cached = fitImageIdentities.get(item);
+      if (cached !== undefined) return cached;
+    }
+    const type = typeof item?.type === 'string' ? item.type : item?.inlineData ? 'inlineData' : 'image';
+    const detail = item?.detail ?? item?.image_url?.detail ?? item?.inlineData?.detail ?? '';
+    const mime = item?.mimeType ?? item?.inlineData?.mimeType ?? item?.source?.media_type ?? '';
+    const url = typeof item?.image_url === 'string' ? item.image_url : item?.image_url?.url ?? item?.url;
+    const data = typeof item?.data === 'string' ? item.data : item?.inlineData?.data ?? item?.source?.data;
+    const body = typeof url === 'string' ? url : typeof data === 'string' ? data : '';
+    const width = item?.width ?? item?.image_url?.width ?? '';
+    const height = item?.height ?? item?.image_url?.height ?? '';
+    let sample = body;
+    if (body.length > 4096) {
+      const chunks: string[] = [];
+      for (let i = 0; i < 16; i++) {
+        const at = Math.min(body.length - 64, Math.floor((body.length - 64) * i / 15));
+        chunks.push(body.slice(at, at + 64));
+      }
+      sample = chunks.join('|');
+    }
+    const identity = '[image:' + [type, detail, mime, width, height, body.length, sample].join(',') + ']';
+    if (fitImageIdentities && item && typeof item === 'object') fitImageIdentities.set(item, identity);
+    return identity;
+  }
+  function fitRequestFingerprint(value: any) {
+    let images = 0;
+    const text = JSON.stringify(value, (key, item) => {
+      if (item?.type === 'image_url' || item?.type === 'input_image' || item?.type === 'image'
+          || item?.inlineData?.mimeType?.startsWith?.('image/')) {
+        images++;
+        return fitImageIdentity(item);
+      }
+      return item;
+    }) ?? 'undefined';
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return text.length + ':' + (hash >>> 0) + ':' + images;
+  }
+  function fitRowFingerprint(row: any) {
+    if (row && typeof row === 'object' && fitRequestRowHashes) {
+      const cached = fitRequestRowHashes.get(row);
+      if (cached !== undefined) return cached;
+      const value = fitRequestFingerprint(row);
+      fitRequestRowHashes.set(row, value);
+      return value;
+    }
+    return fitRequestFingerprint(row);
+  }
+  function fitRowsFingerprint(rows: any[], start: number, end: number) {
+    let hash = 2166136261;
+    let length = 0;
+    for (let i = start; i < end; i++) {
+      const text = fitRowFingerprint(rows[i]);
+      length += text.length;
+      for (let j = 0; j < text.length; j++) {
+        hash ^= text.charCodeAt(j);
+        hash = Math.imul(hash, 16777619);
+      }
+    }
+    return length + ':' + (hash >>> 0);
+  }
+  function fitRequestSignature(payload: any, model: any, config: any) {
+    return fitRequestFingerprint([
+      model?.api, model?.provider, model?.id, model?.contextWindow, model?.baseUrl, payload?.model, payload?.base_url,
+      payload?.instructions, payload?.system, payload?.tools, payload?.tool_choice,
+      payload?.response_format, payload?.text?.format,
+      config?.systemInstruction, config?.tools, config?.responseSchema, config?.responseJsonSchema,
+      payload?.thinking, payload?.reasoning, payload?.output_config,
+    ]);
+  }
+  function recordFitRequestTrust(payload: any, model: any, ctx: any) {
+    const layout = fitRowsOf(payload);
+    if (!layout) {
+      confirmedFitRequestTrust = null;
+      pendingFitRequestTrust = null;
+      return;
+    }
+    pendingFitRequestTrust = {
+      signature: fitRequestSignature(payload, model, layout.config),
+      rowsLength: layout.rows.length,
+      rowsFingerprint: fitRowsFingerprint(layout.rows, 0, layout.rows.length),
+      usageBefore: fitUsageTokens(ctx),
+    };
+  }
+  function fitToolRequest(payload: any, model: any, ctx?: any) {
+    const window = model?.contextWindow;
+    if (!Number.isSafeInteger(window) || window <= 0) return { request: payload };
+    const field = Array.isArray(payload?.messages) ? 'messages'
+      : Array.isArray(payload?.input) ? 'input' : Array.isArray(payload?.contents) ? 'contents' : null;
+    if (!field) return { request: payload };
     const rows = payload[field];
     const toolBlock = (part: any) => part?.type === 'tool_result' || part?.functionResponse != null;
-    if (!rows.some((row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
-        || (Array.isArray(row?.content) && row.content.some(toolBlock))
-        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return payload;
+    const isToolRow = (row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
+      || (Array.isArray(row?.content) && row.content.some(toolBlock))
+      || (Array.isArray(row?.parts) && row.parts.some(toolBlock));
+    if (!rows.some(isToolRow)) return { request: payload };
 
     const config = field === 'contents' ? payload.config : undefined;
     const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
@@ -6086,25 +6220,49 @@ export default async function cindyBridge(piApi: any) {
     const thinkingBudget = payload.thinking?.type === 'enabled' ? payload.thinking.budget_tokens : undefined;
     const reserve = Number.isSafeInteger(thinkingBudget) && thinkingBudget > 0
       ? Math.max(outputReserve, thinkingBudget + 1) : outputReserve;
-    function measure(messages: any[]) {
+    function estimateJsonTokens(value: any) {
       let images = 0;
       let separatorAllowance = 0;
-      const json = JSON.stringify([
-        messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
-        payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
-        config?.responseSchema, config?.responseJsonSchema,
-      ], (key, value) => {
+      const json = JSON.stringify(value, (key, item) => {
         if (key) separatorAllowance += 2;
-        if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
-            || value?.inlineData?.mimeType?.startsWith?.('image/')) {
+        if (item?.type === 'image_url' || item?.type === 'input_image' || item?.type === 'image'
+            || item?.inlineData?.mimeType?.startsWith?.('image/')) {
           images++;
           return null;
         }
-        return value;
+        return item;
       });
       let units = json.length + separatorAllowance;
-      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
+      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 3;
       return Math.ceil(units / 4) + 1200 * images;
+    }
+    function rowCost(partRows: any[]) {
+      return estimateJsonTokens(partRows);
+    }
+    function measure(messages: any[]) {
+      return estimateJsonTokens([
+        messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
+        payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
+        config?.responseSchema, config?.responseJsonSchema,
+      ]);
+    }
+    const lastAssistant = fitLastAssistant(rows);
+    const usage = ctx?.getContextUsage?.();
+    const usageTokens = Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
+    const trustedTokens = lastAssistant >= 0
+      && usageTokens !== null
+      && usage?.contextWindow === window
+      && confirmedFitRequestTrust?.usageTokens === usageTokens
+      && confirmedFitRequestTrust?.signature === fitRequestSignature(payload, model, config)
+      && rows.length >= confirmedFitRequestTrust.rowsLength
+      && fitRowsFingerprint(rows, 0, confirmedFitRequestTrust.rowsLength) === confirmedFitRequestTrust.rowsFingerprint
+      && fitRowsFingerprint(rows, confirmedFitRequestTrust.rowsLength, lastAssistant + 1) === confirmedFitRequestTrust.responseFingerprint
+      ? usageTokens : null;
+    const measuredPrefixFingerprint = trustedTokens === null ? '' : fitRowsFingerprint(rows, 0, lastAssistant + 1);
+    function measureInput(messages: any[]) {
+      if (trustedTokens === null) return measure(messages);
+      if (fitRowsFingerprint(messages, 0, lastAssistant + 1) !== measuredPrefixFingerprint) return measure(messages);
+      return trustedTokens + rowCost(messages.slice(lastAssistant + 1));
     }
     function withOutputLimit(request: any, remaining: number) {
       if (!Number.isSafeInteger(ceiling) || ceiling <= remaining) return request;
@@ -6113,16 +6271,16 @@ export default async function cindyBridge(piApi: any) {
       if (payload.max_completion_tokens === ceiling) return { ...request, max_completion_tokens: remaining };
       return { ...request, max_tokens: remaining };
     }
-    const available = window - measure(rows);
-    if (available >= reserve) return withOutputLimit(payload, available);
+    const available = window - measureInput(rows);
+    if (available >= reserve) return { request: withOutputLimit(payload, available) };
 
     const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
     function preview(text: string, limit: number) {
-      if (text.length * 2 <= limit) return text;
+      if (text.length <= limit) return text;
       let cost = 0;
       let end = 0;
       for (let i = 0; i < text.length; i++) {
-        cost += text.charCodeAt(i) > 127 ? 8 : 1;
+        cost += text.charCodeAt(i) > 127 ? 4 : 1;
         if (cost + notice.length + 1 <= limit * 4) end = i + 1;
         if (cost > limit * 4) {
           if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
@@ -6131,14 +6289,15 @@ export default async function cindyBridge(piApi: any) {
       }
       return text;
     }
-    function project(limit: number) {
+    function project(limit: number, startIndex = 0) {
       const content = (value: any): any => {
         if (typeof value === 'string') return preview(value, limit);
         if (!Array.isArray(value)) return value;
         return value.map(block => typeof block?.text === 'string' && ['text', 'input_text', 'output_text'].includes(block.type)
           ? { ...block, text: preview(block.text, limit) } : block);
       };
-      return rows.map((row: any) => {
+      return rows.map((row: any, index: number) => {
+        if (index < startIndex) return row;
         if (row?.role === 'tool') return { ...row, content: content(row.content) };
         if (row?.type === 'function_call_output') return { ...row, output: content(row.output) };
         if (Array.isArray(row?.content) && row.content.some(toolBlock)) {
@@ -6159,11 +6318,19 @@ export default async function cindyBridge(piApi: any) {
         return row;
       });
     }
+    if (trustedTokens !== null && window - trustedTokens >= reserve && rows.slice(lastAssistant + 1).some(isToolRow)) {
+      for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
+        const messages = project(limit, lastAssistant + 1);
+        const remaining = window - measureInput(messages);
+        if (remaining >= reserve) return { request: withOutputLimit({ ...payload, [field]: messages }, remaining) };
+        if (limit === 32) break;
+      }
+    }
     for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
       const messages = project(limit);
-      const remaining = window - measure(messages);
-      if (remaining >= reserve) return withOutputLimit({ ...payload, [field]: messages }, remaining);
-      if (limit === 32) return null;
+      const remaining = window - measureInput(messages);
+      if (remaining >= reserve) return { request: withOutputLimit({ ...payload, [field]: messages }, remaining) };
+      if (limit === 32) return { overflow: { estimatedInput: window - remaining, contextWindow: window, outputReserve: reserve } };
     }
   }
   pi.on('before_provider_request', async (event, ctx) => {
@@ -6198,16 +6365,22 @@ export default async function cindyBridge(piApi: any) {
     next = boundedChatToolIds(next, model);
     next = lunaChatToolPayload(next, model);
     next = stripNulFromProviderPayload(next);
-    const fitted = fitToolRequest(next, model);
-    if (fitted === null) {
+    fitRequestRowHashes = new WeakMap();
+    fitImageIdentities = new WeakMap();
+    refreshFitRequestTrust(ctx, next, payload);
+    const fitted = fitToolRequest(next, model, ctx);
+    if (fitted.overflow) {
       try {
         ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
+        const { estimatedInput, contextWindow, outputReserve } = fitted.overflow;
+        ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)},
+          'budget:' + estimatedInput + ':' + contextWindow + ':' + outputReserve);
       } finally {
         ctx.abort();
       }
       return;
     }
-    next = fitted;
+    next = fitted.request;
     if (model?.api === 'openai-completions' && model.samplingParams?.thinking_token_budget !== undefined) {
       const ceiling = next.max_tokens ?? next.max_completion_tokens ?? model.maxTokens;
       if (Number.isSafeInteger(ceiling) && next.thinking_token_budget > ceiling - 1024) {
@@ -6232,6 +6405,7 @@ export default async function cindyBridge(piApi: any) {
         ), 'info');
       } catch { /* Diagnostics must never block a model request. */ }
     }
+    recordFitRequestTrust(next, model, ctx);
     return next;
   });
   function projectToolResultText(message: any, tokenBudget: number) {
@@ -6623,6 +6797,7 @@ export default async function cindyBridge(piApi: any) {
   // 参数用 percent-encoded JSON，避免 prompt 命令的空格/斜杠解析污染 payload。
   const retryBranch = ${piRetryActiveBranch.toString()};
   const inputItemLimit = ${isInputItemLimitRejection.toString()};
+  const proxyLimit = ${proxyRequestBodyLimit.toString()};
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
@@ -6633,7 +6808,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400});
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400}, proxyLimit, ${REQUEST_BODY_TOO_LARGE_PHRASE_RE});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
