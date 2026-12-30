@@ -46,6 +46,7 @@ export interface CommitEditAndResendOptions {
   slashCommandRanges?: SlashCommandRange[];
   allowFileRestore?: boolean;
   onSessionRunning?: () => void;
+  isCurrent?: () => boolean;
 }
 
 export type DraftRecoveryScope = ReturnType<typeof captureDraftRecoveryScope>;
@@ -255,6 +256,15 @@ export async function commitEditAndResend(
     throw new ApiError('EDIT_NOT_LAST_MESSAGE', 0, 'target is no longer the latest user message');
   }
 
+  if (opts.isCurrent) {
+    if (deps.hasPendingQueue(opts.sessionId)) {
+      throw new ApiError('EDIT_QUEUE_NOT_EMPTY', 0, 'pending queue is not empty');
+    }
+    if (!opts.isCurrent()) {
+      throw new ApiError('EDIT_INTERRUPTED', 0, 'edit is no longer current');
+    }
+  }
+
   const session =
     opts.allowFileRestore === false
       ? await deps.rewindCommit(opts.sessionId, opts.clientId, { allowFileRestore: false })
@@ -304,6 +314,33 @@ export async function commitEditAndResend(
     return false;
   }
   return true;
+}
+
+export function watchForNewTurn(sessionId: string): {
+  hasStarted: () => boolean;
+  hasNewMessage: () => boolean;
+  hasQueuedMessage: () => boolean;
+} {
+  const latestTurnStart = () => {
+    const { startedAt, lastStartedAt } = makerChatStore.getSnapshot(sessionId).agentStatus;
+    return startedAt ?? lastStartedAt ?? null;
+  };
+  const latestMessage = () =>
+    makerChatStore.getSnapshot(sessionId).messages.findLast(isEditableVisibleUserRow)?.clientId;
+  const latestHostTurn = () => makerChatStore.getSnapshot(sessionId).lastHostTurn;
+  const turnBefore = latestTurnStart();
+  const hostTurnBefore = latestHostTurn();
+  const messageBefore = latestMessage();
+  return {
+    hasStarted: () => {
+      const hostTurn = latestHostTurn();
+      return latestTurnStart() !== turnBefore
+        || (hostTurnBefore !== undefined
+          && (hostTurn?.runtime !== hostTurnBefore.runtime || hostTurn.seq !== hostTurnBefore.seq));
+    },
+    hasNewMessage: () => latestMessage() !== messageBefore,
+    hasQueuedMessage: () => defaultDeps.hasPendingQueue(sessionId),
+  };
 }
 
 export interface RunningRetryOptions {

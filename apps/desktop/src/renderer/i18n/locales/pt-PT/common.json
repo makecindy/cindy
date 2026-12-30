@@ -22239,6 +22239,7 @@
       "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Recue até ao início desse turno antes de a reenviar.",
       "editPendingPersist": "Esta mensagem ainda não foi enviada e não pode ser editada",
       "editFailed": "Não foi possível editar e reenviar; tente novamente",
+      "editImagesUnavailable": "Não foi possível obter as imagens do outro computador. Tente novamente",
       "editCancel": "Cancelar",
       "editSend": "Enviar",
       "editRollbackHint": "O envio irá anular as alterações em {{count}} ficheiro(s) da última interação",

@@ -22028,6 +22028,7 @@
       "editQueuedBatchFollower": "This message was sent in the same turn as earlier messages. Rewind that turn before sending again.",
       "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
+      "editImagesUnavailable": "Couldn’t retrieve the images from the other computer. Try again.",
       "editCancel": "Cancel",
       "editSend": "Send",
       "editRollbackHint": "Sending will undo changes to {{count}} file(s) from the last turn",

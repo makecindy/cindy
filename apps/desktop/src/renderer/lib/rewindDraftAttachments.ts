@@ -42,7 +42,7 @@ function filenameFromXdtImageUrl(url: string): string | null {
   }
 }
 
-function imageName(image: RewindDraftImage, index: number): string {
+export function rewindImageName(image: RewindDraftImage, index: number): string {
   const fallback = `image-${index + 1}${extForMime(image.mimeType)}`;
   if ('url' in image) {
     return image.originalName || filenameFromXdtImageUrl(image.url) || fallback;
@@ -75,7 +75,7 @@ export function buildRewindDraftAttachments(input: {
   const attachments: AttachedFile[] = [];
 
   for (const image of input.images ?? []) {
-    const name = imageName(image, attachments.length);
+    const name = rewindImageName(image, attachments.length);
     const ext = extractExt(name) || extForMime(image.mimeType);
     const common = {
       id: crypto.randomUUID(),
@@ -134,6 +134,7 @@ const SOURCE_PROBE_TIMEOUT_MS = 3000;
 export function probeImageSource(
   url: string,
   timeoutMs = SOURCE_PROBE_TIMEOUT_MS,
+  assumeOnTimeout = true,
 ): Promise<boolean> {
   if (typeof Image === 'undefined') return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -147,7 +148,7 @@ export function probeImageSource(
       image.onerror = null;
       resolve(ok);
     };
-    const timer = setTimeout(() => finish(true), timeoutMs);
+    const timer = setTimeout(() => finish(assumeOnTimeout), timeoutMs);
     image.onload = () => finish(true);
     image.onerror = () => finish(false);
     image.src = url;

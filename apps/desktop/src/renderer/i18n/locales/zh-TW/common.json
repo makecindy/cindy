@@ -21885,6 +21885,7 @@
       "editQueuedBatchFollower": "這條和前面的訊息在同一輪裡送出，請回退這一輪後重新傳送",
       "editPendingPersist": "這則訊息尚未送出，暫時無法編輯重發",
       "editFailed": "編輯重發失敗，請重試",
+      "editImagesUnavailable": "沒能從另一台電腦取回圖片，請重試",
       "editCancel": "取消",
       "editSend": "傳送",
       "editRollbackHint": "傳送將撤銷上一輪對 {{count}} 個檔案的改動",

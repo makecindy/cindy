@@ -21886,6 +21886,7 @@
       "editQueuedBatchFollower": "このメッセージは前のメッセージと同じターンで送信されました。そのターンを巻き戻してから再送信してください。",
       "editPendingPersist": "このメッセージはまだ送信されていないため、編集して再送信できません",
       "editFailed": "編集の再送信に失敗しました。もう一度お試しください",
+      "editImagesUnavailable": "別のコンピューターから画像を取得できませんでした。もう一度お試しください",
       "editCancel": "キャンセル",
       "editSend": "送信",
       "editRollbackHint": "送信すると前のターンで変更された {{count}} 個のファイルが元に戻ります",

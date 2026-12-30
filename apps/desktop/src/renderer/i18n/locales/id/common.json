@@ -21973,6 +21973,7 @@
       "editQueuedBatchFollower": "Pesan ini dikirim pada giliran yang sama dengan pesan sebelumnya. Mundurkan giliran itu sebelum mengirim ulang.",
       "editPendingPersist": "Pesan ini belum terkirim sehingga belum bisa diubah",
       "editFailed": "Gagal mengubah dan mengirim ulang. Coba lagi.",
+      "editImagesUnavailable": "Gagal mengambil gambar dari komputer lain. Coba lagi.",
       "editCancel": "Batal",
       "editSend": "Kirim",
       "editRollbackHint": "Mengirim akan membatalkan perubahan pada {{count}} berkas dari giliran terakhir",

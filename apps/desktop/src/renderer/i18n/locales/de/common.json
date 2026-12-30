@@ -21989,6 +21989,7 @@
       "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
       "editPendingPersist": "Diese Nachricht wurde noch nicht gesendet und kann noch nicht bearbeitet werden",
       "editFailed": "Bearbeiten und erneutes Senden fehlgeschlagen. Versuch es erneut",
+      "editImagesUnavailable": "Die Bilder konnten nicht vom anderen Computer abgerufen werden. Versuch es erneut",
       "editCancel": "Abbrechen",
       "editSend": "Senden",
       "editRollbackHint": "Beim Senden werden Änderungen an {{count}} Datei(en) aus der letzten Runde rückgängig gemacht",

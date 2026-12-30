@@ -21877,6 +21877,7 @@
       "editQueuedBatchFollower": "此讯与前诸讯同轮发出，请退此轮而重发。",
       "editPendingPersist": "此讯尚未遣出，暂不能修而重遣",
       "editFailed": "修而重遣未成，请再试",
+      "editImagesUnavailable": "未能自他机取回图像，请再试",
       "editCancel": "罢",
       "editSend": "遣",
       "editRollbackHint": "遣之，将撤上一轮对 {{count}} 卷之改动",

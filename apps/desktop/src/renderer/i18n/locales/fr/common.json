@@ -22239,6 +22239,7 @@
       "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
       "editPendingPersist": "Ce message n’a pas encore été envoyé et ne peut pas être modifié",
       "editFailed": "Échec de la modification et du renvoi, veuillez réessayer",
+      "editImagesUnavailable": "Impossible de récupérer les images depuis l’autre ordinateur. Réessayez",
       "editCancel": "Annuler",
       "editSend": "Envoyer",
       "editRollbackHint": "L'envoi annulera les modifications apportées à {{count}} fichier(s) lors du dernier tour",

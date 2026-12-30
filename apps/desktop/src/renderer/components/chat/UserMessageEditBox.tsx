@@ -15,13 +15,14 @@ import { ListComposerTextarea } from '@/components/new-chat/ListComposerTextarea
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readUserMessageEditDraft, writeUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
 } from '@/components/chat/autoFollowIntent';
-import { commitEditAndResendWithRunningRetry } from '@/lib/editLastUserMessage';
+import { commitEditAndResendWithRunningRetry, watchForNewTurn } from '@/lib/editLastUserMessage';
+import { bringEditImagesHere, findEditImageDevice } from '@/lib/editRemoteImages';
 import type { RewindDraftImage } from '@/lib/rewindDraftAttachments';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
@@ -93,6 +94,14 @@ export function UserMessageEditBox({
   const submittingRef = useRef(false);
   const sendBlockedReasonRef = useRef(sendBlockedReason);
   sendBlockedReasonRef.current = sendBlockedReason;
+  const [bringingImages, setBringingImages] = useState(false);
+  const targetRef = useRef({ sessionId, messageClientId, sessionRunning });
+  targetRef.current = { sessionId, messageClientId, sessionRunning };
+  const imageOperationRef = useRef(0);
+  const broughtImagesRef = useRef<{
+    images: readonly RewindDraftImage[];
+    isCurrent?: () => boolean;
+  } | null>(null);
   const pendingSendRef = useRef(false);
   const pendingCommitTextRef = useRef<string | null>(null);
   const pendingStopRequestedRef = useRef(false);
@@ -129,6 +138,7 @@ export function UserMessageEditBox({
   }, [sessionId, messageClientId, draftOwner]);
 
   const handleCancel = useCallback(() => {
+    imageOperationRef.current += 1;
     discardDraft();
     onCancel();
   }, [discardDraft, onCancel]);
@@ -194,6 +204,8 @@ export function UserMessageEditBox({
 
   const doCommit = useCallback(async (overrideText?: string, stopAlreadyRequested = false) => {
     const commitText = overrideText ?? text;
+    const brought = broughtImagesRef.current;
+    broughtImagesRef.current = null;
     try {
       const visibleTextUnchanged = commitText === initialText;
       const originalWireText = initialSubmitText ?? initialText;
@@ -241,7 +253,7 @@ export function UserMessageEditBox({
           sessionId,
           clientId: messageClientId,
           text: submitText,
-          images,
+          images: brought?.images ?? images,
           files,
           fallbackWorkingDir: workingDir,
           ...(preserveQuoteMetadata ? { quotesEncoded: true } : {}),
@@ -249,7 +261,16 @@ export function UserMessageEditBox({
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
           ...(preservedSlashCommandRanges !== undefined ? { slashCommandRanges: preservedSlashCommandRanges } : {}),
           ...(rollbackHint?.kind === 'conversation-only' ? { allowFileRestore: false } : {}),
-          ...(!stopAlreadyRequested ? { onSessionRunning: onRequestStop } : {}),
+          ...(brought?.isCurrent ? { isCurrent: brought.isCurrent } : {}),
+          ...(!stopAlreadyRequested
+            ? {
+                onSessionRunning: brought?.isCurrent
+                  ? () => {
+                      throw new ApiError('EDIT_INTERRUPTED', 0, 'a new turn started');
+                    }
+                  : onRequestStop,
+              }
+            : {}),
         });
       }
       submittingRef.current = false;
@@ -277,6 +298,53 @@ export function UserMessageEditBox({
       setSubmitting(false);
     }
   }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, discardDraft, t]);
+
+  const bringImagesHere = useCallback(async (
+    originals: readonly RewindDraftImage[],
+    deviceId: string,
+  ): Promise<boolean> => {
+    const operation = ++imageOperationRef.current;
+    const owner = getDataOwnerGeneration();
+    const wasRunning = targetRef.current.sessionRunning;
+    const newTurn = watchForNewTurn(sessionId);
+    const isCurrent = () => {
+      const target = targetRef.current;
+      return imageOperationRef.current === operation
+        && isDataOwnerGenerationCurrent(owner)
+        && target.sessionId === sessionId
+        && target.messageClientId === messageClientId
+        && findEditImageDevice(sessionId, originals) === deviceId;
+    };
+    setBringingImages(true);
+    let problem: string | undefined;
+    try {
+      const { images: ready, fetched } = await bringEditImagesHere({
+        images: originals, deviceId, sessionId, isCurrent,
+      });
+      if (sendBlockedReasonRef.current) {
+        problem = sendBlockedReasonRef.current;
+      } else if (newTurn.hasNewMessage()) {
+        problem = t('chat.userMessage.editNotLast');
+      } else if (newTurn.hasQueuedMessage()) {
+        problem = t('chat.userMessage.editQueueNotEmpty');
+      } else if (newTurn.hasStarted() || (!wasRunning && targetRef.current.sessionRunning)) {
+        problem = t('chat.userMessage.editFailed');
+      } else {
+        broughtImagesRef.current = { images: ready, ...(fetched ? { isCurrent } : {}) };
+      }
+    } catch {
+      problem = isCurrent()
+        ? t('chat.userMessage.editImagesUnavailable')
+        : t('chat.userMessage.editFailed');
+    }
+    if (imageOperationRef.current !== operation) return false;
+    setBringingImages(false);
+    if (problem === undefined) return true;
+    submittingRef.current = false;
+    setSubmitting(false);
+    toast.error(problem);
+    return false;
+  }, [sessionId, messageClientId, t]);
 
   const handleSend = useCallback(async () => {
     if (!canSend || submittingRef.current) return;
@@ -309,6 +377,13 @@ export function UserMessageEditBox({
       }
     }
     setSubmitting(true);
+    broughtImagesRef.current = null;
+    const imageDeviceId = onCommitOverride ? undefined : findEditImageDevice(sessionId, images);
+    if (images && imageDeviceId && !(await bringImagesHere(images, imageDeviceId))) return;
+    continueSendRef.current(finalText);
+  }, [canSend, sendBlockedReason, text, voice.isBusy, voice.stop, hasAttachments, onCommitOverride, sessionId, images, bringImagesHere]);
+
+  const continueSend = (finalText: string) => {
     if (isPendingPersist && !onCommitOverride) {
       pendingCommitTextRef.current = finalText;
       pendingSendRef.current = true;
@@ -325,7 +400,9 @@ export function UserMessageEditBox({
       return;
     }
     void doCommit(finalText, false);
-  }, [canSend, sendBlockedReason, text, voice.isBusy, voice.stop, hasAttachments, isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
+  };
+  const continueSendRef = useRef(continueSend);
+  continueSendRef.current = continueSend;
 
   useEffect(() => {
     if (!pendingSendRef.current) return;
@@ -367,6 +444,7 @@ export function UserMessageEditBox({
 
   useEffect(
     () => () => {
+      imageOperationRef.current += 1;
       if (waitTimeoutRef.current) clearTimeout(waitTimeoutRef.current);
     },
     [],
@@ -434,7 +512,7 @@ export function UserMessageEditBox({
           compact
           type="button"
           onClick={handleCancel}
-          disabled={busy}
+          disabled={busy && !bringingImages}
           className="shrink-0"
         >
           {t('chat.userMessage.editCancel')}
