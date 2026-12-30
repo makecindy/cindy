@@ -248,6 +248,19 @@ it('stays on the message when the list scrolls to the end by itself first', () =
   expect(native.frames).toEqual([]);
 });
 
+it('keeps the message in place while a scroll request is lost, then asks again', () => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  frame();
+  native.frames.splice(0).forEach(run => run());
+  expect(native.command).toBe(1500);
+  native.command = null;
+  draw();
+  expect([native.offset, native.lift, lastRow()]).toEqual([1200, 300, 500]);
+  frame();
+  expect([native.offset, native.lift, lastRow()]).toEqual([1500, 0, 500]);
+});
+
 it('gives up a position the list cannot reach', () => {
   native.offset = 1200;
   setKeyboard(300, true);
