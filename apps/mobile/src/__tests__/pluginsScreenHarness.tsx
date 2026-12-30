@@ -106,6 +106,7 @@ vi.mock("@/session/permissionPresentation", () => ({
 }));
 vi.mock("@/plugins/groupPluginShare", () => ({
   groupPluginMarketId: vi.fn(),
+  readPublicGroupPlugin: vi.fn(),
   groupPluginShareUrl: (id: string) => id && "https://share.invalid/s/" + id,
 }));
 vi.mock("@/plugins/pluginManagementClient", async (importOriginal) => {

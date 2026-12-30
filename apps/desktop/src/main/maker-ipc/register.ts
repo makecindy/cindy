@@ -1074,7 +1074,7 @@ import { groupTaskName } from './groupTaskNaming.desktop.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
+import { type ChatServerApi, BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { broadcastBotProfileChanged, ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
@@ -18863,11 +18863,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.thread(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
-  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REPLY, async (event, input) => {
+  const replyToGroupThread = async (event: IpcMainInvokeEvent, input: Parameters<ChatServerApi['reply']>[0]) => {
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.reply(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
-  });
+  };
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REPLY, replyToGroupThread);
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REPLY_V2, replyToGroupThread);
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_SHARETOMAIN, async (event, input) => {
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
@@ -19056,6 +19058,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     service: savedInput => botGroupChatServiceHolder ? botGroupChatServiceHolder.sendMessage(savedInput) : Promise.resolve(botGroupNotReady),
   });
   ipcMain.handle(MAKER_INVOKE.BOT_GROUP_SEND, outboxIpc.send);
+  ipcMain.handle(MAKER_INVOKE.BOT_GROUP_SEND_V2, outboxIpc.send);
   setBotGroupOutboxPublisher(event => publishBotWindowState(MAKER_PUSH.BOT_GROUP_OUTBOX_CHANGED, event));
   ipcMain.handle(MAKER_INVOKE.BOT_GROUP_OUTBOX, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -1,4 +1,5 @@
 import { groupPluginMarketId } from "./groupPluginShare";
+import { mergePublicMarketPreview, type GroupPluginPreview, type PublicMarketPreview } from "@cindy/maker-shared/botGroupChat";
 import { pluginMarketCategory, type PluginMarketCategory } from "@cindy/maker-shared/plugin-market-categories";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
@@ -23,7 +24,7 @@ import {
   marketItemMatchesPlugin, samePluginMarketSourceIdentity, type ManagedMarketDetail, type ManagedMarketItem,
 } from "./pluginManagementTypes";
 import {
-  PLUGIN_MARKET_QUERY_MAX, pluginMarketErrorKey, pluginMarketMatchesFilter, pluginMarketOrganizationErrorKey,
+  PLUGIN_MARKET_QUERY_MAX, pluginMarketErrorKey, pluginMarketIconUri, pluginMarketMatchesFilter, pluginMarketOrganizationErrorKey,
   pluginMarketFilterCount, pluginMarketRequest, pluginMarketSourceUnverified, type PluginMarketCounts, type PluginMarketFilter, type PluginMarketPage,
 } from "./pluginMarketCatalog";
 import { usePluginCheckConclusions, usePluginManagement, usePluginPendingChecks } from "./usePluginManagement";
@@ -47,7 +48,7 @@ interface MarketModuleCache {
   probes: Map<string, "supported" | "outdated">;
   lists: Map<string, CatalogList>;
   counts: Map<string, CountsEntry>;
-  details: Map<string, { deviceId: string; detail: ManagedMarketDetail; at: number }>;
+  details: Map<string, { deviceId: string; accountGeneration: number; detail?: ManagedMarketDetail; at: number; preview?: PublicMarketPreview }>;
 }
 
 let marketModuleCache: MarketModuleCache | null = null;
@@ -67,6 +68,80 @@ function createMarketModuleCache(
     counts: new Map(),
     details: new Map(),
   };
+}
+
+function marketCacheScope(owner: MobileAuthOwnerGeneration, relayKey: string, relayGeneration: number, accountGeneration: number, deviceId?: string) {
+  return JSON.stringify([owner.accountKey, owner.generation, relayKey, relayGeneration, accountGeneration, deviceId ?? ""]);
+}
+
+function currentMarketCache() {
+  const cache = marketModuleCache;
+  const owner = getMobileAuthOwner();
+  if (!cache || owner.switching || cache.ownerAccountKey !== owner.accountKey || cache.ownerGeneration !== owner.generation
+    || cache.relayKey !== coldStartRelayKey(getActiveSelfHostedRelay()) || cache.relayGeneration !== getSelfHostedRelayRouteGeneration()) return;
+  return cache;
+}
+
+export function publicMarketPreviewWriter(accountGeneration: number, deviceId = "") {
+  const owner = getMobileAuthOwner();
+  const cache = getMarketModuleCache(owner, coldStartRelayKey(getActiveSelfHostedRelay()), getSelfHostedRelayRouteGeneration());
+  if (!cache) return;
+  const scope = marketCacheScope(owner, cache.relayKey, cache.relayGeneration, accountGeneration, deviceId);
+  const at = Date.now();
+  return (plugin: GroupPluginPreview, url?: string) => {
+    if (cache !== currentMarketCache()) return;
+    const key = JSON.stringify([scope, deviceId, plugin.pluginId]);
+    const entry = cache.details.get(key);
+    putBoundedMap(cache.details, key, {
+      ...entry, deviceId, accountGeneration, at: entry?.at ?? 0,
+      preview: mergePublicMarketPreview(entry?.preview, plugin, at, MAX_CACHED_DETAILS, url),
+    }, MAX_CACHED_DETAILS);
+  };
+}
+
+export function peekPublicMarketShare(url: string, accountGeneration: number, deviceId?: string) {
+  const cache = currentMarketCache();
+  if (!cache) return;
+  const since = Date.now() - MARKET_REFRESH_MS;
+  for (const entry of cache.details.values()) {
+    if (entry.accountGeneration !== accountGeneration || (deviceId && entry.deviceId !== deviceId)
+      || !entry.preview?.shares.some(link => link.url === url && link.at > since)) continue;
+    const item = peekPublicMarketItem(entry.preview.plugin.pluginId, accountGeneration, entry.deviceId);
+    return item ? publicMarketCard(item) : entry.preview.plugin;
+  }
+}
+
+export function publicMarketCard(item: ManagedMarketItem | GroupPluginPreview): GroupPluginPreview {
+  if (!('sourceType' in item)) return item;
+  return { pluginId: item.pluginId, name: item.name, description: item.description,
+    icon: pluginMarketIconUri(item, 'thumbnailUrl') ?? pluginMarketIconUri(item) };
+}
+
+export function peekPublicMarketItem(pluginId: string, accountGeneration: number, deviceId?: string) {
+  const cache = currentMarketCache();
+  if (!cache) return;
+  const current = (entry: { deviceId: string; accountGeneration: number }) =>
+    entry.accountGeneration === accountGeneration && (!deviceId || entry.deviceId === deviceId);
+  const matches = (item: ManagedMarketItem) => item.pluginId === pluginId && item.scope === "public" && item.sourceType === "server";
+  let latest = Date.now() - MARKET_REFRESH_MS;
+  let found: ManagedMarketItem | GroupPluginPreview | undefined;
+  for (const entry of cache.details.values()) {
+    if (!current(entry)) continue;
+    if (entry.detail && entry.at > latest && matches(entry.detail)) {
+      found = entry.detail;
+      latest = entry.at;
+    }
+    if (entry.preview && entry.preview.at > latest && entry.preview.plugin.pluginId === pluginId) {
+      found = entry.preview.plugin;
+      latest = entry.preview.at;
+    }
+  }
+  for (const list of cache.lists.values()) {
+    if (!current(list) || !list.at || list.at <= latest) continue;
+    const item = list.items.find(matches);
+    if (item) { found = item; latest = list.at; }
+  }
+  return found;
 }
 
 export function clearPluginMarketCache(): void {
@@ -121,6 +196,7 @@ export type PluginMarketRowState =
   | { kind: "installed" };
 interface CatalogList {
   key: string;
+  accountGeneration: number;
   deviceId: string;
   token: number;
   status: "loading" | "ready" | "failed";
@@ -235,14 +311,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
 
   const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
   const relayGeneration = getSelfHostedRelayRouteGeneration();
-  const cacheScope = JSON.stringify([
-    owner.accountKey,
-    owner.generation,
-    relayKey,
-    relayGeneration,
-    accountGeneration,
-    deviceId ?? "",
-  ]);
+  const cacheScope = marketCacheScope(owner, relayKey, relayGeneration, accountGeneration, deviceId);
   const scope = JSON.stringify([cacheScope, connectionEpoch]);
   const liveScope = useRef(scope);
   liveScope.current = scope;
@@ -426,13 +495,13 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     }
     if (!deviceId) return Promise.resolve();
     revalidatedListsRef.current.add(listKey);
-    const list: CatalogList = { key: listKey, deviceId, token: 0, status: "loading", items: existing?.items ?? [], nextCursor: null,
+    const list: CatalogList = { key: listKey, deviceId, accountGeneration, token: 0, status: "loading", items: existing?.items ?? [], nextCursor: null,
       loadingMore: false, meta: existing?.meta ?? null, at: 0 };
     remember(lists.current, listKey, list);
     chain.current = 0;
     rerender();
     return readPage(list, null, publisher);
-  }, [listKey, deviceId, readPage, publisher]);
+  }, [listKey, deviceId, accountGeneration, readPage, publisher]);
   const readCounts = useCallback(async (force: boolean) => {
     if (!client || !deviceId) return;
     const existing = counts.current.get(countsKey);
@@ -544,7 +613,9 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
         const targetCache = getMarketModuleCache(owner, relayKeyAtStart, relayGenAtStart);
         if (targetCache) {
           putBoundedMap(targetCache.details, detailCacheKey, {
+            preview: targetCache.details.get(detailCacheKey)?.preview,
             deviceId: host.deviceId,
+            accountGeneration,
             detail: value,
             at: Date.now(),
           }, MAX_CACHED_DETAILS);
@@ -560,7 +631,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
       setDetail(readCancelled(error) ? { item, target: host, loading: false, failed: false, interrupted: true, installSource }
         : { item, target: host, loading: false, failed: true, installSource });
     }
-  }, [cacheScope, client, isOnline, moduleCache, owner]);
+  }, [cacheScope, client, isOnline, moduleCache, owner, accountGeneration]);
   const openDetail = useCallback((item: ManagedMarketItem) => {
     if (target) void readDetail(item, target, searching ? 'market_search' : 'market_list');
   }, [readDetail, target, searching]);
