@@ -59,6 +59,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       const area = stack?.closest<HTMLElement>('[data-pet-bounds]');
       if (!element || !stack || !area) return () => {};
       let anchor = input ?? stack;
+      let boundsArea = area;
       let offset = 0;
       const hit = element.querySelector<HTMLElement>('[data-pet-hit]') ?? element;
       const owner = getDataOwnerGeneration();
@@ -119,7 +120,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       }
       const layout = () => {
         if (!live() || !anchor.isConnected) return;
-        const box = anchor.getBoundingClientRect(), bounds = (anchor.closest('[data-pet-bounds]') ?? area).getBoundingClientRect();
+        const box = anchor.getBoundingClientRect(), bounds = boundsArea.getBoundingClientRect();
         const { width, height } = element.getBoundingClientRect();
         const parent = anchor === stack ? box : stack.getBoundingClientRect();
         offset = box.left - parent.left;
@@ -224,8 +225,14 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         options.onMenu?.({ x: e.clientX, y: e.clientY });
       };
       const size = new ResizeObserver(layout);
-      size.observe(stack); size.observe(area);
-      if (anchor !== stack) size.observe(anchor);
+      const observeLayout = () => {
+        boundsArea = anchor.closest<HTMLElement>('[data-pet-bounds]') ?? area;
+        size.observe(stack);
+        size.observe(area);
+        size.observe(anchor);
+        size.observe(boundsArea);
+      };
+      observeLayout();
       area.addEventListener('pointermove', track, { passive: true, signal });
       area.addEventListener('pointerleave', () => { if (!press) { pointer = undefined; emit('leave'); } }, { signal });
       hit.addEventListener('pointerenter', e => emit('enter', point(e)), { signal });
@@ -241,9 +248,9 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       connection = {
         anchor(next) {
           if ((next ?? stack) === anchor) return;
-          if (anchor !== stack) size.unobserve(anchor);
+          size.disconnect();
           anchor = next ?? stack;
-          if (anchor !== stack) size.observe(anchor);
+          observeLayout();
           reset();
           layout();
         },

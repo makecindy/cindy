@@ -4,7 +4,15 @@ import { createPetSurface } from '../composerPetSurface';
 
 function fixture(options?: Parameters<typeof createPetSurface>[1]) {
   vi.useFakeTimers();
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const observers = new Map<Element, () => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private resize: () => void) {}
+    observe(target: Element) { observers.set(target, this.resize); }
+    unobserve(target: Element) { observers.delete(target); }
+    disconnect() {
+      for (const [target, callback] of observers) if (callback === this.resize) observers.delete(target);
+    }
+  });
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   const area = document.createElement('section');
   area.dataset.petBounds = '';
@@ -28,7 +36,7 @@ function fixture(options?: Parameters<typeof createPetSurface>[1]) {
     Object.assign(event, { pointerId: 1, pointerType: 'mouse', isPrimary: true });
     pet.dispatchEvent(event);
   };
-  return { pet, send, surface, pointer, disconnect, captured, strip };
+  return { pet, send, surface, pointer, disconnect, captured, strip, observers };
 }
 
 afterEach(() => {
@@ -73,7 +81,7 @@ it('only sends relative coordinates and coalesces pointer moves without exposing
 });
 
 it('uses the current group pane for drag bounds when the pet lives outside the keyed chat', () => {
-  const { pet, surface, send, disconnect } = fixture();
+  const { pet, surface, send, disconnect, observers } = fixture();
   const pane = document.createElement('main');
   pane.dataset.petBounds = '';
   pane.getBoundingClientRect = () => new DOMRect(100, 20, 480, 480);
@@ -83,6 +91,17 @@ it('uses the current group pane for drag bounds when the pet lives outside the k
   pane.append(field);
   surface.anchor(field);
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', maxDragLeft: 360, maxLeft: 280 }));
+  pane.getBoundingClientRect = () => new DOMRect(100, 20, 400, 480);
+  field.getBoundingClientRect = () => new DOMRect(140, 420, 320, 80);
+  observers.get(pane)?.();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', minDragLeft: -40, maxDragLeft: 320 }));
+  const nextPane = pane.cloneNode(true) as HTMLElement;
+  pane.replaceWith(nextPane);
+  surface.anchor(nextPane.firstElementChild as HTMLElement);
+  expect(observers.has(pane)).toBe(false);
+  expect(observers.has(nextPane)).toBe(true);
+  surface.anchor(null);
+  expect(observers.has(nextPane)).toBe(false);
   disconnect();
 });
 

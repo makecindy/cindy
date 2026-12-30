@@ -294,7 +294,7 @@ export function BotGroupComposer({
   const [error, setError] = useState('');
   const activity = running ? 'running' : error ? 'failed' : 'idle';
   const registerPetField = useCallback((field: HTMLDivElement | null) => {
-    if (field && !thread) onPetChange?.({ scope: groupId, field, activity });
+    if (!thread) onPetChange?.({ scope: groupId, field, activity });
   }, [thread, onPetChange, groupId, activity]);
   const [stopping, setStopping] = useState(false);
   const [groupSending, setSending] = useState(false);

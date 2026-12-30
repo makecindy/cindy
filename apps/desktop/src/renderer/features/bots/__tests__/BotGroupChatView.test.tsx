@@ -3488,14 +3488,36 @@ describe('BotGroupChatView', () => {
     }
     afterEach(() => resetBotGroupStoreForTests());
 
-    it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
-      const second = deferred<{ ok: true; group: BotGroupDetail }>();
-      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+    function enableGroupPet() {
       mocks.pet.mockReturnValue({ instanceId: 'pet', ghost: { approval: { state: 'approved', revision: 'one' },
         manifest: { name: 'Buddy' } }, pet: { view: 'buddy', width: 48, height: 60, overhang: 12 } });
       mocks.mountPet.mockClear();
       mocks.releasePet.mockClear();
       onTestFinished(() => { mocks.pet.mockReset(); });
+    }
+
+    it('hides the pet when the topic field detaches and reuses it on reopening', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+      enableGroupPet();
+      const view = renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+      const frame = await screen.findByTitle('group pet');
+      fireEvent.click(screen.getByTestId('bot-group-topic-composer-close'));
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-topic-title-input')).toBeNull();
+      fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      enableGroupPet();
       const view = renderView();
       const firstInput = await screen.findByRole('textbox');
       const frame = await screen.findByTitle('group pet');

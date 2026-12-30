@@ -306,7 +306,7 @@ function BotGroupChatPane({ groupId, direct }: GroupRoute) {
 }
 
 function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
-  onPetChange: React.Dispatch<React.SetStateAction<GroupPetTarget | null>>;
+  onPetChange: (target: GroupPetTarget | null) => void;
 }) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
@@ -1705,8 +1705,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
 
   const running = group?.round.status === 'running';
   useLayoutEffect(() => {
-    if (state.kind === 'loading') onPetChange(previous => previous && { ...previous, field: null });
-    else if (!group || sharing || group.archived || group.dissolvedAt) onPetChange(null);
+    if (state.kind !== 'loading' && (!group || sharing || group.archived || group.dissolvedAt)) onPetChange(null);
   }, [state.kind, group, sharing, onPetChange]);
   const speakingKey = running && group ? group.round.speakers.map((speaker) => (speaker.executionId ?? `${speaker.botId}:${speaker.activity}`)).join(',') : '';
   const lastRowKey = rows[rows.length - 1]?.id ?? '';
