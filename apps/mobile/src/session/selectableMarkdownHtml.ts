@@ -34,6 +34,8 @@ export interface SelectableMarkdownHtmlOptions {
     property?: string;
     string?: string;
   };
+  scale?: number;
+  leading?: number;
   tableCellMinWidth?: number;
   textColor?: string;
   targetLine?: number;
@@ -306,12 +308,15 @@ export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOption
   const borderColor = cssValue(options.borderColor ?? lightColors.border);
   const chipColor = cssValue(options.chipColor ?? lightColors.surfaceChip);
   const inlineCodeColor = cssValue(options.inlineCodeColor ?? lightColors.chatInlineCodeText);
-  const fontSize = cssNumber(options.fontSize ?? 16);
-  const lineHeight = cssNumber(options.lineHeight ?? 23);
-  const codeFontSize = cssNumber(typeScale.bodySmall);
-  const headingLargeFontSize = cssNumber(typeScale.title);
-  const headingMediumFontSize = cssNumber(typeScale.subtitle);
-  const headingLineHeight = cssNumber(lineHeightScale.listTitle);
+  const scale = options.scale ?? 1;
+  const lineScale = scale * (options.leading ?? 1);
+  const fontSize = cssNumber((options.fontSize ?? 16) * scale);
+  const lineHeight = cssNumber((options.lineHeight ?? 23) * lineScale);
+  const codeFontSize = cssNumber(typeScale.bodySmall * scale);
+  const codeLineHeight = cssNumber(21 * lineScale);
+  const headingLargeFontSize = cssNumber(typeScale.title * scale);
+  const headingMediumFontSize = cssNumber(typeScale.subtitle * scale);
+  const headingLineHeight = cssNumber(lineHeightScale.listTitle * lineScale);
   const syntax = {
     comment: cssValue(options.syntaxColors?.comment ?? lightColors.syntaxComment),
     function: cssValue(options.syntaxColors?.function ?? lightColors.syntaxFunction),
@@ -434,7 +439,7 @@ export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOption
       color: ${textColor};
       font-family: Menlo, Monaco, Consolas, monospace;
       font-size: ${codeFontSize}px;
-      line-height: 21px;
+      line-height: ${codeLineHeight}px;
       overflow-wrap: anywhere;
       padding: 10px 12px;
       white-space: pre-wrap;

@@ -893,5 +893,27 @@
     "replied": "覆书",
     "toggle": "启闭「{{title}}」之覆书",
     "openTask": "启差事"
+  },
+  "readerDisplay": {
+    "title": "阅览之选",
+    "fontSize": "字之大小",
+    "smaller": "缩其字",
+    "larger": "展其字",
+    "lineSpacing": "行间",
+    "spacing": {
+      "compact": "密",
+      "standard": "常",
+      "relaxed": "疏",
+      "loose": "甚疏"
+    },
+    "background": "底色",
+    "palette": {
+      "theme": "从主题",
+      "white": "素白",
+      "sepia": "缃黄",
+      "green": "豆绿",
+      "night": "夜色"
+    },
+    "reset": "复其初"
   }
 }

@@ -31294,5 +31294,26 @@
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
     "return": "Return to original work"
+  },
+  "readerDisplay": {
+    "title": "Reading options",
+    "fontSize": "Font size",
+    "smaller": "Decrease font size",
+    "larger": "Increase font size",
+    "lineSpacing": "Line spacing",
+    "spacing": {
+      "compact": "Compact",
+      "standard": "Standard",
+      "relaxed": "Relaxed",
+      "loose": "Loose"
+    },
+    "background": "Background",
+    "palette": {
+      "theme": "Theme",
+      "white": "White",
+      "sepia": "Sepia",
+      "green": "Green",
+      "night": "Night"
+    }
   }
 }

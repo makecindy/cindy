@@ -31205,5 +31205,26 @@
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
     "return": "Kembali ke tugas asli"
+  },
+  "readerDisplay": {
+    "title": "Opsi baca",
+    "fontSize": "Ukuran font",
+    "smaller": "Perkecil font",
+    "larger": "Perbesar font",
+    "lineSpacing": "Jarak baris",
+    "spacing": {
+      "compact": "Rapat",
+      "standard": "Standar",
+      "relaxed": "Longgar",
+      "loose": "Lebar"
+    },
+    "background": "Latar belakang",
+    "palette": {
+      "theme": "Tema",
+      "white": "Putih",
+      "sepia": "Sepia",
+      "green": "Hijau",
+      "night": "Malam"
+    }
   }
 }

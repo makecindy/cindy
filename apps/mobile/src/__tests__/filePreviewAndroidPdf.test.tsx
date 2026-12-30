@@ -82,7 +82,7 @@ vi.mock('@/session/remoteSessionStore', () => {
 vi.mock('@/session/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
-  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.darkColors }), useThemedStyles: (make: any) => make(tokens.darkColors) };
+  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.darkColors }), ThemeOverrideProvider: ({ children }: any) => children, useThemedStyles: (make: any) => make(tokens.darkColors) };
 });
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, multiRemove: async () => {} } }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map((key) => [key, () => null])));

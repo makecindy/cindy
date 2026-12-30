@@ -31081,5 +31081,26 @@
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",
     "return": "元のタスクに戻る"
+  },
+  "readerDisplay": {
+    "title": "表示オプション",
+    "fontSize": "文字サイズ",
+    "smaller": "文字を小さく",
+    "larger": "文字を大きく",
+    "lineSpacing": "行間",
+    "spacing": {
+      "compact": "狭い",
+      "standard": "標準",
+      "relaxed": "広め",
+      "loose": "広い"
+    },
+    "background": "背景",
+    "palette": {
+      "theme": "テーマ",
+      "white": "白",
+      "sepia": "セピア",
+      "green": "緑",
+      "night": "夜"
+    }
   }
 }

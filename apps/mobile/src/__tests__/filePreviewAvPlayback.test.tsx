@@ -113,7 +113,7 @@ vi.mock('@/theme', async () => {
   return {
     ...tokens,
     monoFont: 'monospace',
-    useTheme: () => ({ colors: tokens.darkColors }),
+    useTheme: () => ({ colors: tokens.darkColors }), ThemeOverrideProvider: ({ children }: any) => children,
     useThemedStyles: (make: (c: typeof tokens.darkColors) => unknown) => make(tokens.darkColors),
   };
 });
@@ -128,6 +128,7 @@ vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('expo-file-system', () => ({ File: class { exists = false; } }));
+vi.mock('@/session/ReaderDisplayPanel', () => ({ ReaderDisplayPanel: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/PagedTextDocument', () => ({ PagedTextDocument: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));

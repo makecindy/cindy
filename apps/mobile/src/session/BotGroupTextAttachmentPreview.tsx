@@ -29,6 +29,8 @@ import { DiagramDocumentPreview } from "./DiagramDocumentPreview";
 import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
 import { HtmlFileReader } from '@/session/HtmlFileReader';
 import { MarkdownFileReader } from '@/session/MarkdownFileReader';
+import { ReaderAppearance, useReaderPageColor } from '@/session/ReaderAppearance';
+import { ReaderDisplayPanel } from '@/session/ReaderDisplayPanel';
 import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 import { iconSize, radius, spacing, textStyles, useTheme } from '@/theme';
 
@@ -80,6 +82,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const previewChrome = usePreviewChromeFrame();
   const [source, setSource] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [readingOptionsOpen, setReadingOptionsOpen] = useState(false);
+  const closeReadingOptions = useCallback(() => setReadingOptionsOpen(false), []);
   const shareInFlight = useRef(false);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   const controller = useRef<AbortController | null>(null);
@@ -211,13 +215,17 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
+  const readerActive = (state.status === 'ready' || state.status === 'paged')
+    && (source || (kind !== 'html' && kind !== 'diagram'));
+  const readerPageColor = useReaderPageColor();
   const content = (
         <SafeAreaView
           edges={canvas ? [] : ['bottom', 'left', 'right']}
-          style={[styles.fill, { backgroundColor: colors.surface,
+          style={[styles.fill, { backgroundColor: (readerActive && readerPageColor) || colors.surface,
               paddingTop: canvas ? 0 : previewChrome.documentContentTop,
               paddingBottom: 0,
             }]}>
+          <ReaderAppearance active={readerActive}>
           <PreviewHeader quickShare
             name={fileName}
             onClose={onClose}
@@ -232,6 +240,15 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
                           : "files.preview.browserShowSource",
                       ),
                       onPress: () => setSource((value) => !value),
+                    },
+                  ]
+                : []),
+              ...(readerActive
+                ? [
+                    {
+                      key: "reading",
+                      label: t("message.readerDisplay.title"),
+                      onPress: () => setReadingOptionsOpen(true),
                     },
                   ]
                 : []),
@@ -293,6 +310,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             <TextDocumentPreview text={state.text} testID={kind === "json" ? "groupChat.server.attachmentJsonPreview" : undefined} />
               ) : null}
               <PreviewFooter />
+          </ReaderAppearance>
+          {readingOptionsOpen && readerActive ? <ReaderDisplayPanel onClose={closeReadingOptions} /> : null}
         </SafeAreaView>
   );
   if (embedded) return content;

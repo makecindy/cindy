@@ -893,5 +893,27 @@
     "replied": "replied",
     "toggle": "Show or hide the reply from “{{title}}”",
     "openTask": "Open session"
+  },
+  "readerDisplay": {
+    "title": "Reading options",
+    "fontSize": "Font size",
+    "smaller": "Decrease font size",
+    "larger": "Increase font size",
+    "lineSpacing": "Line spacing",
+    "spacing": {
+      "compact": "Compact",
+      "standard": "Standard",
+      "relaxed": "Relaxed",
+      "loose": "Loose"
+    },
+    "background": "Background",
+    "palette": {
+      "theme": "Theme",
+      "white": "White",
+      "sepia": "Sepia",
+      "green": "Green",
+      "night": "Night"
+    },
+    "reset": "Restore default"
   }
 }

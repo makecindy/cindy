@@ -31697,5 +31697,26 @@
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
     "return": "Voltar à tarefa original"
+  },
+  "readerDisplay": {
+    "title": "Opções de leitura",
+    "fontSize": "Tamanho da fonte",
+    "smaller": "Diminuir a fonte",
+    "larger": "Aumentar a fonte",
+    "lineSpacing": "Entrelinha",
+    "spacing": {
+      "compact": "Compacta",
+      "standard": "Padrão",
+      "relaxed": "Ampla",
+      "loose": "Larga"
+    },
+    "background": "Fundo",
+    "palette": {
+      "theme": "Tema",
+      "white": "Branco",
+      "sepia": "Sépia",
+      "green": "Verde",
+      "night": "Noite"
+    }
   }
 }

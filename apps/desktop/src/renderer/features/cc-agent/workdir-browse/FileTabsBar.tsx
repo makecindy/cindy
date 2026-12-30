@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronsLeft, ChevronsRight, Clipboard, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +44,7 @@ export interface FileTabsBarProps {
   onBeforeClose?: (relPath: string) => Promise<boolean>;
   isChatRailCollapsed?: boolean;
   onToggleChatRail?: () => void;
+  actions?: ReactNode;
 }
 
 interface DropIndicator {
@@ -70,6 +71,7 @@ export function FileTabsBar({
   onBeforeClose,
   isChatRailCollapsed,
   onToggleChatRail,
+  actions,
 }: FileTabsBarProps) {
   const { t } = useTranslation();
   const { tabs, closeTabs, reorderTabs } = useOpenTabs(workdir);
@@ -372,6 +374,11 @@ export function FileTabsBar({
       })}
       </div>
 
+      {actions ? (
+        <div className="flex shrink-0 items-center px-1.5" style={WINDOW_NO_DRAG_STYLE}>
+          {actions}
+        </div>
+      ) : null}
       {onToggleChatRail && (
         <div className="flex shrink-0 items-center border-l border-[var(--cmd-palette-border)] px-1.5" style={WINDOW_NO_DRAG_STYLE}>
           <Tip

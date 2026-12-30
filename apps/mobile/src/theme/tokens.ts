@@ -1,3 +1,5 @@
+import type { ReaderFixedPalette } from '@cindy/maker-shared/reader-display';
+
 export type ThemeMode = 'light' | 'dark';
 
 export interface ThemeColors {
@@ -527,6 +529,54 @@ const accessiblePalettes = { light: accessiblePalette('light'), dark: accessible
 export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean): ThemeColors {
   return (colorBlindFriendly ? accessiblePalettes : palettes)[mode];
 }
+
+export type ReaderPaletteColors = Pick<
+  ThemeColors,
+  'surface' | 'surfaceElevated' | 'surfaceChip' | 'border' | 'textPrimary' | 'textSecondary' | 'textTertiary' | 'chatInlineCodeText'
+>;
+
+export const readerPalettes: Record<ReaderFixedPalette, ReaderPaletteColors> = {
+  white: {
+    surface: '#FFFFFF',
+    surfaceElevated: '#F6F6F6',
+    surfaceChip: '#EEEEEE',
+    border: '#CFCFCF',
+    textPrimary: '#262626',
+    textSecondary: '#5A5A5A',
+    textTertiary: '#5A5A5A',
+    chatInlineCodeText: '#5A5A5A',
+  },
+  sepia: {
+    surface: '#F5ECD9',
+    surfaceElevated: '#EEE5D2',
+    surfaceChip: '#E7DECB',
+    border: '#CFC5B2',
+    textPrimary: '#4A3B28',
+    textSecondary: '#736552',
+    textTertiary: '#736552',
+    chatInlineCodeText: '#736552',
+  },
+  green: {
+    surface: '#DCEBD9',
+    surfaceElevated: '#D5E4D2',
+    surfaceChip: '#CDDDCB',
+    border: '#B4C4B3',
+    textPrimary: '#26382A',
+    textSecondary: '#526354',
+    textTertiary: '#526354',
+    chatInlineCodeText: '#526354',
+  },
+  night: {
+    surface: '#17181A',
+    surfaceElevated: '#1E1F21',
+    surfaceChip: '#252628',
+    border: '#3E3F3F',
+    textPrimary: '#C8C8C4',
+    textSecondary: '#9E9E9B',
+    textTertiary: '#9E9E9B',
+    chatInlineCodeText: '#9E9E9B',
+  },
+};
 
 export interface HomeAvatarCometPalette {
   spectrum: readonly string[];

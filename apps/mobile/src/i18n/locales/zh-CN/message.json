@@ -893,5 +893,27 @@
     "replied": "回信",
     "toggle": "展开或收起「{{title}}」的回信",
     "openTask": "打开任务"
+  },
+  "readerDisplay": {
+    "title": "阅读选项",
+    "fontSize": "字号",
+    "smaller": "缩小字号",
+    "larger": "放大字号",
+    "lineSpacing": "行距",
+    "spacing": {
+      "compact": "紧凑",
+      "standard": "标准",
+      "relaxed": "宽松",
+      "loose": "超宽"
+    },
+    "background": "背景",
+    "palette": {
+      "theme": "跟随主题",
+      "white": "纯白",
+      "sepia": "米黄",
+      "green": "豆沙绿",
+      "night": "夜间"
+    },
+    "reset": "恢复默认"
   }
 }

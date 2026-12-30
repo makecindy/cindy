@@ -15,7 +15,9 @@ import {
   revealFileInFolder,
 } from '@/features/cc-agent/workdir-browse/OpenInSystemActions';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { ReaderDisplayMenu } from '@/components/reader/ReaderDisplayMenu';
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
+import { hasReaderDisplay } from '@/features/cc-agent/workdir-browse/lib/readerContent';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
@@ -355,6 +357,9 @@ export function FileLightbox({
           actions={
             <>
               {changedBadge}
+              {fileLocation && !unrenderable && hasReaderDisplay(fileLocation.relPath, content) ? (
+                <ReaderDisplayMenu className="h-8 w-8" />
+              ) : null}
               {local && !unrenderable && (content.kind === 'text' || content.kind === 'binary') && (
                 <FileSidebarAction filePath={filePath} name={name} localPath={local} onOpened={close} />
               )}

@@ -63,6 +63,8 @@ import { prepareMobileHtmlPreview, type PrepareMobileHtmlPreview } from '@/sessi
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { MarkdownFileReader } from '@/session/MarkdownFileReader';
+import { ReaderAppearance, useReaderPageColor } from '@/session/ReaderAppearance';
+import { ReaderDisplayPanel } from '@/session/ReaderDisplayPanel';
 import {
   useMarkdownDocumentImages,
   type MarkdownLightboxSession,
@@ -1606,6 +1608,10 @@ function TextPreviewPage({
   const previewLines = state.status === 'ready' ? state.lines : null;
   const previewText = useMemo(() => (previewLines ? previewLines.join('\n') : ''), [previewLines]);
 
+  const [readingOptionsOpen, setReadingOptionsOpen] = useState(false);
+  const closeReadingOptions = useCallback(() => setReadingOptionsOpen(false), []);
+  const readerPageColor = useReaderPageColor();
+
   if (website) return visible ? (
       <HtmlWebsiteBrowser
     visit={website}
@@ -1629,8 +1635,12 @@ function TextPreviewPage({
   const canRenderRich = richKind === 'html' || (richKind !== null && (state.status === 'paged' || typeof ready?.content === 'string'));
   const showRendered = canRenderRich && richView === 'rendered';
   const navigation = htmlPanWanted && browserNavigation && browserNavigation.preview === htmlSnapshot.preview ? browserNavigation.state : null;
+  const readerActive = (state.status === 'ready' || state.status === 'paged')
+    && (!showRendered || richKind === 'markdown');
+  const openReadingOptions = () => setReadingOptionsOpen(true);
   return (
-    <View style={styles.textPage}>
+    <View style={[styles.textPage, readerActive && readerPageColor ? { backgroundColor: readerPageColor } : null]}>
+      <ReaderAppearance active={readerActive} visible={visible}>
       <View style={styles.textPage}>
       {clipped ? (
         <View style={[styles.truncBar, { marginTop: browserContentInset.top }]} testID="filePreview.truncBanner">
@@ -1738,6 +1748,7 @@ function TextPreviewPage({
         right={chromeFrame.right}
         bottomRight={chromeFrame.bottomRight}
         source={richView === 'source'}
+        onReadingOptions={readerActive ? openReadingOptions : undefined}
         onToggleSource={canRenderRich ? () => setRichView((value) => value === 'rendered' ? 'source' : 'rendered') : undefined}
       />
       ) : null}
@@ -1773,9 +1784,12 @@ function TextPreviewPage({
             setTextReloadEpoch((value) => value + 1);
             htmlSnapshot.retry();
           }}
+          onReadingOptions={readerActive ? openReadingOptions : undefined}
           onToggleSource={() => setRichView((value) => value === 'rendered' ? 'source' : 'rendered')}
         />
       ) : null}
+      </ReaderAppearance>
+      {readingOptionsOpen && readerActive && visible ? <ReaderDisplayPanel onClose={closeReadingOptions} /> : null}
     </View>
   );
 }

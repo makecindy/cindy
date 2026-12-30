@@ -31296,5 +31296,26 @@
     "close": "Schließen",
     "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",
     "return": "Zur ursprünglichen Aufgabe zurückkehren"
+  },
+  "readerDisplay": {
+    "title": "Leseoptionen",
+    "fontSize": "Schriftgröße",
+    "smaller": "Schrift verkleinern",
+    "larger": "Schrift vergrößern",
+    "lineSpacing": "Zeilenabstand",
+    "spacing": {
+      "compact": "Kompakt",
+      "standard": "Standard",
+      "relaxed": "Locker",
+      "loose": "Weit"
+    },
+    "background": "Hintergrund",
+    "palette": {
+      "theme": "Design",
+      "white": "Weiß",
+      "sepia": "Sepia",
+      "green": "Grün",
+      "night": "Nacht"
+    }
   }
 }

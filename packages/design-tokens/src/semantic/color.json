@@ -3804,6 +3804,86 @@
           "$type": "color",
           "$value": "{reference.defaults.task-tag-white-check.dark}"
         }
+      },
+      "reader-white-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-white-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-white-bg.dark}"
+        }
+      },
+      "reader-white-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-white-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-white-fg.dark}"
+        }
+      },
+      "reader-sepia-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-sepia-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-sepia-bg.dark}"
+        }
+      },
+      "reader-sepia-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-sepia-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-sepia-fg.dark}"
+        }
+      },
+      "reader-green-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-green-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-green-bg.dark}"
+        }
+      },
+      "reader-green-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-green-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-green-fg.dark}"
+        }
+      },
+      "reader-night-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-night-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-night-bg.dark}"
+        }
+      },
+      "reader-night-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-night-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.reader-night-fg.dark}"
+        }
       }
     }
   }

@@ -5,10 +5,12 @@ import { tags as t } from '@lezer/highlight';
 const CODE_FONT_STACK = 'var(--app-font-code, var(--app-font-code-default))';
 const UI_FONT_STACK = 'var(--app-font-ui, var(--app-font-ui-default))';
 const CODE_FONT_SIZE = 'var(--app-code-font-size)';
+const scaled = (size: string) => `calc(${size} * var(--reader-scale, 1))`;
+const leading = (ratio: number) => `calc(${ratio} * var(--reader-leading, 1))`;
 
 const githubLightColors = {
   bg: 'transparent',
-  text: '#24292e',
+  text: 'var(--reader-fg, #24292e)',
   comment: '#6a737d',
   keyword: '#d73a49',
   literal: '#005cc5',
@@ -20,7 +22,7 @@ const githubLightColors = {
 
 const githubDarkColors = {
   bg: 'transparent',
-  text: '#c9d1d9',
+  text: 'var(--reader-fg, #c9d1d9)',
   comment: '#8b949e',
   keyword: '#ff7b72',
   literal: '#79c0ff',
@@ -83,7 +85,7 @@ function makeHighlightStyle(c: typeof githubLightColors) {
       color: c.text,
       fontWeight: '500',
     },
-    { tag: t.quote, color: c.comment },
+    { tag: t.quote, color: `var(--reader-muted, ${c.comment})` },
     { tag: t.monospace, color: c.text },
     { tag: [t.link, t.url], color: c.text, textDecoration: 'underline' },
     { tag: t.emphasis, fontStyle: 'italic' },
@@ -99,25 +101,25 @@ function makeEditorTheme(c: typeof githubLightColors, isDark: boolean) {
   return EditorView.theme(
     {
       '&': {
-        fontSize: CODE_FONT_SIZE,
+        fontSize: scaled(CODE_FONT_SIZE),
         backgroundColor: c.bg,
         height: '100%',
         color: c.text,
       },
       '.cm-scroller': {
-        lineHeight: '1.5',
+        lineHeight: leading(1.5),
         overflowX: 'hidden',
       },
       '.cm-content': {
         fontFamily: CODE_FONT_STACK,
-        lineHeight: '1.5',
+        lineHeight: leading(1.5),
         padding: '28px 30px 28px 14px',
       },
       '.cm-focused': { outline: 'none' },
       '.cm-line': {
         padding: '0',
         fontFamily: CODE_FONT_STACK,
-        lineHeight: '1.5',
+        lineHeight: leading(1.5),
       },
       '.cm-selectionBackground, ::selection': {
         background: 'var(--text-selection-bg) !important',
@@ -156,25 +158,25 @@ function makePlainEditorTheme(isDark: boolean) {
   return EditorView.theme(
     {
       '&': {
-        fontSize: '15px',
+        fontSize: scaled('15px'),
         backgroundColor: 'transparent',
         height: '100%',
         color: text,
       },
       '.cm-scroller': {
-        lineHeight: '1.6',
+        lineHeight: leading(1.6),
         overflowX: 'hidden',
       },
       '.cm-content': {
         fontFamily: PLAIN_FONT_STACK,
-        lineHeight: '1.6',
+        lineHeight: leading(1.6),
         padding: 'var(--space-7) var(--space-10)',
       },
       '.cm-focused': { outline: 'none' },
       '.cm-line': {
         padding: '0',
         fontFamily: PLAIN_FONT_STACK,
-        lineHeight: '1.6',
+        lineHeight: leading(1.6),
       },
       '.cm-selectionBackground, ::selection': {
         background: 'var(--text-selection-bg) !important',
@@ -201,18 +203,18 @@ function makeMarkdownEditorTheme(isDark: boolean) {
   return EditorView.theme(
     {
       '&': {
-        fontSize: '16px',
+        fontSize: scaled('16px'),
         backgroundColor: 'transparent',
         height: '100%',
         color: text,
       },
       '.cm-scroller': {
-        lineHeight: '1.68',
+        lineHeight: leading(1.68),
         overflowX: 'hidden',
       },
       '.cm-content': {
         fontFamily: PLAIN_FONT_STACK,
-        lineHeight: '1.68',
+        lineHeight: leading(1.68),
         padding: '34px 72px 48px',
         maxWidth: '920px',
         margin: '0 auto',
@@ -222,7 +224,7 @@ function makeMarkdownEditorTheme(isDark: boolean) {
       '.cm-line': {
         padding: '0',
         fontFamily: PLAIN_FONT_STACK,
-        lineHeight: '1.68',
+        lineHeight: leading(1.68),
       },
       '.cm-md-heading-line': {
         color: text,
@@ -279,7 +281,7 @@ function makeMarkdownEditorTheme(isDark: boolean) {
         backgroundColor: tableBg,
         fontFamily: CODE_FONT_STACK,
         fontSize: '0.92em',
-        lineHeight: '1.65',
+        lineHeight: leading(1.65),
       },
       '.cm-md-table-widget': {
         overflow: 'visible',
@@ -341,7 +343,7 @@ function makeMarkdownEditorTheme(isDark: boolean) {
         borderCollapse: 'collapse',
         tableLayout: 'fixed',
         fontSize: '0.95em',
-        lineHeight: '1.5',
+        lineHeight: leading(1.5),
       },
       '.cm-md-table-widget th, .cm-md-table-widget td': {
         border: `1px solid ${board}`,
@@ -377,7 +379,7 @@ function makeMarkdownEditorTheme(isDark: boolean) {
         color: muted,
         fontFamily: CODE_FONT_STACK,
         fontSize: '0.875em',
-        lineHeight: '1.7',
+        lineHeight: leading(1.7),
         backgroundColor: 'var(--msg-code-block-bg)',
         paddingLeft: 'var(--space-4)',
         paddingRight: 'var(--space-4)',

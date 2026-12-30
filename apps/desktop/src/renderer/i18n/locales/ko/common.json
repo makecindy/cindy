@@ -31081,5 +31081,26 @@
     "close": "닫기",
     "message": "메모리 부족 후 창이 자동으로 복구되었습니다. 실행 중인 작업은 유지됩니다.",
     "return": "원래 작업으로 돌아가기"
+  },
+  "readerDisplay": {
+    "title": "읽기 옵션",
+    "fontSize": "글자 크기",
+    "smaller": "글자 작게",
+    "larger": "글자 크게",
+    "lineSpacing": "줄 간격",
+    "spacing": {
+      "compact": "좁게",
+      "standard": "표준",
+      "relaxed": "넓게",
+      "loose": "아주 넓게"
+    },
+    "background": "배경",
+    "palette": {
+      "theme": "테마",
+      "white": "흰색",
+      "sepia": "세피아",
+      "green": "초록",
+      "night": "야간"
+    }
   }
 }

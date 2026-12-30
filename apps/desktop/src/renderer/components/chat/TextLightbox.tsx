@@ -70,6 +70,9 @@ import {
 } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { PlaintextEditor, type PlaintextEditorHandle } from '@/components/markdown/PlaintextEditor';
+import { ReaderDisplayMenu } from '@/components/reader/ReaderDisplayMenu';
+import { ReaderSurface } from '@/components/reader/ReaderSurface';
+import { useReaderEditorProps } from '@/hooks/useReaderDisplay';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SpreadsheetTable } from '@/features/cc-agent/workdir-browse/SpreadsheetTable';
 import { parseDelimitedPreview } from '@/features/cc-agent/workdir-browse/lib/csvParser';
@@ -192,6 +195,7 @@ export function TextLightbox(props: TextLightboxProps) {
 function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
+  const readerEditorProps = useReaderEditorProps();
   const collection = useContext(ActivePreviewCollection);
   const disabled = useAutoSidebarPreviewDisabled();
   const [isVisible, setIsVisible] = useState(false);
@@ -717,6 +721,9 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               >
                 <Search className="h-4 w-4" />
               </PreviewButton>
+              {loadState.phase === 'ready' && !showingCsvTable ? (
+                <ReaderDisplayMenu className="h-8 w-8" />
+              ) : null}
               <PreviewButton
                 label={t('chat.textLightbox.copyAll')}
                 onClick={copyContent}
@@ -928,28 +935,31 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         {contentReady &&
           loadState.phase === 'ready' &&
           ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
-            <PlaintextEditor
-              key={filePath}
-              ref={editorRef}
-              readOnly
-              wordWrap={wordWrap}
-              showLineNumbers={lineNumbers}
-              initialValue={loadState.content}
-              language={renderable.kind === 'code' ? renderable.lang : undefined}
-              className="min-h-0 flex-1 text-[var(--msg-tool-card-text)]"
-            />
+            <ReaderSurface className="flex min-h-0 flex-1 flex-col text-[var(--msg-tool-card-text)]">
+              <PlaintextEditor
+                key={filePath}
+                ref={editorRef}
+                readOnly
+                wordWrap={wordWrap}
+                showLineNumbers={lineNumbers}
+                initialValue={loadState.content}
+                language={renderable.kind === 'code' ? renderable.lang : undefined}
+                className="min-h-0 flex-1"
+                {...readerEditorProps}
+              />
+            </ReaderSurface>
           )}
 
         {contentReady &&
           loadState.phase === 'ready' &&
           renderable.kind === 'markdown' &&
           !showSource && (
-            <div
+            <ReaderSurface
+              rendered
               ref={bodyScrollRef}
               data-text-lightbox-search-root
               className={cn(
                 'flex-1 overflow-y-auto overflow-x-hidden',
-                'text-14 leading-[1.6]',
                 'text-[var(--msg-tool-card-text)]',
                 'select-text',
                 '[&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_pre]:overflow-x-visible',
@@ -973,7 +983,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                   </ImageGalleryContext.Provider>
                 </AttachmentCollectionContext.Provider>
               </div>
-            </div>
+            </ReaderSurface>
           )}
 
         </>}

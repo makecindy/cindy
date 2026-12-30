@@ -107,15 +107,21 @@ export function useTheme(): ThemeValue {
 
 export function ThemeOverrideProvider({
   mode,
+  colors,
   children,
 }: {
   mode: ThemeMode | null;
+  colors?: Partial<ThemeColors>;
   children: ReactNode;
 }) {
   const parent = useContext(ThemeContext);
   const value = useMemo<ThemeValue>(
-    () => (mode == null ? parent : { ...parent, mode, colors: resolveThemeColors(mode, parent.colorBlindFriendly) }),
-    [mode, parent],
+    () => (mode == null ? parent : {
+      ...parent,
+      mode,
+      colors: { ...resolveThemeColors(mode, parent.colorBlindFriendly), ...colors },
+    }),
+    [mode, colors, parent],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

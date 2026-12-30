@@ -32,16 +32,20 @@ vi.mock('@/platform/chrome', () => ({
 }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ withDownloadedRemoteMediaFile: vi.fn(), downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['ExternalLink','X','Copy','Search','WrapText','ListOrdered','ChevronLeft','ChevronRight','Ellipsis'].map(key => [key, () => null])));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('lucide-react-native', () => Object.fromEntries(['ExternalLink','X','Copy','Search','WrapText','ListOrdered','ChevronLeft','ChevronRight','Ellipsis','Minus','Plus'].map(key => [key, () => null])));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
-  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (make: any) => make(tokens.lightColors) };
+  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.lightColors }), ThemeOverrideProvider: ({ children }: any) => children, useThemedStyles: (make: any) => make(tokens.lightColors) };
 });
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('expo-file-system', () => ({ File: class {}, FileMode: { ReadOnly: 'read' } }));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
+vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined), removeItem: vi.fn(async () => undefined) },
+}));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: any) => visible ? children : null }));
 vi.mock('@/components/AppText', async () => {
@@ -91,6 +95,8 @@ vi.mock('react-native', async () => {
   }, children);
   return {
     Alert: { alert: vi.fn() },
+    BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
+    StatusBar: render('i'),
     Platform: { OS: 'android' },
     ScrollView: ({ children, testID, horizontal, contentContainerStyle }: any) => React.createElement('div', {
       'data-testid': testID,
@@ -245,6 +251,26 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it('adjusts reading options over the open text and closes them again', async () => {
+    const { container } = await renderPreview('json', 'summary.json', '{}');
+    const press = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const shown = (id: string) => container.querySelector(`[data-testid="readerDisplay.${id}"]`);
+    await press('[aria-label="message.readerDisplay.title"]');
+    expect(shown('reset')).toBeNull();
+    await press('[data-testid="readerDisplay.larger"]');
+    expect(shown('percent')?.textContent).toContain('115');
+    await press('[data-testid="readerDisplay.reset"]');
+    expect(shown('percent')?.textContent).toContain('100');
+    await press('[data-testid="readerDisplay.close"]');
+    expect(shown('panel')).toBeNull();
+    expect(container.textContent).toContain('{}');
+  });
+
+  it('offers no reading options while a page or diagram is rendered', async () => {
+    const { container } = await renderPreview('html', 'report.html', '<p>Report</p>');
+    expect(container.querySelector('[aria-label="message.readerDisplay.title"]')).toBeNull();
+  });
+
   it.each([
     ['html', 'report.html', 'Html'],
     ['markdown', 'notes.md', 'Markdown'],

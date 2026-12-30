@@ -893,5 +893,27 @@
     "replied": "回信",
     "toggle": "展開或收起「{{title}}」的回信",
     "openTask": "開啟任務"
+  },
+  "readerDisplay": {
+    "title": "閱讀選項",
+    "fontSize": "字號",
+    "smaller": "縮小字號",
+    "larger": "放大字號",
+    "lineSpacing": "行距",
+    "spacing": {
+      "compact": "緊湊",
+      "standard": "標準",
+      "relaxed": "寬鬆",
+      "loose": "超寬"
+    },
+    "background": "背景",
+    "palette": {
+      "theme": "跟隨主題",
+      "white": "純白",
+      "sepia": "米黃",
+      "green": "豆沙綠",
+      "night": "夜間"
+    },
+    "reset": "恢復預設"
   }
 }

@@ -2425,6 +2425,38 @@ const GENERATED_DEFAULTS = {
   "task-tag-white-check": {
     "light": "#525252",
     "dark": "#525252"
+  },
+  "reader-white-bg": {
+    "light": "#ffffff",
+    "dark": "#ffffff"
+  },
+  "reader-white-fg": {
+    "light": "#262626",
+    "dark": "#262626"
+  },
+  "reader-sepia-bg": {
+    "light": "#f5ecd9",
+    "dark": "#f5ecd9"
+  },
+  "reader-sepia-fg": {
+    "light": "#4a3b28",
+    "dark": "#4a3b28"
+  },
+  "reader-green-bg": {
+    "light": "#dcebd9",
+    "dark": "#dcebd9"
+  },
+  "reader-green-fg": {
+    "light": "#26382a",
+    "dark": "#26382a"
+  },
+  "reader-night-bg": {
+    "light": "#17181a",
+    "dark": "#17181a"
+  },
+  "reader-night-fg": {
+    "light": "#c8c8c4",
+    "dark": "#c8c8c4"
   }
 } as const;
 
@@ -3270,3 +3302,11 @@ registerColor('companion-black-cat-body', GENERATED_DEFAULTS["companion-black-ca
 registerColor('companion-black-cat-collar', GENERATED_DEFAULTS["companion-black-cat-collar"], 'Black cat avatar illustration: collar');
 registerColor('companion-black-cat-eyes', GENERATED_DEFAULTS["companion-black-cat-eyes"], 'Black cat avatar illustration: eyes');
 registerColor('companion-black-cat-outline', GENERATED_DEFAULTS["companion-black-cat-outline"], 'Black cat avatar illustration: contrast outline');
+registerColor('reader-white-bg', GENERATED_DEFAULTS["reader-white-bg"], '文件阅读器「纯白」底色');
+registerColor('reader-white-fg', GENERATED_DEFAULTS["reader-white-fg"], '文件阅读器「纯白」字色');
+registerColor('reader-sepia-bg', GENERATED_DEFAULTS["reader-sepia-bg"], '文件阅读器「米黄」底色');
+registerColor('reader-sepia-fg', GENERATED_DEFAULTS["reader-sepia-fg"], '文件阅读器「米黄」字色');
+registerColor('reader-green-bg', GENERATED_DEFAULTS["reader-green-bg"], '文件阅读器「豆沙绿」底色');
+registerColor('reader-green-fg', GENERATED_DEFAULTS["reader-green-fg"], '文件阅读器「豆沙绿」字色');
+registerColor('reader-night-bg', GENERATED_DEFAULTS["reader-night-bg"], '文件阅读器「夜间」底色');
+registerColor('reader-night-fg', GENERATED_DEFAULTS["reader-night-fg"], '文件阅读器「夜间」字色');

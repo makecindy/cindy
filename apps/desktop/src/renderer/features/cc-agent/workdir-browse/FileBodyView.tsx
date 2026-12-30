@@ -34,6 +34,8 @@ import {
   PlaintextEditor,
   type PlaintextEditorHandle,
 } from '@/components/markdown/PlaintextEditor';
+import { ReaderSurface } from '@/components/reader/ReaderSurface';
+import { useReaderEditorProps } from '@/hooks/useReaderDisplay';
 import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
@@ -165,6 +167,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 ) {
   const { t } = useTranslation();
   const saveFileShortcut = useAppShortcutDisplay('save-file');
+  const readerEditorProps = useReaderEditorProps();
   const bodyRootRef = useRef<HTMLDivElement>(null);
   const showContentSpinner = useDelayedFlag(content.kind === 'loading');
   const [editMode, setEditMode] = useState(false);
@@ -1263,7 +1266,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 </div>
               </div>
             )}
-            <div
+            <ReaderSurface
               className={editContainerCls}
               onContextMenu={(e) => {
                 if (!canEdit || !editMode) return;
@@ -1297,6 +1300,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 imageBaseDir={imageBaseDir}
                 imageRemoteOrigin={imageRemoteOrigin}
                 onScroll={handleEditorScroll}
+                {...readerEditorProps}
                 onPendingEditChange={
                   editMode
                     ? (pending) => {
@@ -1335,7 +1339,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                     : undefined
                 }
               />
-            </div>
+            </ReaderSurface>
           </div>
         }
       </div>
@@ -1688,7 +1692,7 @@ function CachedFileBody({
   }
   if (text !== null) {
     return (
-      <div className="h-full w-full overflow-auto">
+      <ReaderSurface className="h-full w-full overflow-auto text-foreground">
         {textTruncated && (
           <div className="px-6 pt-4">
             <div
@@ -1701,10 +1705,16 @@ function CachedFileBody({
             </div>
           </div>
         )}
-        <pre className="whitespace-pre-wrap break-words px-6 py-4 font-mono text-12 leading-relaxed text-foreground">
+        <pre
+          className="whitespace-pre-wrap break-words px-6 py-4 font-mono"
+          style={{
+            fontSize: 'calc(var(--text-12) * var(--reader-scale))',
+            lineHeight: 'calc(1.625 * var(--reader-leading))',
+          }}
+        >
           {text}
         </pre>
-      </div>
+      </ReaderSurface>
     );
   }
   if (!probed) {

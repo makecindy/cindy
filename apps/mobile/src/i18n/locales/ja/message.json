@@ -893,5 +893,27 @@
     "replied": "からの返信",
     "toggle": "「{{title}}」からの返信を開閉",
     "openTask": "タスクを開く"
+  },
+  "readerDisplay": {
+    "title": "表示オプション",
+    "fontSize": "文字サイズ",
+    "smaller": "文字を小さく",
+    "larger": "文字を大きく",
+    "lineSpacing": "行間",
+    "spacing": {
+      "compact": "狭い",
+      "standard": "標準",
+      "relaxed": "広め",
+      "loose": "広い"
+    },
+    "background": "背景",
+    "palette": {
+      "theme": "テーマ",
+      "white": "白",
+      "sepia": "セピア",
+      "green": "緑",
+      "night": "夜"
+    },
+    "reset": "デフォルトに戻す"
   }
 }

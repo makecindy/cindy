@@ -2423,6 +2423,38 @@
     "task-tag-white-check": {
       "light": "semantic.defaults.task-tag-white-check.light",
       "dark": "semantic.defaults.task-tag-white-check.dark"
+    },
+    "reader-white-bg": {
+      "light": "semantic.defaults.reader-white-bg.light",
+      "dark": "semantic.defaults.reader-white-bg.dark"
+    },
+    "reader-white-fg": {
+      "light": "semantic.defaults.reader-white-fg.light",
+      "dark": "semantic.defaults.reader-white-fg.dark"
+    },
+    "reader-sepia-bg": {
+      "light": "semantic.defaults.reader-sepia-bg.light",
+      "dark": "semantic.defaults.reader-sepia-bg.dark"
+    },
+    "reader-sepia-fg": {
+      "light": "semantic.defaults.reader-sepia-fg.light",
+      "dark": "semantic.defaults.reader-sepia-fg.dark"
+    },
+    "reader-green-bg": {
+      "light": "semantic.defaults.reader-green-bg.light",
+      "dark": "semantic.defaults.reader-green-bg.dark"
+    },
+    "reader-green-fg": {
+      "light": "semantic.defaults.reader-green-fg.light",
+      "dark": "semantic.defaults.reader-green-fg.dark"
+    },
+    "reader-night-bg": {
+      "light": "semantic.defaults.reader-night-bg.light",
+      "dark": "semantic.defaults.reader-night-bg.dark"
+    },
+    "reader-night-fg": {
+      "light": "semantic.defaults.reader-night-fg.light",
+      "dark": "semantic.defaults.reader-night-fg.dark"
     }
   },
   "retained": {

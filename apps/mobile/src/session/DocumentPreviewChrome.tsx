@@ -34,6 +34,15 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
                 },
               ]
             : []),
+          ...(p.onReadingOptions
+            ? [
+                {
+                  key: "reading",
+                  label: t("message.readerDisplay.title"),
+                  onPress: p.onReadingOptions,
+                },
+              ]
+            : []),
           {
             key: "share",
             label: t("files.preview.exportShare"),

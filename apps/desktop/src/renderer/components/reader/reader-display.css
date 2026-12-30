@@ -1,0 +1,91 @@
+:root {
+  --reader-base-text-14: var(--text-14);
+  --reader-base-text-16: var(--text-16);
+  --reader-base-text-18: var(--text-18);
+  --reader-base-text-20: var(--text-20);
+  --reader-base-code: var(--app-code-font-size);
+  --reader-host-fg: var(--msg-assistant-text);
+  --reader-host-muted: var(--text-secondary);
+  --reader-host-tool: var(--msg-tool-text);
+  --reader-host-border: var(--border-default);
+  --reader-host-block-bg: var(--msg-code-block-bg);
+  --reader-host-block-border: var(--msg-code-block-border);
+}
+
+.reader-surface-rendered {
+  --text-14: calc(var(--reader-base-text-14) * var(--reader-scale));
+  --text-16: calc(var(--reader-base-text-16) * var(--reader-scale));
+  --text-18: calc(var(--reader-base-text-18) * var(--reader-scale));
+  --text-20: calc(var(--reader-base-text-20) * var(--reader-scale));
+  --app-code-font-size: calc(var(--reader-base-code) * var(--reader-scale));
+  font-size: var(--text-14);
+  line-height: calc(1.6 * var(--reader-leading));
+}
+
+[data-reader-palette='white'] {
+  --reader-bg: var(--reader-white-bg);
+  --reader-fg: var(--reader-white-fg);
+}
+[data-reader-palette='sepia'] {
+  --reader-bg: var(--reader-sepia-bg);
+  --reader-fg: var(--reader-sepia-fg);
+}
+[data-reader-palette='green'] {
+  --reader-bg: var(--reader-green-bg);
+  --reader-fg: var(--reader-green-fg);
+}
+[data-reader-palette='night'] {
+  --reader-bg: var(--reader-night-bg);
+  --reader-fg: var(--reader-night-fg);
+}
+
+[data-reader-palette] {
+  --reader-muted: color-mix(in srgb, var(--reader-fg) 76%, var(--reader-bg));
+  --reader-border: color-mix(in srgb, var(--reader-fg) 22%, var(--reader-bg));
+  --reader-block: color-mix(in srgb, var(--reader-fg) 7%, var(--reader-bg));
+  --msg-assistant-text: var(--reader-fg);
+  --msg-blockquote-text: var(--reader-fg);
+  --text-secondary: var(--reader-muted);
+  --text-tertiary: var(--reader-muted);
+  --border-default: var(--reader-border);
+  --msg-table-border: var(--reader-border);
+  --msg-hr-border: var(--reader-border);
+  --msg-blockquote-border: var(--reader-border);
+  --msg-table-header-bg: var(--reader-block);
+  --md-table-bg: var(--reader-block);
+  background-color: var(--reader-bg);
+  color: var(--reader-fg);
+  color-scheme: light;
+}
+
+[data-reader-palette='night'] {
+  color-scheme: dark;
+}
+
+[data-reader-palette] .cm-editor,
+:root:not(.dark) .reader-surface-rendered[data-reader-palette],
+.reader-surface-rendered[data-reader-palette='night'] {
+  --msg-tool-text: var(--reader-muted);
+  --msg-code-block-bg: var(--reader-block);
+  --msg-code-block-border: var(--reader-border);
+}
+
+[data-reader-palette] :is(.cm-md-mermaid-card, .cm-md-carousel-card, .cm-md-table-menu),
+.reader-surface-rendered[data-reader-palette] div[class*='--msg-code-block-bg'],
+:root.dark .reader-surface-rendered[data-reader-palette]:not([data-reader-palette='night'])
+  pre[class*='--msg-code-block-bg'] {
+  --msg-assistant-text: var(--reader-host-fg);
+  --msg-blockquote-text: var(--reader-host-fg);
+  --text-secondary: var(--reader-host-muted);
+  --text-tertiary: var(--reader-host-muted);
+  --border-default: var(--reader-host-border);
+  --msg-tool-text: var(--reader-host-tool);
+  --msg-code-block-bg: var(--reader-host-block-bg);
+  --msg-code-block-border: var(--reader-host-block-border);
+  color: var(--reader-host-fg);
+}
+
+.reader-swatch {
+  background-color: var(--reader-bg, var(--surface));
+  color: var(--reader-fg, var(--text-primary));
+}

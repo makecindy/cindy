@@ -133,6 +133,14 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
               testID="filePreview.browser.source"
             />
         ) : null}
+            {p.onReadingOptions ? (
+              <Button
+                label={t("message.readerDisplay.title")}
+                systemImage="textformat.size"
+                onPress={p.onReadingOptions}
+                testID="filePreview.readingOptions"
+              />
+            ) : null}
             <Divider />
             <Button
               label={t(website ? "files.preview.browserCopyAddress" : "files.preview.copyPath")}

@@ -897,5 +897,27 @@
     "replied": "respondeu",
     "toggle": "Mostrar ou ocultar a resposta de “{{title}}”",
     "openTask": "Abrir tarefa"
+  },
+  "readerDisplay": {
+    "title": "Opções de leitura",
+    "fontSize": "Tamanho da fonte",
+    "smaller": "Diminuir a fonte",
+    "larger": "Aumentar a fonte",
+    "lineSpacing": "Entrelinha",
+    "spacing": {
+      "compact": "Compacta",
+      "standard": "Padrão",
+      "relaxed": "Ampla",
+      "loose": "Larga"
+    },
+    "background": "Fundo",
+    "palette": {
+      "theme": "Tema",
+      "white": "Branco",
+      "sepia": "Sépia",
+      "green": "Verde",
+      "night": "Noite"
+    },
+    "reset": "Restaurar padrão"
   }
 }

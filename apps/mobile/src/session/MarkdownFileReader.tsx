@@ -5,7 +5,12 @@ import { WebView } from 'react-native-webview';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 
-import { buildSelectableMarkdownHtml } from '@/session/selectableMarkdownHtml';
+import {
+  buildSelectableMarkdownCss,
+  buildSelectableMarkdownHtml,
+  type SelectableMarkdownHtmlOptions,
+} from '@/session/selectableMarkdownHtml';
+import { useReaderMetrics } from '@/session/readerMetrics';
 import {
   isAndroidLargeHtmlAllowedUrl,
   isAndroidLargeHtmlOriginUrl,
@@ -31,6 +36,27 @@ const MARKDOWN_READER_CSP = "default-src 'none'; script-src 'unsafe-inline'; sty
 function buildImageHydrateJs(rawUrl: string, resolution: MarkdownImageResolution): string {
   const uri = resolution.status === 'ready' ? resolution.uri : '';
   return `window.__cindyUpdateMarkdownImage&&window.__cindyUpdateMarkdownImage(${JSON.stringify(rawUrl)},${JSON.stringify(uri)},${JSON.stringify(resolution.status)});true;`;
+}
+
+export function buildMarkdownRestyleJs(css: string): string {
+  return `(function(){
+var style=document.querySelector('head > style');
+var root=document.getElementById('xdt-content');
+if(!style||!root)return;
+var anchor=null,offset=0;
+if(window.scrollY>0){
+  for(var i=0;i<root.children.length;i++){
+    var rect=root.children[i].getBoundingClientRect();
+    if(rect.bottom>0){anchor=root.children[i];offset=rect.height>0?rect.top/rect.height:0;break;}
+  }
+}
+style.textContent=${JSON.stringify(css)};
+if(anchor){
+  var next=anchor.getBoundingClientRect();
+  window.scrollBy(0,next.top-offset*next.height);
+}
+window.dispatchEvent(new Event('resize'));
+})();true;`;
 }
 
 export function MarkdownFileReader({
@@ -72,9 +98,8 @@ export function MarkdownFileReader({
     () => [{ key: 'xdtQuote', label: selectionQuoteMenuLabel() }],
     [t],
   );
-  const html = useMemo(() => buildSelectableMarkdownHtml(markdown, {
-    ...(imageSources ? { imageSources } : {}),
-    ...(interactiveImages ? { interactiveImages: true } : {}),
+  const { scale, leading } = useReaderMetrics();
+  const styleOptions = useMemo<SelectableMarkdownHtmlOptions>(() => ({
     borderColor: colors.border,
     chipColor: colors.surfaceChip,
     inlineCodeColor: colors.chatInlineCodeText,
@@ -91,8 +116,21 @@ export function MarkdownFileReader({
       string: colors.syntaxString,
     },
     textColor: colors.textPrimary,
-    ...(targetLine ? { targetLine } : {}),
-  }), [colors, imageSources, interactiveImages, markdown, targetLine]);
+    scale,
+    leading,
+  }), [colors, scale, leading]);
+  const styleOptionsRef = useRef(styleOptions);
+  styleOptionsRef.current = styleOptions;
+  const { html, styledWith } = useMemo(() => ({
+    styledWith: styleOptionsRef.current,
+    html: buildSelectableMarkdownHtml(markdown, {
+      ...styleOptionsRef.current,
+      ...(imageSources ? { imageSources } : {}),
+      ...(interactiveImages ? { interactiveImages: true } : {}),
+      ...(targetLine ? { targetLine } : {}),
+    }),
+  }), [imageSources, interactiveImages, markdown, targetLine]);
+  const appliedStyleRef = useRef(styledWith);
 
   const renderer = useWebViewLifetime(html);
   const handleFailure = useCallback(() => {
@@ -139,10 +177,22 @@ export function MarkdownFileReader({
     }
   }, []);
 
+  const flushStyle = useCallback(() => {
+    const next = styleOptionsRef.current;
+    if (!loadedRef.current || !webViewRef.current || appliedStyleRef.current === next) return;
+    appliedStyleRef.current = next;
+    webViewRef.current.injectJavaScript(buildMarkdownRestyleJs(buildSelectableMarkdownCss(next)));
+  }, []);
+
   useEffect(() => {
     loadedRef.current = false;
     appliedRef.current.clear();
-  }, [html, largeHtml.bootstrapUrl]);
+    appliedStyleRef.current = styledWith;
+  }, [html, styledWith, largeHtml.bootstrapUrl]);
+
+  useEffect(() => {
+    flushStyle();
+  }, [flushStyle, styleOptions]);
 
   useEffect(() => {
     flushResolvedImages(false);
@@ -155,8 +205,9 @@ export function MarkdownFileReader({
         appliedRef.current.clear();
         flushResolvedImages(true);
       }
+      flushStyle();
     });
-  }, [flushResolvedImages, interactiveImages, largeHtml.handleLoadEnd]);
+  }, [flushResolvedImages, flushStyle, interactiveImages, largeHtml.handleLoadEnd]);
 
   const onQuoteSelectionRef = useRef(onQuoteSelection);
   onQuoteSelectionRef.current = onQuoteSelection;
@@ -196,7 +247,7 @@ export function MarkdownFileReader({
           injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
           onRenderProcessGone={handleFailure}
           onContentProcessDidTerminate={handleFailure}
-          onLoadEnd={interactiveImages || largeHtml.bootstrapUrl ? handleLoadEnd : undefined}
+          onLoadEnd={handleLoadEnd}
           onError={largeHtml.bootstrapUrl ? largeHtml.handleError : undefined}
           onHttpError={largeHtml.bootstrapUrl ? largeHtml.handleHttpError : undefined}
           onMessage={onPageSwipe || onImagePress ? handleMessage : undefined}

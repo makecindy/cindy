@@ -15,6 +15,7 @@ import { Text, TextInput } from "@/components/AppText";
 import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
+import { useReaderMetrics } from "./readerMetrics";
 import { lowerSearchText } from "./textPreviewPages";
 
 const MAX_LINE_CHARACTERS = 4_096;
@@ -57,6 +58,11 @@ export function TextDocumentPreview({
   page?: TextDocumentPage;
 }) {
   const { colors } = useTheme();
+  const { scale, leading } = useReaderMetrics();
+  const textMetrics = {
+    fontSize: textStyles.bodySmall.fontSize * scale,
+    lineHeight: textStyles.bodySmall.lineHeight * scale * leading,
+  };
   const { t } = useTranslation();
   const [findOpen, setFindOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -111,7 +117,7 @@ export function TextDocumentPreview({
   }, [find?.activeRow, text]);
   const reader = (
     <LegendList
-      estimatedItemSize={20}
+      estimatedItemSize={textMetrics.lineHeight}
       ref={list}
       testID={testID}
       data={lines}
@@ -146,7 +152,9 @@ export function TextDocumentPreview({
                 textStyles.caption,
                 {
                   color: colors.textTertiary,
-                  minWidth: 40,
+                  fontSize: textStyles.caption.fontSize * scale,
+                  lineHeight: textMetrics.lineHeight,
+                  minWidth: 40 * scale,
                   paddingRight: spacing.sm,
                   textAlign: "right",
                 },
@@ -161,6 +169,7 @@ export function TextDocumentPreview({
               color: colors.textPrimary,
               fontFamily: monoFont,
               ...textStyles.bodySmall,
+              ...textMetrics,
               ...(wrap ? { flex: 1 } : {}),
             }}
           >

@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import {
   ChevronLeft,
   ChevronRight,
+  ALargeSmall,
   CodeXml,
   Copy,
   Ellipsis,
@@ -263,6 +264,13 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
                     : "files.preview.browserShowSource",
                 ),
                 action: p.onToggleSource,
+                disabled: false,
+              }] : []),
+              ...(p.onReadingOptions ? [{
+                id: "filePreview.readingOptions",
+                Icon: ALargeSmall,
+                label: t("message.readerDisplay.title"),
+                action: p.onReadingOptions,
                 disabled: false,
               }] : []),
               {

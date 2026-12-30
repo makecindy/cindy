@@ -893,5 +893,27 @@
     "replied": "membalas",
     "toggle": "Tampilkan atau sembunyikan balasan dari “{{title}}”",
     "openTask": "Buka Tugas"
+  },
+  "readerDisplay": {
+    "title": "Opsi baca",
+    "fontSize": "Ukuran font",
+    "smaller": "Perkecil font",
+    "larger": "Perbesar font",
+    "lineSpacing": "Jarak baris",
+    "spacing": {
+      "compact": "Rapat",
+      "standard": "Standar",
+      "relaxed": "Longgar",
+      "loose": "Lebar"
+    },
+    "background": "Latar belakang",
+    "palette": {
+      "theme": "Tema",
+      "white": "Putih",
+      "sepia": "Sepia",
+      "green": "Hijau",
+      "night": "Malam"
+    },
+    "reset": "Pulihkan default"
   }
 }

@@ -31696,5 +31696,26 @@
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",
     "return": "Revenir à la tâche d'origine"
+  },
+  "readerDisplay": {
+    "title": "Options de lecture",
+    "fontSize": "Taille du texte",
+    "smaller": "Réduire la taille du texte",
+    "larger": "Agrandir le texte",
+    "lineSpacing": "Interligne",
+    "spacing": {
+      "compact": "Serré",
+      "standard": "Standard",
+      "relaxed": "Aéré",
+      "loose": "Large"
+    },
+    "background": "Arrière-plan",
+    "palette": {
+      "theme": "Thème",
+      "white": "Blanc",
+      "sepia": "Sépia",
+      "green": "Vert",
+      "night": "Nuit"
+    }
   }
 }

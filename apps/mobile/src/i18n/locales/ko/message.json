@@ -893,5 +893,27 @@
     "replied": "회신",
     "toggle": "“{{title}}” 회신 펼치기/접기",
     "openTask": "작업 열기"
+  },
+  "readerDisplay": {
+    "title": "읽기 옵션",
+    "fontSize": "글자 크기",
+    "smaller": "글자 작게",
+    "larger": "글자 크게",
+    "lineSpacing": "줄 간격",
+    "spacing": {
+      "compact": "좁게",
+      "standard": "표준",
+      "relaxed": "넓게",
+      "loose": "아주 넓게"
+    },
+    "background": "배경",
+    "palette": {
+      "theme": "테마",
+      "white": "흰색",
+      "sepia": "세피아",
+      "green": "초록",
+      "night": "야간"
+    },
+    "reset": "기본값 복원"
   }
 }

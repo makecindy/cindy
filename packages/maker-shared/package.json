@@ -65,6 +65,7 @@
     "./file-preview": "./src/filePreview.ts",
     "./fork-request": "./src/forkRequest.ts",
     "./attachment-preview": "./src/attachmentPreview.ts",
+    "./reader-display": "./src/readerDisplay.ts",
     "./user-image-strip": "./src/userImageStrip.ts",
     "./fixtures": "./src/fixtures.ts",
     "./ui-mock": "./src/uiMock.ts",

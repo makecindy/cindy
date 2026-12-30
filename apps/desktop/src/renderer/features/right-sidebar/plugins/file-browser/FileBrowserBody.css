@@ -2,8 +2,8 @@
   padding: var(--space-5) var(--space-3) var(--space-24) var(--space-4) !important;
   max-width: none !important;
   margin: 0 !important;
-  font-size: 14px !important;
-  line-height: 1.6 !important;
+  font-size: calc(14px * var(--reader-scale, 1)) !important;
+  line-height: calc(1.6 * var(--reader-leading, 1)) !important;
 }
 
 .rsb-fbody-compact .cm-editor .cm-gutters {
@@ -57,8 +57,8 @@
 }
 
 .rsb-fbody-compact .cm-editor .cm-md-fence-line {
-  font-size: 13px !important;
-  line-height: 1.55 !important;
+  font-size: calc(13px * var(--reader-scale, 1)) !important;
+  line-height: calc(1.55 * var(--reader-leading, 1)) !important;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     'Liberation Mono', 'Courier New', monospace !important;
   font-feature-settings: normal !important;

@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 635,
+  "count": 643,
   "colors": [
     {
       "id": "surface",
@@ -3176,6 +3176,46 @@
       "id": "companion-black-cat-outline",
       "light": "#ebe1d4",
       "dark": "#ebe1d4"
+    },
+    {
+      "id": "reader-white-bg",
+      "light": "#ffffff",
+      "dark": "#ffffff"
+    },
+    {
+      "id": "reader-white-fg",
+      "light": "#262626",
+      "dark": "#262626"
+    },
+    {
+      "id": "reader-sepia-bg",
+      "light": "#f5ecd9",
+      "dark": "#f5ecd9"
+    },
+    {
+      "id": "reader-sepia-fg",
+      "light": "#4a3b28",
+      "dark": "#4a3b28"
+    },
+    {
+      "id": "reader-green-bg",
+      "light": "#dcebd9",
+      "dark": "#dcebd9"
+    },
+    {
+      "id": "reader-green-fg",
+      "light": "#26382a",
+      "dark": "#26382a"
+    },
+    {
+      "id": "reader-night-bg",
+      "light": "#17181a",
+      "dark": "#17181a"
+    },
+    {
+      "id": "reader-night-fg",
+      "light": "#c8c8c4",
+      "dark": "#c8c8c4"
     }
   ]
 }

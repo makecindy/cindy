@@ -324,8 +324,6 @@ const INLINE_SIZE_DEBT: Exemption[] = [
   }),
   inlineSizeDebt('src/renderer/components/chat/ModelLightbox.tsx', { 'fontSize …13': 1 }),
   inlineSizeDebt('src/renderer/components/markdown/codemirrorGithubTheme.ts', {
-    'fontSize …16': 1,
-    'fontSize …15': 1,
     'fontSize …13': 2,
     'fontSize …12': 2,
   }),

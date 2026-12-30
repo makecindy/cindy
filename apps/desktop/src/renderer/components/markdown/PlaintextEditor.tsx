@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -121,6 +121,8 @@ export interface PlaintextEditorProps {
   imageBaseDir?: string;
   imageRemoteOrigin?: RemoteMediaOrigin | null;
   onScroll?: (top: number, line: number | null, offset: number | null) => void;
+  colorMode?: 'light' | 'dark';
+  layoutKey?: string;
 }
 
 const LARGE_DOC_BYTES = 256 * 1024;
@@ -938,10 +940,13 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       imageBaseDir,
       imageRemoteOrigin = null,
       onScroll,
+      colorMode,
+      layoutKey,
     },
     ref,
   ) {
-    const isDarkMode = useIsDarkMode();
+    const appIsDark = useIsDarkMode();
+    const isDarkMode = colorMode ? colorMode === 'dark' : appIsDark;
     const { t, i18n: i18nInst } = useTranslation();
     const currentLocale = i18nInst.language;
     const editorChrome = getPlaintextEditorChrome(language);
@@ -1409,6 +1414,22 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         ],
       });
     }, [wordWrap, showLineNumbers, wrapCompartment, lineNumbersCompartment]);
+
+    const appliedLayoutKeyRef = useRef(layoutKey);
+    useLayoutEffect(() => {
+      if (appliedLayoutKeyRef.current === layoutKey) return;
+      appliedLayoutKeyRef.current = layoutKey;
+      const view = cmViewRef.current;
+      if (!view) return;
+      const line = scrollLineRef.current;
+      if (scrollTopRef.current > 0 && line !== null && line >= 1 && line <= view.state.doc.lines) {
+        view.dispatch({
+          effects: EditorView.scrollIntoView(view.state.doc.line(line).from, { y: 'start' }),
+        });
+      } else {
+        view.requestMeasure();
+      }
+    }, [layoutKey]);
 
     return (
       <div

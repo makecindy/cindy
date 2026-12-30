@@ -897,5 +897,27 @@
     "replied": "respondió",
     "toggle": "Mostrar u ocultar la respuesta de «{{title}}»",
     "openTask": "Abrir tarea"
+  },
+  "readerDisplay": {
+    "title": "Opciones de lectura",
+    "fontSize": "Tamaño de letra",
+    "smaller": "Reducir el tamaño de letra",
+    "larger": "Aumentar el tamaño de letra",
+    "lineSpacing": "Interlineado",
+    "spacing": {
+      "compact": "Compacto",
+      "standard": "Estándar",
+      "relaxed": "Amplio",
+      "loose": "Extra"
+    },
+    "background": "Fondo",
+    "palette": {
+      "theme": "Tema",
+      "white": "Blanco",
+      "sepia": "Sepia",
+      "green": "Verde",
+      "night": "Noche"
+    },
+    "reset": "Restaurar valores"
   }
 }

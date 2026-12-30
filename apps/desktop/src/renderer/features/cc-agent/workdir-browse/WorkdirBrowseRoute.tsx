@@ -71,6 +71,8 @@ import { FileBodyView, type FileBodyHandle } from './FileBodyView';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
 import { allowDocModeNavigation, isDocModeNavigationAllowed } from './lib/activeFileBodyHandle';
 import { FileTabsBar } from './FileTabsBar';
+import { ReaderDisplayMenu } from '@/components/reader/ReaderDisplayMenu';
+import { hasReaderDisplay } from './lib/readerContent';
 import { SessionTabsBar } from './SessionTabsBar';
 import { addTab as storeAddTab } from './lib/openTabsStore';
 import { saveSelectedFile } from './lib/selectedFileStore';
@@ -569,6 +571,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
             onBeforeClose={handleBeforeCloseFile}
             isChatRailCollapsed={railCollapse.collapsed}
             onToggleChatRail={railCollapse.toggle}
+            actions={hasReaderDisplay(selectedPath, content) ? <ReaderDisplayMenu className="h-6 w-6" /> : null}
           />
           <div className="min-h-0 flex-1">
             <FileBodyView

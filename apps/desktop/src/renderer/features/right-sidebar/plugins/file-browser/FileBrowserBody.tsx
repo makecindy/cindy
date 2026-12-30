@@ -24,7 +24,9 @@ import {
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
 import { TreeLoadErrorPlaceholder } from '@/features/cc-agent/workdir-browse/TreeLoadErrorPlaceholder';
+import { ReaderDisplayMenu } from '@/components/reader/ReaderDisplayMenu';
 import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
+import { hasReaderDisplay } from '@/features/cc-agent/workdir-browse/lib/readerContent';
 import {
   useFileTree,
   type DirEntry,
@@ -584,6 +586,11 @@ function FileBrowserBodyWithWorkdir({
             {t(renderingHtml ? 'chat.markdownRenderer.viewSourceFile' : 'ccAgent.workdirBrowse.previewFile')}
           </Button>
         )}
+        {(externalFile || !renderingHtml) && hasReaderDisplay(activeRelPath, activeContent) ? (
+          <span className={cn('inline-flex', !isHtmlFilePath(activeRelPath ?? '') && 'ml-auto')}>
+            <ReaderDisplayMenu />
+          </span>
+        ) : null}
       </div>
       <div className={cn('flex min-h-0 min-w-0 flex-1', stackedTree && 'flex-col')}>
         {!activeRelPath ? (

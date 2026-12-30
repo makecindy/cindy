@@ -18,6 +18,7 @@ export interface FilePreviewChromeProps {
   onCopyPath(): void;
   onAddToTask(): void;
   onToggleSource?: () => void;
+  onReadingOptions?: () => void;
   onMenuOpenChange?: (open: boolean, source?: 'rail') => void;
 }
 

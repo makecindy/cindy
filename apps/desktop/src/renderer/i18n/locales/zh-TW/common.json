@@ -31076,5 +31076,26 @@
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",
     "return": "返回原任務"
+  },
+  "readerDisplay": {
+    "title": "閱讀選項",
+    "fontSize": "字號",
+    "smaller": "縮小字號",
+    "larger": "放大字號",
+    "lineSpacing": "行距",
+    "spacing": {
+      "compact": "緊湊",
+      "standard": "標準",
+      "relaxed": "寬鬆",
+      "loose": "超寬"
+    },
+    "background": "背景",
+    "palette": {
+      "theme": "跟隨主題",
+      "white": "純白",
+      "sepia": "米黃",
+      "green": "豆沙綠",
+      "night": "夜間"
+    }
   }
 }
