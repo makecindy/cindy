@@ -1494,3 +1494,85 @@ test('S15: overlapping requestStop waits for in-flight recordCleanExit to settle
   assert.deepEqual(events, ['drain', 'record-enter', 'record-aborted', 'close']);
   attachment.dispose();
 });
+
+test('S16: async write EPIPE completing after detach routes through send callback to onAckError without altering settled shutdown state', async t => {
+  const unhandled = trackUnhandled(t);
+  class AsyncFailingIpcChannel extends EventEmitter implements WindowsShutdownIpcChannel {
+    connected = true;
+    throwSync = false;
+    readonly pendingCompletions: Array<() => void> = [];
+    send(_message: unknown, callback?: (error: Error | null) => void): boolean {
+      if (!this.connected) return false;
+      const err = Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' });
+      if (this.throwSync) throw err;
+      this.pendingCompletions.push(() => {
+        if (typeof callback === 'function') callback(err);
+        else this.emit('error', err);
+      });
+      return true;
+    }
+  }
+
+  const ch = new AsyncFailingIpcChannel();
+  const ackErrors: unknown[] = [];
+  const controllerErrors: unknown[] = [];
+  const closeDone = Promise.withResolvers<void>();
+  let cleanRecorded = 0;
+
+  const attachment = attachHostWindowsShutdown({
+    source: createIpcWindowsShutdownSource(ch, { onAckError: error => { ackErrors.push(error); } }),
+    isBarrierCurrent: () => true,
+    async drainHost() {},
+    async recordCleanExit(guard) {
+      guard.assertCanPublish();
+      cleanRecorded++;
+    },
+    closeHost() {
+      closeDone.resolve();
+    },
+    onError(error) {
+      controllerErrors.push(error);
+    },
+  });
+
+  ch.emit('message', { type: 'query', queryId: 'q-epipe', endsSession: false, replyId: 'r-q-epipe' });
+  for (let i = 0; i < 50 && ch.pendingCompletions.length < 1; i++) await tick();
+  assert.equal(ch.pendingCompletions.length, 1);
+
+  ch.emit('message', { type: 'confirm', queryId: 'q-epipe', replyId: 'r-c-epipe' });
+  await boundedWait(closeDone.promise, 'S16-close');
+  for (let i = 0; i < 50 && ch.pendingCompletions.length < 2; i++) await tick();
+  assert.equal(ch.listenerCount('error'), 0);
+  assert.equal(ch.pendingCompletions.length, 2);
+
+  while (ch.pendingCompletions.length > 0) ch.pendingCompletions.shift()!();
+  await tick();
+
+  assert.equal(ackErrors.length, 2);
+  assert.equal((ackErrors[0] as NodeJS.ErrnoException).code, 'EPIPE');
+  assert.equal((ackErrors[1] as NodeJS.ErrnoException).code, 'EPIPE');
+  assert.equal(controllerErrors.length, 0);
+  assert.equal(cleanRecorded, 1);
+  assert.equal(attachment.coordinator.lifecycle.phase(), 'drained');
+  assert.equal(attachment.coordinator.lifecycle.failureReason(), null);
+  assert.deepEqual(unhandled, []);
+
+  const syncCh = new AsyncFailingIpcChannel();
+  syncCh.throwSync = true;
+  const syncErrors: unknown[] = [];
+  const syncSource = createIpcWindowsShutdownSource(syncCh, { onAckError: error => { syncErrors.push(error); } });
+  const detachSync = syncSource.subscribe(async () => ({
+    accepted: true,
+    phase: 'querying',
+    allowShutdown: true,
+    blockReasonRequired: true,
+    cleanExitRecorded: false,
+    failureReason: null,
+  }));
+  syncCh.emit('message', { type: 'query', queryId: 'q-sync', endsSession: false, replyId: 'r-sync' });
+  for (let i = 0; i < 50 && syncErrors.length < 1; i++) await tick();
+  detachSync();
+  assert.equal(syncErrors.length, 1);
+  assert.equal((syncErrors[0] as NodeJS.ErrnoException).code, 'EPIPE');
+  assert.deepEqual(unhandled, []);
+});
