@@ -7403,7 +7403,7 @@ function startDeviceLink(): void {
   hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
 }
 
-async function disableShareAvailability(shareId: string) {
+async function disableShareAvailability(shareId: string, options?: { signal?: AbortSignal; background?: boolean }) {
   const owner = activeOwnerScopeKey();
   const check = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
@@ -7418,6 +7418,8 @@ async function disableShareAvailability(shareId: string) {
     body: {},
     beforeDispatch: check,
     authAdmission: () => { check(); return true; },
+    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.background ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
     timeoutMs: 15_000,
     cache: 'no-store',
     allowedRedactedErrorCodes: ['NOT_FOUND'],

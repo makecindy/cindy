@@ -26,7 +26,7 @@ export interface HostAvailabilityRevocationPorts {
   authApiBaseUrl(): string | null | undefined;
   serverApi: ReturnType<typeof createHostServerApi>;
   outboundFetch(input: Parameters<typeof fetch>[0], init: RequestInit, beforeDispatch: () => void): Promise<Response>;
-  disableShareAvailability(shareId: string): Promise<void>;
+  disableShareAvailability(shareId: string, options?: { signal?: AbortSignal; background?: boolean }): Promise<void>;
   assertWritable(): void;
   holdGeneration?(): number;
   runScoped?<T>(work: () => Promise<T>): Promise<T>;
@@ -99,7 +99,11 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
 
   const policy = createAvailabilityPolicy(async shareId => {
     assertWritable();
-    await ports.disableShareAvailability(shareId);
+    const activeSweep = sweepScope.getStore();
+    await ports.disableShareAvailability(
+      shareId,
+      activeSweep ? { signal: activeSweep.signal, background: true } : undefined,
+    );
     assertWritable();
   }, {
     assertWritable,

@@ -121,12 +121,13 @@ function setupFixture(t: TestContext, options: {
     memberResolveCalls: 0,
     identityCardCalls: 0,
     legacyDisableCalls: [] as string[],
+    legacyDisableOptions: [] as Array<{ signal?: AbortSignal; background?: boolean } | undefined>,
     relayRequests: [] as Array<{ url: string; method: string; body: unknown; auth: string | null; memberAuth: string | null; aborted: boolean }>,
     warnings: [] as Array<{ message: string; details?: Record<string, unknown> }>,
     onMemberResolve: null as ((check: () => void) => Promise<void> | void) | null,
     onIdentityCard: null as ((check: () => void) => Promise<void> | void) | null,
     onRelayFetch: null as ((url: string, init: RequestInit, beforeDispatch: () => void) => Promise<Response>) | null,
-    onLegacyDisable: null as ((shareId: string) => Promise<void>) | null,
+    onLegacyDisable: null as ((shareId: string, options?: { signal?: AbortSignal; background?: boolean }) => Promise<void>) | null,
   };
 
   const relayListeners = new Set<() => void>();
@@ -201,10 +202,11 @@ function setupFixture(t: TestContext, options: {
       if (state.onRelayFetch) return state.onRelayFetch(url, init, beforeDispatch);
       return Response.json({ routes: [] }, { status: 200 });
     },
-    async disableShareAvailability(shareId) {
+    async disableShareAvailability(shareId, options) {
       assertWritable();
       state.legacyDisableCalls.push(shareId);
-      if (state.onLegacyDisable) await state.onLegacyDisable(shareId);
+      state.legacyDisableOptions.push(options);
+      if (state.onLegacyDisable) await state.onLegacyDisable(shareId, options);
     },
     assertWritable,
     holdGeneration: () => state.holdGeneration,
@@ -326,6 +328,7 @@ test('relay failure preserves stale registrations, blocks setting write, and ret
   assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, true);
   assert.deepEqual(f.readRegistry(), { shares: {} });
   assert.ok(f.state.legacyDisableCalls.includes(LEGACY_SHARE_ID));
+  assert.equal(f.state.legacyDisableOptions.at(-1), undefined);
 });
 
 test('offline startup sweep does not block, keeps registrations, and clears them once relay reconnects', async t => {
@@ -551,6 +554,45 @@ test('brief profile hold and release mid-flight aborts stale sweep and preserves
   await f.revocation.whenIdle();
   assert.deepEqual(f.readRegistry(), { shares: {} });
   assert.ok(f.state.legacyDisableCalls.includes(LEGACY_SHARE_ID));
+  const sweepLegacyOptions = f.state.legacyDisableOptions.at(-1);
+  assert.equal(sweepLegacyOptions?.background, true);
+  assert.ok(sweepLegacyOptions?.signal instanceof AbortSignal);
+});
+
+test('background sweep forwards abort signal and background flag to legacy disableShareAvailability while interactive mutations stay foreground', async t => {
+  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: true, seedVault: false });
+  let releaseLegacy!: () => void;
+  let capturedSignal: AbortSignal | undefined;
+  let capturedBackground: boolean | undefined;
+  const started = new Promise<void>(resolve => {
+    f.state.onLegacyDisable = async (_shareId, options) => {
+      capturedSignal = options?.signal;
+      capturedBackground = options?.background;
+      resolve();
+      await new Promise<void>(r => { releaseLegacy = r; });
+    };
+  });
+
+  f.revocation.attachDeviceLink(f.link);
+  await started;
+  assert.equal(capturedBackground, true);
+  assert.ok(capturedSignal instanceof AbortSignal);
+  assert.equal(capturedSignal.aborted, false);
+
+  f.state.held = true;
+  f.state.holdGeneration += 1;
+  f.revocation.pause();
+  assert.equal(capturedSignal.aborted, true);
+
+  releaseLegacy();
+  await f.revocation.whenIdle();
+  assert.deepEqual(f.readRegistry(), { shares: { [LEGACY_SHARE_ID]: PROVIDER_ID } });
+
+  f.state.held = false;
+  f.state.onLegacyDisable = null;
+  await f.revocation.policy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => 'saved');
+  assert.equal(f.state.legacyDisableOptions.at(-1), undefined);
+  assert.deepEqual(f.readRegistry(), { shares: {} });
 });
 
 test('unauthenticated startup does not permanently drop sweep and clears registrations once auth becomes ready', async t => {
