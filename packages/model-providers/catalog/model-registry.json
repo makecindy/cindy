@@ -27339,7 +27339,6 @@
         "Qwen/Qwen3.8-27B",
         "Qwen/Qwen3.8-Flash-Next",
         "Qwen/Qwen4-35B-A3B",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017"
       ],
       "defaults": {

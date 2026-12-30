@@ -1844,24 +1844,6 @@
           }
         },
         {
-          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-          "name": "DeepSeek V4.1 Flash (1214)",
-          "contextWindow": 1048576,
-          "maxOutputTokens": 384000,
-          "supportsImageInput": true,
-          "engineOverrides": {
-            "pi": {
-              "reasoning": true,
-              "reasoningEfforts": [
-                "low",
-                "high",
-                "max"
-              ],
-              "reasoningDefaultEffort": "high"
-            }
-          }
-        },
-        {
           "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
           "name": "DeepSeek V4.1 Flash (1017)",
           "contextWindow": 1048576,

@@ -12,7 +12,6 @@ const modelIds = [
   'Qwen/Qwen3.8-27B',
   'Qwen/Qwen3.8-Flash-Next',
   'Qwen/Qwen4-35B-A3B',
-  'deepseek-ai/DeepSeek-V4.1-Flash-1214',
   'deepseek-ai/DeepSeek-V4.1-Flash-1017',
 ];
 
@@ -37,7 +36,6 @@ describe('ModelScope connection preset', () => {
     ['Qwen/Qwen3.8-27B', 991808, 131072, ['low', 'medium', 'xhigh'], 'medium'],
     ['Qwen/Qwen3.8-Flash-Next', 991808, 131072, ['low', 'medium', 'xhigh'], 'medium'],
     ['Qwen/Qwen4-35B-A3B', 991808, 262144, ['low', 'high', 'xhigh'], 'high'],
-    ['deepseek-ai/DeepSeek-V4.1-Flash-1214', 1048576, 384000, ['low', 'high', 'max'], 'high'],
     ['deepseek-ai/DeepSeek-V4.1-Flash-1017', 1048576, 384000, ['low', 'high', 'max'], 'high'],
   ] as const)('keeps the verified %s capabilities for Pi after catalog parsing', (id, contextWindow, maxOutputTokens, efforts, defaultEffort) => {
     expect(preset().runtimes.pi!.models.find(model => model.id === id)).toMatchObject({
