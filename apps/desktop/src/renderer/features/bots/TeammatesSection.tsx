@@ -1678,26 +1678,36 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       taskStatusOptions,
     );
 
+    const activeGroupUnread = entry.kind === 'group' && !entry.group.archived && unread;
+    const rawGroupUnreadCount = activeGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+
     let status = mergedStatus;
     let mentioned = rawMentioned;
+    let groupUnreadCount = 0;
+    let mutedUnread = false;
     if (entry.kind === 'group') {
+      const urgent = mergedStatus === 'awaiting' || mergedStatus === 'error';
       if (notificationMode === 'none') {
         status = 'idle';
         mentioned = false;
       } else if (notificationMode === 'mentions') {
-        if (unread && rawMentioned) {
-          status = 'unread';
+        if (activeGroupUnread && rawMentioned) {
+          status = urgent ? mergedStatus : 'unread';
           mentioned = true;
+          groupUnreadCount = rawGroupUnreadCount;
         } else {
-          status = 'idle';
+          status = urgent ? mergedStatus : 'idle';
           mentioned = false;
+          mutedUnread = activeGroupUnread;
         }
+      } else {
+        groupUnreadCount = rawGroupUnreadCount;
       }
     }
 
     const ordinaryWatchedGroupUnread = entry.kind === 'group'
       && notificationMode === 'all' && unread && !mentioned && status === 'unread';
-    const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+    const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? groupUnreadCount : 0;
 
     const taskHints: string[] = [];
     const awaitingCount = nestedSummary?.awaitingCount ?? 0;
@@ -1708,8 +1718,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       name,
       ...(entry.pinned ? [t('bots.list.pinned')] : []),
       ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
+      ...(groupUnreadCount > 0 ? [t('sidebar.teammateUnreadMessageCount', { count: groupUnreadCount })] : []),
       ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
-      ...(ordinaryWatchedGroupUnread ? [`${ordinaryUnreadCount}`] : []),
+      ...(mutedUnread ? [t('bots.groupChat.server.settings.notifications.mentions')] : []),
     ].join(' · ');
     return {
       entry,
@@ -1719,13 +1730,30 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       status,
       catStatus: entry.kind === 'group' ? status : companionCatTaskStatus(baseStatus, nestedSummary, taskStatusOptions),
       mentioned,
+      groupUnreadCount,
+      mutedUnread,
       ordinaryWatchedGroupUnread,
       ordinaryUnreadCount,
       label,
     };
   }) : [];
 
-  const ordinaryGroupUnreads = stripEntries.filter(item => item.ordinaryWatchedGroupUnread);
+  const stripSingleRow = !collapsed || collapsedAvatars;
+  const shownStripEntries = (() => {
+    if (!showIconStrip || stripEntries.length === 0) return [];
+    let shown = pickShownStripEntries(stripEntries, avatarRowCapacityForWidth(avatarRowWidth), stripSingleRow);
+    const pinnedCount = shown.filter((item) => item.entry.pinned).length;
+    if (stripSingleRow && pinnedCount > 0 && pinnedCount < shown.length) {
+      shown = pickShownStripEntries(
+        stripEntries,
+        avatarRowCapacityForWidth(avatarRowWidth, PIN_DIVIDER_EXTRA_PX),
+        stripSingleRow,
+      );
+    }
+    return shown;
+  })();
+  const hiddenStripEntries = showIconStrip ? stripEntries.filter((item) => !shownStripEntries.includes(item)) : [];
+  const ordinaryGroupUnreads = hiddenStripEntries.filter(item => item.ordinaryWatchedGroupUnread);
   const ordinaryGroupUnreadTotal = ordinaryGroupUnreads.reduce((sum, item) => sum + item.ordinaryUnreadCount, 0);
   const ordinaryGroupUnreadLabel = ordinaryGroupUnreadTotal > 0
     ? [
@@ -2328,32 +2356,25 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       {showIconStrip && iconChats.length > 0 ? (
         <div ref={setAvatarRowElement} className={cn('flex items-center gap-1 py-1 pr-0 pl-[22px]', collapsed && !collapsedAvatars ? 'flex-wrap' : 'flex-nowrap overflow-hidden')}>
           {(() => {
-            const singleRow = !collapsed || collapsedAvatars;
+            const singleRow = stripSingleRow;
             const entries = stripEntries;
-            let shown = pickShownStripEntries(entries, avatarRowCapacityForWidth(avatarRowWidth), singleRow);
-            const hasMixedPins = (list: typeof entries) => {
-              const pinnedCount = list.filter((item) => item.entry.pinned).length;
-              return pinnedCount > 0 && pinnedCount < list.length;
-            };
-            if (singleRow && hasMixedPins(shown)) {
-              shown = pickShownStripEntries(
-                entries,
-                avatarRowCapacityForWidth(avatarRowWidth, PIN_DIVIDER_EXTRA_PX),
-                singleRow,
-              );
-            }
+            const shown = shownStripEntries;
             const pinnedShown = shown.filter((item) => item.entry.pinned);
             const unpinnedShown = shown.filter((item) => !item.entry.pinned);
             const showPinDivider = singleRow && pinnedShown.length > 0 && unpinnedShown.length > 0;
-            const hidden = entries.filter((item) => !shown.includes(item));
-            const hiddenStrong = hidden.filter(item => !item.ordinaryWatchedGroupUnread);
-            const hiddenMentioned = hiddenStrong.some(item => item.mentioned);
-            const hiddenStatus = aggregateTeammateStatus(hiddenStrong.map(item => item.status));
-            const hiddenGroupAttention = hiddenMentioned;
+            const hidden = hiddenStripEntries;
+            const hiddenMentioned = hidden.some(item => item.mentioned);
+            const hiddenGroupUnreadTotal = hidden.reduce((sum, item) => sum + item.groupUnreadCount, 0);
+            const hiddenDirectUnread = hidden.some(item => item.entry.kind !== 'group' && item.status === 'unread');
+            const hiddenStatus = aggregateTeammateStatus(hidden.map(item => item.status));
+            const hiddenGroupAttention = hiddenMentioned || (hiddenStatus === 'unread' && hiddenGroupUnreadTotal > 0 && !hiddenDirectUnread);
 
-            const moreLabel = [`${t('bots.list.sectionExpand')} · +${hidden.length}`,
-              ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
-            const renderStripEntry = ({ entry, key, selected, status, catStatus, mentioned, label }: (typeof entries)[number]) => (
+            const moreLabel = [
+              `${t('bots.list.sectionExpand')} · +${hidden.length}`,
+              ...(hiddenGroupUnreadTotal > 0 ? [t('sidebar.teammateUnreadMessageCount', { count: hiddenGroupUnreadTotal })] : []),
+              ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
+            ].join(' · ');
+            const renderStripEntry = ({ entry, key, selected, status, catStatus, mentioned, groupUnreadCount, mutedUnread, label }: (typeof entries)[number]) => (
               <Tip key={key} text={label} side="bottom">
                 <button
                   type="button"
@@ -2447,7 +2468,13 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                         />
                       );
                     })()}
-                    <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} />
+                    <TeammateStatusDot
+                      status={status}
+                      mentioned={mentioned}
+                      group={entry.kind === 'group'}
+                      unreadCount={entry.kind === 'group' && groupUnreadCount > 0 ? groupUnreadCount : undefined}
+                      mutedUnread={mutedUnread}
+                    />
                   </span>
                 </button>
               </Tip>

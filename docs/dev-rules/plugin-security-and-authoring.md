@@ -27,3 +27,9 @@
 - 授权按当前账号隔离持久化（`plugin-forge-auto-consent.json`），双向绑定 `storagePart + canonicalSourceDir`；后续自动免弹窗前须同时校验既有已批准 receipt 的 `installOrigin === 'agent-forge'`、`!sourceChanged`、`runningEngineTurnCount === 0` 及源码目录一致，防止无关目录冒充同 `ghost_id` 静默覆盖。
 - 命中免确认仍生成带真实 `packageSha256` 与 `receiverApprovalToken` 指纹的 `mode: 'confirmed'` 决策，确保安装锁内 `assertGhostInstallConsent` 复核与 `verifyGhostPackageApproval` 全量能力写入不旁路；并发挂起的多张确认卡在首张落位后按 `allow` 信号收起并重读最新受体最多重试 1 次。
 - 卸载插件、换源覆盖或非 `agent-forge` 通道覆盖时自动清理对应记录；企业 OIDC 调试身份确认（`confirmForgeOidcInstall`）与工作目录外访问确认（`ghost_grant_confirm`）保持独立不豁免。
+
+## 媒体直调（`media_request`）中的 `image.edit`
+
+- `cindy.models: ["media_request"]` 覆盖 `image.edit`，已获准 `media_request` 的存量插件升级宿主后免重弹窗即可调用，旧宿主按不支持该操作返回 `INVALID_INPUT`；模型准入按 `image.edit` 能力过滤，计费与 `image.generate` 同口径并在提交前准备。
+- 同步 JSON Guide（`bodyEncoding` 缺省或为 `'json'`）由插件按 Guide 把参考图放进 `body`（禁止同时传 `files`），Host 仅校验模型、大小上限、计费并转发；异步 `image.edit` Guide 一律在准备计费与出站前拒绝并返回 `UNAVAILABLE`。
+- 同步 multipart Guide（`bodyEncoding === 'multipart'`）复用 `audio.transcribe` 同套受管媒体安全模型：普通表单字段置于 `body`（仅允许字符串、有限数字、布尔值，跳过 `null`/`undefined`，禁止嵌套对象、数组或与文件 `bodyField`/`formField` 重名），图片引用置于顶层 `files`（键为 Guide `multipartFiles[].bodyField`，值为 64 位十六进制受管媒体 hash 或按序排列的非空数组，严禁本地路径）。Host 仅解析当前插件有权访问的受管媒体，使用 `lstat`/`fstat` 文件身份校验与 `O_NOFOLLOW`、`isCurrent()` 复核与有界读取，`sniffMediaMime` 仅放行 `image/png`/`image/jpeg`/`image/webp`/`image/gif`，严格遵循 `multipartFiles` 映射（`formField`、`kind === 'image'`、`maxItems`）与多图顺序；走 Guide 的请求与响应大小分别受 `Math.min(128 MiB, maxRequestBytes)` 与 `Math.min(64 MiB, maxResponseBytes)` 约束（无 Guide 路径保持 32 MiB 默认上限），任何无效输入、越权、超限或状态失效均在准备计费和出站前拒绝。

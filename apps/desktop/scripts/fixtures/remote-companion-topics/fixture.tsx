@@ -72,6 +72,11 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
   if (channel === 'local-db:bots:dm-thread:list') return topics.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
     rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
     lastAssistantAt: Date.parse(topic.updatedAt), createdAt: 1 }));
+  if (channel === 'local-db:sessions:patch-meta') {
+    topics.find(topic => topic.id === args[0])!.title = args[1].title;
+    emit('remote-push', { deviceId: 'office', channel: 'local-db:sessions:patched', payload: { sessionId: args[0], patch: args[1] } });
+    return session(args[0]);
+  }
   if (channel === 'local-db:sessions:get') return session(args[0]);
   if (channel === 'local-db:sessions:get-many') return args[0].map(session);
   if (channel === 'local-db:messages:around-client-id') return chat.filter(row => row.id === args[1]).map(row => message('chat', row));

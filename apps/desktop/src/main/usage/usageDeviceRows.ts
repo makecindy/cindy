@@ -257,6 +257,7 @@ export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null 
       ...(isShortString(row.providerId) ? { providerId: row.providerId } : {}),
       ...(row.agentKind === 'acp' && isShortString(row.engineName) ? { engineName: row.engineName } : {}),
       ...(row.agentKind === 'acp' && row.acpMissingPrice === true ? { acpMissingPrice: true } : {}),
+      ...(row.agentKind === 'acp' && row.cacheUsageUnavailable === true ? { cacheUsageUnavailable: true } : {}),
       model: row.model,
       money,
       inputTokens: finiteNonNegative(row.inputTokens),

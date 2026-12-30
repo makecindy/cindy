@@ -14,11 +14,12 @@ export function buildAssistantRenderCard(sessionId: string, clientId: string, ca
     ghostId: card.ghostId,
     sessionId,
     html: sanitized.html,
+    updatedAt: Date.now(),
     height: Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, heightRaw)),
   };
   return {
     ok: true as const,
-    row: { ...shared, v: 1, updatedAt: Date.now() },
+    row: { ...shared, v: 1 },
     update: { ...shared, toolUseId: null, animatedHtml: null, turnCard: true },
   };
 }

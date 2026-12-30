@@ -356,4 +356,116 @@ describe('MacModifierShortcutListener start race', () => {
     expect(mocks.pendingCompilations).toHaveLength(2);
     listener.stop();
   });
+
+  it.each([
+    { code: 'MetaRight', key: 'Meta', modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false } },
+    { code: 'AltLeft', key: 'Alt', modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false } },
+    { code: 'ControlLeft', key: 'Control', modifiers: { meta: false, ctrl: true, alt: false, shift: false, fn: false } },
+    { code: 'Fn', key: 'Fn', modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: true } },
+  ] as const)(
+    'cancels single-modifier $code immediately when another key is pressed before release',
+    async ({ code, key, modifiers }) => {
+      const onTrigger = vi.fn();
+      const listener = new MacModifierShortcutListener({ onTrigger });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const starting = listener.setShortcut({
+          trigger: 'modifier',
+          code,
+          key,
+          modifiers,
+        });
+        await flush();
+        mocks.pendingCompilations[0]();
+        await flush();
+        mocks.stdoutDataHandlers[0]?.('{"type":"ready"}\n');
+        await expect(starting).resolves.toMatchObject({ ok: true });
+
+        const emitKeys = (keys: string[]) =>
+          mocks.stdoutDataHandlers[0]?.(`${JSON.stringify({ type: 'keys', keys })}\n`);
+
+        emitKeys([code]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start']);
+
+        emitKeys([code, 'KeyCode:8']);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        emitKeys([code]);
+        emitKeys([code, 'KeyCode:9']);
+        emitKeys([code]);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        emitKeys([code, 'KeyCode:8']);
+        emitKeys(['KeyCode:8']);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'tap']);
+
+        onTrigger.mockClear();
+        emitKeys([code]);
+        vi.advanceTimersByTime(500);
+        emitKeys([]);
+        expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+      } finally {
+        listener.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('cancels a held single modifier when another key is pressed before or after the hold threshold', async () => {
+    const onTrigger = vi.fn();
+    const listener = new MacModifierShortcutListener({ onTrigger });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const starting = listener.setShortcut({
+        trigger: 'modifier',
+        code: 'MetaRight',
+        key: 'Meta',
+        modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+      });
+      await flush();
+      mocks.pendingCompilations[0]();
+      await flush();
+      mocks.stdoutDataHandlers[0]?.('{"type":"ready"}\n');
+      await expect(starting).resolves.toMatchObject({ ok: true });
+
+      const emitKeys = (keys: string[]) =>
+        mocks.stdoutDataHandlers[0]?.(`${JSON.stringify({ type: 'keys', keys })}\n`);
+
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(200);
+      emitKeys(['MetaRight', 'KeyCode:8']);
+      vi.advanceTimersByTime(700);
+      emitKeys(['MetaRight']);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      onTrigger.mockClear();
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(500);
+      emitKeys(['MetaRight', 'KeyCode:8']);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      emitKeys(['MetaRight']);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'cancel']);
+
+      onTrigger.mockClear();
+      emitKeys(['MetaRight']);
+      vi.advanceTimersByTime(500);
+      emitKeys([]);
+      expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
+    } finally {
+      listener.stop();
+      vi.useRealTimers();
+    }
+  });
 });
