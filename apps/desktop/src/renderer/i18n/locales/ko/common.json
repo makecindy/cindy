@@ -12347,6 +12347,7 @@
         "server": "서버 오류입니다. 나중에 다시 시도하세요.",
         "network": "연결에 실패했습니다. 네트워크와 URL을 확인하세요."
       },
+      "headersUnreadable": "저장된 헤더를 이 기기에서 읽을 수 없습니다. 편집하여 헤더를 다시 입력하거나 이 서버를 삭제하세요.",
       "editAria": "편집",
       "deleteAria": "삭제",
       "addCustom": {
@@ -12372,6 +12373,7 @@
         "tokenSaved": "저장됨",
         "tokenHelp": "인증에 사용됩니다. Claude는 Authorization: Bearer 헤더로 전송하며, Codex는 Bearer 인증만 지원합니다.",
         "headers": "요청 헤더(선택)",
+        "headersUnreadableHelp": "저장된 헤더를 이 기기에서 읽을 수 없습니다. 새 헤더를 입력하고 저장하면 덮어써서 복구되며, 비워 두고 저장하면 기존 암호화 데이터가 유지됩니다.",
         "headerNamePlaceholder": "헤더 이름",
         "headerValuePlaceholder": "값",
         "addHeader": "헤더 추가",
@@ -15266,6 +15268,47 @@
   "bots": {
     "rosterLoadFailed": "동반자 목록을 불러오지 못했어요",
     "rosterReload": "동반자 다시 불러오기",
+    "decisions": {
+      "waiting_other": "{{count}}건이 결정을 기다립니다",
+      "allDone": "모두 결정했습니다",
+      "mainChat": "기본 대화",
+      "thisComputer": "이 컴퓨터",
+      "runsOn": "{{device}}에서 실행",
+      "recommended": "추천",
+      "condition": "조건을 추가할 수 있습니다",
+      "reply": "답변을 입력하세요",
+      "send": "보내기",
+      "deny": "허용 안 함",
+      "allowOnce": "이번만 허용",
+      "visual": "이미지를 보고 선택해야 합니다.",
+      "failed_other": "{{count}}건 오류",
+      "openTask": "작업 열기",
+      "openMain": "기본 대화 열기",
+      "recovered": "복구되었거나 이미 처리됨",
+      "problem": {
+        "interrupted": "도중에 중단되었습니다.",
+        "attention": "확인이 필요합니다.",
+        "blocked": "막혀 있어 확인이 필요합니다.",
+        "config": "설정이 부족해 아직 작업할 수 없습니다.",
+        "signIn": "모델 계정이 로그아웃되었거나 권한이 없습니다.",
+        "quota": "모델 사용 한도를 모두 썼습니다."
+      },
+      "openTopic": "원래 주제 보기",
+      "openToChoose": "이미지 보고 선택",
+      "offline": "해당 컴퓨터가 오프라인입니다. 다시 연결되면 처리하세요.",
+      "elsewhere": "다른 곳에서 처리됨",
+      "ended": "이미 종료되어 이 답변은 사용되지 않았습니다",
+      "allowed": "이번만 허용함",
+      "denied": "허용하지 않음",
+      "answered": "답변함: {{answer}}",
+      "unconfirmed": "전달되었는지 아직 확인되지 않았습니다. 원래 주제에서 결과를 확인하세요.",
+      "retry": "전달되지 않았습니다. 다시 누를 수 있습니다.",
+      "open": {
+        "complex": "원래 주제에서 처리해야 합니다.",
+        "long": "내용이 깁니다. 원래 주제에서 전체를 읽고 결정하세요.",
+        "unavailable": "지금은 내용을 불러올 수 없습니다. 원래 주제에서 확인하세요."
+      }
+    },
     "avatarStatus": {
       "awaiting": "확인 대기",
       "error": "확인 필요",
