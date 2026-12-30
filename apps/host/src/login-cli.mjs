@@ -16,7 +16,7 @@ import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRec
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
-import { hasLocalModeTransition, leaveLocalStartup, readsStartupChoice } from './auth/local-mode.ts';
+import { hasLocalModeTransition, persistHostSessionMode } from './auth/local-mode.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
@@ -288,7 +288,22 @@ export async function runLoginCommand(argv, io = {}) {
       if (cloudGuest) await initializeCloudHostAccess(userDataDir);
       await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
       const lease = { profile: fs.realpathSync.native(userDataDir), assertCurrent() {} };
-      const startupBefore = readsStartupChoice(userDataDir, lease);
+      const sessionPath = path.join(userDataDir, 'app-session.json');
+      const sessionStat = () => {
+        const stat = fs.lstatSync(sessionPath, { bigint: true, throwIfNoEntry: false });
+        return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+      };
+      const readStartup = () => {
+        try {
+          const value = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
+          const mode = value && !Array.isArray(value) && typeof value === 'object' ? value.activeMode ?? 'signed-out' : undefined;
+          if (mode !== 'signed-out' && mode !== 'cloud' && mode !== 'local') throw new Error('invalid startup mode');
+          return { mode, stat: sessionStat() };
+        } catch (error) {
+          return { mode: error?.code === 'ENOENT' ? 'signed-out' : undefined, stat: sessionStat() };
+        }
+      };
+      const startup = readStartup();
       const now = await (deps.readStatus ?? readHostProcessStatus)(userDataDir);
       serveLoginAdmission(now)(membership);
       if (now.running === true && now.runtime?.owner && !isGhostSkillProjectionBoundaryStableForOwner(membership.id)) {
@@ -319,12 +334,21 @@ export async function runLoginCommand(argv, io = {}) {
         } : undefined,
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
-      try {
-        if (!startupBefore || startupBefore === 'local') leaveLocalStartup(userDataDir, lease);
-        else if (hasLocalModeTransition(userDataDir) || readsStartupChoice(userDataDir, lease) === 'local')
-          err('Signed in, but Cindy Host switched to the local space meanwhile and stays in the local space. To use this account, stop Cindy Host and run cindy-host login again.');
+      if (startup.mode === 'local') {
+        try {
+          const unchanged = () => {
+            if (hasLocalModeTransition(userDataDir) || sessionStat() !== startup.stat)
+              throw new Error('Startup mode changed while signing in');
+          };
+          persistHostSessionMode(userDataDir, lease, 'cloud', unchanged);
+        } catch {
+          err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.');
+        }
+      } else if (startup.mode === undefined) {
+        err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.');
+      } else if (hasLocalModeTransition(userDataDir) || readStartup().mode === 'local') {
+        err('Signed in, but Cindy Host switched to the local space meanwhile and stays in the local space. To use this account, stop Cindy Host and run cindy-host login again.');
       }
-      catch { err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.'); }
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
     readSecret: label => readSecret(io, label),

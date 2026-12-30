@@ -534,6 +534,85 @@ test('CLI login still leaves the local space when a running Host without an acco
   assert.equal(diagnostics.some(line => /stays in the local space/.test(line)), false);
 });
 
+test('CLI login keeps a running Host that switched to the local space and back to the account during sign-in', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const session = path.join(profile, 'app-session.json');
+  const intent = path.join(profile, '.host-local-mode-transition.json');
+  let reads = 0;
+  await login({ readStatus: async () => {
+    if (++reads === 2) {
+      fs.writeFileSync(intent, '{}');
+      fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', hostMark: 'local' }));
+      fs.unlinkSync(intent);
+      fs.writeFileSync(session, JSON.stringify({ activeMode: 'cloud', hostMark: 'back-to-account' }));
+    }
+    return { running: true, runtime: { owner: null } };
+  } }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(records.has(AUTH_SESSION_KEY), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'cloud', hostMark: 'back-to-account' });
+  assert.doesNotMatch(diagnostics.join('\n'), /stays in the local space|startup mode could not be updated/);
+});
+
+test('CLI login keeps a running Host write made while the startup mode is being written', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const session = path.join(profile, 'app-session.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local' }));
+  const originalOpen = fs.openSync;
+  let injected = false;
+  fs.openSync = function (file, ...args) {
+    const fd = originalOpen.call(fs, file, ...args);
+    if (!injected && /app-session\.json\..*\.tmp$/.test(String(file))) {
+      injected = true;
+      fs.openSync = originalOpen;
+      fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', hostMark: 'during-write' }));
+    }
+    return fd;
+  };
+  t.after(() => { fs.openSync = originalOpen; });
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(injected, true);
+  assert.equal(records.has(AUTH_SESSION_KEY), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'local', hostMark: 'during-write' });
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
+test('CLI login keeps a local transition that starts while the startup mode is being written', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const session = path.join(profile, 'app-session.json');
+  const intent = path.join(profile, '.host-local-mode-transition.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local' }));
+  const originalOpen = fs.openSync;
+  let injected = false;
+  fs.openSync = function (file, ...args) {
+    const fd = originalOpen.call(fs, file, ...args);
+    if (!injected && /app-session\.json\..*\.tmp$/.test(String(file))) {
+      injected = true;
+      fs.openSync = originalOpen;
+      fs.writeFileSync(intent, '{}');
+    }
+    return fd;
+  };
+  t.after(() => { fs.openSync = originalOpen; });
+  await login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(injected, true);
+  assert.equal(records.has(AUTH_SESSION_KEY), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'local' });
+  assert.equal(fs.existsSync(intent), true);
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
 test('browser CLI login finishes with the address pasted from another device and never echoes it', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth();
