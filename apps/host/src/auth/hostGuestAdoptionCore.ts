@@ -23,6 +23,7 @@ import {
   claimLocalNativeProviderAuthWithoutTransfer, inspectLocalNativeProviderAuthTransfer, migrateLocalNativeProviderAuthBindings,
 } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
+import { hasPendingLocalProviderKeys } from '../../../desktop/src/main/secrets/localProviderKeyAdoption.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { wrapMigrationFs } from './local-profile-adoption.ts';
@@ -74,6 +75,7 @@ export interface HostGuestAdoptionCoordinatorPorts {
   readonly isOwnerDbOpen: (ownerId: string) => boolean;
   readonly assertWritableForClient: (ownerId: string) => void;
   readonly activateDeferredCloudRuntime: (ownerId: string) => Promise<void>;
+  readonly resumeStagedProviderKeys?: (ownerId: string, assertWritable: () => void) => Promise<void>;
   readonly adoptIntoEmptyOpenCloudRuntime?: (
     ownerId: string,
     runAdoption: (assertBoundaryWritable: () => void) => Promise<GuestAdoptionResolution>,
@@ -91,18 +93,46 @@ const isWritable = (assertWritable: () => void): boolean => {
 };
 const fail = (code: string, message: string): HostGuestAdoptionEnsureResult => ({ ready: false, error: { code, message } });
 
+const createGuardedMigrationDeps = (
+  userDataDir: string,
+  dbFilePrefix: string,
+  assertWritable: () => void,
+  migrationFs?: LocalProfileDataMigrationFs,
+): LocalProfileDataMigrationDeps => {
+  const baseDeps = createProductionLocalProfileDataMigrationDeps(userDataDir, dbFilePrefix, () => isWritable(assertWritable));
+  return {
+    ...baseDeps,
+    fs: wrapMigrationFs(migrationFs ?? baseDeps.fs, assertWritable),
+    hasExclusiveSourceAccess: () => isWritable(assertWritable),
+  };
+};
+
+export async function resumeStagedProviderKeyPublication(options: {
+  readonly userDataDir: string;
+  readonly dbFilePrefix?: string;
+  readonly ownerId: string;
+  readonly assertWritable: () => void;
+}): Promise<void> {
+  const { userDataDir, ownerId, assertWritable } = options;
+  const deps = createGuardedMigrationDeps(userDataDir, options.dbFilePrefix ?? BRAND_IDENTITY.dbFilePrefix, assertWritable);
+  try {
+    const claim = readLocalProfileDataOwner(deps);
+    if (claim.status !== 'claimed' || claim.ownerId !== ownerId) return;
+    const targetDb = localProfileDatabasePath(deps, ownerId);
+    if (!fs.existsSync(targetDb) || hasPendingLocalProfileDatabasePublication(ownerId, deps)) return;
+    if (hasPendingLocalProviderKeys(targetDb, ownerId)) await adoptLocalProfileDatabase(ownerId, deps);
+  } catch {
+    assertWritable();
+  }
+}
+
 export function createHostGuestAdoptionDeps(options: HostGuestAdoptionDepsOptions): GuestAdoptionCoreDeps {
   const { userDataDir, assertWritable } = options;
   const dbFilePrefix = options.dbFilePrefix ?? BRAND_IDENTITY.dbFilePrefix;
   const copyFiles = options.copyOwnerFiles ?? copyGuestOwnerFiles;
   const discardFiles = options.discardOwnerFiles ?? discardGuestOwnerFileCopies;
   const forgetFiles = options.forgetOwnerFiles ?? forgetGuestOwnerFileCopies;
-  const baseDeps = createProductionLocalProfileDataMigrationDeps(userDataDir, dbFilePrefix, () => isWritable(assertWritable));
-  const migrationDeps: LocalProfileDataMigrationDeps = {
-    ...baseDeps,
-    fs: wrapMigrationFs(options.migrationFs ?? baseDeps.fs, assertWritable),
-    hasExclusiveSourceAccess: () => isWritable(assertWritable),
-  };
+  const migrationDeps = createGuardedMigrationDeps(userDataDir, dbFilePrefix, assertWritable, options.migrationFs);
   const recordPath = (ownerId: string) => ownerScopedPath(userDataDir, ownerId, GUEST_ADOPTION_RECORD_FILE);
   return {
     guestOwnerId: LOCAL_PROFILE_DATA_OWNER_ID,
@@ -191,6 +221,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       ports.log?.info?.('opening clean cloud runtime without local adoption', { ownerId, reason });
       try { await ports.activateDeferredCloudRuntime(ownerId); }
       catch (error) {
+        if (ports.isAwaitingOwner(ownerId)) awaitingOwnerId = ownerId;
         ports.log?.warn?.('deferred clean cloud runtime activation failed', {
           ownerId, reason, error: error instanceof Error ? error.message : String(error),
         });
@@ -256,6 +287,12 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
         return { kind: 'failed', message: 'local profile owner marker is unreadable' };
       }
       const existingRecord = parseGuestAdoptionRecord(deps.readRecord(normalized));
+      if (!existingRecord) {
+        await (ports.resumeStagedProviderKeys
+          ?? ((id, writable) => resumeStagedProviderKeyPublication({
+            userDataDir: ports.getUserDataDir(), dbFilePrefix: ports.dbFilePrefix, ownerId: id, assertWritable: writable,
+          })))(normalized, assertWritable);
+      }
       let resolution: GuestAdoptionResolution;
       try {
         resolution = await resolveGuestAdoption(deps, normalized, undefined);
@@ -345,6 +382,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
           return fail(GUEST_ADOPTION_FAILED, GUEST_ADOPTION_FAILED_MESSAGE);
         }
         if (openResolution.kind === 'publication-recovery-failed') {
+          if (ports.isAwaitingOwner(normalized)) { awaitingOwnerId = normalized; recoveryPending = true; }
           return fail('DB_INIT_FAILED', 'unfinished local database publication could not be recovered');
         }
         ports.onDecisionSettled?.(normalized);
@@ -382,6 +420,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
       try {
         await ports.activateDeferredCloudRuntime(normalized);
       } catch (error) {
+        if (ports.isAwaitingOwner(normalized)) awaitingOwnerId = normalized;
         return fail('DB_INIT_FAILED', error instanceof Error ? error.message : String(error));
       }
       ports.onDecisionSettled?.(normalized);
@@ -417,6 +456,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
   readonly restoreAuth: () => void;
   readonly markAwaitingOnError: () => void;
   readonly runAdoption: () => Promise<T>;
+  readonly keepClosed?: (result: T) => boolean;
   readonly reopenRuntime: () => Promise<void>;
   readonly onReopened?: () => void;
 }): Promise<T> {
@@ -440,6 +480,10 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
       },
     });
     if (hasAdoptionError) throw adoptionError;
+    if (result !== undefined && ports.keepClosed?.(result)) {
+      ports.markAwaitingOnError();
+      return result;
+    }
     await ports.reopenRuntime();
     if (!result) throw new Error('local profile database adoption did not complete');
     return result;

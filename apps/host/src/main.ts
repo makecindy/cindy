@@ -5918,7 +5918,19 @@ const hostGuestAdoption = createHostGuestAdoptionCoordinator({
   isOwnerDbOpen: (ownerId) => activeOwner === ownerId && sessionStorage !== null,
   assertWritableForClient: (ownerId) => assertHostAdoptionWritable(ownerId),
   activateDeferredCloudRuntime: async (ownerId) => {
-    await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
+    try {
+      await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
+    } catch (error) {
+      if (runtime.state !== 'blocked' && runtime.state !== 'ready') {
+        await disposeOwnerRuntime().catch(() => hostLog.warn('Deferred cloud runtime cleanup deferred'));
+        if (account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown) {
+          runtime.state = 'awaiting-guest-adoption';
+          runtime.owner = ownerId;
+          runtime.storage = 'unopened';
+        }
+      }
+      throw error;
+    }
     startCloudRuntimeServices({ linuxCommands: true, recoverSkills: true });
   },
   adoptIntoEmptyOpenCloudRuntime: (ownerId, runAdoption) => {
@@ -5955,12 +5967,14 @@ const hostGuestAdoption = createHostGuestAdoptionCoordinator({
         runtime.storage = 'unopened';
       },
       runAdoption: () => runAdoption(() => assertHostAdoptionWritable(ownerId, true)),
+      keepClosed: result => result.kind === 'publication-recovery-failed',
       reopenRuntime: async () => {
         await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
         startCloudRuntimeServices({ linuxCommands: true });
       },
       onReopened: () => {
         if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+          void maybeAttachHostRemoteDaemon();
           hostLearn.recover();
           recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
           recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
