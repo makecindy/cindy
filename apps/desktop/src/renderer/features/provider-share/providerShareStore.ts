@@ -4,13 +4,16 @@ import {
   PROVIDER_METADATA_TRUST_MS,
   providerSharePickerState,
   readProviderMetadataContinuity,
+  scrubProviderShareLabel,
   type ProviderShareInvitation,
   type ProviderShareReceived,
 } from '@cindy/device-link';
 
 import {
+  type DeviceProvidersPayload,
   hasDeviceProvidersInterest,
   hasSubscriptionShareCatalog,
+  isCurrentShareCatalog,
   isSubscriptionShareCatalogStale,
 } from '@/hooks/useDeviceProviders';
 import { hasDeviceCapabilitiesInterest } from '@/hooks/useAgentCapabilities';
@@ -61,6 +64,7 @@ type ShareRegion = ProviderShareReceived['owner']['region'];
 const EMPTY_OWNER_SNAPSHOT: ReceivedSnapshot = { received: [], loaded: false };
 let receivedOwnerId: string | null = null;
 let receivedOwnerGeneration = 0;
+const labelChangedAt = new WeakMap<ProviderShareReceived, number>();
 const retiredReceivedOwnerKeys = new Set<string>();
 let receivedStarted = false;
 let unsubscribeCatalogPush: (() => void) | undefined;
@@ -351,6 +355,11 @@ function invalidateShareCatalogs(
     void refreshRemoteCatalogSnapshot(deviceId, revokedCatalog, { retireOnly: true }).catch(() => undefined);
   }
   for (const share of next) {
+    const prior = previousById.get(share.shareId);
+    if (prior && prior !== share) {
+      const since = prior.providerLabel === share.providerLabel ? labelChangedAt.get(prior) : performance.now();
+      if (since !== undefined) labelChangedAt.set(share, since);
+    }
     const deviceId = providerShareAgentDeviceId(share.shareId);
     if (pluginEngineKeyFromProviderId(share.providerId)) {
       if (providerSharePickerState(share) === 'available' && share.hostCapable
@@ -811,6 +820,26 @@ export function getReceivedProviderShare(shareId: string): ProviderShareReceived
 
 export function useProviderShareReceived(): ReceivedSnapshot {
   return useSyncExternalStore(subscribeReceived, getReceivedSnapshot, getReceivedSnapshot);
+}
+
+export function receivedSharesForDisplay(
+  shares: readonly ProviderShareReceived[],
+  catalogs: ReadonlyMap<string, DeviceProvidersPayload | null>,
+): readonly ProviderShareReceived[] {
+  if (shares !== getReceivedSnapshot().received
+    || !isDataOwnerGenerationCurrent({ dataOwnerId: receivedOwnerId, generation: receivedOwnerGeneration })) return shares;
+  return shares.map(share => {
+    if (share.status !== 'active' || !share.hostOnline || !share.hostCapable
+      || pluginEngineKeyFromProviderId(share.providerId)) return share;
+    const deviceId = providerShareAgentDeviceId(share.shareId);
+    const catalog = catalogs.get(deviceId);
+    if (!catalog || !isCurrentShareCatalog(deviceId, catalog, labelChangedAt.get(share) ?? -Infinity)) return share;
+    const provider = catalog.providers.find(entry => entry.id === share.providerId);
+    if (!provider?.name.trim()) return share;
+    const providerLabel = scrubProviderShareLabel(provider.name,
+      [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], share.providerLabel);
+    return providerLabel === share.providerLabel ? share : { ...share, providerLabel };
+  });
 }
 
 function subscribeInvitations(listener: () => void): () => void {
