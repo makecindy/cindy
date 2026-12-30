@@ -24,10 +24,14 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { decodeQrLoginUrl } from './sso'; export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia, taskLink} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
-  plugins: [{
+  plugins: nativeTestPlugins(),
+});
+
+function nativeTestPlugins() {
+  return [{
     name: 'native-test-ports',
     setup(b) {
       b.onResolve({ filter: /^(@ohos.security.cryptoFramework|@ohos.url|@ohos.systemDateTime|@ohos.util|\.\/cache|\.\/platform)$/ }, args => ({ path: args.path, namespace: 'port' }));
@@ -44,8 +48,8 @@ const bundled = await build({
           : 'export const {accountUrl,directoryUrl,relayUrl,relayFetch,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
       }));
     }
-  }]
-});
+  }];
+}
 
 test('companion profile actions reject blank required fields and provide confirmation fallbacks', async () => {
   globalThis.harmonyPorts = {};
@@ -577,19 +581,26 @@ test('a rejected or silent captcha can be retried without accepting stale result
   assert.equal(app.state.captchaFailed, false);
 });
 
-test('Harmony and the shared login parser agree on handoff data and optional device fields', async () => {
+test('Harmony and the shared login parser agree on handoff data and optional device fields', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
   const auth = await build({
-    entryPoints: [fileURLToPath(new URL('../../../packages/auth-client/src/qrLoginPayload.ts', import.meta.url))],
-    platform: 'node', bundle: true, format: 'esm', write: false,
+    stdin: {
+      contents: `
+        export { decodeQrLoginUrl as shared } from '../../../packages/auth-client/src/qrLoginPayload.ts';
+        export { decodeQrLoginUrl as harmony } from '../entry/src/main/ets/services/sso.js';
+      `,
+      resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+    },
+    platform: 'node', bundle: true, format: 'esm', write: false, plugins: nativeTestPlugins(),
   });
-  const shared = await import('data:text/javascript;base64,' + Buffer.from(auth.outputFiles[0].text).toString('base64'));
-  const harmony = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#qr-parity');
+  const { shared, harmony } = await import('data:text/javascript;base64,' + Buffer.from(auth.outputFiles[0].text).toString('base64'));
   const valid = { v: 1, k: 'h', r: 'cn', i: 'a'.repeat(16), t: 'b'.repeat(32) };
   for (const patch of [{}, { r: 'global', n: '电脑', p: 'darwin' }, { i: 'short' }, { t: 'short' },
     { n: 'x'.repeat(65) }, { p: 'x'.repeat(17) }, { k: 'unknown' }, { v: 2 }, { r: 'other' }]) {
     const uri = 'https://cindy.cn/app/login?cindy_login=' + Buffer.from(JSON.stringify({ ...valid, ...patch })).toString('base64url');
-    const reference = shared.decodeQrLoginUrl(uri);
-    const actual = harmony.decodeQrLoginUrl(uri);
+    const reference = shared(uri);
+    const actual = harmony(uri);
     assert.deepEqual(actual || null, reference && { id: reference.id, scanToken: reference.scanToken, region: reference.region });
   }
 });
