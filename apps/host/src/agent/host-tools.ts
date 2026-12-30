@@ -1,3 +1,4 @@
+import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
@@ -53,8 +54,12 @@ import { HELP_KNOWLEDGE } from '../../../desktop/src/main/maker-ipc/helpKnowledg
 import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
+import { createHostSubscriptionUsageTool, type HostSubscriptionUsageToolPorts } from './hostSubscriptionUsageToolCore.js';
 
-const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set([
+  'ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project',
+  'hibernate_task_worktree',
+]);
 
 interface Options {
   profileDir: string;
@@ -97,7 +102,10 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  asyncQuestions?: Pick<XdtHelperMcpDeps, 'askUserQuestionAsync' | 'manageUserQuestions'>;
+  subscriptionUsage?: Omit<HostSubscriptionUsageToolPorts, 'current' | 'deviceId' | 'withAccountDataAccess'>;
   imChannels?: Omit<HostImChannelMcpPorts, 'current' | 'profileHold' | 'getSession'>;
+  imOutbound?: HostImOutboundPorts;
   t(key: string): string;
 }
 
@@ -306,6 +314,39 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...options.asyncQuestions,
+      ...(options.subscriptionUsage
+        ? {
+            subscriptionUsage: createHostSubscriptionUsageTool({
+              ...options.subscriptionUsage,
+              current,
+              deviceId: options.deviceId,
+              isCallerBlocked: (sessionId: string) => {
+                if (options.subscriptionUsage!.isCallerBlocked) {
+                  if (options.subscriptionUsage!.isCallerBlocked(sessionId)) return true;
+                } else if (options.isSessionCallerBlocked?.(sessionId)) {
+                  return true;
+                }
+                const sessionInstanceId = options.getSession(sessionId)?.instanceId;
+                return readChannelToolScope({ sessionId, sessionInstanceId })?.requesterIsOwner === false;
+              },
+              withAccountDataAccess,
+            }),
+          }
+        : {}),
+      getSessionProject: readCurrentSessionProject,
+      sessionUrl: (rawId: string) => {
+        const sep = rawId.indexOf('::');
+        if (sep > 0) {
+          const targetDevice = rawId.slice(0, sep);
+          return buildSessionDeepLink(rawId.slice(sep + 2), {
+            deviceId: targetDevice && targetDevice !== 'local' ? targetDevice : undefined,
+          });
+        }
+        const selfDevice = options.deviceId?.();
+        return buildSessionDeepLink(rawId, { deviceId: selfDevice && selfDevice !== 'local' ? selfDevice : undefined });
+      },
+      logger: createLogger('host-xdt-helper'),
       ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
@@ -443,6 +484,9 @@ export function createHostToolService(options: Options) {
       })
     : null;
   if (imChannelMcps) providers.push(...imChannelMcps.providers);
+  if (imChannelMcps && options.imOutbound) {
+    providers.push(createHostImOutboundProvider(imChannelMcps.caller, options.imOutbound));
+  }
 
   services.replace(providers);
   return {
