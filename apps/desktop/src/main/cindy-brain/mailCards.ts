@@ -432,17 +432,19 @@ export class MailCardService {
     }
     if (!current()) return reject('stale-owner');
     const nextPendingPaths = pendingAttachmentPaths(nextDoc.records, this.deps.tempDir);
-    let otherPendingPaths: Set<string>;
-    try {
-      otherPendingPaths = this.deps.records.listPendingAttachmentPaths?.() ?? new Set();
-    } catch {
-      otherPendingPaths = new Set([...priorPendingPaths]);
-    }
     const nextKeys = new Set([...nextPendingPaths].map(stagedAttachmentIdentity));
-    const otherKeys = new Set([...otherPendingPaths].map(stagedAttachmentIdentity));
-    for (const file of [...priorPendingPaths]) {
-      const key = stagedAttachmentIdentity(file);
-      if (!nextKeys.has(key) && !otherKeys.has(key)) removeStagedAttachment(file, this.deps.tempDir);
+    const removedPaths = [...priorPendingPaths].filter(file => !nextKeys.has(stagedAttachmentIdentity(file)));
+    if (removedPaths.length) {
+      let otherPendingPaths: Set<string>;
+      try {
+        otherPendingPaths = this.deps.records.listPendingAttachmentPaths?.() ?? new Set();
+      } catch {
+        otherPendingPaths = new Set([...priorPendingPaths]);
+      }
+      const otherKeys = new Set([...otherPendingPaths].map(stagedAttachmentIdentity));
+      for (const file of removedPaths) {
+        if (!otherKeys.has(stagedAttachmentIdentity(file))) removeStagedAttachment(file, this.deps.tempDir);
+      }
     }
     return { ok: true };
   }

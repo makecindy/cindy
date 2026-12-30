@@ -25,6 +25,7 @@ function fixture(options: {
   kvMaxBytes?: number;
   recordLimits?: Partial<MailRecordPruneLimits>;
   tempDir?: () => string;
+  onPendingScan?: () => void;
 } = {}) {
   const rows = new Map<string, GhostCardRow>();
   const recordDocs = new Map<string, MailDraftRecordDocument>();
@@ -45,6 +46,7 @@ function fixture(options: {
       recordDocs.delete(id);
     },
     listPendingAttachmentPaths: () => {
+      options.onPendingScan?.();
       const paths = new Set<string>();
       for (const doc of recordDocs.values()) {
         for (const record of Object.values(doc.records)) {
@@ -685,4 +687,24 @@ it('keeps staged snapshots referenced with different filename casing', async () 
   store.write('gmail', doc(gmail));
   store.remove('gmail');
   expect(fs.existsSync(upperPath)).toBe(true);
+});
+
+it('skips the owner-wide pending-reference scan when no staged removal candidates exist', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  let scans = 0;
+  const f = fixture({ tempDir: () => tempRoot, onPendingScan: () => { scans += 1; } });
+  const dir = path.join(stagedOwnerDir(tempRoot), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
+  fs.writeFileSync(file, 'bytes');
+  const base = { account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: base } }, () => true)).toEqual({ ok: true });
+  expect(scans).toBe(0);
+  const withPending = { ...base, pendingAttachments: [{ path: file }] };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: withPending } }, () => true)).toEqual({ ok: true });
+  expect(scans).toBe(0);
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: base } }, () => true)).toEqual({ ok: true });
+  expect(scans).toBe(1);
+  expect(fs.existsSync(file)).toBe(false);
 });
