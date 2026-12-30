@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import {
   codexToolOutputText,
@@ -767,10 +768,16 @@ function stripSkillArguments(text: string): string {
 }
 
 function stripSkillFrontmatter(text: string): string {
-  const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
-  if (!match || !/^(?:name|description):[ \t]*/m.test(match[1])) return text;
-  const body = text.slice(match[0].length).trim();
-  return body || text;
+  if (!/^---[ \t]*\n/.test(text)) return text;
+  try {
+    const parsed = parseFrontmatterDocument(text);
+    if (!isRecord(parsed.data)) return text;
+    if (!('name' in parsed.data) && !('description' in parsed.data)) return text;
+    const body = parsed.content.trim();
+    return body || text;
+  } catch {
+    return text;
+  }
 }
 
 function normalizeSkillContent(text: string): string {
@@ -808,8 +815,11 @@ function looksLikeSkillContent(text: string): boolean {
   return /Base directory for this skill:/i.test(text) || /<skill(?:\s+name="[^"]+")?>/i.test(text);
 }
 
-function isCindyManagedSkillPath(skillPath: string | null): boolean {
-  return Boolean(skillPath && /(?:^|[\\/])managed-agent-skills[\\/]cindy(?:[\\/]|$)/i.test(skillPath));
+function isCindyBuiltInSkillPath(skillPath: string | null): boolean {
+  return Boolean(
+    skillPath
+    && /(?:^|[\\/])(?:managed-agent-skills[\\/]cindy|shared-system-skills)(?:[\\/]|$)/i.test(skillPath),
+  );
 }
 
 function pendingSkillForContent(
@@ -819,9 +829,9 @@ function pendingSkillForContent(
   const parts = parseSkillContent(text);
   const skillName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
   if (skillName) {
-    const candidates = isCindyManagedSkillPath(parts.skillPath)
+    const candidates = isCindyBuiltInSkillPath(parts.skillPath)
       ? [`cindy:${skillName}`, skillName]
-      : [skillName, `cindy:${skillName}`];
+      : [skillName];
     for (const candidate of candidates) {
       for (const pending of pendingSkillTools.values()) {
         if (pending.skillName === candidate) return pending;
