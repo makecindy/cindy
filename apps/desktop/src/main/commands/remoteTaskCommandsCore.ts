@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { TaskArchivePreview, TaskArchiveProtection, TaskArchiveSettings } from '../../shared/taskManagement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import type { CommandTask } from './commandTask.js';
 
 export type OperationCheck = () => void;
 const operations = new AsyncLocalStorage<OperationCheck>();
@@ -26,10 +27,32 @@ export async function runDeviceCommand<T>(
   check: OperationCheck,
   authorize: (cwd: string) => Promise<{ allowed: boolean; workingDir?: string }>,
   execute: (command: { cmdLine: string; cwd: string }) => Promise<T>,
+  tasks?: {
+    read(sessionId: string): Promise<CommandTask | null>;
+    runSsh?(
+      command: { cmdLine: string; cwd: string | null; hostId: string },
+      assertCurrent: OperationCheck,
+    ): Promise<T>;
+  },
 ) {
   check();
   const input = requireObject(raw, 'input');
   const cmdLine = requireString(input.cmdLine, 'cmdLine').trim();
+  if (input.sessionId !== undefined) {
+    const task = await tasks?.read(requireString(input.sessionId, 'sessionId'));
+    check();
+    if (!task) throwIpcError('PRECONDITION_FAILED', 'task record is unavailable; command was not run');
+    if (task.remoteHostId) {
+      if (!tasks?.runSsh)
+        throwIpcError('UNSUPPORTED_CAPABILITY', '/cmd is not supported for SSH tasks on this device');
+      const output = await tasks.runSsh(
+        { cmdLine, cwd: task.workingDir, hostId: task.remoteHostId },
+        check,
+      );
+      check();
+      return output;
+    }
+  }
   const cwd = requireString(input.cwd, 'cwd');
   const result = await authorize(cwd);
   if (!result.allowed) throwIpcError('INVALID_PARAMS', `working directory not allowed: ${cwd}`);

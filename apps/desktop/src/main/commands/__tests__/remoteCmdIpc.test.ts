@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
       | { allowed: false; reason: 'invalid' | 'not-found' | 'not-directory' | 'unavailable' | 'timeout' }
     > => ({ allowed: true, source: 'filesystem' }),
   ),
+  readTask: vi.fn(),
+  runSsh: vi.fn(async () => ({ stdout: 'ssh' })),
   runShellCommand: vi.fn(async (opts: { cmdLine: string; cwd: string }) => ({
     cmdLine: opts.cmdLine,
     cwd: opts.cwd,
@@ -34,6 +36,7 @@ vi.mock('../../logger.js', () => ({
 vi.mock('../../device-link/remote-workdir-guard.js', () => ({
   checkRemoteWorkingDir: h.checkWorkingDir,
 }));
+vi.mock('../commandTask.js', () => ({ readCommandTask: h.readTask }));
 vi.mock('../builtins.js', () => ({
   runShellCommand: h.runShellCommand,
 }));
@@ -50,7 +53,8 @@ beforeEach(() => {
   h.checkWorkingDir.mockReset();
   h.checkWorkingDir.mockResolvedValue({ allowed: true, source: 'filesystem' });
   h.runShellCommand.mockClear();
-  registerRemoteCmdIpc();
+  h.runSsh.mockClear();
+  registerRemoteCmdIpc(h.runSsh as never);
 });
 
 describe('desktop-cmd:run handler', () => {
@@ -101,6 +105,21 @@ describe('desktop-cmd:run handler', () => {
 
   it('非法入参形状(缺 cwd)→ INVALID_PARAMS', async () => {
     await expect(invokeHandler({ cmdLine: 'ls' })).rejects.toThrow(/\[INVALID_PARAMS\]/);
+    expect(h.runShellCommand).not.toHaveBeenCalled();
+  });
+
+  it('runs an SSH task on its SSH host from the stored record', async () => {
+    h.readTask.mockResolvedValueOnce({ workingDir: '/srv/app', remoteHostId: 'box' });
+    expect(await invokeHandler({ cmdLine: 'ls', cwd: '/known/dir', sessionId: 's' })).toEqual({ stdout: 'ssh' });
+    expect(h.runSsh).toHaveBeenCalledWith({ cmdLine: 'ls', cwd: '/srv/app', hostId: 'box' }, expect.any(Function));
+    expect(h.runShellCommand).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the task record is unavailable', async () => {
+    h.readTask.mockResolvedValueOnce(null);
+    await expect(invokeHandler({ cmdLine: 'ls', cwd: '/known/dir', sessionId: 's' })).rejects.toThrow(
+      /PRECONDITION_FAILED/,
+    );
     expect(h.runShellCommand).not.toHaveBeenCalled();
   });
 });
