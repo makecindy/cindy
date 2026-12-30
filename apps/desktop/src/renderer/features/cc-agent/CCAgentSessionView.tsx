@@ -8540,6 +8540,7 @@ function CCAgentSessionContent({
                       reportedOnly={pluginEngineTask}
                       isRunning={agentStatus.isRunning}
                       sessionId={confirmedSessionId}
+                      useSavedTaskRoute={!agentSwitchIntent && !remoteDeviceId && !contextAgentDeviceId && !session?.remoteHostId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={providersContextValue}
                       agentDeviceId={contextAgentDeviceId}
