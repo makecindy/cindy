@@ -166,16 +166,20 @@ describe('teammate PDF attachments', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('issues and resolves a PDF through a stable linked workspace ancestor', async () => {
+  it('checks a stable linked workspace ancestor under platform pinning rules', async () => {
     const parent = path.join(root, 'real-parent');
     const alias = path.join(root, 'parent-alias');
     await fs.mkdir(path.join(parent, 'ws'), { recursive: true });
     await fs.writeFile(path.join(parent, 'ws', 'report.pdf'), pdf);
-    await fs.symlink(parent, alias);
+    await fs.symlink(parent, alias, process.platform === 'win32' ? 'junction' : 'dir');
     for (const base of [parent, alias]) {
       const issued = await issueAttachmentRef({
         ...target, source: { kind: 'workspace', workingDir: path.join(base, 'ws'), path: 'report.pdf' },
       });
+      if (process.platform === 'win32' && base === alias) {
+        expect(issued).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+        continue;
+      }
       if (!issued.ok) throw new Error(issued.errorCode);
       expect(await resolveAttachmentRefs({ ...target, refs: [issued.ref] })).toMatchObject({
         ok: true, files: [{ bytes: pdf }],
