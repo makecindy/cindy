@@ -656,6 +656,24 @@ it("keeps Auto on a relay that showed a picture after reconnecting", async () =>
   h.api.stop();
 });
 
+it.each(["disconnected", "failed"])("retries the relay after a shown picture is %s, and frees Auto only when that retry cannot connect", async (state) => {
+  const h = routedViewer("auto");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs.slice(0, 2));
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs);
+  h.change(state);
+  await vi.advanceTimersByTimeAsync((state === "disconnected" ? net.disconnectedMs : 0) + net.retryMs[0]);
+  expect(h.latest("fallback")).toMatchObject({ reason: state === "failed" ? "transport" : "disconnected" });
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east"]);
+  await vi.advanceTimersByTimeAsync(net.connectMs + net.retryMs[1]);
+  expect(h.latest("fallback")).toMatchObject({ reason: "connect-timeout" });
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east", "auto-east"]);
+  h.api.stop();
+});
+
 it("starts counting again when a missing picture on another route comes in between", async () => {
   const h = routedViewer("auto", undefined, false, (attempt) => attempt !== 1);
   await h.api.start();
@@ -674,7 +692,7 @@ it.each([
   ["first-frame-timeout", "relay"],
   ["host", "relay"],
   ["answer-timeout", "relay"],
-] as const)("chooses the next Auto route after the relay ends with %s: %s", (reason, next) => {
+] as const)("chooses the next Auto route after a relay that never showed a picture ends with %s: %s", (reason, next) => {
   const route = new MobileVideoRoute();
   const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
   for (let i = 0; i < 2; i++) {

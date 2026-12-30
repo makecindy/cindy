@@ -18,6 +18,7 @@ export class MobileVideoRoute {
   private chosen: RemoteDesktopConnectionRoute | null = null;
   private directAttempted = false;
   private directWithoutPicture = 0;
+  private relayShowedPicture = false;
   private preference: MobileVideoPreference = "auto";
 
   get current() {
@@ -76,8 +77,10 @@ export class MobileVideoRoute {
     const connectionFailed = CONNECTION_FAILURES.has(reason);
     if (noPicture && this.chosen === "direct" && this.preference !== "direct")
       this.directWithoutPicture++;
-    else if (connectionFailed && this.chosen === "relay") this.directWithoutPicture = 0;
+    else if (connectionFailed && this.chosen === "relay" && !this.relayShowedPicture)
+      this.directWithoutPicture = 0;
     else this.forgetMissingPicture();
+    this.relayShowedPicture = false;
     if (noPicture && (this.chosen !== "direct" || !this.directShowsNothing)) {
       this.chosen = null;
       this.automatic.rebuild();
@@ -93,6 +96,7 @@ export class MobileVideoRoute {
   }
 
   pictureShown() {
+    if (this.chosen === "relay") this.relayShowedPicture = true;
     this.forgetMissingPicture();
   }
 
@@ -102,6 +106,7 @@ export class MobileVideoRoute {
 
   rebuild() {
     this.chosen = null;
+    this.relayShowedPicture = false;
     this.forgetMissingPicture();
     this.automatic.rebuild();
   }
@@ -111,6 +116,7 @@ export class MobileVideoRoute {
     this.recovery = "none";
     this.directAttempted = false;
     this.directWithoutPicture = 0;
+    this.relayShowedPicture = false;
     this.automatic.restart();
   }
 }
