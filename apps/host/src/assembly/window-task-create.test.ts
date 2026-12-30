@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -190,7 +190,9 @@ async function fixture(context: TestContext) {
     directories: fs.existsSync(path.join(repo, '.cindy-worktrees')) ? fs.readdirSync(path.join(repo, '.cindy-worktrees')) : [],
     branches: git('branch', '--format=%(refname:short)').trim(),
   });
-  return { root, repo, git, db: db.db, state, hooks, outcomes, route, createSession, connect, post, folder, rows, residue, published, attempts,
+  const leaseRoots = [path.join(profile, 'worktree-runtime-leases'), path.join(root, 'app-data', 'Cindy', 'shared-worktree-runtime-leases')];
+  fs.mkdirSync(path.join(profile, '.dev-instances'), { recursive: true });
+  return { root, repo, leaseRoots, git, db: db.db, state, hooks, outcomes, route, createSession, connect, post, folder, rows, residue, published, attempts,
     reclaim: () => reclaimUnfinishedWindowTasks(worktreeWrites),
     hold() { state.held = true; state.generation++; },
     resume() { state.held = false; for (const listener of writable) listener(); } };
@@ -366,6 +368,52 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     assert.deepEqual(f.published, []);
   });
 }
+
+test('a plugin worktree kept by an unconfirmed checkout cleanup is reclaimed once the holder of its checkout lease is gone', {
+  timeout: 60_000, skip: process.platform === 'win32' && 'the unconfirmed cleanup is injected through the POSIX process group check',
+}, async context => {
+  const f = await fixture(context);
+  const { window } = await f.connect();
+  const page = window(), id = randomUUID();
+  const body = { id, ...ENGINE, workingDir: f.repo, localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
+  const marker = path.join(f.root, 'checking-out');
+  slowCheckout(f, marker, 'setTimeout(() => {}, 20_000);');
+  const kill = process.kill.bind(process);
+  const groupAlive = context.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
+    if (signal === 0 && pid < 0) return true;
+    return kill(pid, signal);
+  });
+  const refused = assert.rejects(page.create(body));
+  await context.waitFor(() => assert.ok(fs.existsSync(marker)), { timeout: 15_000 });
+  page.close();
+  await refused;
+  await assert.rejects(f.attempts[0]);
+  groupAlive.mock.restore();
+  const [outcome] = f.outcomes;
+  assert.ok(outcome?.ok === false && outcome.recoverable === true && outcome.cleanupUnconfirmed === true, JSON.stringify(f.outcomes));
+  const leases = () => f.leaseRoots.flatMap(dir => fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter(name => name.endsWith('.json')).map(name => path.join(dir, name)) : []);
+  const kept = f.residue(id);
+  assert.deepEqual([kept.rows, kept.trees, kept.registered?.sessionId], [0, 1, id]);
+  assert.equal(leases().length, 1, 'the unconfirmed checkout keeps its lease');
+
+  await f.reclaim();
+  assert.deepEqual(f.residue(id), kept);
+  assert.equal(leases().length, 1);
+
+  const gone = spawnSync(process.execPath, ['-e', '0']);
+  assert.equal(gone.status, 0);
+  const holder = gone.pid;
+  for (const file of leases()) {
+    const lease = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...lease, pid: holder, childPid: undefined, childPids: undefined }));
+    const old = new Date(Date.now() - 61 * 60_000);
+    fs.utimesSync(file, old, old);
+  }
+  await f.reclaim();
+  assert.deepEqual(f.residue(id), CLEAN);
+  assert.deepEqual(f.published, []);
+});
 
 test('reclaiming leaves plugin worktrees of creations that are still running', { timeout: 60_000 }, async context => {
   const f = await fixture(context);
