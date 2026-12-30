@@ -597,7 +597,11 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       if (!runtime) continue;
       if (!pendingByRuntime.has(runtime)) {
         try {
-          pendingByRuntime.set(runtime, ports.pendingAttachmentPaths?.(runtime) ?? new Set());
+          if (!ports.pendingAttachmentPaths) {
+            pendingByRuntime.set(runtime, new Set());
+          } else {
+            pendingByRuntime.set(runtime, ports.pendingAttachmentPaths(runtime) ?? null);
+          }
         } catch {
           pendingByRuntime.set(runtime, null);
         }

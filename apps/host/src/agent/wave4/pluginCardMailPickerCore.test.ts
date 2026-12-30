@@ -133,3 +133,20 @@ test('disposal scans pending references once per runtime for all staged files', 
   assert.equal(scans, 1);
   assert.equal(await readFile(kept, 'utf8'), 'a');
 });
+
+test('failed pending-reference scans keep staged snapshots fail-closed', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'cindy-mail-picker-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const runtime = { current: () => true } as never;
+  const picker = createPluginCardMailPickerCore({
+    admission: {} as never,
+    lease: () => null,
+    plugins: () => runtime as never,
+    pluginBaseUrl: () => 'http://localhost',
+    tempDir: () => base,
+    pendingAttachmentPaths: () => null,
+  });
+  const kept = await picker.stage('session-1', Buffer.from('a'), '.txt', runtime);
+  picker.dispose();
+  assert.equal(await readFile(kept, 'utf8'), 'a');
+});
