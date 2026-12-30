@@ -101,8 +101,6 @@ export function createHostStopArbiter(run: (owner: HostStopOwner) => void) {
     begin();
   }
   function requestWindowsShutdown(): boolean {
-    // Only a stop that has already begun draining excludes the OS shutdown; a control claim that was
-    // accepted but not yet started (or is about to be withdrawn) must not make the shutdown fail.
     if (running) return false;
     owner = Object.freeze({ source: 'windows-shutdown', intent: null, handoff: false });
     running = true;
