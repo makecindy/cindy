@@ -1270,6 +1270,7 @@ export function RemoteDesktopSession({
       mediaAttempt.current = null;
       viewerMedia.reset();
       videoRoute.rebuild();
+      firstFrameWatch.current = createFirstFrameWatch();
       streaming.current = false;
       receiveWindow.current = {
         since: Date.now(),

@@ -8,6 +8,9 @@ export type MobileVideoPreference = RemoteDesktopConnectionRoute | "preferDirect
 
 export const DIRECT_VIDEO_CONNECT_MS = 4_000;
 const MAX_DIRECT_WITHOUT_PICTURE = 2;
+const CONNECTION_FAILURES: ReadonlySet<unknown> = new Set([
+  "connect-timeout", "transport", "failed", "disconnected", "candidates",
+]);
 
 export class MobileVideoRoute {
   private readonly automatic = new RemoteDesktopAutoVideoRoute();
@@ -70,19 +73,19 @@ export class MobileVideoRoute {
 
   attemptEnded(reason: unknown) {
     const noPicture = reason === "first-frame-timeout";
-    if (noPicture) {
-      if (this.chosen === "direct" && this.preference !== "direct") this.directWithoutPicture++;
-      if (this.chosen !== "direct" || !this.directShowsNothing) {
-        this.chosen = null;
-        this.automatic.rebuild();
-        return false;
-      }
-    } else this.forgetMissingPicture();
+    const connectionFailed = CONNECTION_FAILURES.has(reason);
+    if (noPicture && this.chosen === "direct" && this.preference !== "direct")
+      this.directWithoutPicture++;
+    else if (connectionFailed && this.chosen === "relay") this.directWithoutPicture = 0;
+    else this.forgetMissingPicture();
+    if (noPicture && (this.chosen !== "direct" || !this.directShowsNothing)) {
+      this.chosen = null;
+      this.automatic.rebuild();
+      return false;
+    }
     if (this.chosen === "direct") this.directAttempted = true;
-    const failedDirect = this.chosen === "direct" &&
-      (noPicture || reason === "connect-timeout" || reason === "transport" ||
-        reason === "failed" || reason === "disconnected" || reason === "candidates");
-    if (failedDirect) this.recovery = "udp";
+    const failedDirect = this.chosen === "direct" && (noPicture || connectionFailed);
+    if (failedDirect) this.recovery = noPicture ? "all" : "udp";
     else if (this.preferUdpRelay && reason !== "capture-pending") this.recovery = "all";
     this.automatic.attemptEnded(reason);
     this.chosen = null;

@@ -3254,6 +3254,26 @@ describe("remote desktop controls", () => {
     expect(await start("four")).toBe("direct");
   });
 
+  it("does not reuse first frame evidence after the viewer reloads", async () => {
+    const recorded: StructuredDiagnosticEventInput[] = [];
+    setStructuredDiagnosticSink((event) => void recorded.push(event));
+    try {
+      await connectWithRoute("preferDirect");
+      await viewerMessage({ type: "iceConfig", attemptId: "1" });
+      await viewerMessage({ type: "network", attemptId: "1", transport: "direct", bytesPerSecond: 800, decodedFps: 0 });
+      act(() => fixture.crashed!());
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      await connect();
+      await viewerMessage({ type: "iceConfig", attemptId: "1" });
+      await viewerMessage({ type: "fallback", attemptId: "1", reason: "first-frame-timeout" });
+      expect(recorded.filter((event) => event.code === "RTC_MEDIA_FALLBACK").map((event) => event.meta)).toEqual([
+        expect.objectContaining({ reason: "first-frame-timeout", channel: "unknown", phase: "unknown" }),
+      ]);
+    } finally {
+      setStructuredDiagnosticSink(null);
+    }
+  });
+
   it("shows screenshots while rebuilding an active native video route", async () => {
     await connectWithRoute("preferDirect", true);
     const emit = (type: string) => act(async () => {
