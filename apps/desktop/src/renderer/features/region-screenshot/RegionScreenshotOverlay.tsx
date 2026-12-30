@@ -180,6 +180,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const [hover, setHover] = useState<{ candidates: RegionRect[]; level: number; defaultRect: RegionRect } | null>(null);
   const [pointer, setPointer] = useState<RegionPoint | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const dragPreview = useRef<{ point: RegionPoint; rect: RegionRect } | null>(null);
   const [tool, setTool] = useState<AnnotationTool | null>(null);
   const [styles, setStyles] = useState(defaultStyles);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
@@ -778,6 +779,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     }
     rootRef.current?.setPointerCapture(event.pointerId);
     const rect = s.selection;
+    dragPreview.current = rect && { point: dragPoint(event), rect };
     if (!rect) {
       setDrag({ kind: 'select', anchor: point, moved: false });
       return;
@@ -866,6 +868,19 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     return dragOnDesktop(current, point, useDesktop ? bounds : local, square);
   };
 
+  const previewDrag = (current: SelectionDrag, point: RegionPoint, square: boolean) => {
+    const rect = dragRect(current, point, square);
+    dragPreview.current = { point, rect };
+    updateSelection(rect, true);
+  };
+
+  const releasedRect = (current: SelectionDrag, point: RegionPoint, square: boolean) => {
+    const preview = dragPreview.current;
+    return preview && preview.point.x === point.x && preview.point.y === point.y
+      ? preview.rect
+      : dragRect(current, point, square);
+  };
+
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const s = state.current;
     if (!s.session) return;
@@ -888,12 +903,12 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           bridge.selectionStarted(s.session.token);
           setDrag({ ...current, moved: true });
         }
-        updateSelection(dragRect(current, point, event.shiftKey), true);
+        previewDrag(current, point, event.shiftKey);
         return;
       }
       case 'move':
       case 'resize':
-        updateSelection(dragRect(current, point, event.shiftKey), true);
+        previewDrag(current, point, event.shiftKey);
         return;
       case 'draw': {
         const active = s.draft;
@@ -938,7 +953,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           return;
         }
         if (!current.moved) bridge.selectionStarted(s.session.token);
-        const rect = dragRect(current, point, event.shiftKey);
+        const rect = releasedRect(current, point, event.shiftKey);
         if (rect.width < MIN_SELECTION || rect.height < MIN_SELECTION) {
           resetCrossDrag();
           setSelection(null);
@@ -950,7 +965,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       }
       case 'move':
       case 'resize': {
-        const rect = dragRect(current, dragPoint(event), event.shiftKey);
+        const rect = releasedRect(current, dragPoint(event), event.shiftKey);
         updateSelection(rect.width >= 1 && rect.height >= 1 ? rect : current.start, false);
         return;
       }

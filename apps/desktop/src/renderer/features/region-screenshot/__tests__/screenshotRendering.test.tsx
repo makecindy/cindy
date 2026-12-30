@@ -42,7 +42,8 @@ describe('screenshot rendering recovery', () => {
     expect(readEdits('{"tool":"invalid"}', offset, initial)).toBeNull();
     expect(changedEdits(next, next)).toBeNull();
   });
-  it('tracks a captured pointer across the boundary, clears on return and commits at the release point', async () => {
+
+  async function renderSelectionOverlay(displays: 'single' | 'dual') {
     vi.stubGlobal('PointerEvent', MouseEvent);
     vi.stubGlobal('ImageData', class {
       data = new Uint8ClampedArray(4);
@@ -62,11 +63,44 @@ describe('screenshot rendering recovery', () => {
     const root = Object.assign(container.firstElementChild!, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
     const viewport = { width: 600, height: 500 };
     await act(async () => begin({
-      token: 'shot', locale: 'en', viewport, displayBounds: { ...viewport, x: -600, y: 0 },
-      desktopBounds: { x: 0, y: 0, width: 1200, height: 500 },
+      token: 'shot', locale: 'en', viewport,
+      displayBounds: displays === 'dual' ? { ...viewport, x: -600, y: 0 } : undefined,
+      desktopBounds: displays === 'dual' ? { x: 0, y: 0, width: 1200, height: 500 } : undefined,
       safeArea: { ...viewport, x: 0, y: 0 }, scaleFactor: 1,
       frame: { width: 1, height: 1, data: new Uint8Array(4) }, windows: [], cursor: null, lastRegion: null,
     }));
+    return { root, bridge, crossDisplay, preview };
+  }
+
+  it('keeps a square selection when Shift is released before the mouse on a single display', async () => {
+    const { root, crossDisplay } = await renderSelectionOverlay('single');
+    const end = { clientX: 300, clientY: 160 };
+    fireEvent.pointerDown(root, { clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(root, { ...end, shiftKey: true });
+    expect(screen.getByText('200 × 200')).toBeTruthy();
+    fireEvent.pointerUp(root, end);
+    expect(screen.getByText('200 × 200')).toBeTruthy();
+    expect(crossDisplay).not.toHaveBeenCalled();
+  });
+
+  it('keeps the selection on a stationary handle click but uses a new release point without a move event', async () => {
+    const { root, crossDisplay } = await renderSelectionOverlay('dual');
+    const end = { clientX: 300, clientY: 200 };
+    const handle = { clientX: 297, clientY: 150 };
+    fireEvent.pointerDown(root, { clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(root, end);
+    fireEvent.pointerUp(root, end);
+    fireEvent.pointerDown(root, handle);
+    fireEvent.pointerUp(root, handle);
+    expect(screen.getByText('200 × 100')).toBeTruthy();
+    fireEvent.pointerDown(root, handle);
+    fireEvent.pointerUp(root, { ...handle, clientX: 330 });
+    expect(screen.getByText('230 × 100')).toBeTruthy();
+    expect(crossDisplay).not.toHaveBeenCalled();
+  });
+
+  it('tracks a captured pointer across the boundary, clears on return and commits at the release point', async () => {
+    const { root, bridge, crossDisplay, preview } = await renderSelectionOverlay('dual');
     fireEvent.pointerDown(root, { clientX: 560, clientY: 50, screenX: -40, screenY: 50 });
     const outside = { clientX: 625, clientY: 100, screenX: 25, screenY: 100 };
     fireEvent.pointerMove(root, { clientX: 625, clientY: 100 });
