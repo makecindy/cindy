@@ -1331,6 +1331,125 @@ describe('logical field plans', () => {
       expect(englishMain.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in with another account']);
     });
 
+    it.each([
+      {
+        name: 'Email / Message(multiline) / Send',
+        fields: [
+          { role: 'AXTextField', title: 'Email' },
+          { role: 'AXTextArea', title: 'Message' },
+        ],
+        sendLabel: 'Send',
+        offCode: 'Verification code',
+        offSubmit: 'Confirm',
+      },
+      {
+        name: 'Message(multiline) / Email / Send',
+        fields: [
+          { role: 'AXTextArea', title: 'Message' },
+          { role: 'AXTextField', title: 'Email' },
+        ],
+        sendLabel: 'Send',
+        offCode: 'Verification code',
+        offSubmit: 'Confirm',
+      },
+      {
+        name: 'Email / Subject / Send',
+        fields: [
+          { role: 'AXTextField', title: 'Email' },
+          { role: 'AXTextField', title: 'Subject' },
+        ],
+        sendLabel: 'Send',
+        offCode: 'Verification code',
+        offSubmit: 'Confirm',
+      },
+      {
+        name: '邮箱 / 留言(multiline) / 发送',
+        fields: [
+          { role: 'AXTextField', title: '邮箱' },
+          { role: 'AXTextArea', title: '留言' },
+        ],
+        sendLabel: '发送',
+        offCode: '验证码',
+        offSubmit: '确认',
+      },
+    ])(
+      'keeps same-document Send boundary before offscreen OTP form for $name across extractStep, applyFieldPlan, and capping',
+      ({ fields, sendLabel, offCode, offSubmit }) => {
+        const navLinks = Array.from({ length: 37 }, (_, i) =>
+          node(`0.n${i + 1}`, 'AXLink', { title: `Nav ${i + 1}`, frame: [10, 70 + i * 4, 80, 4] }));
+        for (const extra of [[], navLinks]) {
+          const step = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+            ...extra,
+            ...fields.map((f, i) => node(`0.1.${i + 1}`, f.role, { title: f.title, depth: 2, frame: [100, 110 + i * 50, 300, 30] })),
+            node('0.1.9', 'AXButton', { title: sendLabel, depth: 2, frame: [100, 230, 140, 36] }),
+            node('0.2.1', 'AXTextField', { title: offCode, depth: 2, frame: [100, 2000, 300, 30] }),
+            node('0.2.2', 'AXButton', { title: offSubmit, depth: 2, frame: [100, 2050, 140, 36] }),
+          ]));
+          expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(fields.map((f) => f.title));
+          expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([sendLabel]);
+          expect(applyFieldPlan(step, fields.map((f, i) => ({
+            label: `Field ${i + 1}`,
+            contentType: i === 1 ? 'username' : 'text',
+            targets: [{ label: f.title }],
+          })))).toBe(true);
+          expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([sendLabel]);
+        }
+      },
+    );
+
+    it('keeps inline bare send nonterminal for phone, name-plus-phone, and phone-plus-password OTP forms before and after applyFieldPlan', () => {
+      const phoneOnly = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 120, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送', frame: [420, 120, 80, 30] }),
+        node('0.3', 'AXTextField', { title: '验证码', frame: [100, 2000, 300, 30] }),
+        node('0.4', 'AXButton', { title: '登录', frame: [100, 2050, 140, 36] }),
+      ]));
+      expect(phoneOnly.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '验证码']);
+      expect(phoneOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+      expect(applyFieldPlan(phoneOnly, [
+        { label: 'Phone', contentType: 'text', targets: [{ label: '手机号' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: '验证码' }] },
+      ])).toBe(true);
+      expect(phoneOnly.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+      const namePhone = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signup', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '姓名', frame: [100, 120, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '手机号', frame: [100, 170, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送', frame: [420, 170, 80, 30] }),
+        node('0.4', 'AXTextField', { title: '验证码', frame: [100, 2000, 300, 30] }),
+        node('0.5', 'AXButton', { title: '提交', frame: [100, 2050, 140, 36] }),
+      ]));
+      expect(namePhone.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['姓名', '手机号', '验证码']);
+      expect(namePhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['提交']);
+      expect(applyFieldPlan(namePhone, [
+        { label: 'Name', contentType: 'text', targets: [{ label: '姓名' }] },
+        { label: 'Phone', contentType: 'text', targets: [{ label: '手机号' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: '验证码' }] },
+      ])).toBe(true);
+      expect(namePhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['提交']);
+
+      const phonePassword = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/register', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 120, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '密码', secure: true, frame: [100, 170, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送', frame: [420, 170, 80, 30] }),
+        node('0.4', 'AXTextField', { title: '验证码', frame: [100, 2000, 300, 30] }),
+        node('0.5', 'AXButton', { title: '注册', frame: [100, 2050, 140, 36] }),
+      ]));
+      expect(phonePassword.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '密码', '验证码']);
+      expect(phonePassword.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      expect(applyFieldPlan(phonePassword, [
+        { label: 'Phone', contentType: 'text', targets: [{ label: '手机号' }] },
+        { label: 'Password', contentType: 'password', targets: [{ label: '密码' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: '验证码' }] },
+      ])).toBe(true);
+      expect(phonePassword.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Password', 'Code']);
+      expect(phonePassword.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
