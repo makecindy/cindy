@@ -110,6 +110,33 @@ it('recognizes pasted links in prose and on separate lines without expanding cod
   }
 });
 
+it('only masks inline code between matching backtick runs when finding plugin links', () => {
+  const other = base + '/s/' + 'w'.repeat(32);
+  expect(groupPluginUrls('Example: `echo "```" ' + url + ' here` then ' + other, base)).toEqual([other]);
+  expect(groupPluginUrls('Unmatched ` before ' + url + ' and ``code ' + other + '``', base)).toEqual([url]);
+});
+
+it('preserves links in multiline code even when the same plugin appears outside the example', () => {
+  const other = base + '/s/' + 'w'.repeat(32);
+  const example = 'Example: `curl\n' + url + '\n --verbose` then ' + other;
+  expect(groupPluginUrls(example, base)).toEqual([other]);
+  expect(groupPluginPresentation(example + '\n' + url, undefined, [{ url, plugin }])?.caption).toBe(example);
+  expect(groupPluginUrls('Unmatched `\n\n' + url + '\nend`', base)).toEqual([url]);
+});
+
+it('treats an escaped backtick as text before a code span', () => {
+  const other = base + '/s/' + 'w'.repeat(32);
+  expect(groupPluginUrls('Example: \\```curl ' + url + ' here`` then ' + other, base)).toEqual([other]);
+});
+
+it('follows Markdown block boundaries for indented commands and separate list items', () => {
+  const other = base + '/s/' + 'w'.repeat(32);
+  const command = 'Example: `curl\n    --verbose\n' + url + '\n` then ' + other;
+  expect(groupPluginUrls(command, base)).toEqual([other]);
+  expect(groupPluginPresentation(command + '\n' + url, undefined, [{ url, plugin }])?.caption).toBe(command);
+  expect(groupPluginUrls('- Literal `\n- Plugin: ' + url + '\n- Literal `', base)).toEqual([url]);
+});
+
 it('preserves pasted prose, failed shares and code when expanding only confirmed links', () => {
   const unavailable = base + '/s/' + 'z'.repeat(32);
   const card = buildBotGroupPluginCard(plugin.pluginId, 'public', plugin.name);

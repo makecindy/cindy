@@ -1,3 +1,5 @@
+import { Lexer, walkTokens } from 'marked';
+
 export type GroupPluginScope = 'public' | 'organization';
 export type BotGroupPluginCard = {
   type: 'card';
@@ -44,15 +46,24 @@ function nextCodeFence(fence: string, line: string) {
   return marker.startsWith(fence) && line.trim() === marker ? '' : fence;
 }
 
+function groupPluginProseLines(text: string) {
+  const inCode = new Set<number>();
+  if (text.includes('`') || text.includes('~~~')) {
+    const indexed = text.replaceAll('/s/', (_, offset) => '/s/' + offset + '/');
+    walkTokens(Lexer.lex(indexed), token => {
+      if (token.type !== 'code' && token.type !== 'codespan') return;
+      for (const match of token.raw.matchAll(/\/s\/(\d+)\//g)) inCode.add(Number(match[1]));
+    });
+  }
+  const prose = inCode.size ? text.replaceAll('/s/', (path, offset) => inCode.has(offset) ? ' ' : path) : text;
+  return prose.split('\n').map(line => /^(?: {4}|\t|\s*>)/.test(line) ? '' : line);
+}
+
 export function groupPluginUrls(text: string, base: string): string[] {
   if (!base || !text.includes('/s/')) return [];
   const urls = new Set<string>();
-  let fence = '';
-  for (const line of text.split('\n')) {
-    fence = nextCodeFence(fence, line);
-    if (fence || /^(?: {4}|\t|\s*>)/.test(line)) continue;
-    const plain = line.replace(/(\x60+).*?\1/g, ' ');
-    for (const match of plain.matchAll(/(?:^|[\s(<\[:;［【「“"'（：，、\u3400-\u9fff])(https:\/\/[a-z0-9.-]+(?::\d+)?\/s\/[a-zA-Z0-9_-]{32})(?=$|[\s)>\]］】」”"'），。、！；：\u3400-\u9fff]|[.,!;:](?=\s|$))/g)) {
+  for (const plain of groupPluginProseLines(text)) {
+    for (const match of plain.matchAll(/(?:^|[\s(<[:;［【「“"'（：，、\u3400-\u9fff])(https:\/\/[a-z0-9.-]+(?::\d+)?\/s\/[a-zA-Z0-9_-]{32})(?=$|[\s)>\]］】」”"'），。、！；：\u3400-\u9fff]|[.,!;:](?=\s|$))/g)) {
       if (groupPluginSharePath(match[1]!, base)) urls.add(match[1]!);
     }
   }
@@ -188,11 +199,8 @@ export function groupPluginPresentation(body: string, card: BotGroupPluginCard |
   let caption = legacy?.organizationPluginId ? legacy.caption : groupPluginCaption(body, card);
   if (links.length) {
     const cardUrls = new Set(links.map(link => link.url));
-    let fence = '';
-    caption = caption.split('\n').filter(line => {
-      fence = nextCodeFence(fence, line);
-      return !!fence || /^(?: {4}|\t)/.test(line) || !cardUrls.has(line.trim());
-    }).join('\n').trimEnd();
+    const prose = groupPluginProseLines(caption);
+    caption = caption.split('\n').filter((line, index) => line !== prose[index] || !cardUrls.has(line.trim())).join('\n').trimEnd();
   }
   return { caption, market, links };
 }
