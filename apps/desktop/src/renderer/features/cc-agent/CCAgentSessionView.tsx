@@ -1283,6 +1283,7 @@ function CCAgentSessionContent({
   const [serverSession, setServerSession] = useState<Session | null>(null);
   const [, bumpSessionPatchVersion] = useState(0);
   const sessionRefreshSequenceRef = useRef(createSessionRefreshSequence());
+  const threadModelReadRef = useRef<number | null>(null);
   const sessionSnapshotPatchBufferRef = useRef(createSessionSnapshotPatchBuffer<Session>());
   useLayoutEffect(() => {
     sessionRefreshSequenceRef.current.setSession(sessionId ?? null);
@@ -1581,7 +1582,11 @@ function CCAgentSessionContent({
       patchBuffer.stage(patchedId, patch);
       const fullSnapshot = currentServerSessionRef.current;
       if (fullSnapshot) {
-        refreshSequence.invalidate(patchedId);
+        const modelRead = threadModelReadRef.current;
+        if (modelRead === null || !refreshSequence.isLatest(patchedId, modelRead)
+          || threadModelFields.some(field => field in patch) || 'agentSwitchIntent' in patch) {
+          refreshSequence.invalidate(patchedId);
+        }
         setServerSession((prev) =>
           patchBuffer.merge(patchedId, prev?.id === patchedId ? prev : fullSnapshot),
         );
@@ -4162,7 +4167,10 @@ function CCAgentSessionContent({
     if (requestSequence === null) return;
     const owner = getDataOwnerGeneration();
     const buffer = sessionSnapshotPatchBufferRef.current;
-    if (reason === 'thread-model') buffer.discardFields(sessionId, threadModelFields);
+    if (reason === 'thread-model') {
+      threadModelReadRef.current = requestSequence;
+      buffer.discardFields(sessionId, threadModelFields);
+    }
     try {
       const refreshed = await sessionService.get(sessionId);
       if (refreshSequence.isLatest(sessionId, requestSequence) && isDataOwnerGenerationCurrent(owner)) {
@@ -4171,10 +4179,15 @@ function CCAgentSessionContent({
           makerChatStore.mirrorSessionFields(sessionId, {
             agentKind: next.agentKind, providerId: next.providerId, fastMode: next.fastMode, runtimeEffective: next.runtimeEffective,
           });
+          const fields = Object.fromEntries(threadModelFields.map(field => [field, next[field]]));
+          setServerSession(prev => prev?.id === sessionId ? { ...prev, ...fields } : next);
+          return;
         }
         setServerSession(next);
       }
     } catch {
+    } finally {
+      if (threadModelReadRef.current === requestSequence) threadModelReadRef.current = null;
     }
   }, [sessionId]);
 
