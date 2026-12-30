@@ -319,10 +319,13 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           sealed = true;
         },
       },
-      async checkpoint() {
+      async checkpoint(assertCanPublish?: () => void) {
         verify();
+        assertCanPublish?.();
         db.exec('BEGIN IMMEDIATE');
         checkpoint = await proof.rememberShutdown();
+        verify();
+        assertCanPublish?.();
       },
       async finishClean(releaseLocks: () => void, assertCanPublish?: () => void) {
         verify();

@@ -368,11 +368,13 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         admitted = true;
       } }, signal,
       clientBarrier: { ...barrier, async release() {} },
-      async checkpoint() {
+      async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
+        assertCanPublish?.();
         const cohort = await inventory();
         const fingerprint = await proof.rememberShutdown();
         verifyReceipt();
+        assertCanPublish?.();
         const id = randomUUID();
         db.prepare('INSERT OR REPLACE INTO clean_exit VALUES(1,?,?,?,?,?,?,NULL)')
           .run(snapshot.boot.boot, snapshot.retired.id, ledgerId(), fingerprint, JSON.stringify([...cohort]), id);
@@ -396,6 +398,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         if ((await createDesktopScanner(profile, undefined, undefined, { includeClients: true, readOnly: true })()).length)
           throw new AdmissionError('WRITER_STILL_RUNNING');
         check();
+        assertCanPublish?.();
         if (revision !== String(lstatSync(profile, { bigint: true }).ctimeNs)) return;
         db.prepare('UPDATE clean_exit SET revision=? WHERE id=1 AND close_id=?').run(revision, exit.id);
       },
@@ -461,7 +464,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
       if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
       removeEndpoint?.();
       assertCanPublish?.();
-      await cutover.checkpoint();
+      await cutover.checkpoint(assertCanPublish);
       await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } }, assertCanPublish);
     },
     async closeAfterShutdown(release: () => void) {

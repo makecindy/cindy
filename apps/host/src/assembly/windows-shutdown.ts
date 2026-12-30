@@ -213,6 +213,8 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
   let stopFlight: Promise<void> | undefined;
   let activeConfirmFlight: Promise<WindowsShutdownDispatchResult> | undefined;
   let cleanAttempted = false;
+  let recordCleanFlight: Promise<void> | undefined;
+  let recordCleanSettled = true;
   let closeFlight: Promise<void> | undefined;
   let closeRequested = false;
   let disposed = false;
@@ -252,7 +254,7 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
   const closeOrDeferUntilDrainSettled = async (): Promise<void> => {
     dispose();
     closeRequested = true;
-    if (drainFlight && !drainSettled) return;
+    if ((drainFlight && !drainSettled) || (recordCleanFlight && !recordCleanSettled)) return;
     await runCloseOnce();
   };
 
@@ -266,11 +268,11 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
         .then(
           () => {
             drainSettled = true;
-            if (closeRequested) void runCloseOnce().catch(reportErrorOnce);
+            if (closeRequested && (!recordCleanFlight || recordCleanSettled)) void runCloseOnce().catch(reportErrorOnce);
           },
           error => {
             drainSettled = true;
-            if (closeRequested) void runCloseOnce().catch(reportErrorOnce);
+            if (closeRequested && (!recordCleanFlight || recordCleanSettled)) void runCloseOnce().catch(reportErrorOnce);
             throw error;
           },
         );
@@ -318,7 +320,17 @@ export function attachHostWindowsShutdown(options: HostShutdownControllerOptions
     guard.assertCanPublish();
     if (cleanAttempted) return;
     cleanAttempted = true;
-    await options.recordCleanExit(guard);
+    recordCleanSettled = false;
+    const flight = Promise.resolve()
+      .then(() => options.recordCleanExit(guard))
+      .finally(() => {
+        recordCleanSettled = true;
+        if (closeRequested && (!drainFlight || drainSettled)) {
+          void runCloseOnce().catch(reportErrorOnce);
+        }
+      });
+    recordCleanFlight = flight;
+    await flight;
   };
 
   const coordinator = createWindowsShutdownCoordinator({

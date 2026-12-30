@@ -594,3 +594,50 @@ test('T1 Mac interruption after pending blocks downgrade and retries a single De
     assert.equal(closures, 1);
   }
 });
+
+test('checkpoint re-checks assertCanPublish after inventory await before inserting clean_exit', {
+  skip: process.platform !== 'darwin', timeout: 20_000,
+}, async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'checkpoint-revoke-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const drizzle = join(root, 'drizzle');
+  mkdirSync(profile);
+  mkdirSync(drizzle);
+  await writeFile(join(drizzle, '0000_fixture.sql'), 'SELECT 1');
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  const snapshot = await captureCutoverStartup(profile, true);
+  assert.ok(snapshot && !('linux' in snapshot));
+  const inventory = new Map([[process.pid, snapshot.before.get(process.pid)!]]);
+  let allowPublish = true;
+  let inventoryCalls = 0;
+  const open = async (startup: typeof snapshot) => (await openProductionCutover(profile, startup, async () => {
+    const lock = new AbortController();
+    return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
+  }, async () => {
+    inventoryCalls += 1;
+    if (inventoryCalls > 1) allowPublish = false;
+    return inventory;
+  }))!;
+  const prior = await open(snapshot);
+  try { await assert.rejects(admitHostProfile(profile, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+  finally { await prior.release(); }
+  const boot = { ...snapshot.boot, boot: 'darwin:' + randomUUID() };
+  const live = await open({ ...snapshot, boot, quietSinceBoot: true, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+  try {
+    const occupancy = await admitHostProfile(profile, drizzle, live.cutover);
+    try {
+      occupancy.admission!.assertCurrent();
+      await assert.rejects(
+        () => live.checkpoint(() => {
+          if (!allowPublish) throw new Error('SOURCE_LOST_MID_CHECKPOINT');
+        }),
+        /SOURCE_LOST_MID_CHECKPOINT/,
+      );
+    } finally { occupancy.release(); }
+  } finally { await live.release(); }
+  const rebootDb = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try {
+    assert.equal(rebootDb.prepare('SELECT COUNT(*) AS n FROM clean_exit').get()?.n, 0);
+  } finally { rebootDb.close(); }
+});

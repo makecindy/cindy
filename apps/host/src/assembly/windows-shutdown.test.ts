@@ -1054,3 +1054,60 @@ test(
     assert.equal(isHostProfileAdopted(f.profile), false);
   },
 );
+
+test('S14: source loss arriving while recordCleanExit is in flight waits for publication to finish before closing Host', async () => {
+  const ch = new MemoryShutdownIpcChannel();
+  const recordEntered = Promise.withResolvers<void>();
+  const releaseRecord = Promise.withResolvers<void>();
+  const closeDone = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const errors: unknown[] = [];
+
+  const attachment = attachHostWindowsShutdown({
+    source: createIpcWindowsShutdownSource(ch),
+    isBarrierCurrent: () => true,
+    async drainHost() {
+      events.push('drain');
+    },
+    async recordCleanExit(guard) {
+      events.push('record-enter');
+      recordEntered.resolve();
+      await releaseRecord.promise;
+      try {
+        guard.assertCanPublish();
+        events.push('record-commit');
+      } catch (error) {
+        events.push('record-aborted');
+        throw error;
+      }
+    },
+    closeHost() {
+      events.push('close');
+      closeDone.resolve();
+    },
+    onError(error) {
+      errors.push(error);
+    },
+  });
+
+  const q = await ch.emitAndAwaitAck({ type: 'query', queryId: 'q-pub', endsSession: false }, 'r-q-pub', 'S14-q');
+  assert.equal(q.phase, 'querying');
+  const confirmAckP = ch.waitAck('r-c-pub');
+  ch.emit('message', { type: 'confirm', queryId: 'q-pub', replyId: 'r-c-pub' });
+  await boundedWait(recordEntered.promise, 'S14-record-enter');
+
+  const loss = await ch.emitAndAwaitAck({ type: 'source-closed' }, 'r-loss-pub', 'S14-loss');
+  assert.equal(loss.phase, 'failed');
+  await tick();
+  assert.equal(events.includes('close'), false);
+
+  releaseRecord.resolve();
+  const confirmRes = await boundedWait(confirmAckP, 'S14-confirm');
+  assert.equal(confirmRes.cleanExitRecorded, false);
+  assert.equal(confirmRes.phase, 'failed');
+  await boundedWait(closeDone.promise, 'S14-close');
+
+  assert.deepEqual(events, ['drain', 'record-enter', 'record-aborted', 'close']);
+  assert.equal(errors.length, 1);
+  attachment.dispose();
+});
