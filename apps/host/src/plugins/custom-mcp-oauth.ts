@@ -175,7 +175,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       const stored = parseStoredOAuth(readStoredRaw(key));
       const previous = entries.get(id)?.binding ?? stored?.binding;
       if (!previous || previous === JSON.stringify([next.url, next.transport])) {
-        if (hasAuthorizationHeader(next.headers) || ports.readCustomMcpToken(id)) {
+        if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || ports.readCustomMcpToken(id)) {
           entries.delete(id);
         }
         return;
@@ -186,7 +186,14 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
   }
 
   function oauthFor(config: CustomMcpConfig): HostMcpOAuth | undefined {
-    if (closed || !ports.isCurrent() || !storageAvailable() || hasAuthorizationHeader(config.headers) || ports.readCustomMcpToken(config.id)) {
+    if (
+      closed ||
+      !ports.isCurrent() ||
+      !storageAvailable() ||
+      config.headersUnreadable ||
+      hasAuthorizationHeader(config.headers) ||
+      ports.readCustomMcpToken(config.id)
+    ) {
       return undefined;
     }
     const { id, url, transport } = config;

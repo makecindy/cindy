@@ -1,17 +1,23 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import type { McpProvider } from '@cindy/maker-core';
+import type { CustomMcpConfig } from '../../shared/customMcp.js';
+import type { McpOAuth } from '../mcp-apps/oauth.js';
 
 import {
   isUnsafeMcpServerId,
   validateCustomMcpConfig,
 } from '../maker-host/custom-mcp-store.js';
-import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.js';
 import { CustomMcpProvider } from './custom-mcp-provider.js';
+
+function providerConfigKey(config: CustomMcpConfig): string {
+  const sortedHeaders = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([config.id, config.name, config.transport, config.url, sortedHeaders]);
+}
 
 export function createCustomMcpRegistry(ports: {
   listCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['listCustomMcpServers'];
-  oauth?(config: import('../../shared/customMcp.js').CustomMcpConfig): import('../mcp-apps/oauth.js').McpOAuth | undefined;
+  oauth?(config: CustomMcpConfig): McpOAuth | undefined;
   readCustomMcpToken(id: string): string | null;
   createAppServerProxy: ReturnType<typeof import('../mcp-apps/serverProxy.js').createAppServerProxyFactory>;
 } & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs'>) {
@@ -22,7 +28,10 @@ const registeredArrays: McpProvider[][] = [];
 let registryEpoch = 0;
 let refreshRevision = 0;
 let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
+let hasUnreadableHeaders = false;
 let pendingRefresh: Promise<void> | null = null;
+let activeProvidersById = new Map<string, { key: string; oauth: McpOAuth | undefined; generation: number | undefined; provider: CustomMcpProvider }>();
+let activeProviderOrder: string[] = [];
 const serverGenerations = new Map<string, number>();
 const removedServerIds = new Set<string>();
 const liveConfigs = new Map<string, CustomMcpConfig>();
@@ -58,7 +67,10 @@ function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
 function resetCustomMcpRegistry(): void {
   registryEpoch += 1;
   readyOwner = null;
+  hasUnreadableHeaders = false;
   pendingRefresh = null;
+  activeProvidersById = new Map();
+  activeProviderOrder = [];
   registeredArrays.length = 0;
   lastPresentServerIds = new Set();
   serverGenerations.clear();
@@ -81,26 +93,31 @@ function getBuiltinMcpServerNames(): string[] {
 async function listRegistrableCustomMcpServers() {
   const configs = await listCustomMcpServers();
   const reservedIds = getBuiltinMcpServerNames();
-  return configs.filter(config => validateCustomMcpConfig(config, reservedIds).ok);
+  return configs.filter(config => !config.headersUnreadable && validateCustomMcpConfig(config, reservedIds).ok);
 }
 
 const __resetCustomMcpRegistryForTest = resetCustomMcpRegistry;
 
-function refreshCustomMcpProviders(): Promise<void> {
-  const pending = refreshProviders(++refreshRevision, registryEpoch).finally(() => {
+function enqueueRefresh(preserveUnchanged: boolean): Promise<void> {
+  const pending = refreshProviders(++refreshRevision, registryEpoch, preserveUnchanged).finally(() => {
     if (pendingRefresh === pending) pendingRefresh = null;
   });
   pendingRefresh = pending;
   return pending;
 }
 
+function refreshCustomMcpProviders(): Promise<void> {
+  return enqueueRefresh(false);
+}
+
 async function ensureCustomMcpProvidersReady(): Promise<void> {
   const owner = getCurrentDbClientSnapshot();
   const epoch = registryEpoch;
   if (!owner) throw new Error('Custom MCP database is not ready');
-  if (pendingRefresh || readyOwner !== owner) {
+  if (pendingRefresh || readyOwner !== owner || hasUnreadableHeaders) {
     do {
-      await (pendingRefresh ?? refreshCustomMcpProviders());
+      const preserveUnchanged = readyOwner === owner && hasUnreadableHeaders;
+      await (pendingRefresh ?? enqueueRefresh(preserveUnchanged));
       if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch) {
         throw new Error('Custom MCP owner changed during startup');
       }
@@ -109,10 +126,17 @@ async function ensureCustomMcpProvidersReady(): Promise<void> {
   if (readyOwner !== owner) throw new Error('Custom MCP configuration could not be loaded');
 }
 
-async function refreshProviders(revision: number, epoch: number): Promise<void> {
+async function refreshProviders(
+  revision: number,
+  epoch: number,
+  preserveUnchanged: boolean,
+): Promise<void> {
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return;
+  const reuseExisting = preserveUnchanged && readyOwner === owner;
   let providers: CustomMcpProvider[] = [];
+  const nextActive = new Map<string, { key: string; oauth: McpOAuth | undefined; generation: number | undefined; provider: CustomMcpProvider }>();
+  let unreadableCount = 0;
   const skippedNames = new Set<string>();
   try {
     const configs = await listCustomMcpServers();
@@ -130,6 +154,12 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     for (const config of configs) liveConfigs.set(config.id, config);
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
+      if (config.headersUnreadable) {
+        unreadableCount += 1;
+        const serverName = typeof config.id === 'string' ? config.id : '<invalid>';
+        skippedNames.add(serverName);
+        return [];
+      }
       const validation = validateCustomMcpConfig(config, reservedIds);
       if (!validation.ok) {
         const serverName = typeof config.id === 'string' ? config.id : '<invalid>';
@@ -142,15 +172,23 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(
-        config,
-        readCustomMcpToken,
-        createAppServerProxy,
-        serverGenerations.get(config.id),
-        (id) => liveConfigs.get(id) ?? null,
-        () => serverGenerations.get(config.id),
-        (current) => ports.oauth?.(current),
-      );
+      const generation = serverGenerations.get(config.id);
+      const oauth = ports.oauth?.(config);
+      const key = providerConfigKey(config);
+      const cached = reuseExisting ? activeProvidersById.get(config.id) : undefined;
+      const provider =
+        cached && cached.key === key && cached.oauth === oauth && cached.generation === generation
+          ? cached.provider
+          : new CustomMcpProvider(
+              config,
+              readCustomMcpToken,
+              createAppServerProxy,
+              generation,
+              (id) => liveConfigs.get(id) ?? null,
+              () => serverGenerations.get(config.id),
+              (current) => ports.oauth?.(current),
+            );
+      nextActive.set(config.id, { key, oauth, generation, provider });
       return [provider];
     });
   } catch (err) {
@@ -159,13 +197,19 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     });
     return;
   }
-  clearAppServerConfigs();
-  for (const provider of providers) registerAppServer(provider.name, () => provider.appServerConfig());
+  const providersChanged =
+    !reuseExisting ||
+    providers.length !== activeProviderOrder.length ||
+    providers.some((provider, index) => provider !== activeProvidersById.get(activeProviderOrder[index])?.provider);
+  if (providersChanged) {
+    clearAppServerConfigs();
+    for (const provider of providers) registerAppServer(provider.name, () => provider.appServerConfig());
+  }
+  activeProvidersById = nextActive;
+  activeProviderOrder = providers.map((provider) => provider.name);
   for (const arr of registeredArrays) {
-    for (let i = arr.length - 1; i >= 0; i--) {
-      if (arr[i] instanceof CustomMcpProvider) arr.splice(i, 1);
-    }
-    const builtinNames = new Set(arr.map((p) => p.name));
+    const builtinNames = new Set(arr.filter((p) => !(p instanceof CustomMcpProvider)).map((p) => p.name));
+    const desiredCustom: CustomMcpProvider[] = [];
     for (const provider of providers) {
       if (isUnsafeMcpServerId(provider.name)) {
         if (!skippedNames.has(provider.name)) {
@@ -185,10 +229,21 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(provider.name);
         continue;
       }
-      arr.push(provider);
+      desiredCustom.push(provider);
+    }
+    const currentCustom = arr.filter((p) => p instanceof CustomMcpProvider);
+    const arrayChanged =
+      currentCustom.length !== desiredCustom.length ||
+      currentCustom.some((provider, index) => provider !== desiredCustom[index]);
+    if (arrayChanged) {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (arr[i] instanceof CustomMcpProvider) arr.splice(i, 1);
+      }
+      for (const provider of desiredCustom) arr.push(provider);
     }
   }
   readyOwner = owner;
+  hasUnreadableHeaders = unreadableCount > 0;
   log.info('custom mcp providers refreshed', {
     count: providers.length,
     skipped: skippedNames.size,

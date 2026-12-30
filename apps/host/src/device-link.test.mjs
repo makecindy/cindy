@@ -1977,7 +1977,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
   });
   assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
-  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: { remoteTitle: { repeatsInput: true } } });
+  const rename = (client, ...options) => client.invoke('host', {
+    channel: 'local-db:sessions:patch-meta', args: ['task', { title: 'Renamed' }, ...options],
+  });
+  const [phone, , computer] = clients;
+  for (const [client, options, expected] of [
+    [computer, [{ titleRepeatsInput: false }], { remoteTitle: { repeatsInput: false } }],
+    [computer, [], { remoteTitle: { repeatsInput: undefined } }],
+    [phone, [], undefined],
+  ]) {
+    assert.equal((await rename(client, ...options)).ok, true);
+    assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Renamed' }, options: expected });
+  }
+  const writesBeforeBadFlag = metaPatches.length;
+  for (const options of [{ titleRepeatsInput: 'yes' }, 'yes']) {
+    const refused = await rename(computer, options);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /INVALID_PARAMS/);
+  }
+  assert.equal(metaPatches.length, writesBeforeBadFlag);
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });

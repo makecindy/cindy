@@ -56,6 +56,9 @@ export class CustomMcpProvider implements McpProvider {
     liveGeneration?: () => number | undefined,
     private readonly oauth?: AppServerConfig['oauth'] | ((config: CustomMcpConfig) => AppServerConfig['oauth']),
   ) {
+    if (config.headersUnreadable) {
+      throw new Error('Custom MCP header credentials are unreadable');
+    }
     this.config = config;
     this.liveConfig = liveConfig;
     this.name = config.id;
