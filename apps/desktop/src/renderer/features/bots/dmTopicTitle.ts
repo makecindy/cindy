@@ -21,6 +21,7 @@ interface TopicTitleEntry {
   sessionId: string;
   deviceId?: string;
   title?: string;
+  renamed?: boolean;
   pending?: { title: string };
   revision: number;
   readers: number;
@@ -73,8 +74,9 @@ function releaseEntries(released: readonly TopicTitleEntry[]): void {
   for (const [idleKey] of idle.slice(0, -MAX_IDLE_TITLES)) entries.delete(idleKey);
 }
 
-function applyTitle(entry: TopicTitleEntry, title: string): void {
+function applyTitle(entry: TopicTitleEntry, title: string, source: 'read' | 'change' = 'read'): void {
   entry.revision += 1;
+  entry.renamed = source === 'change' || (entry.title === title && entry.renamed);
   entry.title = title;
   notify(entry);
 }
@@ -87,7 +89,7 @@ function applyPatched(payload: unknown, deviceId?: string): void {
   const { sessionId, patch } = (payload ?? {}) as { sessionId?: unknown; patch?: Partial<Session> };
   if (typeof sessionId !== 'string' || typeof patch?.title !== 'string') return;
   const entry = entries.get(entryKey(sessionId, deviceId));
-  if (entry) applyTitle(entry, patch.title);
+  if (entry) applyTitle(entry, patch.title, 'change');
   tellFollowers(sessionId, patch.title, deviceId);
 }
 
@@ -128,6 +130,7 @@ function recoverRemoteTitles(deviceId?: string): void {
 function resetTitles(): void {
   for (const [key, entry] of entries) {
     entry.title = undefined;
+    entry.renamed = false;
     entry.pending = undefined;
     entry.reading = undefined;
     entry.writing = undefined;
@@ -184,26 +187,30 @@ export function followDmTopicTitles(follower: TopicTitleFollower): () => void {
   return () => { followers.delete(follower); };
 }
 
-export function namedTopicTitle(title: string | null | undefined): string | undefined {
-  return title && !isDefaultDraftSessionTitle(title) ? title : undefined;
-}
-
 export function topicTabTitle(title: string | null | undefined): string | undefined {
-  const named = namedTopicTitle(title);
-  return named && Array.from(named).slice(0, DM_TOPIC_TITLE_MAX_CHARS).join('');
+  return title ? Array.from(title).slice(0, DM_TOPIC_TITLE_MAX_CHARS).join('') : undefined;
 }
 
 export function newTopicTitle(rootContent: string | undefined): string | undefined {
   return normalizeAutoTitle(stripBotGroupAttachmentLinks(rootContent ?? '')) || undefined;
 }
 
-export function getConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
-  return sessionId ? entries.get(entryKey(sessionId, deviceId))?.title : undefined;
+function confirmedTitle(entry?: TopicTitleEntry, fallbackTitle?: string): string | undefined {
+  const title = entry?.title ?? fallbackTitle;
+  return title && (entry?.renamed || !isDefaultDraftSessionTitle(title)) ? title : undefined;
+}
+
+export function getConfirmedDmTopicTitle(
+  sessionId: string | null | undefined,
+  deviceId?: string,
+  fallbackTitle?: string,
+): string | undefined {
+  return confirmedTitle(sessionId ? entries.get(entryKey(sessionId, deviceId)) : undefined, fallbackTitle);
 }
 
 function getShownTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
   const entry = sessionId ? entries.get(entryKey(sessionId, deviceId)) : undefined;
-  return entry?.pending?.title ?? entry?.title;
+  return entry?.pending?.title ?? confirmedTitle(entry);
 }
 
 function subscribeTitles(listener: () => void, sessionIds: readonly string[], deviceId?: string): () => void {
@@ -273,7 +280,10 @@ export function useListedDmTopics<T extends { sessionId: string; title: string }
     subscribeTitles(listener, JSON.parse(ids) as string[], deviceId)
   ), [deviceId, ids]);
   const titles = useSyncExternalStore(subscribe, () => JSON.stringify(
-    topics.map((topic) => getShownTitle(topic.sessionId, deviceId) ?? topic.title),
+    topics.map((topic) => {
+      const entry = entries.get(entryKey(topic.sessionId, deviceId));
+      return entry?.pending?.title ?? entry?.title ?? topic.title;
+    }),
   ));
   const listedTitles = useRef(new Map<string, string>());
   useEffect(() => {
@@ -307,9 +317,9 @@ export async function renameDmTopic({ sessionId, deviceId, title }: {
     if (entry.pending !== pending || !isDataOwnerGenerationCurrent(owner)) return;
     const revision = entry.revision;
     await patchMeta(sessionId, { title }, deviceId ? { kind: 'device-link', deviceId } : { kind: 'local' });
-    if (!isDataOwnerGenerationCurrent(owner) || entry.title === title) return;
-    if (entry.revision === revision) {
-      applyTitle(entry, title);
+    if (!isDataOwnerGenerationCurrent(owner) || (entry.title === title && entry.renamed)) return;
+    if (entry.revision === revision || entry.title === title) {
+      applyTitle(entry, title, 'change');
       tellFollowers(sessionId, title, deviceId);
     } else await readTitle(entry, true);
   };

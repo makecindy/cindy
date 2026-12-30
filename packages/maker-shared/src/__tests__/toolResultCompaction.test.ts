@@ -227,4 +227,24 @@ describe('tool result diagnostics', () => {
   ])('extracts no browser reason from %s', (_name, text, expected) => {
     expect(extractToolResultDiagnostics(text)).toEqual(expected);
   });
+
+  it('preserves canonical reserved media URLs on successful tool results through compaction and strips them on failures', () => {
+    const img = 'xdt-image://feishu-media-images/abc123.jpg';
+    const video = 'xdt-video://lizi-art-media-videos/clip.mp4';
+    const okJson = JSON.stringify({
+      ok: true,
+      xdt_image_urls: [img, 'xdt-image://sess-1/not-reserved.png', `${img}?v=1`, `${img}.xdt-meta.json`],
+      xdt_video_url: video,
+    });
+    const diagnostics = extractToolResultDiagnostics(okJson);
+    expect(diagnostics).toEqual({ ok: true, reservedMediaUrls: [img, video] });
+    const marker = { type: 'tool_result_compacted', version: 1, originalBytes: 256, compactedAt: 1, diagnostics };
+    expect(parseToolResultCompactionMarker(JSON.stringify(marker))?.diagnostics).toEqual(diagnostics);
+
+    expect(extractToolResultDiagnostics(`saved ${img}`)).toEqual({ reservedMediaUrls: [img] });
+    expect(extractToolResultDiagnostics({ ok: false, url: img })).toEqual({ ok: false });
+    expect(extractToolResultDiagnostics({ isError: true, url: img })).toEqual({ isError: true });
+    expect(extractToolResultDiagnostics(`<tool_use_error>failed ${img}</tool_use_error>`)).toEqual({ isError: true });
+    expect(extractToolResultDiagnostics({ status: 'failed', url: img })).toBeUndefined();
+  });
 });
