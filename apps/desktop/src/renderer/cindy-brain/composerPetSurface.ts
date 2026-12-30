@@ -251,7 +251,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         }
       };
       observeLayout();
-      hit.addEventListener('pointermove', e => { if (press && !boundsArea.contains(hit)) track(e); }, { passive: true, signal });
+      hit.addEventListener('pointermove', e => { if (!boundsArea.contains(hit)) track(e); }, { passive: true, signal });
       hit.addEventListener('pointerenter', e => emit('enter', point(e)), { signal });
       hit.addEventListener('pointerleave', () => { if (!press) emit('exit'); }, { signal });
       hit.addEventListener('pointerdown', down, { signal });

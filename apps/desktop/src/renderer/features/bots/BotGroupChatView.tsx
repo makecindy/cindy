@@ -46,7 +46,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
-import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
+import { useGroupAttachmentDrop, type GroupAttachmentDropHandlers } from '@/hooks/useGroupAttachmentDrop';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
@@ -295,18 +295,20 @@ export function BotGroupChatView() {
 
 type GroupRoute = { groupId: string; direct: boolean };
 
+type GroupPetBinding = GroupPetTarget & { dropHandlers: GroupAttachmentDropHandlers };
+
 function BotGroupChatPane({ groupId, direct }: GroupRoute) {
-  const [pet, setPet] = useState<GroupPetTarget | null>(null);
+  const [pet, setPet] = useState<GroupPetBinding | null>(null);
   return <div data-pet-bounds="" className="relative h-full min-w-0 flex-1 overflow-hidden">
     <BotGroupChatContent key={groupId} groupId={groupId} direct={direct} onPetChange={setPet} />
-    {pet && <div className="pointer-events-none absolute inset-0" inert={!pet.field} style={{ opacity: pet.field ? 1 : 0 }}>
-      <ComposerPetSlot {...pet} anchor={pet.field} />
+    {pet && <div {...(pet.field && pet.dropHandlers)} className="pointer-events-none absolute inset-0" inert={!pet.field} style={{ opacity: pet.field ? 1 : 0 }}>
+      <ComposerPetSlot scope={pet.scope} activity={pet.activity} field={pet.field} anchor={pet.field} />
     </div>}
   </div>;
 }
 
 function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
-  onPetChange: (target: GroupPetTarget | null) => void;
+  onPetChange: (target: GroupPetBinding | null) => void;
 }) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
@@ -2272,6 +2274,10 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
     clearRejections: attachmentState.clearRejections,
   });
 
+  const bindPet = useCallback((target: GroupPetTarget) => {
+    onPetChange({ ...target, dropHandlers });
+  }, [onPetChange, dropHandlers]);
+
   if (state.kind === 'loading') {
     return (
       <main className="flex h-full items-center justify-center bg-[var(--surface)]">
@@ -2652,7 +2658,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
                   message={t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}
                 />
               </div>
-            ) : <BotGroupComposer ref={composerRef} onPetChange={onPetChange} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            ) : <BotGroupComposer ref={composerRef} onPetChange={bindPet} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
