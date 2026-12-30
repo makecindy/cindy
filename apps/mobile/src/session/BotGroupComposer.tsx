@@ -937,13 +937,22 @@ export function BotGroupComposer({
     let submittedAttempt: BotGroupSendAttempt | undefined;
     const restoreDraft = () => {
       submissionSettled = true;
+      sendingRef.current = false;
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
-      const scopeEpochMatches = !pendingSubmission || !sendScope || (
-        getBotGroupComposerDraftEpoch(sendScope) === pendingSubmission.composerEpoch
-        && getBotGroupReplyQuoteDraftEpoch(sendScope) === pendingSubmission.replyQuoteEpoch
-      );
-      const canRestoreIntoMountedComposer = mountedRef.current && !textRef.current && scopeEpochMatches;
+      const currentComposerEpoch = sendScope ? getBotGroupComposerDraftEpoch(sendScope) : 0;
+      const composerEpochMatches = !pendingSubmission || !sendScope
+        || currentComposerEpoch === pendingSubmission.composerEpoch
+        || (lastSavedComposerEpochRef.current !== null && currentComposerEpoch === lastSavedComposerEpochRef.current);
+      const replyQuoteEpochMatches = !pendingSubmission || !sendScope
+        || getBotGroupReplyQuoteDraftEpoch(sendScope) === pendingSubmission.replyQuoteEpoch;
+      const scopeEpochMatches = composerEpochMatches && replyQuoteEpochMatches;
+      const canRestoreIntoMountedComposer = mountedRef.current
+        && !textRef.current
+        && !titleRef.current
+        && selectionQuotesRef.current.length === 0
+        && (!pluginRef.current || pluginRef.current === sentPlugin)
+        && scopeEpochMatches;
       if (canRestoreIntoMountedComposer) {
         updateSelectionQuotes(current => [...draftQuotes, ...current], false);
         updateText(draft);

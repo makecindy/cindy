@@ -13667,6 +13667,114 @@ describe('group composer draft persistence', () => {
       await act(async () => root2.unmount());
     }
   });
+
+  it('restores a failed in-flight message when the user typed and deleted text in the same composer, and retains it after unmount', async () => {
+    const hosted = group({
+      id: 'g-inflight-type-clear-fail',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-inflight-type-clear-fail', topicId: '' };
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight-type-clear-fail');
+    await act(async () => {
+      h.row.onChangeText('发送中原消息 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      h.row.onChangeText('临时输入');
+    });
+    await act(async () => {
+      h.row.onChangeText('');
+    });
+    expect(h.row.value).toBe('');
+
+    await act(async () => {
+      rejectSendA(new Error('network error'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('发送中原消息 A');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    expect(readBotGroupDraftSync(scope)?.text).toBe('发送中原消息 A');
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight-type-clear-fail');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('发送中原消息 A');
+  });
+
+  it('keeps both newly typed draft text and the failed in-flight message when send fails while mounted', async () => {
+    const hosted = group({
+      id: 'g-inflight-keep-new-and-failed',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-inflight-keep-new-and-failed', topicId: '' };
+    let rejectSendA!: (error: Error) => void;
+    let sendCall = 0;
+    h.chat.act = vi.fn(() => {
+      sendCall += 1;
+      if (sendCall === 1) return new Promise<never>((_, reject) => { rejectSendA = reject; });
+      return Promise.resolve({ effects: [] });
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight-keep-new-and-failed');
+    await act(async () => {
+      h.row.onChangeText('待发原消息 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      h.row.onChangeText('继续输入的新字 B');
+    });
+
+    await act(async () => {
+      rejectSendA(new Error('network error'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('继续输入的新字 B');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight-keep-new-and-failed');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('继续输入的新字 B');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('待发原消息 A');
+    expect(readBotGroupDraftSync(scope)?.text).toBe('待发原消息 A');
+  });
 });
 
 describe('group entry and send motion stability', () => {
