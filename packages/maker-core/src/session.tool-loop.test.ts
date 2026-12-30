@@ -79,14 +79,14 @@ function catalogLoop() {
   t.handle.redirectToolLoop = redirect;
   const codex = { rt: newCodexRuntimeState(), log: t.logger };
   let id = 0;
-  const query = async (ok = true) => {
+  const query = async (ok = true, status: 'completed' | 'failed' = 'completed') => {
     await vi.advanceTimersByTimeAsync(2_100);
     const item = { type: 'mcpToolCall', id: String(++id), server: 'cindy_helper', tool: 'list_tools',
       arguments: { category: 'history' } };
     const params = { threadId: 'parent', turnId: 'turn' };
     translateItemNotification('started', { ...params, item: { ...item, status: 'inProgress' } }, t.queue, codex);
     const text = JSON.stringify(ok ? { ok, tools: [{ name: 'list_sessions' }] } : { ok, errorCode: 'INVALID_ARGS' });
-    translateItemNotification('completed', { ...params, item: { ...item, status: 'completed',
+    translateItemNotification('completed', { ...params, item: { ...item, status,
       result: { content: [{ type: 'text', text }] }, error: null } }, t.queue, codex);
     await vi.advanceTimersByTimeAsync(0);
   };
@@ -122,6 +122,45 @@ it('allows one already sampled catalog call and stops the next identical repeat 
   expect(t.reviewer).toHaveBeenCalledOnce();
   expect(t.handle.abort).toHaveBeenCalledOnce();
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 6 } } });
+});
+
+it.each(['completed', 'failed'] as const)('checks the whole catalog streak after review grace with first status %s', async (status) => {
+  const t = catalogLoop();
+  t.reviewer.mockResolvedValueOnce('continue');
+  await t.session.send('List sessions');
+  await t.query(true, status);
+  for (let i = 1; i < 25; i++) await t.query();
+  expect(t.reviewer.mock.calls.map(([request]) => request.verdict.count)).toEqual([4, 25]);
+  expect(t.redirect).toHaveBeenCalledTimes(status === 'completed' ? 1 : 0);
+  expect(t.handle.abort).toHaveBeenCalledTimes(status === 'completed' ? 0 : 1);
+});
+
+it('starts the catalog repeat allowance only after Codex acknowledges the redirect', async () => {
+  const t = catalogLoop();
+  let acknowledge!: () => void;
+  t.redirect.mockImplementationOnce(() => new Promise<void>(resolve => { acknowledge = resolve; }));
+  await t.session.send('List sessions');
+  await t.repeat();
+  await t.query();
+  await t.query();
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  acknowledge();
+  await t.query();
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  await t.query();
+  expect(t.reviewer).toHaveBeenCalledOnce();
+  expect(t.redirect).toHaveBeenCalledOnce();
+  expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 8 } } });
+});
+
+it('keeps the final catalog limit while the redirect is pending', async () => {
+  const t = catalogLoop();
+  t.reviewer.mockResolvedValueOnce('continue');
+  t.redirect.mockImplementationOnce(() => new Promise<void>(() => {}));
+  await t.session.send('List sessions');
+  for (let i = 0; i < 30; i++) await t.query();
+  expect(t.redirect).toHaveBeenCalledOnce();
+  expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 30 } } });
 });
 
 it('never redirects other tools even when the Codex handle supports injection', async () => {

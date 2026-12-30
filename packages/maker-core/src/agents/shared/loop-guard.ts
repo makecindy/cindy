@@ -233,6 +233,7 @@ export class ToolLoopGuard {
 
   private lastFullFingerprint: string | null = null;
   private consecutiveStreak = 0;
+  private streakHasError = false;
   private consecutiveErrorStreak = 0;
   private streakResults = 0;
   private streakStartedAt = 0;
@@ -288,6 +289,10 @@ export class ToolLoopGuard {
       pending.callFingerprint = callFingerprint;
     }
     this.pendingToolUses.set(toolUseId, pending);
+  }
+
+  get currentStreakHasError(): boolean {
+    return this.streakHasError;
   }
 
   get lastResultObserved(): boolean {
@@ -376,6 +381,7 @@ export class ToolLoopGuard {
     if (output === null) {
       this.lastFullFingerprint = null;
       this.consecutiveStreak = 0;
+      this.streakHasError = false;
       this.consecutiveErrorStreak = 0;
       this.streakResults = 0;
       this.streakStartedAt = 0;
@@ -564,6 +570,7 @@ export class ToolLoopGuard {
 
   private observeStreak(fingerprint: string, counted: boolean, isError = false): void {
     if (fingerprint === this.lastFullFingerprint) {
+      this.streakHasError ||= isError;
       if (counted) {
         this.consecutiveStreak += 1;
         this.consecutiveErrorStreak = isError ? this.consecutiveErrorStreak + 1 : 0;
@@ -574,6 +581,7 @@ export class ToolLoopGuard {
       return;
     }
     this.lastFullFingerprint = fingerprint;
+    this.streakHasError = isError;
     this.consecutiveStreak = counted ? 1 : 0;
     this.consecutiveErrorStreak = counted && isError ? 1 : 0;
     this.streakResults = 1;
@@ -605,6 +613,7 @@ export class ToolLoopGuard {
   private resetPatternState(): void {
     this.lastFullFingerprint = null;
     this.consecutiveStreak = 0;
+    this.streakHasError = false;
     this.consecutiveErrorStreak = 0;
     this.streakResults = 0;
     this.streakStartedAt = 0;

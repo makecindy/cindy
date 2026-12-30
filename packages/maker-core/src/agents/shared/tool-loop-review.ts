@@ -58,7 +58,7 @@ export class ToolLoopMonitor {
   private reviewedPattern: ReadonlySet<string> | null = null;
   private reviewingStopOnFallback = false;
   private redirectUsed = false;
-  private redirected: { userIntent?: AutoReviewUserIntent; allowInFlight: boolean } | undefined;
+  private redirected: { userIntent?: AutoReviewUserIntent; phase: 'pending' | 'delivered' | 'consumed' } | undefined;
   private readonly budget: ToolLoopReviewBudget;
   private assistantExplanation = '';
   private explanationBeforeTool = false;
@@ -98,8 +98,9 @@ export class ToolLoopMonitor {
       if (verdict.kind === 'hard' && verdict.reason === 'consecutive' && !verdict.final
         && this.redirected.userIntent === this.opts.context().userIntent
         && !this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern)) {
-        if (this.redirected.allowInFlight && !isError) {
-          this.redirected.allowInFlight = false;
+        if (!isError && this.redirected.phase === 'pending') return { kind: 'ok' };
+        if (!isError && this.redirected.phase === 'delivered') {
+          this.redirected.phase = 'consumed';
           return { kind: 'ok' };
         }
         this.redirected = undefined;
@@ -149,14 +150,15 @@ export class ToolLoopMonitor {
   }
 
   private redirectCatalogLoop(verdict: HardToolLoopVerdict, request: ToolLoopReviewRequest): boolean {
-    const calls = request.evidence.slice(-verdict.count);
-    if (calls.length !== verdict.count || calls.some(call => call.toolName !== verdict.toolName || call.isError)) return false;
+    if (this.guard.currentStreakHasError) return false;
     const delivery = this.opts.redirectCatalogLoop?.();
     if (!delivery) return false;
     this.redirectUsed = true;
-    const redirect = { userIntent: request.userIntent, allowInFlight: true };
+    const redirect: NonNullable<typeof this.redirected> = { userIntent: request.userIntent, phase: 'pending' };
     this.redirected = redirect;
-    void delivery.catch(() => {
+    void delivery.then(() => {
+      if (this.redirected === redirect) redirect.phase = 'delivered';
+    }, () => {
       if (this.redirected !== redirect || redirect.userIntent !== this.opts.context().userIntent) return;
       this.redirected = undefined;
       if (this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern)) return;
