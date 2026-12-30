@@ -2967,6 +2967,43 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('fork preserves hidden turn boundaries in snapshot order (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      const agentMeta = JSON.stringify({
+        deleteEvidence: 1, messageId: 'deleted', head: true, round: 'deleted', tool: null, extra: 'discard',
+      });
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at, agent_meta)
+        VALUES ('first', 'first', 'src', 'assistant', 'first answer', 100, NULL, NULL),
+          ('deleted', 'deleted', 'src', 'message_tombstone', 'null', 100, 200, ?),
+          ('second', 'second', 'src', 'assistant', 'second answer', 100, NULL, NULL)`, [agentMeta]);
+      const source = await client.query<ForkSourceMessage>(
+        'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM messages WHERE session_id = ? ORDER BY created_at, rowid',
+        ['src'],
+      );
+      const args = {
+        sourceSessionId: 'src', targetCreatedAt: 200, copyDeletedUserHeads: true,
+        sourceMessagesDigest: computeForkSourceMessagesDigest(source),
+        newSession: sessionRow('forked', { parentSessionId: 'src', createdAt: 300 }),
+        uuidMap: [],
+        newMessageIds: ['first', 'deleted', 'second'].map(id => ({ id: `copy-${id}`, clientId: `copy-${id}` })),
+      };
+      await client.exec("UPDATE messages SET rewind_at = 210 WHERE id = 'deleted'");
+      await expect(client.tx('fork.session', args)).rejects.toThrow('Source history changed');
+      expect(await client.queryOne('SELECT id FROM sessions WHERE id = ?', ['forked'])).toBeUndefined();
+      await client.exec("UPDATE messages SET rewind_at = 200 WHERE id = 'deleted'");
+      await expect(client.tx('fork.session', args)).resolves.toEqual({ messageCount: 2 });
+      expect(await client.query('SELECT id, role, content, rewind_at, agent_meta FROM messages WHERE session_id = ? ORDER BY created_at, rowid', ['forked']))
+        .toEqual([
+          { id: 'copy-first', role: 'assistant', content: 'first answer', rewind_at: null, agent_meta: null },
+          { id: 'copy-deleted', role: 'message_tombstone', content: 'null', rewind_at: 300, agent_meta: JSON.stringify({
+            deleteEvidence: 1, messageId: 'copy-deleted', head: true, round: 'copy-deleted', tool: null,
+          }) },
+          { id: 'copy-second', role: 'assistant', content: 'second answer', rewind_at: null, agent_meta: null },
+        ]);
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('fork rechecks its selected anchor atomically (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'src');

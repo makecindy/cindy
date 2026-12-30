@@ -385,16 +385,20 @@ describe('side chat IPC after rebuilding task history', () => {
   }
 
   async function deleteParentMessage(db: ReturnType<typeof drizzle>, clientId: string, replyContent = 'deleted reply') {
-    const { performMessageDeletion } = await import('../maker-ipc/messageDeleteHandler.js');
-    const { getMessageDeletionTarget, commitMessageDeletion } =
-      await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
     db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null,
       activeTurnStartedAt: 200, lastTurnEndedAt: 220 }).where(eq(sessions.id, sessionId)).run();
     db.insert(messages).values({
       id: 'a2', clientId: 'a2', sessionId, role: 'assistant', content: JSON.stringify(replyContent), createdAt: 210,
     }).run();
     vi.setSystemTime(250);
-    await expect(performMessageDeletion({
+    await expect(deleteMessage(db, sessionId, clientId)).resolves.toMatchObject({ clientIds: [clientId] });
+  }
+
+  async function deleteMessage(db: ReturnType<typeof drizzle>, sessionId: string, clientId: string) {
+    const { performMessageDeletion } = await import('../maker-ipc/messageDeleteHandler.js');
+    const { getMessageDeletionTarget, commitMessageDeletion } =
+      await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
+    return performMessageDeletion({
       getSessionRow: async id => db.select().from(sessions).where(eq(sessions.id, id)).get() ?? null,
       getMessage: getMessageDeletionTarget,
       listMessagesForContext: readReplayHistoryPage,
@@ -407,10 +411,10 @@ describe('side chat IPC after rebuilding task history', () => {
       onCommitted: () => {},
       withCloseSuppressed: (_id, run) => run(),
       log: { info: () => {} },
-    }, { sessionId, clientId })).resolves.toMatchObject({ clientIds: [clientId] });
+    }, { sessionId, clientId });
   }
 
-  async function rewindSecondQuestion(editing: boolean) {
+  async function rewindQuestion(editing: boolean, taskId = sessionId, clientId = 'next') {
     const { createRewindOrchestration } = await import('../maker-orchestration/rewind.js');
     const rewind = createRewindOrchestration({
       getMaker: () => ({ getSession: () => undefined, getSessionMeta: async () => null, closeSession: async () => {} }),
@@ -418,13 +422,47 @@ describe('side chat IPC after rebuilding task history', () => {
       setLastAssistantTranscriptUuid: () => {},
     });
     vi.setSystemTime(300);
-    await rewind.commitRewindAtMessage(sessionId, 'next', { requireLatestUser: editing, allowFileRestore: false });
+    await rewind.commitRewindAtMessage(taskId, clientId, { requireLatestUser: editing, allowFileRestore: false });
   }
 
   it('opens a follow-up from the first ACP reply after deleting the second reply', async () => {
     await withForkReceiptDb(async db => {
       await deleteParentMessage(db, 'a2');
       await expectFollowUpHistory(db, sessionId, ['question', 'answer'], ['excluded turn', 'deleted reply']);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('keeps the retained later reply when deleting the earlier reply from a side chat', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      const childId = randomUUID();
+      await expect(openSideChat(sessionId, childId)).resolves.toMatchObject({ forkedAtMessageId: 'a2' });
+      const childRows = () => db.select().from(messages).where(eq(messages.sessionId, childId)).all();
+      const firstReply = childRows().find(row => row.content === '"answer"')!;
+      const laterReply = childRows().find(row => row.content === '"later reply"')!;
+      const handoff = await findPendingAgentHandoff(childId);
+      expect(handoff).toContain('later reply');
+      expect(handoff).not.toContain('excluded turn');
+      expect(childRows().some(row => row.content.includes('excluded turn'))).toBe(false);
+
+      db.insert(messages).values([
+        { id: 'child-question', clientId: 'child-question', sessionId: childId, role: 'user',
+          content: '"child question"', createdAt: 260 },
+        { id: 'child-reply', clientId: 'child-reply', sessionId: childId, role: 'assistant',
+          content: '"child reply"', createdAt: 270 },
+      ]).run();
+      await rewindQuestion(true, childId, 'child-question');
+      expect(childRows().find(row => row.id === 'child-reply')?.rewindAt).toBe(300);
+      expect(childRows().find(row => row.id === firstReply.id)?.rewindAt).toBeNull();
+      expect(childRows().find(row => row.id === laterReply.id)?.rewindAt).toBeNull();
+
+      vi.setSystemTime(350);
+      await expect(deleteMessage(db, childId, firstReply.clientId)).resolves.toMatchObject({
+        clientIds: [firstReply.clientId],
+      });
+      expect(childRows().find(row => row.id === laterReply.id)).toMatchObject({ role: 'assistant', rewindAt: null });
+      expect(childRows().some(row => row.content.includes('excluded turn'))).toBe(false);
+      expect(db.select().from(messages).where(eq(messages.id, 'a')).get()).toMatchObject({ role: 'assistant', rewindAt: null });
     }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
   });
 
@@ -522,7 +560,7 @@ describe('side chat IPC after rebuilding task history', () => {
   it('forks the earlier ACP reply after deletion and rewind with a fresh history handoff', async () => {
     await withForkReceiptDb(async db => {
       await deleteParentMessage(db, 'a2');
-      await rewindSecondQuestion(false);
+      await rewindQuestion(false);
       const child = await forkSessionAtMessage(sessionId, 'a');
       expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
       const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
@@ -558,7 +596,7 @@ describe('side chat IPC after rebuilding task history', () => {
     async ({ resent, turnEnded, hasReply }) => {
       await withForkReceiptDb(async db => {
         await deleteParentMessage(db, 'a2');
-        await rewindSecondQuestion(resent);
+        await rewindQuestion(resent);
         if (resent) {
           db.update(sessions).set({
             activeTurnStartedAt: 400,
@@ -582,7 +620,13 @@ describe('side chat IPC after rebuilding task history', () => {
     },
   );
 
-  it('opens a follow-up immediately after importing a conversation as an ACP handoff', async () => {
+  it.each([
+    { hasReply: true, hasUnansweredInput: false },
+    { hasReply: true, hasUnansweredInput: true },
+    { hasReply: false, hasUnansweredInput: false },
+  ])('anchors ACP handoff imports to completed replies ($hasReply, $hasUnansweredInput)', async ({
+    hasReply, hasUnansweredInput,
+  }) => {
     const { createMessageSink, writeImportCards, runImportTx } = await import('../session-import/writer.js');
     const { buildImportHandoffMarker } = await import('../session-import/handoff.js');
     await withForkReceiptDb(async db => {
@@ -599,7 +643,10 @@ describe('side chat IPC after rebuilding task history', () => {
       });
       const sink = createMessageSink({ sessionId: importedId, agentKind: null });
       await sink.push({ key: 'user', role: 'user', content: 'imported question', createdAt: 100 });
-      await sink.push({ key: 'assistant', role: 'assistant', content: 'imported reply', createdAt: 101 });
+      if (hasReply) await sink.push({ key: 'assistant', role: 'assistant', content: 'imported reply', createdAt: 101 });
+      if (hasUnansweredInput) {
+        await sink.push({ key: 'unanswered', role: 'user', content: 'unanswered input', createdAt: 102 });
+      }
       await sink.flush();
       await writeImportCards({
         sessionId: importedId, agentKind: null, firstCreatedAt: sink.firstCreatedAt, lastCreatedAt: sink.lastCreatedAt,
@@ -608,7 +655,12 @@ describe('side chat IPC after rebuilding task history', () => {
       const marker = await buildImportHandoffMarker({ sessionId: importedId, fromLabel: 'Gemini CLI', toHarness: 'acp' });
       await runImportTx({ action: 'commit', sessionId: importedId, now: 201, status: 'ready', mode: 'handoff', issue: null,
         unhide: true, sessionPatch: { sdkSessionId: null, onlyIfHidden: true }, marker });
-      await expectFollowUpHistory(db, importedId, ['imported question', 'imported reply']);
+      if (hasReply) {
+        await expectFollowUpHistory(db, importedId, ['imported question', 'imported reply'], ['unanswered input']);
+      } else {
+        await expect(openSideChat(importedId, randomUUID())).rejects.toMatchObject({ code: 'NO_PRIOR_ASSISTANT' });
+        expect(db.select().from(sessions).where(eq(sessions.parentSessionId, importedId)).all()).toHaveLength(0);
+      }
     }, schema.sessionImports);
   });
 

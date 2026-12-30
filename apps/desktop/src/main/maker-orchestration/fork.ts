@@ -27,7 +27,7 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
-import { isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
@@ -233,7 +233,8 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   );
   const anchor = source.agentKind === 'codex'
     ? await findCodexSideChatAnchor(db, eligibleAnchors)
-    : (await db.select({ clientId: messages.clientId }).from(messages).where(eligibleAnchors)
+    : (await db.select({ clientId: messages.clientId }).from(messages).where(and(eligibleAnchors, sql`CASE WHEN json_valid(${messages.agentMeta})
+      THEN json_type(${messages.agentMeta}, '$.sessionImport') IS NOT 'object' ELSE 1 END`))
       .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1))[0];
   if (!anchor?.clientId) throw forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
   let claim: ReturnType<typeof claimSideChat> | undefined;
@@ -403,6 +404,7 @@ function buildForkRecoveryMarker(opts: {
   reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
   targetContextWindow?: number | null;
+  sourceMessagesDigest?: string;
   newMessageIds: Array<{ clientId: string }>;
   sessionId: string;
   now: number;
@@ -436,7 +438,7 @@ function buildForkRecoveryMarker(opts: {
   return {
     id: createId(),
     clientId: createId(),
-    sourceMessagesDigest: computeForkSourceMessagesDigest(opts.rows),
+    sourceMessagesDigest: opts.sourceMessagesDigest ?? computeForkSourceMessagesDigest(opts.rows),
     createdAt: opts.now,
     content: JSON.stringify({
       reason: opts.reason,
@@ -934,26 +936,6 @@ function beforePosition(position: MessagePosition) {
       );
 }
 
-function deletedUserHeadTombstoneCondition() {
-  return sql`CASE WHEN json_valid(${messages.agentMeta}) THEN (
-    json_type(${messages.agentMeta}, '$.deleteEvidence') IN ('integer', 'real')
-    AND json_extract(${messages.agentMeta}, '$.deleteEvidence') = 1
-    AND json_type(${messages.agentMeta}, '$.messageId') = 'text'
-    AND json_extract(${messages.agentMeta}, '$.messageId') = ${messages.id}
-    AND json_type(${messages.agentMeta}, '$.head') = 'true'
-    AND json_type(${messages.agentMeta}, '$.round') = 'text'
-    AND json_extract(${messages.agentMeta}, '$.round') = ${messages.id}
-    AND (
-      json_type(${messages.agentMeta}, '$.tool') = 'null'
-      OR (
-        json_type(${messages.agentMeta}, '$.tool') = 'text'
-        AND length(json_extract(${messages.agentMeta}, '$.tool')) = 64
-        AND json_extract(${messages.agentMeta}, '$.tool') NOT GLOB '*[^0-9a-f]*'
-      )
-    )
-  ) ELSE 0 END = 1`;
-}
-
 function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
@@ -1380,7 +1362,7 @@ async function forkSessionAtMessage(
           eq(messages.sessionId, sourceSessionId),
           or(
             and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
-            and(eq(messages.role, 'message_tombstone'), deletedUserHeadTombstoneCondition()),
+            and(eq(messages.role, 'message_tombstone'), sql.raw(DELETED_USER_HEAD_TOMBSTONE_SQL)),
           ),
           or(
             gt(messages.createdAt, target.createdAt),
@@ -1416,7 +1398,7 @@ async function forkSessionAtMessage(
     }
   }
 
-  const sourceMessages = await db
+  const copyRows = await db
     .select({
       id: messages.id,
       clientId: messages.clientId,
@@ -1427,6 +1409,7 @@ async function forkSessionAtMessage(
       agentKind: messages.agentKind,
       createdAt: messages.createdAt,
       rowid: messageRowid,
+      rewindAt: messages.rewindAt,
     })
     .from(messages)
     .where(
@@ -1434,12 +1417,19 @@ async function forkSessionAtMessage(
         eq(messages.sessionId, sourceSessionId),
         source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
         beforePosition(copyBoundary),
-        isNull(messages.rewindAt),
+        or(isNull(messages.rewindAt), and(
+          eq(messages.role, 'message_tombstone'),
+          eq(messages.content, 'null'),
+          isNull(messages.toolUseId),
+          isNull(messages.agentKind),
+          sql.raw(DELETED_USER_HEAD_TOMBSTONE_SQL),
+        )),
       ),
     )
     .orderBy(asc(messages.createdAt), asc(messageRowid));
 
-  const sourceMessagesDigest = computeForkSourceMessagesDigest(sourceMessages);
+  const sourceMessages = copyRows.filter(row => row.rewindAt == null);
+  const sourceMessagesDigest = computeForkSourceMessagesDigest(copyRows);
   if (options.onPrepared || options.reserveSideChat) {
     const snapshot = JSON.stringify([source.clearedAt, target.id, sourceMessagesDigest, nativeSource]);
     options.reserveSideChat?.(snapshot);
@@ -1623,7 +1613,7 @@ async function forkSessionAtMessage(
     ({ newSdkSessionId, uuidMap, initialContextTokens, usedNativeForkAnchor = false } = forkResult);
   }
   const canCopyFrozenPrefix = !newSdkSessionId || !usesTailTurnFork || usedNativeForkAnchor;
-  const lastSourceMessage = sourceMessages.at(-1);
+  const lastSourceMessage = copyRows.at(-1);
   const snapshotBoundary = canCopyFrozenPrefix
     && copyBoundary.createdAt === Number.MAX_SAFE_INTEGER && lastSourceMessage
     ? { createdAt: lastSourceMessage.createdAt, rowid: lastSourceMessage.rowid + 1 }
@@ -1641,12 +1631,13 @@ async function forkSessionAtMessage(
 
   const now = Date.now();
 
-  const newMessageIds = sourceMessages.map(() => ({
+  const newMessageIds = copyRows.map(() => ({
     id: createMonotonicUuidV7(now),
     clientId: createMonotonicUuidV7(now),
   }));
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
-    source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
+    source: forkSource, rows: sourceMessages, sessionId: newSessionId, now, sourceMessagesDigest,
+    newMessageIds: newMessageIds.filter((_, index) => copyRows[index].rewindAt == null),
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildCompactedHandoff,
     reason: handoffReason,
@@ -1684,6 +1675,7 @@ async function forkSessionAtMessage(
       targetCreatedAt: snapshotBoundary.createdAt,
       targetRowid: snapshotBoundary.rowid,
       sourceMessagesDigest,
+      copyDeletedUserHeads: true,
       newSession: {
         id: newSessionId,
         ...(options.sideChat ? { source: 'side-chat' as const } : {}),
