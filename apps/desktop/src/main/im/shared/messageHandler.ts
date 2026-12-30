@@ -42,6 +42,16 @@ function isPlainText(event: IMMessageEvent): boolean {
   return !event.feishuVoice && event.text.length > 0 && !event.attachments.length && !event.unsupported.length;
 }
 
+function isCommandInput(event: IMMessageEvent): boolean {
+  return isPlainText(event) && (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
+}
+
+function hasContent(event: IMMessageEvent): boolean {
+  return event.text.length > 0 || event.attachments.length > 0 || event.unsupported.some(entry => entry.retrievable);
+}
+
+type PendingFeishuInput = { scope: string; voice: boolean; controller: AbortController };
+
 function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): boolean {
   if (event.groupContextLane) return event.groupContextLane.threadId !== '';
   const lane = adapter.companionLane?.(event.senderId);
@@ -74,7 +84,7 @@ export function createMessageHandler(
 
   const log = createLogger(`im:${channel}:msg`);
 
-  const pendingVoice = new Map<AbortController, string>();
+  const pendingInputs = new Set<PendingFeishuInput>();
   const voiceWarnings = new Map<string, number>();
   const userLocks = new Map<string, Promise<void>>();
   const isPrivateRoot = (event: IMMessageEvent) =>
@@ -95,10 +105,10 @@ export function createMessageHandler(
     im: TextChannelIM,
     event: IMMessageEvent,
     accountGeneration: ImAccountGeneration,
-    voiceInput: AbortController | undefined,
-    stopTargets: AbortController[],
+    pending: PendingFeishuInput | undefined,
+    stopTargets: PendingFeishuInput[],
   ): Promise<void> {
-    if (event.delivery?.isCancelled?.() || voiceInput?.signal.aborted) return;
+    if (event.delivery?.isCancelled?.() || pending?.controller.signal.aborted) return;
     event.assertCurrent?.();
     log.info(
       `processOne sender=...${event.senderId.slice(-8)} chat=...${event.chatId.slice(-8)} ` +
@@ -106,9 +116,7 @@ export function createMessageHandler(
     );
 
     const pureTextCommandInput = isPlainText(event);
-    const commandLike =
-      pureTextCommandInput && (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
-    if (commandLike && !isCommandAuthorized(event)) {
+    if (isCommandInput(event) && !isCommandAuthorized(event)) {
       log.info(
         `dropped non-owner command sender=...${event.senderId.slice(-8)} ` +
           `speaker=...${(event.speaker?.id ?? '').slice(-8)}`,
@@ -184,18 +192,18 @@ export function createMessageHandler(
       return;
     }
 
-    let cancelledVoice = 0;
+    let cancelledInputs = 0;
     if (stopTargets.length) {
       event.assertCurrent?.();
       if (!isImAccountGenerationCurrent(accountGeneration)) return;
       for (const target of stopTargets) {
-        if (pendingVoice.delete(target)) {
-          target.abort();
-          cancelledVoice++;
+        if (pendingInputs.delete(target)) {
+          target.controller.abort();
+          cancelledInputs++;
         }
       }
     }
-    if (pureTextCommandInput && (cancelledVoice > 0 || isStopCommand(event.text) ||
+    if (pureTextCommandInput && (cancelledInputs > 0 || isStopCommand(event.text) ||
       (event.delivery && event.text.trim().toLowerCase() === '/stop'))) {
       let reply: string;
       let droppedExternal = 0;
@@ -214,8 +222,8 @@ export function createMessageHandler(
           scopeKey: turnScope,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
-        reply = result.stopped || droppedExternal > 0 || cancelledVoice > 0
-          ? ui.agent.stopDone(result.droppedQueued + droppedExternal + cancelledVoice) : ui.agent.stopIdle;
+        reply = result.stopped || droppedExternal > 0 || cancelledInputs > 0
+          ? ui.agent.stopDone(result.droppedQueued + droppedExternal + cancelledInputs) : ui.agent.stopIdle;
         log.info(
           `!stop handled sender=...${event.senderId.slice(-8)} stopped=${result.stopped} dropped=${result.droppedQueued}`,
         );
@@ -321,8 +329,8 @@ export function createMessageHandler(
     if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
 
     if (event.feishuVoice) {
-      if (!voiceInput) return;
-      const { signal } = voiceInput;
+      if (!pending) return;
+      const { signal } = pending.controller;
       const voice = event.feishuVoice;
       const current = () => !signal.aborted && isImAccountGenerationCurrent(accountGeneration) && voice.current();
       if (!current()) return;
@@ -354,11 +362,10 @@ export function createMessageHandler(
       event = { ...event, text };
     }
 
-    const hasContent = event.text.length > 0 || event.attachments.length > 0
-      || event.unsupported.some(entry => entry.retrievable);
+    const content = hasContent(event);
     const reportedUnsupported = event.unsupported.filter(entry => !entry.retrievable);
 
-    if (!hasContent && !event.invoked && !event.replyContext && event.unsupported.length > 0) {
+    if (!content && !event.invoked && !event.replyContext && event.unsupported.length > 0) {
       const notice = ui.agent.unsupportedOnly(event.unsupported);
       const openerConsumed = event.groupContextLane
         ? await consumeOpenerWithText(event.senderId, notice)
@@ -377,7 +384,7 @@ export function createMessageHandler(
       return;
     }
 
-    if (!hasContent && !event.invoked && !event.replyContext) {
+    if (!content && !event.invoked && !event.replyContext) {
       return;
     }
 
@@ -440,7 +447,7 @@ export function createMessageHandler(
     const requesterIsOwner = turnPermissionPolicy?.autoReviewContext
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
-    if (voiceInput?.signal.aborted) return;
+    if (pending?.controller.signal.aborted) return;
     if (adapter.prepareAgentTurnText) {
       if (!adapter.queuedEmoji) handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
@@ -473,8 +480,8 @@ export function createMessageHandler(
       }
     }
     const channelNoteSource = await channelNoteSourcePromise;
-    if (voiceInput?.signal.aborted) return;
-    if (voiceInput) pendingVoice.delete(voiceInput);
+    if (pending?.controller.signal.aborted) return;
+    if (pending) pendingInputs.delete(pending);
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
@@ -683,18 +690,19 @@ export function createMessageHandler(
       }
       const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
-      const direct = channel === 'feishu' && !event.speaker && !event.delivery;
-      const voiceInput = direct && event.feishuVoice ? new AbortController() : undefined;
-      const stopping = direct && pendingVoice.size > 0 && isPlainText(event) &&
-        (isStopCommand(event.text) || (looksLikeSlashCommand(event.text) &&
-          tokenizeBotCommand(event.text).definition?.command === 'stop'));
-      const stopTargets: AbortController[] = [];
-      if (voiceInput || stopping) {
+      let pending: PendingFeishuInput | undefined;
+      let stopTargets: PendingFeishuInput[] = [];
+      if (channel === 'feishu' && !event.speaker && !event.delivery) {
         const scope = JSON.stringify([accountGeneration, event.contextId, event.senderId, event.chatId,
           event.scopeKey ?? event.replyThread?.rootMessageId]);
-        if (voiceInput) pendingVoice.set(voiceInput, scope);
-        else for (const [controller, lane] of pendingVoice) {
-          if (lane === scope) stopTargets.push(controller);
+        if (isCommandInput(event)) {
+          if (isStopCommand(event.text) || tokenizeBotCommand(event.text).definition?.command === 'stop') {
+            const earlier = [...pendingInputs].filter(input => input.scope === scope);
+            if (earlier.some(input => input.voice)) stopTargets = earlier;
+          }
+        } else if (event.feishuVoice || hasContent(event) || event.replyContext || event.invoked) {
+          pending = { scope, voice: !!event.feishuVoice, controller: new AbortController() };
+          pendingInputs.add(pending);
         }
       }
       const process = () => (stopTargets.length ? Promise.resolve() : prev)
@@ -702,7 +710,7 @@ export function createMessageHandler(
         })
         .then(() =>
           runInImAccountGeneration(accountGeneration, () =>
-            processOne(im, event, accountGeneration, voiceInput, stopTargets),
+            processOne(im, event, accountGeneration, pending, stopTargets),
           ).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop inbound message from stale account generation channel=${channel}`);
@@ -716,7 +724,7 @@ export function createMessageHandler(
       const tail = stopTargets.length ? Promise.allSettled([prev, work]).then(() => {}) : work;
       userLocks.set(key, tail);
       void tail.finally(() => {
-        if (voiceInput) pendingVoice.delete(voiceInput);
+        if (pending) pendingInputs.delete(pending);
         if (userLocks.get(key) === tail) userLocks.delete(key);
       });
       return work;

@@ -208,6 +208,45 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);
   });
 
+  it.each(['!stop', '/stop'])('drops only earlier queued content in the voice lane on %s', async text => {
+    const voice = voiceEvent();
+    const started = deferred();
+    const release = deferred();
+    voice.feishuVoice!.read = async () => {
+      started.resolve();
+      await release.promise;
+      throw new Error('late download failure');
+    };
+    const first = deliver(voice);
+    await started.promise;
+    const input = { ...voice, feishuVoice: undefined };
+    const earlier = deliver({ ...input, text: '之前', messageId: 'before' });
+    const file = deliver({ ...input, messageId: 'file', attachments: [
+      { kind: 'file', originalName: 'note.txt', absPath: 'note.txt', mimeType: 'text/plain' },
+    ] });
+    const other = deliver({ ...input, text: '其他话题', messageId: 'other', scopeKey: 'feishu-topic:other',
+      replyThread: { rootMessageId: 'om_root', threadId: 'omt_other' } });
+    const stop = deliver({ ...input, text, messageId: 'stop' });
+    const later = deliver({ ...input, text: '之后', messageId: 'after' });
+    await stop;
+    expect(stopActiveTurn).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await Promise.all([first, earlier, file, other, later]);
+    expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['其他话题', '之后']);
+    expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(3));
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary text ordering when there is no pending voice', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'feishu' });
+    const input = makeEvent({ channelName: 'feishu', senderId: 'ou_owner', scopeKey: undefined });
+    const first = deliver({ ...input, text: '先处理文字' });
+    await deliver({ ...input, messageId: 'stop' });
+    await first;
+    expect(runAgentTurn).toHaveBeenCalledBefore(stopActiveTurn);
+    expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(0));
+  });
+
   it('cancels a waiting download without a failure notice or transcription', async () => {
     const voice = voiceEvent();
     const started = deferred();
