@@ -19,7 +19,8 @@ export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow 
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     retire() {
-      if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession())) app.quit();
+      if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
+        check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
     },
     show(names) {
       const window = getMainWindow();

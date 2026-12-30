@@ -23,7 +23,9 @@ function gate(overrides: Partial<HostEnterpriseMediaGatePorts> = {}) {
       ? { providerId: 'byok-acme', executor: 'provider-http', connectionRevision: 'r', sourceAgent: 'pi', guideSource: 'official', guideProtocol: 'tokenhub-minimax-tts' }
       : id === 'personal'
         ? { providerId: 'tencent-tokenhub', executor: 'provider-http', connectionRevision: 'r', sourceAgent: 'pi', guideSource: 'official' }
-        : null,
+        : id === 'shared' ? { providerId: 'share:fixture', executor: 'provider-image' } : null,
+    unsupportedSource: providerId => providerId.startsWith('share:') ? 'fixture unsupported source' : null,
+    unsupportedNote: capability => capability === 'image.generate' ? 'fixture note' : null,
     enterprise: () => ({
       waitForDirectory: async () => {},
       models: capabilities => capabilities?.every(capability => capability === 'audio.generate') ? [enterprise] : [],
@@ -37,29 +39,17 @@ function gate(overrides: Partial<HostEnterpriseMediaGatePorts> = {}) {
   return { call, calls, hold: () => { writable = false; }, switchAccount: () => { writerCurrent = false; } };
 }
 
-test('list_models keeps enterprise rows, their unavailable entries and guidance, and drops the rest', async () => {
-  const g = gate({
-    invoke: async () => ({
-      ok: true,
-      models: [{ id: 'xd-tts', provider_id: 'xd' }, { id: enterprise.id, provider_id: enterprise.providerId }],
-      unavailable: [{ modelId: 'xd-video', errorCode: 'GUIDE_NOT_AVAILABLE' }, { modelId: enterprise.id, errorCode: 'GUIDE_SERVICE_UNAVAILABLE' }],
-      unavailable_model_count: 2,
-      guidance: 'fixture guidance',
-    }),
-  });
-  assert.deepEqual(await g.call({ action: 'list_models', capability: 'audio.generate' }), {
+test('list_models returns every source as listed, with a note only when this computer leaves one out', async () => {
+  const listing = {
     ok: true,
-    models: [{ id: enterprise.id, provider_id: enterprise.providerId }],
-    unavailable: [{ modelId: enterprise.id, errorCode: 'GUIDE_SERVICE_UNAVAILABLE' }],
+    models: [{ id: 'xd-tts', provider_id: 'xd' }, { id: enterprise.id, provider_id: enterprise.providerId }],
+    unavailable: [{ modelId: 'xd-video', errorCode: 'GUIDE_NOT_AVAILABLE' }],
     unavailable_model_count: 1,
     guidance: 'fixture guidance',
-  });
-  const only = gate({ invoke: async () => ({ ok: true, models: [{ id: enterprise.id, provider_id: enterprise.providerId }],
-    unavailable: [{ modelId: 'xd-video' }], unavailable_model_count: 1, guidance: 'gateway guidance' }) });
-  assert.deepEqual(await only.call({ action: 'list_models' }), { ok: true, models: [{ id: enterprise.id, provider_id: enterprise.providerId }] });
-  assert.deepEqual(await only.call({ action: 'list_models', capability: 'video.generate' }), { ok: false, errorCode: 'CAPABILITY_NOT_SUPPORTED',
-    message: 'Host 的 media 工具目前只提供企业管理员发布的媒体模型，当前账号没有支持该能力的企业媒体模型',
-    retryable: false, outcomeKnown: true, allowedActions: ['use_another_tool'] });
+  };
+  const g = gate({ invoke: async () => listing });
+  assert.deepEqual(await g.call({ action: 'list_models', capability: 'audio.generate' }), listing);
+  assert.deepEqual(await g.call({ action: 'list_models', capability: 'image.generate' }), { ...listing, host_note: 'fixture note' });
 });
 
 test('list_models discards the downstream result after the request account retires', async () => {
@@ -75,13 +65,20 @@ test('list_models discards the downstream result after the request account retir
   assert.equal(result.models, undefined);
 });
 
-test('only enterprise bindings reach the executor, with a Host download context that refuses off-Guide hosts', async () => {
+test('known bindings reach the executor, with a Host download context that refuses off-Guide hosts', async () => {
   const g = gate();
-  assert.equal((await g.call({ action: 'poll', invocationId: 'personal' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+  assert.equal((await g.call({ action: 'poll', invocationId: 'missing' })).errorCode, 'INVOCATION_NOT_FOUND');
+  for (const request of [{ action: 'poll', invocationId: 'shared' }, { action: 'request', invocationId: 'shared', body: {} },
+    { action: 'prepare', capability: 'image.generate', providerId: 'share:fixture', modelId: 'openai/draw' }] as const) {
+    const refused = await g.call(request);
+    assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
+    assert.equal(refused.message, 'fixture unsupported source');
+  }
   assert.equal((await g.call({ action: 'prepare', capability: 'audio.generate', modelId: enterprise.id, sourceInvocationId: 'personal' })).errorCode,
     'INVOCATION_NOT_FOUND');
   assert.equal(g.calls.length, 0);
   assert.equal((await g.call({ action: 'request', invocationId: 'enterprise', body: { text: 'hi' } }, undefined, 'session-a')).ok, true);
+  assert.equal((await g.call({ action: 'poll', invocationId: 'personal' })).ok, true);
   const [{ context, sessionId }] = g.calls;
   assert.equal(sessionId, 'session-a');
   await assert.rejects(context.confirm({ source: 'https://elsewhere.example', reasons: [] }), { code: 'MEDIA_DOWNLOAD_CONFIRMATION_REQUIRED' });
@@ -112,7 +109,7 @@ test('an incoming session context keeps its approvals and the profile hold stops
   const held = await g.call({ action: 'poll', invocationId: 'enterprise' });
   assert.equal(held.errorCode, 'PROFILE_HELD');
   assert.equal(g.calls.length, 1);
-  assert.equal((await gate({ enterprise: () => null }).call({ action: 'list_models' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+  assert.equal((await gate({ enterprise: () => null }).call({ action: 'list_models' })).ok, true);
 });
 
 test('prepare names a paused enterprise model and never reaches the executor, while its earlier invocation still polls', async () => {

@@ -600,6 +600,9 @@ export const orcaTeams = sqliteTable(
     workerPermissionMode: text('worker_permission_mode', {
       enum: ['auto', 'bypassPermissions'],
     }),
+    boardChangeSeq: integer('board_change_seq').notNull().default(0),
+    boardEpoch: integer('board_epoch').notNull().default(1),
+    peerCollabDisableEpoch: integer('peer_collab_disable_epoch').notNull().default(0),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -757,6 +760,7 @@ export const orcaTeamMessages = sqliteTable(
     errorMessage: text('error_message'),
     voidNotifiedAt: integer('void_notified_at'),
     revision: integer('revision').notNull().default(1),
+    changeSeq: integer('change_seq').notNull().default(0),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -793,6 +797,16 @@ export const orcaTeamMessages = sqliteTable(
       t.deliveryStatus,
     ),
     idxMergedInto: index('idx_orca_team_messages_merged_into').on(t.mergedIntoMessageId),
+    idxTeamCreatedId: index('idx_orca_team_messages_team_created_id').on(
+      t.teamId,
+      t.createdAt,
+      t.id,
+    ),
+    idxTeamChangeSeq: index('idx_orca_team_messages_team_change_seq').on(
+      t.teamId,
+      t.changeSeq,
+      t.id,
+    ),
   }),
 );
 

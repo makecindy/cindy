@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { officialAccountFingerprint } from '../hook-control/accountFingerprint.js';
 import { getSettingsReadContext, assertSettingsReadContext } from './readContext.js';
 import { inspectCoreSettingsForSnapshot } from './readers/coreRuntime.js';
 import { inspectPreferenceSettingsForSnapshot } from './readers/preferences.js';
@@ -33,12 +33,12 @@ export function readSettingsSnapshotV2() {
   const context = getSettingsReadContext();
   if (!context || context.mode === 'signed-out') throw new Error('SETTINGS_OWNER_CHANGED');
   const assertCurrent = () => assertSettingsReadContext(context);
-  const officialAccountFingerprint = context.isAuthenticated
-    ? createHash('sha256').update(`${CURRENT_CINDY_REGION}\0${context.dataOwnerId}`).digest('base64url').slice(0, 22) : null;
+  const accountFingerprint = context.isAuthenticated
+    ? officialAccountFingerprint(CURRENT_CINDY_REGION, context.dataOwnerId) : null;
   const inspection = collectSettingsInspection([
     () => inspectPreferenceSettingsForSnapshot(context.platform),
     inspectCoreSettingsForSnapshot,
-    () => inspectInteractionSettings({ ...context, ownerId: context.dataOwnerId, mode: context.mode as 'local' | 'cloud', officialAccountFingerprint }),
+    () => inspectInteractionSettings({ ...context, ownerId: context.dataOwnerId, mode: context.mode as 'local' | 'cloud', officialAccountFingerprint: accountFingerprint }),
     () => inspectDynamicSettingsCollections({ ownerRoot: context.ownerRoot, ownerId: context.dataOwnerId, ownerGeneration: context.generation,
       mode: context.mode as 'local' | 'cloud', ...readKnownWorkspaces() }),
   ], assertCurrent);

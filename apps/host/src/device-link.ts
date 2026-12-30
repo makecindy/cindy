@@ -67,6 +67,9 @@ import { createHostWebTunnelTarget, type HostWebTunnelMachine } from './web-tunn
 import { localSshAccess, sshSettingsPublisher } from './agent/wave4/sshAccessCore.js';
 import { createHostSshAccessTarget, createHostSshTunnelTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { attachHostPluginSyncLink, type HostPluginSyncLinkHandle } from './plugins/pluginDeviceSyncAssembly.js';
+import { captureDeviceShareRecovery, type DeviceShareServices } from './assembly/device-share.js';
+import { createDeviceShareGuest } from './agent/wave4/deviceShareGuestCore.js';
+import { createDeviceShareOwner } from './agent/wave4/deviceShareOwnerCore.js';
 import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -377,6 +380,7 @@ import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  deviceShare?: { services: DeviceShareServices; endpointDir: string };
   unattended?: boolean;
   sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
@@ -469,6 +473,8 @@ export interface HostDeviceLinkPorts {
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
   disableShareAvailability(shareId: string): Promise<void>;
+  disableAgentNetPool?(shareId: string): Promise<void | 'retained'>;
+  assertAvailabilityWritable?(): void;
   createWebSocket?: ConstructorParameters<typeof DeviceLinkClient>[0]['createWebSocket'];
   sessionHandoff?: (isSelfDeviceId: (id: string) => boolean) =>
     Omit<Parameters<typeof registerSessionHandoffHandlers>[1], 'validate' | 'captureAccess'> &
@@ -556,7 +562,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
   const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
   const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
-  const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
+  const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability, {
+    ...(deps.disableAgentNetPool ? { disableAgentNetPool: deps.disableAgentNetPool } : {}),
+    ...(deps.assertAvailabilityWritable ? { assertWritable: deps.assertAvailabilityWritable } : {}),
+  });
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings,
     getRemoteControlAccount: deps.getRemoteControlAccount });
@@ -2879,10 +2888,36 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       headers, agent: await createHostWebSocketAgent(url), lookup,
     } as WebSocket.ClientOptions)),
   };
+  let deviceShareOwner: ReturnType<typeof createDeviceShareOwner> | null = null;
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
+    authorizeDelegation: async request => request.kind === 'device-share'
+      ? deviceShareOwner?.authorize(request) ?? false
+      : deps.agentNet?.authorizeDelegation?.(request) ?? false,
     enabled: () => current() && deps.canRegister() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
   const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
+  const deviceShareGuest = agentNet ? createDeviceShareGuest({
+    profile: deps.profileDir,
+    node: agentNet,
+    getHello: relayOptions.getHello,
+    recover: () => deps.deviceShare ? captureDeviceShareRecovery(deps.deviceShare.services, captureSharedTaskTransport, deps.deviceShare.endpointDir) : null,
+    check: () => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closed || !deps.canRegister()) throwIpcError('PERMISSION_DENIED', 'Shared device unavailable');
+    },
+  }) : null;
+  if (agentNet) {
+    deviceShareOwner = createDeviceShareOwner(deps.profileDir, agentNet, () => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closed || !agentNet.active() || !deps.canRegister()) {
+        throwIpcError('PERMISSION_DENIED', 'Shared device access disabled');
+      }
+    }, () => settings.readDeviceLinkSettings(),
+      () => deps.deviceShare ? captureDeviceShareRecovery(deps.deviceShare.services, captureSharedTaskTransport, deps.deviceShare.endpointDir) : null);
+    dispatch.setDeviceShareDispatchHost(deviceShareOwner);
+  }
   let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
   let compatibilityIssue: string | null = null;
@@ -3489,6 +3524,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
+        if (event.channel === PR_REFS_CHANGED_CHANNEL && (event.payload as { pluginTaskPrOnly?: true } | null)?.pluginTaskPrOnly) break;
         if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
@@ -3945,6 +3981,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       } : undefined,
       assertCurrent,
       bindSharedTaskHandler,
+      deviceShareOwner,
+      deviceShareGuest,
     };
   }
   const sshControllerLife = new AbortController();
@@ -4073,10 +4111,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
 
+  const daemonRelayListeners = new Set<() => void>();
   const runtime = {
     relay: {
-      online: () => client.getStatus() === 'online',
-      onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
+      online: () => (delegatedToDaemon ? daemonEdgeStatus?.connected === true : client.getStatus() === 'online'),
+      onChanged: (listener: () => void) => {
+        const offClient = client.onStatusChange(() => listener());
+        daemonRelayListeners.add(listener);
+        return () => {
+          offClient();
+          daemonRelayListeners.delete(listener);
+        };
+      },
     },
     settings: {
       inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
@@ -4085,6 +4131,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
+    async invokeDeviceShare(shareId: string, request: unknown): Promise<unknown> {
+      if (!deviceShareGuest) throwIpcError('PRECONDITION_FAILED', 'Shared device unavailable');
+      return deviceShareGuest.invoke(shareId, request);
+    },
     bindSharedTaskHandler,
     sshController: {
       signal: sshControllerLife.signal,
@@ -4547,6 +4597,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
     agentNetSharingNode: () => agentNetSharing,
+    resolveAgentNetPoolMember: async (check: () => void) => {
+      check();
+      assertCurrent();
+      if (!agentNet || closed) return null;
+      const live = agentNet.currentMember();
+      if (live) return live;
+      const resolved = await agentNet.member();
+      check();
+      assertCurrent();
+      return resolved;
+    },
     linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
     sameAccountPresence: () => (current() ? sameAccountPresence : null),
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
@@ -4648,6 +4709,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       publishHostDeviceLinkStatusChanged();
       publishHostDeviceLinkConnectionIssueIfChanged(previousConnectionIssue);
+      if (wasConnected !== edge.connected) {
+        for (const listener of [...daemonRelayListeners]) {
+          try { listener(); } catch { }
+        }
+      }
     },
     async buildRemoteDaemonEdgeConfig() {
       const renew = daemonEdgeStatus?.issue !== 'device-removed';
@@ -4883,6 +4949,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerPath(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); remotePluginDirectTargets.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
+      dispatch.setDeviceShareDispatchHost(null);
+      deviceShareGuest?.close();
+      deviceShareOwner?.close();
+      deviceShareOwner = null;
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); deviceFiles.dispose(); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
       remoteAgentHost = null;
