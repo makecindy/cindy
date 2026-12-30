@@ -1500,7 +1500,7 @@ export function createHostServer(input) {
     });
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
-  const waitForRequests = () => {
+  const waitForRequests = (graceMs = SHUTDOWN_REQUEST_GRACE_MS) => {
     if (!activeRequests) return true;
     return new Promise(resolve => {
       const finish = drained => {
@@ -1508,26 +1508,30 @@ export function createHostServer(input) {
         finishRequestDrain = undefined;
         resolve(drained);
       };
-      const timer = setTimeout(() => finish(activeRequests === 0), SHUTDOWN_REQUEST_GRACE_MS);
+      const timer = setTimeout(() => finish(activeRequests === 0), graceMs);
       finishRequestDrain = () => finish(true);
     });
   };
-  const stopServer = async (nativeHandoff) => {
+  const stopServer = async (nativeHandoff, options) => {
     stopping = true;
     retireStreams();
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
+    const rawGrace = options?.requestGraceMs;
+    const graceMs = typeof rawGrace === 'number' && Number.isFinite(rawGrace) && rawGrace >= 0
+      ? rawGrace
+      : SHUTDOWN_REQUEST_GRACE_MS;
     let drained = false;
     try {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests()]);
+      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests(graceMs)]);
     }
     return Object.freeze({ drained });
   };
-  const stopAccepting = nativeHandoff => stopFlight ??= stopServer(nativeHandoff);
+  const stopAccepting = (nativeHandoff, options) => stopFlight ??= stopServer(nativeHandoff, options);
   const freezeOwnerRequests = () => {
     if (!ownerPaused) ownerDrainGeneration++;
     ownerPaused = true;

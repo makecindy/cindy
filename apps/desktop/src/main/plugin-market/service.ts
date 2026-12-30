@@ -2035,26 +2035,27 @@ export class PluginMarketService {
     });
   }
 
-  async organizationPreviews(ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> {
+  async groupPreviews(ids: string[], scope: 'public' | 'organization' = 'organization'): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> {
     this.checkReadScope();
-    if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidPluginResourceId)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid organization plugin IDs');
+    if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidPluginResourceId) || (scope !== 'public' && scope !== 'organization')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid group plugin request');
     }
-    if (!ids.length || !canCaptureMarketOwner()) return [];
-    const owner = captureMarketOwner();
-    if (owner.mode === 'local') return [];
+    if (!ids.length) return [];
+    const owner = canCaptureMarketOwner() ? captureMarketOwner() : null;
+    if (scope === 'organization' && (!owner || owner.mode === 'local')) return [];
     this.requireConfigured();
-    const requested = new Set(ids);
-    const response = await this.api.resolve([...requested].map((pluginId, index) => ({ key: String(index), pluginId })));
-    requireSameMarketOwner(owner);
-    if (response.organizationAccessError) {
+    const targets = [...new Set(ids)].map((pluginId, index) => ({ key: String(index), pluginId }));
+    const response = await this.api.resolve(targets);
+    if (owner) requireSameMarketOwner(owner);
+    if (scope === 'organization' && response.organizationAccessError) {
       const code = response.organizationAccessError.code;
       throwIpcError(isPluginMarketPassthroughErrorCode(code) ? code : 'PRECONDITION_FAILED', 'Organization plugin catalog is unavailable');
     }
     return response.results.flatMap(row => {
-      if (row.status !== 'available' || row.plugin.scope !== 'organization' || !requested.has(row.plugin.id)) return [];
-      const { id: pluginId, name, description, currentRelease: { icon } } = row.plugin;
-      return [{ pluginId, name, description, icon: icon?.thumbnailUrl ?? icon?.url ?? null }];
+      const pluginId = targets[Number(row.key)]?.pluginId;
+      if (!pluginId || row.status !== 'available' || row.plugin.scope !== scope || (scope === 'organization' && row.plugin.id !== pluginId)) return [];
+      const { id, name, description, currentRelease: { icon } } = row.plugin;
+      return [{ pluginId, ...(id !== pluginId ? { marketId: id } : {}), name, description, icon: icon?.thumbnailUrl ?? icon?.url ?? null }];
     });
   }
 

@@ -101,8 +101,13 @@ async function fixture(context: TestContext) {
   };
   const hooks: { created?: (options: CreateWorktreeOptions) => Promise<void> } = {};
   const lifecycle = createHostWorktreeLifecycle(profile);
+  const outcomes: { ok: boolean; at: number; error?: unknown; recoverable?: boolean; receipt?: string; cleanupUnconfirmed?: boolean }[] = [];
   const observed = { ...lifecycle, async createWorktree(...args: Parameters<typeof lifecycle.createWorktree>) {
     const result = await lifecycle.createWorktree(...args);
+    outcomes.push(result.ok ? { ok: true, at: Date.now() } : {
+      ok: false, at: Date.now(), error: result.error, recoverable: result.recoverable === true, receipt: result.meta?.path,
+      cleanupUnconfirmed: /cleanup unconfirmed/.test(String(result.error.rawStderr ?? '')),
+    });
     await hooks.created?.(args[1]!);
     return result;
   } };
@@ -185,7 +190,7 @@ async function fixture(context: TestContext) {
     directories: fs.existsSync(path.join(repo, '.cindy-worktrees')) ? fs.readdirSync(path.join(repo, '.cindy-worktrees')) : [],
     branches: git('branch', '--format=%(refname:short)').trim(),
   });
-  return { root, repo, git, db: db.db, state, hooks, route, createSession, connect, post, folder, rows, residue, published, attempts,
+  return { root, repo, git, db: db.db, state, hooks, outcomes, route, createSession, connect, post, folder, rows, residue, published, attempts,
     reclaim: () => reclaimUnfinishedWindowTasks(worktreeWrites),
     hold() { state.held = true; state.generation++; },
     resume() { state.held = false; for (const listener of writable) listener(); } };
@@ -325,6 +330,7 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     const page = window(), id = randomUUID();
     const body = { id, ...ENGINE, workingDir: f.repo, localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
     const trees: number[] = [];
+    let closedAt = 0;
     f.hooks.created = async options => {
       trees.push(f.residue(id).trees);
       if (failure !== 'a page closed after checkout') return;
@@ -338,13 +344,25 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     const refused = assert.rejects(page.create(body));
     if (failure === 'a page closed during checkout') {
       await context.waitFor(() => assert.ok(fs.existsSync(marker)), { timeout: 15_000 });
+      closedAt = Date.now();
       page.close();
     }
     await refused;
     assert.equal(f.attempts.length, 1);
     await assert.rejects(f.attempts[0]);
-    assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0]);
-    assert.deepEqual(f.residue(id), CLEAN);
+    const left = { closedAt, outcomes: f.outcomes, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
+    const [outcome] = f.outcomes;
+    const unconfirmed = failure === 'a page closed during checkout' && outcome?.ok === false
+      && outcome.recoverable === true && outcome.cleanupUnconfirmed === true;
+    if (unconfirmed) {
+      assert.deepEqual(trees, [1], JSON.stringify(left));
+      assert.equal(left.rows, 0, JSON.stringify(left));
+      assert.ok(outcome.receipt && normalizeWorkingDirForStorage(left.registered?.path) === normalizeWorkingDirForStorage(outcome.receipt), JSON.stringify(left));
+      assert.ok(left.registered?.recoveryKey?.startsWith('window-task-'), JSON.stringify(left));
+    } else {
+      assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
+      assert.deepEqual(f.residue(id), CLEAN);
+    }
     assert.deepEqual(f.published, []);
   });
 }

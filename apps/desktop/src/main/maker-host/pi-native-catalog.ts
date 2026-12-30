@@ -269,6 +269,7 @@ export function buildPiNativeProvidersFromConfigs(
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
         headers?: Record<string, string>;
+        headersState?: 'configured' | 'unknown';
         piCatalogProviderId?: string;
         catalogPresetId?: string;
         models: Array<{
@@ -416,6 +417,10 @@ export function buildPiNativeProvidersFromConfigs(
     const providerApi = runtimeApi ?? modelApis[0];
     if (!providerApi) {
       onSkip?.(cfg.id, 'pi protocol not configured for provider default');
+      continue;
+    }
+    if (rt.headersState === 'unknown') {
+      onSkip?.(cfg.id, 'custom headers are unreadable');
       continue;
     }
     const headers =

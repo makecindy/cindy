@@ -16,9 +16,9 @@ import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'rea
 import { GeometryContext } from '@/platform/geometryContext';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { randomUUID } from 'expo-crypto';
-import { groupPluginMessage, organizationPluginReference } from '@cindy/maker-shared/botGroupChat';
+import { buildBotGroupPluginCard, type BotGroupPluginCard } from '@cindy/maker-shared/botGroupChat';
 import { useAuth } from '@/auth/AuthContext';
-import { prepareGroupPluginShare, readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
+import { readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { GroupPluginPicker } from './GroupPluginShare';
 import { Camera, Puzzle, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
@@ -88,6 +88,7 @@ const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
 const PICKER_VISIBLE_ROWS = BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS;
 
 export interface BotGroupSendInput {
+  pluginCard?: BotGroupPluginCard;
   text: string;
   title?: string;
   mentions: BotGroupMention;
@@ -125,7 +126,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, pluginCardsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
@@ -154,6 +155,7 @@ export function BotGroupComposer({
   stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
   attachmentsSupported: boolean;
+  pluginCardsSupported: boolean;
   supportsOutboxUploadHandoff?: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
@@ -217,7 +219,7 @@ export function BotGroupComposer({
   const attemptRef = useRef<BotGroupSendAttempt | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [choosingPlugin, setChoosingPlugin] = useState(false);
-  const [plugin, setPlugin] = useState<{ pluginId: string; name: string; organization: boolean; reference?: string }>();
+  const [plugin, setPlugin] = useState<{ pluginId: string; name: string; organization: boolean }>();
   const pluginDraft = useRef(false);
   useLayoutEffect(() => {
     pluginDraft.current = true;
@@ -285,11 +287,13 @@ export function BotGroupComposer({
     intervalSeconds: slowmodeSeconds,
     selfLastSentAt: slowmodeSelfLastSentAt,
   });
-  const outgoingText = groupPluginMessage(formatBotGroupSelectionQuotes(selectionQuotes, text.trim()), plugin?.reference);
+  const outgoingText = formatBotGroupSelectionQuotes(selectionQuotes, text.trim());
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
+  const canPickPlugin = pluginCardsSupported && conversationKind !== 'direct';
   const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || !!plugin || hasAttachments)
+    && (!plugin || canPickPlugin)
     && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
   const canSend = canSendDraft(outgoingText);
   const showStop = !plugin && canStop && running && outgoingText.length === 0 && !hasAttachments;
@@ -425,7 +429,7 @@ export function BotGroupComposer({
     const keepEditor = keepFocus && !showTopicTitleControls;
     const draft = textRef.current;
     const draftQuotes = selectionQuotes;
-    let draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
+    const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
     if (!canSendDraft(draftText) || sendingRef.current) return;
     const draftTitle = showTopicTitleControls ? titleRef.current : '';
     const draftComposerOpen = showTopicTitleControls && topicComposerOpenRef.current;
@@ -441,20 +445,11 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    if (plugin) {
+    if (plugin?.organization) {
       const owner = getMobileAuthOwner();
       try {
-        const reference = plugin.organization
-          ? organizationPluginReference((await readOrganizationGroupPlugin(plugin.pluginId, apiFetch)).id)
-          : plugin.reference ?? await prepareGroupPluginShare(plugin.pluginId);
+        await readOrganizationGroupPlugin(plugin.pluginId, apiFetch);
         if (!pluginDraft.current || !isMobileAuthOwnerCurrent(owner) || textRef.current !== draft) {
-          sendingRef.current = false;
-          setSending(false);
-          return;
-        }
-        setPlugin({ ...plugin, reference });
-        draftText = groupPluginMessage(draftText, reference);
-        if (!canSendDraft(draftText)) {
           sendingRef.current = false;
           setSending(false);
           return;
@@ -518,12 +513,12 @@ export function BotGroupComposer({
         setWaitingUploads(false);
         if (discarded) return;
         attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
-        if (failedCount > 0 || (!draftText && attachments.length === 0)) {
+        if (failedCount > 0 || (!draftText && !plugin && attachments.length === 0)) {
           restoreDraft();
           return;
         }
       }
-      if (!draftText && attachments.length === 0 && pendingUploads.length === 0) {
+      if (!draftText && !plugin && attachments.length === 0 && pendingUploads.length === 0) {
         restoreDraft();
         return;
       }
@@ -537,8 +532,10 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
+      const pluginCard = plugin ? buildBotGroupPluginCard(plugin.pluginId, plugin.organization ? 'organization' : 'public',
+        plugin.name, t(plugin.organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')) : undefined;
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined, pluginCard,
       );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
@@ -549,6 +546,7 @@ export function BotGroupComposer({
       };
       await onSend({
         text: attempt.text,
+        ...(pluginCard ? { pluginCard } : {}),
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
         mentions,
         clientId: attempt.clientId,
@@ -623,7 +621,7 @@ export function BotGroupComposer({
     testID="botGroup.composer.more">
     <Plus size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
   </Pressable>;
-  const plus = attachmentsSupported || conversationKind !== 'direct' ? plusButton(() => {
+  const plus = attachmentsSupported || canPickPlugin ? plusButton(() => {
     if (attachmentsSupported) tray.armMediaTap();
     setChoosingPlugin(false);
     setSheetOpen(true);
@@ -925,7 +923,7 @@ export function BotGroupComposer({
           icon={<Folder color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.file')} onPress={() => void tray.addDocument()} testID="botGroup.contextSheetFileRow" />
       </ContextSheetGroup> : null}
-      {conversationKind !== 'direct' ? <ContextSheetGroup label="">
+      {canPickPlugin ? <ContextSheetGroup label="">
         <ContextSheetRow icon={<Puzzle color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('groupChat.composer.sendPlugin')} disabled={sending} onPress={() => setChoosingPlugin(true)} testID="botGroup.contextSheetPluginRow" />
       </ContextSheetGroup> : null}

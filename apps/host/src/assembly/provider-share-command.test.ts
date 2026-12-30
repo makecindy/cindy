@@ -118,6 +118,7 @@ test('the share command composition stays dormant: no production importer and no
   const typeOnly: Record<string, string> = {
     [path.join('assembly', 'provider-share-local-ports.ts')]: "import type { wireHostShares } from './provider-share-command.js';",
     [path.join('assembly', 'provider-share-local-domain.ts')]: "import type { HostProviderShareCommand, wireHostShares } from './provider-share-command.js';",
+    [path.join('assembly', 'provider-share-deletion.ts')]: "import type { HostProviderShareCommand } from './provider-share-command.js';",
     [path.join('assembly', 'provider-share-session-hooks.ts')]: "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
   };
   assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), ...Object.keys(typeOnly)].sort());
@@ -1028,6 +1029,7 @@ test('Host command wires custody V1 routing into owner-write create-link even af
   await f.command.start();
   assert.ok(await until(() => custodyLoaded));
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(['anthropic', 'openai'].map(f.command.owner.forcesLegacy), [true, false]);
   const createLinkPort = f.command.local(registration, 'create-link');
   assert.ok(createLinkPort);
   await assert.rejects(
