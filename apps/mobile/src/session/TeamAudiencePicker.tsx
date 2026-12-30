@@ -98,7 +98,7 @@ export function TeamAudiencePicker({ draft, limitError, onChange, disabled }: {
       </View>}
       {draft.emails.slice((page - 1) * EMAIL_PAGE_SIZE, page * EMAIL_PAGE_SIZE).map(value =>
         remove(value, 'remove-email:' + value, () => toggleEmail(draft, value, false)))}
-      {draft.roles.map(role => remove(t(copy + '.roleLabels.' + role), 'remove-role:' + role, () => removeRole(draft, role)))}
+      {draft.roles.map(role => remove(t(copy + '.roleLabels.' + role, { defaultValue: role }), 'remove-role:' + role, () => removeRole(draft, role)))}
       <TextInput accessibilityLabel={t(copy + '.search')} placeholder={t(copy + '.search')} value={query}
         autoCapitalize="none" onChangeText={setQuery} style={{ color: colors.textPrimary, minHeight: 44 }} />
       {(departmentError || searchError) && <>
