@@ -109,7 +109,9 @@ export class GhostHandoffStore {
     try {
       const entry = await fs.lstat(path.join(dir, id), { bigint: true });
       if (!entry.isDirectory()) return null;
-      const handle = await fs.open(path.join(dir, id, META), constants.O_RDONLY | NO_FOLLOW);
+      const metaPath = path.join(dir, id, META);
+      if (!(await fs.lstat(metaPath, { bigint: true })).isFile()) return null;
+      const handle = await fs.open(metaPath, constants.O_RDONLY | NO_FOLLOW);
       let meta: Meta;
       try {
         meta = JSON.parse(await handle.readFile('utf8')) as Meta;
@@ -123,7 +125,8 @@ export class GhostHandoffStore {
         Number.isFinite(meta.lastUsedAt) && meta.expiresAt === meta.lastUsedAt + GHOST_HANDOFF_TTL_MS;
       return valid ? meta : null;
     } catch (error) {
-      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (error instanceof SyntaxError || code === 'ENOENT' || code === 'EISDIR' || code === 'ELOOP' || code === 'ENOTDIR') return null;
       throw error;
     }
   }
