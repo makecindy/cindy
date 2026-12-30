@@ -176,3 +176,87 @@ it.each(['preSend', 'reply'])('stops a stale read at %s without releasing on ano
   expect(onText).not.toHaveBeenCalled();
   expect(link.direct).not.toHaveBeenCalled();
 });
+
+it('does not reopen or send start when the link closes during beforeDispatch', async () => {
+  const openRemoteLink = vi.fn();
+  const receiveStart = vi.fn();
+  const beforeDispatch = vi.fn(() => new Promise<boolean>(resolve => {
+    setImmediate(() => { link.epoch++; resolve(true); });
+  }));
+  invoke.mockImplementation(async (_device, _channel, [request], { preSend }) => {
+    if (request.op === 'caps') return ok({ ...caps, text: true });
+    preSend();
+    if (request.action === 'start') {
+      openRemoteLink();
+      receiveStart(request);
+      return ok({ accepted: true });
+    }
+    return ok({ text: 'late', done: true });
+  });
+  await expect(requestRemoteText('hello', { ...options, beforeDispatch })).rejects.toThrow('closed');
+  expect(beforeDispatch).toHaveBeenCalledOnce();
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(receiveStart).not.toHaveBeenCalled();
+  expect(requests()).toEqual([{ op: 'caps' }]);
+});
+
+it.each(['caps', 'start', 'release'])('guards %s while queued and after a close', async stage => {
+  const sent = vi.fn();
+  invoke.mockImplementation(async (_device, _channel, [request], { preSend }) => {
+    const action = request.action ?? request.op;
+    if (action === stage) {
+      link.epoch++;
+      preSend();
+      sent();
+    }
+    if (action === 'caps') return ok({ ...caps, text: true });
+    if (action === 'start') return ok({ accepted: true });
+    return ok({ text: 'answer', done: true });
+  });
+  const result = requestRemoteText('hello', options);
+  if (stage === 'release') await expect(result).resolves.toBe('answer');
+  else await expect(result).rejects.toThrow('closed');
+  expect(sent).not.toHaveBeenCalled();
+  expect(requests().at(-1)).toMatchObject(stage === 'caps' ? { op: 'caps' } : { action: stage });
+});
+
+it.each(['caps', 'start'])('rejects a late %s reply without continuing on another link', async stage => {
+  const beforeDispatch = vi.fn(async () => true);
+  invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if ((request.action ?? request.op) === stage) link.epoch++;
+    if (request.op === 'caps') return ok({ ...caps, text: true });
+    if (request.action === 'start') return ok({ accepted: true });
+    return ok({ text: 'late', done: true });
+  });
+  await expect(requestRemoteText('hello', { ...options, beforeDispatch })).rejects.toThrow('closed');
+  expect(beforeDispatch).toHaveBeenCalledTimes(stage === 'caps' ? 0 : 1);
+  expect(requests()).toHaveLength(stage === 'caps' ? 1 : 2);
+  expect(link.direct).not.toHaveBeenCalled();
+});
+
+it('ignores a closed link during release after the final response', async () => {
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockResolvedValueOnce(ok({ accepted: true }))
+    .mockResolvedValueOnce(ok({ text: 'answer', done: true }))
+    .mockImplementationOnce(async () => { link.epoch++; return ok({ released: true }); });
+  await expect(requestRemoteText('hello', options)).resolves.toBe('answer');
+  expect(link.direct).toHaveBeenCalledOnce();
+  expect(requests()).toHaveLength(4);
+});
+
+it('rejects a standalone probe completed after a close', async () => {
+  invoke.mockImplementationOnce(async () => { link.epoch++; return ok({ ...caps, text: true }); });
+  await expect(probeRemoteText('other')).rejects.toThrow('closed');
+  expect(requests()).toEqual([{ op: 'caps' }]);
+});
+
+it('keeps the delivered result without reopening for cleanup when onText closes the link', async () => {
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockResolvedValueOnce(ok({ accepted: true }))
+    .mockResolvedValueOnce(ok({ text: 'answer', done: true }));
+  const onText = vi.fn(() => { link.epoch++; });
+  await expect(requestRemoteText('hello', { ...options, onText })).resolves.toBe('answer');
+  expect(onText).toHaveBeenCalledExactlyOnceWith('answer');
+  expect(requests().map(request => request.action)).toEqual([undefined, 'start', 'read']);
+  expect(link.direct).not.toHaveBeenCalled();
+});
