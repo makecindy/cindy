@@ -1329,6 +1329,35 @@ interface ElectronAPI {
       Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
     onChanged: (listener: () => void) => () => void;
   };
+  orcaPeerCollab: {
+    getSettings: () => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    setSettings: (params: { enabled: boolean }) => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    getBoardSnapshot: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSnapshotResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    syncBoardDelta: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardDeltaResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getBoardLiveQueue: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardLiveQueueResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getMessageDetail: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardMessageDetailResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    listPendingReviews: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardPendingReviewsResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    setTeamLinks: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSetTeamLinksResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    onBoardChanged: (listener: (event: import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardChangeEvent, ownerStamp?: unknown) => void) => () => void;
+  };
 
   hostClientMode?: boolean;
   firstServiceConnection?: boolean;
@@ -1344,6 +1373,7 @@ interface ElectronAPI {
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
+  hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -1882,9 +1912,15 @@ interface ElectronAPI {
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
     taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
-    listCardsBySession: (sessionId: string) => Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
-    }>;
+    listCardsBySession: {
+      (sessionId: string): Promise<{
+        cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
+      }>;
+      (query: import('../shared/ghostCardTaskPr').TaskPrQuery): Promise<{
+        taskPrs: import('../shared/ghostCardTaskPr').PluginTaskPr[];
+        taskPrPlugins?: [string, string][];
+      }>;
+    };
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */
     noteSessionFocused: (sessionId: string | null) => void;
     /** 订阅槽①:意识钩子熔断(连续失败降级只旁听,renderer 弹提示)。 */
@@ -2274,6 +2310,7 @@ interface ElectronAPI {
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
+    onFlushPendingSettings?: (callback: () => Promise<unknown> | void) => () => void;
     /** 「识别我的声音」:模型与声纹都留在本机,Renderer 只拿到状态。 */
     speakerFilter: {
       getStatus: () => Promise<VoiceSpeakerFilterStatusData>;
@@ -5683,7 +5720,7 @@ interface ElectronAPI {
     onChanged: (
       cb: (data: import('@/lib/gitContext.types').GitContextSnapshot) => void,
     ) => () => void;
-    onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => () => void;
+    onPrRefsChanged: (cb: (data: { sessionId: string; pluginTaskPrOnly?: true }) => void) => () => void;
     onPrStatusChanged: (
       cb: (
         data: import('@/lib/gitContext.types').PrStatusResult,

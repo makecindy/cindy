@@ -21,7 +21,7 @@ import {
 } from '../../utility-model/remoteUtilityTextClient.js';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
 import { remoteAgentStartupTiming } from '../startupTiming';
-import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
+import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog, type RelaySwitchOpenTiming } from '../relaySwitchLogging';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 import {
   SHARED_TURN_STILL_ADMITTING,
@@ -42,6 +42,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLi
 import { createHash, randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
@@ -554,6 +555,8 @@ interface Upload {
   chunks: Array<Buffer | undefined>;
   bytes: number;
   touchedAt: number;
+  firstChunkAt: number;
+  lastChunkAt: number;
 }
 
 interface PendingReverse {
@@ -1974,6 +1977,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let total = 0;
     for (const upload of uploads.values()) if (upload.controller === controller) total += upload.bytes;
     return total;
+  }
+
+  function openTimingOf(controller: string, payload: RemoteAgentPayload): RelaySwitchOpenTiming {
+    const receivedAt = performance.now();
+    const upload = 'json' in payload ? undefined : uploads.get(key(controller, payload.uploadId));
+    return upload ? { receivedAt, upload: {
+      firstChunkAt: upload.firstChunkAt, lastChunkAt: upload.lastChunkAt, bytes: upload.bytes, chunks: upload.chunks.length,
+    } } : { receivedAt };
   }
 
   async function resolvePayload(controller: string, payload: RemoteAgentPayload): Promise<unknown> {
@@ -5175,7 +5186,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function handleRequest(controller: string, request: RemoteAgentRequest,
-    signal?: AbortSignal, directLocked = false, admission?: OpenAdmission): Promise<unknown> {
+    signal?: AbortSignal, directLocked = false, admission?: OpenAdmission, receivedOpen?: RelaySwitchOpenTiming): Promise<unknown> {
     if (!deps.isControllerAuthorized(controller)) fail('REMOTE_AGENT_UNAVAILABLE', 'remote control is not allowed');
     if (request.op === 'direct-release' || request.op === 'direct-switch' || request.op === 'standby-prepare') {
       const ownerScope = deps.directGuestExecution?.ownerScope();
@@ -5845,13 +5856,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_BUSY', 'too much staged data');
         }
         if (!upload) {
-          upload = { controller, chunks: [], bytes: 0, touchedAt: now() };
+          const receivedAt = performance.now();
+          upload = { controller, chunks: [], bytes: 0, touchedAt: now(), firstChunkAt: receivedAt, lastChunkAt: receivedAt };
           uploads.set(uploadKey, upload);
           ensureSweep();
         }
         if (!upload.chunks[request.index]) {
           upload.chunks[request.index] = chunk;
           upload.bytes += chunk.length;
+          upload.lastChunkAt = performance.now();
         }
         upload.touchedAt = now();
         return {};
@@ -5863,6 +5876,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           discardPayload(controller, request.payload);
           return {};
         }
+        const openTiming = receivedOpen ?? openTimingOf(controller, request.payload);
         const controllerTrust = trustOf(controller);
         const pluginEngine = request.agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
         if (pluginEngine && !deps.pluginEngines) {
@@ -5890,14 +5904,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const opening = (async () => withDirectGuestLock(controller, async () => {
             const decoded = await prepared;
             if (!deps.isOwnerCurrent(openOwner) || (guestExecution && !guestExecution.current())) fail('REMOTE_AGENT_UNAVAILABLE', 'direct guest account changed');
-            return handleRequest(controller, { ...request, payload: { json: decoded } }, signal, true);
+            return handleRequest(controller, { ...request, payload: { json: decoded } }, signal, true, undefined, openTiming);
           }, undefined, prepared.then(decoded => !decoded.relay)))();
           void opening.catch(() => undefined);
           try {
             const decoded = await prepared;
             if (!decoded.relay) return await opening;
             if (!deps.isOwnerCurrent(openOwner) || (guestExecution && !guestExecution.current())) fail('REMOTE_AGENT_UNAVAILABLE', 'direct guest account changed');
-            return handleRequest(controller, { ...request, payload: { json: decoded } }, signal, true);
+            return handleRequest(controller, { ...request, payload: { json: decoded } }, signal, true, undefined, openTiming);
           } catch (error) {
             discardPayload(controller, request.payload);
             throw error;
@@ -6059,7 +6073,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             const relayResume = relayResumeToken
               ? await redeemRelayResumeSwitch(controller, payload.sessionId, relayResumeToken, providerId, payload.options.model, signal)
                 .catch(error => {
-                  switchTrace?.record('redemption', 'rejected', 'invalid-offer');
+                  switchTrace?.record('redemption', 'rejected', 'invalid-offer', openTiming);
                   throw error;
                 })
               : undefined;
@@ -6076,7 +6090,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               switchTrace.target = plan?.kind === 'member'
                 ? plan.agentDeviceId === switchTraceSourceDeviceId ? 'same-device' : 'other-device'
                 : plan?.kind === 'unavailable' ? 'none' : 'host-local';
-              switchTrace.record('redemption', 'accepted');
+              switchTrace.record('redemption', 'accepted', undefined, openTiming);
             }
             if (plan?.kind === 'unavailable') {
               if (plan.full || plan.usageLimit || plan.cooling) throw providerGroupUnavailableError(plan);
