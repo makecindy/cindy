@@ -48,7 +48,9 @@ let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
 const recordingPreview = new RecordingPreview();
 const editor = new ScreenshotEditor((result) => {
-  lastRegions.set(result.display.id, result.selection);
+  const { display, selection } = result;
+  if (selection.x >= 0 && selection.y >= 0 && selection.x + selection.width <= display.bounds.width
+    && selection.y + selection.height <= display.bounds.height) lastRegions.set(display.id, selection);
   void runAction(result);
 });
 const lastRegions = new Map<number, RegionRect>();
@@ -115,6 +117,9 @@ function registerIpc(): void {
   );
   ipcMain.on(C.FOCUSED, (event, token: unknown) =>
     active?.focused(event.sender, event.senderFrame, token),
+  );
+  ipcMain.handle(C.CROSS_DISPLAY, (event, token: unknown, drag: unknown, finish: unknown) =>
+    active?.crossDisplay(event.sender, event.senderFrame, token, drag, finish) ?? false,
   );
   ipcMain.on(C.SELECTION_START, (event, token: unknown) =>
     active?.selectionStarted(event.sender, event.senderFrame, token),

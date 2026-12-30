@@ -1,4 +1,7 @@
 import type {
+  CrossDisplayDrag,
+  CrossDisplayFrame,
+  CrossDisplayPreview,
   RegionRect,
   RegionScreenshotHit,
   RegionScreenshotBegin,
@@ -31,6 +34,8 @@ export interface RegionScreenshotOverlayBridge {
   onClear(callback: () => void): () => void;
   painted(token: string): void;
   focused(token: string): void;
+  onCrossPreview(callback: (payload: CrossDisplayPreview) => void): () => void;
+  crossDisplay(token: string, drag: CrossDisplayDrag | null, finish: boolean): Promise<boolean>;
   selectionStarted(token: string): void;
   copyText(token: string, text: string): void;
   cancel(token: string): void;
@@ -109,6 +114,26 @@ export function profiledDesktopBitmap(bitmap: RegionScreenshotBitmap, icc: Uint8
   header.setUint32(fileHeader + 112, dibHeader + bitmap.data.byteLength, true);
   header.setUint32(fileHeader + 116, icc.byteLength, true);
   return new Blob([header.buffer, bitmap.data, icc], { type: 'image/bmp' });
+}
+
+export async function composeCrossDisplayFrame(frame: CrossDisplayFrame): Promise<ImageData> {
+  const canvas = new OffscreenCanvas(frame.width, frame.height);
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+  if (!ctx) throw new Error('Screenshot canvas unavailable');
+  ctx.imageSmoothingQuality = 'high';
+  for (const { image, destination, profile } of frame.tiles) {
+    const { x, y, width, height } = destination;
+    if (!profile && width === image.width && height === image.height) {
+      ctx.putImageData(bitmapToImageData(image), x, y);
+      continue;
+    }
+    const bitmap = profile
+      ? await createImageBitmap(profiledDesktopBitmap(image, profile)).catch(() => createImageBitmap(bitmapToImageData(image)))
+      : await createImageBitmap(bitmapToImageData(image));
+    try { ctx.drawImage(bitmap, x, y, width, height); }
+    finally { bitmap.close(); }
+  }
+  return ctx.getImageData(0, 0, frame.width, frame.height);
 }
 
 export function imageDataToBitmap(image: ImageData): RegionScreenshotBitmap {

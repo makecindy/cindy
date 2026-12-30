@@ -8,6 +8,8 @@ export const REGION_SCREENSHOT_CHANNEL = {
   BEGIN: 'region-screenshot:begin',
   PAINTED: 'region-screenshot:painted',
   FOCUSED: 'region-screenshot:focused',
+  CROSS_DISPLAY: 'region-screenshot:cross-display',
+  CROSS_PREVIEW: 'region-screenshot:cross-preview',
   SELECTION_START: 'region-screenshot:selection-start',
   CLEAR: 'region-screenshot:clear',
   END: 'region-screenshot:end',
@@ -127,14 +129,33 @@ export interface RegionScreenshotHit {
   preferredRect?: RegionRect;
 }
 
+export interface CrossDisplayFrame extends RegionSize {
+  tiles: { image: RegionScreenshotBitmap; destination: RegionRect; profile?: Uint8Array<ArrayBuffer> }[];
+}
+
+export type RegionScreenshotFrame = RegionScreenshotBitmap | CrossDisplayFrame;
+
+export interface CrossDisplayDrag {
+  anchor: RegionPoint;
+  cursor: RegionPoint;
+  square: boolean;
+}
+
+export interface CrossDisplayPreview {
+  token: string;
+  rect: RegionRect | null;
+  size: RegionSize | null;
+}
+
 export interface RegionScreenshotBegin {
+  displayBounds?: RegionRect;
   previewProfile?: Uint8Array<ArrayBuffer>;
   translationPreference?: ScreenshotTranslationPreference;
   token: string;
   locale: string;
   viewport: RegionSize;
   scaleFactor: number;
-  frame: RegionScreenshotBitmap;
+  frame: RegionScreenshotFrame;
   windows: RegionScreenshotWindow[];
   lastRegion: RegionRect | null;
   cursor: RegionPoint | null;

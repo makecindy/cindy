@@ -25,6 +25,46 @@ describe('screenshot rendering recovery', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+  it('tracks a captured pointer across the boundary, clears on return and commits at the release point', async () => {
+    vi.stubGlobal('PointerEvent', MouseEvent);
+    vi.stubGlobal('ImageData', class {
+      data = new Uint8ClampedArray(4);
+      constructor(readonly width: number, readonly height: number) {}
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    let begin!: Parameters<RegionScreenshotOverlayBridge['onBegin']>[0];
+    let preview!: Parameters<RegionScreenshotOverlayBridge['onCrossPreview']>[0];
+    const crossDisplay = vi.fn(async () => true);
+    const bridge = {
+      onBegin: (callback: typeof begin) => { begin = callback; return () => {}; },
+      onCrossPreview: (callback: typeof preview) => { preview = callback; return () => {}; },
+      onEnd: () => () => {}, onClear: () => () => {}, crossDisplay,
+      shellReady() {}, abandon() {}, painted() {}, focused() {}, selectionStarted: vi.fn(),
+    } as unknown as RegionScreenshotOverlayBridge;
+    const { container } = render(<RegionScreenshotOverlay bridge={bridge} />);
+    const root = Object.assign(container.firstElementChild!, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
+    const viewport = { width: 600, height: 500 };
+    await act(async () => begin({
+      token: 'shot', locale: 'en', viewport, displayBounds: { ...viewport, x: -600, y: 0 },
+      safeArea: { ...viewport, x: 0, y: 0 }, scaleFactor: 1,
+      frame: { width: 1, height: 1, data: new Uint8Array(4) }, windows: [], cursor: null, lastRegion: null,
+    }));
+    fireEvent.pointerDown(root, { clientX: 560, clientY: 50, screenX: -40, screenY: 50 });
+    const outside = { clientX: 625, clientY: 100, screenX: 25, screenY: 100 };
+    fireEvent.pointerMove(root, { clientX: 625, clientY: 100 });
+    const anchor = { x: 560, y: 50 };
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { anchor, cursor: { x: 25, y: 100 }, square: false }, false);
+    act(() => preview({ token: 'shot', rect: { ...anchor, width: 65, height: 50 }, size: { width: 130, height: 100 } }));
+    expect(screen.getByText('130 × 100')).toBeTruthy();
+    fireEvent.pointerMove(root, { clientX: 590, clientY: 95, screenX: -10, screenY: 95 });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', null, false);
+    expect(screen.getByText('30 × 45')).toBeTruthy();
+    fireEvent.pointerMove(root, outside);
+    fireEvent.pointerUp(root, { ...outside, screenX: 40, shiftKey: true });
+    expect(crossDisplay).toHaveBeenLastCalledWith('shot', { anchor, cursor: { x: 40, y: 100 }, square: true }, true);
+    expect(bridge.selectionStarted).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps point-specific hits current and selects the corrected target', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('PointerEvent', MouseEvent);

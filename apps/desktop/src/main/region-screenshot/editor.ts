@@ -8,7 +8,7 @@ import type { SupportedLocale } from '../../shared/locale';
 import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPreference, writeScreenshotTranslationPreference } from './translationPreferences';
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { createScreenshotPageWindow } from './pageWindow';
-import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
+import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotFrame, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
 import type { RegionScreenshotResult } from './session';
 
 interface EditorDocument {
@@ -71,7 +71,7 @@ export class ScreenshotEditor {
   }
 
   open(
-    image: RegionScreenshotBitmap,
+    image: RegionScreenshotFrame,
     display: Display,
     selection: RegionRect,
     ownerScope = activeOwnerScopeKey(),
