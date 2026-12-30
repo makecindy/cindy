@@ -32,18 +32,21 @@ const HERE_ICON: Record<StatusHere, ReactNode> = {
 
 function EnrollmentCallout() {
   const { s, v2 } = useStatus();
-  const { notice } = useNetworkProtocolNotice(v2, s.rejoinGuidance);
+  const { notice, dialog } = useNetworkProtocolNotice(v2, s.rejoinGuidance);
   if (!notice) return null;
   const action = notice.action;
   return (
-    <Callout
-      title={notice.text}
-      actions={action ? (
-        <Button variant="cta" size="sm" compact loading={action.busy} onClick={action.run}>
-          {action.label}
-        </Button>
-      ) : null}
-    />
+    <>
+      <Callout
+        title={notice.text}
+        actions={action ? (
+          <Button variant="cta" size="sm" compact loading={action.busy} onClick={action.run}>
+            {action.label}
+          </Button>
+        ) : null}
+      />
+      {dialog}
+    </>
   );
 }
 
