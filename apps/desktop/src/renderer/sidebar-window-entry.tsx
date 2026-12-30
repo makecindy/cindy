@@ -18,7 +18,12 @@ import { Tooltip } from './components/ui/tooltip';
 import { applyFontSettings, getInitialAppearanceSettings } from './hooks/useFontSettings';
 import { installAppearancePresenter, presentAppearance } from './appearance/AppearancePresenter';
 import { LocaleProvider, bootstrapInitialLocale } from './hooks/useLocale';
-import { followLocalThemeChanges, followThemeSelectionChanges, getInitialThemeVariant } from './hooks/useTheme';
+import {
+  followLocalThemeChanges,
+  followSystemThemeChanges,
+  followThemeSelectionChanges,
+  getInitialThemeVariant,
+} from './hooks/useTheme';
 import { WallpaperSettingsProvider } from './hooks/useWallpaperSettings';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
@@ -33,9 +38,11 @@ installNetworkFileKeyTransferFilter();
 bootstrapLocalThemesSync();
 themeService.applyTheme(getInitialThemeVariant().theme);
 const disposeLocalThemeChanges = followLocalThemeChanges();
+const disposeSystemThemeChanges = followSystemThemeChanges();
 const disposeThemeSelectionChanges = followThemeSelectionChanges();
 import.meta.hot?.dispose(() => {
   disposeLocalThemeChanges();
+  disposeSystemThemeChanges();
   disposeThemeSelectionChanges();
 });
 const initialAppearance = getInitialAppearanceSettings();
