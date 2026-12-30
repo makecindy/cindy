@@ -19,6 +19,7 @@ import type { Session } from './ccAgent.types';
 import { makerChatStore } from './makerChatStore';
 import {
   announceViewing,
+  isBeingViewed,
   isViewedElsewhere,
   stopViewing,
   subscribeViewedElsewhere,
@@ -80,7 +81,7 @@ function dropSupersededReminders(): void {
   let changed = false;
   for (const [key, seen] of seenReminders) {
     const activity = currentActivity(seen.session);
-    if ([...activity].every((item) => seen.activity.has(item))) {
+    if (isBeingViewed(seen.session) || [...activity].every((item) => seen.activity.has(item))) {
       seen.activity = activity;
       continue;
     }
@@ -130,7 +131,8 @@ export function markReminderSeen(session: ReminderSession, kind: SessionReminder
 subscribeViewedElsewhere((viewing) => {
   if (!viewing?.session) return;
   clearSessionCompletedAway(viewing.session);
-  if (isSessionReminderKind(viewing.kind)) markReminderSeen(viewing.session, viewing.kind);
+  if (viewing.kind === 'running') forgetReminderSeen(viewing.session);
+  else if (isSessionReminderKind(viewing.kind)) markReminderSeen(viewing.session, viewing.kind);
 });
 
 export function forgetReminderSeen(session: ReminderSession): void {
@@ -168,6 +170,9 @@ export function useReminderViewed(session: ReminderSession, kind: string, shown:
   const [token] = useState(() => Symbol('reminder-viewing'));
   const seen = useRemindersSeen([session], kind);
   useEffect(() => {
+    if (kind === 'running') forgetReminderSeen({ id, deviceLinkDeviceId });
+  }, [deviceLinkDeviceId, id, kind]);
+  useEffect(() => {
     if (enabled && viewed && !seen && isSessionReminderKind(kind)) {
       markReminderSeen({ id, deviceLinkDeviceId }, kind);
     }
@@ -191,9 +196,6 @@ export function useSessionReminderTone(
   const seen = useRemindersSeen([session], kind);
   const { id, deviceLinkDeviceId } = session;
 
-  useEffect(() => {
-    if (kind === 'running') forgetReminderSeen({ id, deviceLinkDeviceId });
-  }, [deviceLinkDeviceId, id, kind]);
   useEffect(() => {
     if (completedAway && (viewed || kind === 'running')) {
       clearSessionCompletedAway({ id, deviceLinkDeviceId });

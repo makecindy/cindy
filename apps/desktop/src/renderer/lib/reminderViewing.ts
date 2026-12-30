@@ -75,3 +75,9 @@ export function isViewedElsewhere(session: ReminderSession): boolean {
   const viewed = viewedElsewhere?.session;
   return viewed != null && sessionRowKey(viewed) === sessionRowKey(session);
 }
+
+export function isBeingViewed(session: ReminderSession): boolean {
+  if (isViewedElsewhere(session)) return true;
+  const row = sessionRowKey(session);
+  return [...viewedHere.values()].some((viewed) => sessionRowKey(viewed.session) === row);
+}

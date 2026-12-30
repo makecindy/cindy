@@ -218,6 +218,28 @@ describe('useSessionReminderTone', () => {
     expect(awaiting.container.textContent).toBe('none');
   });
 
+  it('follows new requests while another window is viewing and reminds only for later ones', () => {
+    setWindowFocused(false);
+    setLocalActivity(1, ['plugin:1']);
+    viewInOtherWindow(task, 'awaiting');
+    setLocalActivity(1, ['plugin:2']);
+    viewInOtherWindow(null);
+    const view = render(<Probe kind="awaiting" focusedPane={false} />);
+    expect(view.container.textContent).toBe('none');
+    setLocalActivity(1, ['plugin:3']);
+    expect(view.container.textContent).toBe('awaiting');
+  });
+
+  it('reminds when a run that another window saw starting fails after it left', () => {
+    setWindowFocused(false);
+    viewInOtherWindow(task, 'error');
+    setLocalActivity(2, []);
+    viewInOtherWindow(task, 'running');
+    viewInOtherWindow(null);
+    const view = render(<Probe kind="error" focusedPane={false} />);
+    expect(view.container.textContent).toBe('error');
+  });
+
   it('announces the viewed task only while this window has focus', () => {
     const write = vi.spyOn(Storage.prototype, 'setItem');
     const announced = () =>
