@@ -894,6 +894,14 @@ const harnessBinaries = createHostHarnessBinaries({
   onUnavailable: (kind, error) => hostLog.warn('harness binary unavailable', { kind, error }),
 });
 
+function tryLaunchHarnessPath(kind: 'claude-code' | 'codex'): string | null {
+  try {
+    return harnessBinaries.launchPath(kind);
+  } catch {
+    return null;
+  }
+}
+
 function warnIfNoAgentBinaries(binaries: Record<string, string | boolean | null>) {
   if (Object.values(binaries).some(Boolean)) return;
   hostLog.warn('No Agent engines are available. Install an engine and restart Cindy.', { missing: Object.keys(binaries) });
@@ -1725,8 +1733,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
-    getCodexBinary: () => harnessBinaryPaths.codex,
-    getClaudeBinary: () => harnessBinaryPaths['claude-code'],
+    getCodexBinary: () => tryLaunchHarnessPath('codex'),
+    getClaudeBinary: () => tryLaunchHarnessPath('claude-code'),
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -4759,7 +4767,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
-    getCodexBinaryPath: () => activeCodexBinaryPath,
+    getCodexBinaryPath: () => (activeCodexBinaryPath ? tryLaunchHarnessPath('codex') : null),
     readAgentMemoryStatus: createHostMemoryStatusReader({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),

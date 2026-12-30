@@ -18,6 +18,7 @@ import { readPiGlobalContext } from '../../../../packages/maker-core/src/agents/
 import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostHarnessBinaries, resolveHarnessBinaryPath } from './harness-binary.ts';
+import { createHostHarnessVersionReader } from './harness-version.ts';
 import { AGENT_BINARY_LAYOUT } from '../../../desktop/src/main/agent-binaries/binaryStatus.ts';
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import { useHostChromiumProxySession } from '../outbound-proxy.ts';
@@ -650,8 +651,88 @@ test('Host honors Windows local-claude-code.json and local-codex.json and fails 
   assert.deepEqual(await winBinaries.readStatus(), { 'claude-code': false, codex: false, pi: false });
   assert.throws(() => winBinaries.launchPath('claude-code'), /local executable changed/);
   assert.throws(() => winBinaries.launchPath('codex'), /local executable changed/);
+  const readWinVersion = createHostHarnessVersionReader({
+    binaries: winBinaries,
+    isRuntimeReady: () => true,
+    profileDir: profile,
+    manifestBaseUrl: () => undefined,
+  });
+  for (const kind of ['claude-code', 'codex']) {
+    const res = await readWinVersion(kind, false, new AbortController().signal);
+    assert.equal(res.binaryPath, null);
+    assert.equal(res.version, null);
+    assert.equal(res.error, 'binary_not_ready');
+  }
   assert.deepEqual(
     await resolveHarnessBinaryPath('claude-code', { userDataDir: profile, bundledCandidates: [bundled], platform: 'win32' }),
     { binaryPath: null },
   );
+});
+
+test('harness version probe re-validates claude-code/codex via launchPath without executing swapped binary while keeping pi on selectedPath', {
+  skip: process.platform === 'win32' ? 'Fixture uses POSIX executable scripts' : false,
+  timeout: 20_000,
+}, async context => {
+  const t = lifoCleanup(context);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-version-launchpath-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const customRoot = path.join(root, 'custom-engine-root');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(customRoot, { recursive: true });
+  fs.writeFileSync(path.join(customRoot, '.cindy-engine-root'), '1\n');
+  fs.writeFileSync(path.join(profile, 'engine-root-settings.json'), JSON.stringify({ engineRootDir: customRoot }));
+
+  const executedMarker = path.join(root, 'codex-executed');
+  const codexLayout = AGENT_BINARY_LAYOUT.codex;
+  const codexDir = path.join(customRoot, codexLayout.installSubdir, '2.1.0');
+  const codexBin = path.join(codexDir, codexLayout.binaryName);
+  fs.mkdirSync(path.dirname(codexBin), { recursive: true });
+  fs.writeFileSync(path.join(codexDir, '.verified'), '');
+  fs.writeFileSync(
+    codexBin,
+    `#!/bin/sh\nprintf ran >> "${executedMarker}"\nprintf 'codex-cli 2.1.0\\n'\n`,
+    { mode: 0o700 },
+  );
+
+  const piLayout = AGENT_BINARY_LAYOUT.pi;
+  const piDir = path.join(profile, piLayout.installSubdir, '3.4.0');
+  const piBin = path.join(piDir, piLayout.binaryName);
+  fs.mkdirSync(path.dirname(piBin), { recursive: true });
+  fs.writeFileSync(path.join(piDir, '.verified'), '');
+  fs.writeFileSync(piBin, "#!/bin/sh\nprintf '3.4.0\\n'\n", { mode: 0o700 });
+
+  const binaries = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => path.join(root, 'no-bundled'),
+    onUnavailable: assert.fail,
+  });
+  await binaries.resolve();
+
+  const readVersion = createHostHarnessVersionReader({
+    binaries,
+    isRuntimeReady: () => true,
+    profileDir: profile,
+    manifestBaseUrl: () => undefined,
+  });
+
+  const before = await readVersion('codex', false, new AbortController().signal);
+  assert.equal(before.binaryPath, codexBin);
+  assert.equal(before.version, '2.1.0');
+  assert.equal(before.error, undefined);
+  assert.equal(fs.existsSync(executedMarker), true);
+
+  fs.unlinkSync(executedMarker);
+  fs.unlinkSync(path.join(customRoot, '.cindy-engine-root'));
+
+  const after = await readVersion('codex', false, new AbortController().signal);
+  assert.equal(after.binaryPath, null);
+  assert.equal(after.version, null);
+  assert.equal(after.error, 'binary_not_ready');
+  assert.equal(fs.existsSync(executedMarker), false);
+
+  const piAfter = await readVersion('pi', false, new AbortController().signal);
+  assert.equal(piAfter.binaryPath, piBin);
+  assert.equal(piAfter.version, '3.4.0');
+  assert.equal(piAfter.error, undefined);
 });
