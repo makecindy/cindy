@@ -35,7 +35,7 @@ import { localStartEnvironment } from './execServerEnvironment';
 import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 import { execServerInvocation } from './execServerInvocation';
-import { stopExecServer } from './execServerProcess';
+import { isExecServerRunning, stopExecServer } from './execServerProcess';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
@@ -97,6 +97,10 @@ interface Connection {
   output?: Promise<void>;
   processes: Set<string>;
   starting: Map<string, string>;
+  fileChanges: Set<string>;
+  lastRequestId: number;
+  requestIdReused: boolean;
+  stopping?: Promise<void>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
   batchReassembly: Map<string, BatchMetadataReassembly>;
   discoveries: Map<string, DiscoveryRequest>;
@@ -157,6 +161,7 @@ export const FORWARDED_REQUEST_METHODS: ReadonlySet<string> = new Set([
   'fs/remove',
   'fs/copy',
 ]);
+const FILE_CHANGE_METHODS = new Set(['fs/writeFile', 'fs/writeBlock', 'fs/copy', 'fs/remove', 'fs/createDirectory']);
 const MAX_LOGGED_UNSUPPORTED_METHODS = 16;
 
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
@@ -577,6 +582,9 @@ export class ExecServerRelay {
       closed: false,
       processes: new Set(),
       starting: new Map(),
+      fileChanges: new Set(),
+      lastRequestId: -Infinity,
+      requestIdReused: false,
       overlays: new Map(),
       batchReassembly: new Map(),
       reads: new Map(),
@@ -619,7 +627,7 @@ export class ExecServerRelay {
     child.stdin.on('error', (error) => {
       if (connection.closed) return;
       this.deps.log?.warn('remote agent: exec-server input closed', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
-      this.stop(child);
+      this.stop(connId, connection);
     });
     child.on('error', (error) => {
       if (this.connections.get(connId) !== connection) return;
@@ -703,6 +711,7 @@ export class ExecServerRelay {
     const write = () => {
       if (read) read.phase = 'awaiting-child-reply';
       const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
+      this.trackFileChange(connection, message);
       connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
     };
     if (connection.queue) {
@@ -737,6 +746,7 @@ export class ExecServerRelay {
       return;
     }
     const local = withLocalArguments(params, this.deps.workspace);
+    this.trackFileChange(connection, message);
     connection.child.stdin.write(JSON.stringify({ ...message, params: local }) + '\n');
   }
 
@@ -856,8 +866,18 @@ export class ExecServerRelay {
     if (!connection.closed) write();
   }
 
+  private trackFileChange(connection: Connection, { id, method }: ForwardedMessage): void {
+    if (id === undefined || method === undefined || connection.requestIdReused) return;
+    const key = JSON.stringify(id);
+    const changesFile = FILE_CHANGE_METHODS.has(method);
+    const increasing = typeof id === 'number' && id > connection.lastRequestId;
+    connection.requestIdReused = connection.fileChanges.has(key) || (changesFile && !increasing);
+    if (changesFile) connection.fileChanges.add(key);
+    if (increasing) connection.lastRequestId = id;
+  }
+
   private trackOutbound(connection: Connection, line: string): void {
-    if (!line.includes('"process/') && !(connection.starting.size && line.length < 64 * 1024)) return;
+    if (!line.includes('"process/') && !((connection.starting.size || connection.fileChanges.size) && line.length < 64 * 1024)) return;
     let message: { id?: unknown; method?: unknown; params?: { processId?: unknown }; result?: unknown; error?: unknown };
     try {
       message = JSON.parse(line) as typeof message;
@@ -867,6 +887,7 @@ export class ExecServerRelay {
     if (!message || typeof message !== 'object') return;
     if (message.id !== undefined && message.method === undefined) {
       const key = JSON.stringify(message.id);
+      if (!connection.requestIdReused) connection.fileChanges.delete(key);
       const processId = connection.starting.get(key);
       if (processId === undefined) return;
       const hadWork = this.hasWork();
@@ -1024,15 +1045,23 @@ export class ExecServerRelay {
     connection.configReads.clear();
     connection.abort.abort();
     this.connections.delete(connId);
-    this.stop(connection.child);
+    this.stop(connId, connection);
     if (notifyRemote) this.send({ connId, kind: 'close' });
     this.settleWork(hadWork);
   }
 
-  private stop(child: ChildProcessWithoutNullStreams): void {
-    const stopped = stopExecServer(child);
-    this.stopping.add(stopped);
-    void stopped.then(() => this.stopping.delete(stopped));
+  private stop(connId: string, connection: Connection): void {
+    if (connection.stopping || !isExecServerRunning(connection.child)) return;
+    const pendingFileChanges = connection.fileChanges.size;
+    if (pendingFileChanges) {
+      this.deps.log?.warn('remote agent: exec-server may still be changing files; not forcing it to stop', { connId, pendingFileChanges });
+    }
+    const stopping = stopExecServer(connection.child, !pendingFileChanges).then((exited) => {
+      this.stopping.delete(stopping);
+      if (!exited) this.deps.log?.warn('remote agent: exec-server exit not confirmed', { connId, pendingFileChanges });
+    });
+    connection.stopping = stopping;
+    this.stopping.add(stopping);
   }
 
   private sendMessage(connId: string, data: string, onDelivered?: () => void): void {

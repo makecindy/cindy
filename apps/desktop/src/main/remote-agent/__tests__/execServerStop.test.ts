@@ -17,7 +17,14 @@ process.on('SIGTERM', () => fs.writeFileSync('asked-to-stop', ''));
 setInterval(() => {}, 60_000);
 const replies = JSON.parse(fs.readFileSync('replies.json', 'utf8'));
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'fs/writeFile') {
+    const file = fs.openSync('large.txt', 'w');
+    setTimeout(() => {
+      fs.writeSync(file, Buffer.from(params.dataBase64, 'base64'));
+      process.exit(0);
+    }, 1_500);
+  }
   if (replies[method]) console.log(replies[method] === 'garbled' ? 'garbled' : JSON.stringify({ id, ...replies[method] }));
 });
 `;
@@ -65,8 +72,8 @@ describe('an exec-server that does not exit when asked', () => {
     await expectStopped();
   });
 
-  function openRelay(push = async () => {}) {
-    fs.writeFileSync(path.join(root, 'replies.json'), JSON.stringify({ initialize: { result: {} } }));
+  function openRelay(push = async () => {}, replies = {}) {
+    fs.writeFileSync(path.join(root, 'replies.json'), JSON.stringify({ initialize: { result: {} }, ...replies }));
     const relay = new ExecServerRelay({
       codexPath: process.execPath, cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
       authorize: () => ({ ok: true }), push, onLocalProcess,
@@ -88,6 +95,24 @@ describe('an exec-server that does not exit when asked', () => {
     await vi.waitFor(() => expect(push).toHaveBeenCalled(), { timeout: 3_000 });
     stop(relay);
     await expectStopped();
+  });
+
+  it.each([
+    ['', false], [' after a query with the same id is answered', true],
+  ])('finishes the file it is writing when the other computer disconnects%s', async (_label, reuseId) => {
+    const push = vi.fn(async () => {});
+    const relay = openRelay(push, { 'fs/getMetadata': { result: {} } });
+    const file = path.join(root, 'large.txt');
+    send(relay, JSON.stringify({ id: 2, method: 'fs/writeFile', params: { path: file, dataBase64: Buffer.from('complete').toString('base64') } }));
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), { timeout: 3_000 });
+    if (reuseId) {
+      send(relay, JSON.stringify({ id: 2, method: 'fs/getMetadata', params: { path: root } }));
+      await vi.waitFor(() => expect(push).toHaveBeenCalled(), { timeout: 3_000 });
+    }
+    relay.handle({ t: 'ws', connId: 'c1', kind: 'close' });
+    await relay.close();
+    await expectStopped();
+    expect(fs.readFileSync(file, 'utf8')).toBe('complete');
   });
 
   it('is asked first, then gone by the time closing finishes', async () => {

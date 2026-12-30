@@ -72,6 +72,7 @@ const desktopE2eInclude = [
   'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
+  'src/main/remote-agent/__tests__/execServerStop.e2e.test.ts',
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
 ];

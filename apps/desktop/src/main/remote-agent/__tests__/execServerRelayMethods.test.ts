@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface Child extends EventEmitter { stdin: PassThrough; stdout: PassThrough; kill: () => void }
 
-const spawned = vi.hoisted(() => ({ lines: [] as string[], children: [] as Child[], killed: 0 }));
+const spawned = vi.hoisted(() => ({ lines: [] as string[], children: [] as Child[], killed: 0, signals: [] as string[], ignores: [] as string[] }));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
@@ -18,10 +18,12 @@ vi.mock('node:child_process', async (importOriginal) => ({
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
       pid: 1, exitCode: null, signalCode: null as string | null,
-      kill: () => {
+      kill: (signal = 'SIGTERM') => {
         spawned.killed += 1;
-        child.signalCode = 'SIGTERM';
-        child.emit('exit', null, 'SIGTERM');
+        spawned.signals.push(signal);
+        if (spawned.ignores.includes(signal)) return;
+        child.signalCode = signal;
+        child.emit('exit', null, signal);
       },
     });
     spawned.children.push(child);
@@ -43,7 +45,7 @@ let root: string;
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-methods-')));
-  Object.assign(spawned, { lines: [], children: [], killed: 0 });
+  Object.assign(spawned, { lines: [], children: [], killed: 0, signals: [], ignores: [] });
 });
 
 afterEach(() => {
@@ -139,18 +141,18 @@ describe.each(['normal', 'plan', 'readonly'] as const)('exec-server relay reques
   });
 });
 
-describe('exec-server relay connections that end during a request', () => {
-  const request = (url: string) => ({ id: 1, method: 'http/request', params: { method: 'POST', url, headers: [], bodyBase64: 'e30=', requestId: 'http-1' } });
-  const answerConfigRead = () => {
-    const { id } = JSON.parse(spawned.lines.at(-1)!) as { id: string };
-    const stack = (toml: string) => ({ layers: [{ source: 'user', baseDir: 'file:///home', toml }], cloudInsertionIndex: 0 });
-    const result = {
-      userHomeDir: null, codexHomeDir: 'file:///home/codex', hostname: null,
-      config: stack(`[mcp_servers.docs]\nurl="${DOCS}"`), requirements: stack(''),
-    };
-    spawned.children[0].stdout.emit('data', `${JSON.stringify({ id, result })}\n`);
+const request = (url: string) => ({ id: 1, method: 'http/request', params: { method: 'POST', url, headers: [], bodyBase64: 'e30=', requestId: 'http-1' } });
+const answerConfigRead = () => {
+  const { id } = JSON.parse(spawned.lines.at(-1)!) as { id: string };
+  const stack = (toml: string) => ({ layers: [{ source: 'user', baseDir: 'file:///home', toml }], cloudInsertionIndex: 0 });
+  const result = {
+    userHomeDir: null, codexHomeDir: 'file:///home/codex', hostname: null,
+    config: stack(`[mcp_servers.docs]\nurl="${DOCS}"`), requirements: stack(''),
   };
+  spawned.children[0].stdout.emit('data', `${JSON.stringify({ id, result })}\n`);
+};
 
+describe('exec-server relay connections that end during a request', () => {
   it.each([
     ['a configured server', DOCS, 'close'], ['another server', 'https://other.example/mcp', 'close'], ['a configured server', DOCS, 'reset'],
   ] as const)('sends nothing more for %s (%s, %s)', async (_label, url, end) => {
@@ -201,6 +203,125 @@ describe('exec-server relay connections that end during a request', () => {
       expect(() => child.stdin.emit('error', Object.assign(new Error('fixture-detail'), { code: 'EPIPE' }))).not.toThrow();
       expect(warn).not.toHaveBeenCalled();
       expect(spawned.killed).toBe(1);
+    } finally { await close(); }
+  });
+});
+
+describe('stopping an exec-server that ignores the first request', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  const changes = ['fs/writeFile', 'fs/writeBlock', 'fs/createDirectory', 'fs/remove', 'fs/copy'];
+
+  const paramsOf = (method: string) => [...requests().open, ...requests().changing].find(([name]) => name === method)![1];
+  const answer = (id: number, reply: object = { result: {} }) => spawned.children[0].stdout.emit('data', `${JSON.stringify({ id, ...reply })}\n`);
+
+  async function signalsWhenClosed(relay: ExecServerRelay, platform: NodeJS.Platform = 'darwin'): Promise<string[]> {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    spawned.ignores = ['SIGTERM'];
+    const closing = relay.close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await closing;
+    expect(vi.getTimerCount()).toBe(0);
+    return spawned.signals;
+  }
+
+  it.each(changes.flatMap((method) => [['darwin', method, ['SIGTERM']], ['win32', method, []]] as const))('on %s does not force it while %s is unanswered', async (platform, method, signals) => {
+    const { relay, send, sentMethods, warn, close } = setup('normal');
+    try {
+      send({ id: 1, method, params: paramsOf(method) });
+      await vi.waitFor(() => expect(sentMethods()).toEqual([method]));
+      expect(await signalsWhenClosed(relay, platform)).toEqual(signals);
+      expect(spawned.children[0].stdin.writableEnded).toBe(true);
+      expect(warn.mock.calls).toEqual([
+        [expect.stringContaining('may still be changing files'), { connId: 'c1', pendingFileChanges: 1 }],
+        [expect.stringContaining('exit not confirmed'), { connId: 'c1', pendingFileChanges: 1 }],
+      ]);
+    } finally { await close(); }
+  });
+
+  it.each(changes.flatMap((method) => [[method, { result: {} }], [method, { error: { code: -32603, message: 'fixture' } }]] as const))('forces it once %s is answered with %j', async (method, reply) => {
+    const { relay, send, sentMethods, warn, close } = setup('normal');
+    try {
+      send({ id: 1, method, params: paramsOf(method) });
+      await vi.waitFor(() => expect(sentMethods()).toEqual([method]));
+      answer(1, reply);
+      expect(await signalsWhenClosed(relay)).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(warn).not.toHaveBeenCalled();
+    } finally { await close(); }
+  });
+
+  it('on win32 still asks and forces it when no file change is unanswered', async () => {
+    const { relay, close } = setup('normal');
+    try {
+      expect(await signalsWhenClosed(relay, 'win32')).toEqual(['SIGTERM', 'SIGKILL']);
+    } finally { await close(); }
+  });
+
+  it.each([
+    ['a query reuses the id of a change', ['fs/writeBlock', 'fs/getMetadata']],
+    ['a change reuses the id of a query', ['fs/getMetadata', 'fs/writeBlock']],
+    ['a change reuses the id of a change', ['fs/writeBlock', 'fs/writeBlock']],
+  ])('does not force it after %s, whichever is answered', async (_label, methods) => {
+    const { relay, send, sentMethods, close } = setup('normal');
+    try {
+      for (const method of methods) send({ id: 7, method, params: paramsOf(method) });
+      expect(sentMethods()).toEqual(methods);
+      answer(7);
+      send({ id: 8, method: 'fs/writeBlock', params: paramsOf('fs/writeBlock') });
+      answer(8);
+      answer(7);
+      expect(await signalsWhenClosed(relay)).toEqual(['SIGTERM']);
+    } finally { await close(); }
+  });
+
+  it('does not force it after a web request reuses the id of a change', async () => {
+    const { relay, send, sentMethods, close } = setup('normal');
+    try {
+      send({ id: 1, method: 'fs/writeBlock', params: paramsOf('fs/writeBlock') });
+      send(request(DOCS));
+      answerConfigRead();
+      await vi.waitFor(() => expect(sentMethods()).toEqual(['fs/writeBlock', 'environmentConfig/read', 'http/request']));
+      answer(1);
+      expect(await signalsWhenClosed(relay)).toEqual(['SIGTERM']);
+    } finally { await close(); }
+  });
+
+  it('forces it when overlapping requests with increasing ids are all answered', async () => {
+    const { relay, send, close } = setup('normal');
+    try {
+      const methods = ['fs/getMetadata', 'fs/writeBlock', 'fs/getMetadata', 'fs/writeBlock'];
+      for (const [id, method] of methods.entries()) send({ id, method, params: paramsOf(method) });
+      for (const id of [3, 0, 1, 2]) answer(id);
+      expect(await signalsWhenClosed(relay)).toEqual(['SIGTERM', 'SIGKILL']);
+    } finally { await close(); }
+  });
+
+  it('finishes closing in time when the exit is never reported', async () => {
+    const { relay, warn, close } = setup('normal');
+    try {
+      spawned.ignores = ['SIGTERM', 'SIGKILL'];
+      relay.reset();
+      const closing = Promise.all([relay.close(), relay.close()]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await closing;
+      expect(spawned.signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(warn.mock.calls).toEqual([[expect.stringContaining('exit not confirmed'), { connId: 'c1', pendingFileChanges: 0 }]]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await close(); }
+  });
+
+  it('stops it only once when its input fails before the connection ends', async () => {
+    const { relay, close } = setup('normal');
+    try {
+      spawned.ignores = ['SIGTERM'];
+      spawned.children[0].stdin.emit('error', Object.assign(new Error('fixture'), { code: 'EPIPE' }));
+      relay.reset();
+      const closing = relay.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await closing;
+      expect(spawned.signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(vi.getTimerCount()).toBe(0);
     } finally { await close(); }
   });
 });

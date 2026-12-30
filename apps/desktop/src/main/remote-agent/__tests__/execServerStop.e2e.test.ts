@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { httpServersForTask } from '../controller/execServerHttpServers';
 import { ExecServerRelay } from '../controller/execServerRelay';
@@ -45,9 +45,11 @@ describe.skipIf(!fs.existsSync(CODEX))('stopping the native exec-server', () => 
   });
 
   it('leaves no process after reading the configuration', { timeout: 30_000 }, async () => {
+    const warn = vi.fn();
     for (let index = 0; index < 5; index += 1) {
-      await httpServersForTask({ sessionId: randomUUID() }, { codexPath: CODEX, cwd: root, onLocalProcess });
+      await httpServersForTask({ sessionId: randomUUID() }, { codexPath: CODEX, cwd: root, onLocalProcess, log: { warn } });
     }
+    expect(warn).not.toHaveBeenCalled();
     expect(children).toHaveLength(5);
     await expect.poll(() => children.filter((child) => child.exitCode === null && child.signalCode === null).length, { timeout: 3_000 }).toBe(0);
   });
@@ -82,6 +84,6 @@ describe.skipIf(!fs.existsSync(CODEX))('stopping the native exec-server', () => 
     }, { timeout: 10_000 }).toBe(2);
     expect(commands.every(alive)).toBe(true);
     await relay.close();
-    expect([children[0].pid!, ...commands].filter(alive)).toEqual([]);
+    await expect.poll(() => [children[0].pid!, ...commands].filter(alive), { timeout: 3_000 }).toEqual([]);
   });
 });
