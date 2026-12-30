@@ -77,7 +77,7 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -134,6 +134,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
+import { handleRemotePreviewPush } from '@/cindy-brain/remoteComputerPreview';
 import {
   clearSilentTurnArchivePending,
   markSilentTurnArchivePending,
@@ -147,6 +148,7 @@ import {
   type MessageSourceGroup,
   type MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
+import { carriesSilentTurnMark, isProblemReport } from '@cindy/maker-shared/silent-turn-fold';
 import {
   type AttachedFile,
   type MentionedResource,
@@ -605,6 +607,8 @@ export interface ChatMessage {
   blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
   ghostReplyPending?: boolean;
   automationOrigin?: MessageAutomationOrigin;
+  turnSilenced?: boolean;
+  problemReport?: boolean;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
@@ -10280,6 +10284,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           }
         : {};
       if (!isCurrentLiveIngress(remoteIngress)) return;
+      if (push.channel === PLUGIN_PREVIEW_OPEN_CHANNEL) {
+        if (!isSidebarWindow() && !isSecondaryWindow()) handleRemotePreviewPush(raw, localOwnerStamp);
+        return;
+      }
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
@@ -10899,6 +10907,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
@@ -10909,6 +10918,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}),
             ...(isValidPluginPreviewSlot(p.slot) ? { slot: p.slot } : {}),
             ...(p.reload === true ? { reload: true as const } : {}),
+            ...(p.pauseWhenHidden === true ? { pauseWhenHidden: true as const } : {}),
           }
         : undefined;
       void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {
@@ -21300,6 +21310,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
+        ...(carriesSilentTurnMark(m.agentMeta) ? { turnSilenced: true } : {}),
+        ...(isProblemReport(m.agentMeta?.origin) ? { problemReport: true } : {}),
         ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),

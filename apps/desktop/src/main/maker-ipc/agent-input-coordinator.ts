@@ -1937,9 +1937,9 @@ export class AgentInputCoordinator {
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
-  getActiveOwnerInputDevice(sessionId: string) {
+  getActiveOwnerInputDevice(sessionId: string, allowContinuation = false) {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return this.inputHasOwnerAuthor(item, false) ? item?.sourceDevice : undefined;
+    return this.inputHasOwnerAuthor(item, allowContinuation) ? item?.sourceDevice : undefined;
   }
 
   getPhoneDiagnosticInputSource(sessionId: string) {
