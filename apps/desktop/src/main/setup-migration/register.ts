@@ -1,4 +1,4 @@
-import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
+import { declinedFirstRunGuide, dispatchSetupApply, installSetupWindow, type SetupAccountState, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
   runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
   setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
@@ -129,6 +129,7 @@ export interface RegisterSetupMigrationOptions {
   prepareSharedSkills?(): Promise<void>;
   getMainWindow(): BrowserWindow | null;
   getLegacyMigrated(): boolean;
+  getAccountState(): SetupAccountState;
 }
 
 const IM_CHANNEL_SECRETS: ReadonlyArray<[string, string]> = [
@@ -931,7 +932,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   const capture = createFileCallerCapture(ownerKey, invalidate => onAppSessionInvalidated(invalidate));
   if (options.hostClient) {
     installSetupWindow({
-      capture, owner: ownerKey, service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
+      capture, owner: ownerKey, accountState: () => options.getAccountState(), service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
       canScanHostSkills: typeof options.scanHostSkills === 'function',
       executionOwner: () => ownerKey() && getActiveAppSession().dataOwnerId,
       profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
@@ -990,14 +991,16 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, (event, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const options =
+    const declined = declinedFirstRunGuide(rawOptions, options.getAccountState());
+    if (declined) return declined;
+    const request =
       rawOptions && typeof rawOptions === 'object'
         ? {
             recheck: (rawOptions as { recheck?: unknown }).recheck === true,
             pendingOnly: (rawOptions as { pendingOnly?: unknown }).pendingOnly === true,
           }
         : undefined;
-    return actions.guide(capture(event.sender), options?.recheck || options?.pendingOnly ? options : undefined);
+    return actions.guide(capture(event.sender), request?.recheck || request?.pendingOnly ? request : undefined);
   });
 }
 

@@ -9642,6 +9642,10 @@ const registerIpcHandlers = () => {
     prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
     getMainWindow: () => mainWindowRef,
     getLegacyMigrated: () => didMigrateLegacyDataForUser(authManager.getCurrentUserId()),
+    getAccountState: () => {
+      const { ownerGeneration, ownerBoundaryPending } = authManager.getAuthState();
+      return { generation: ownerGeneration, boundaryPending: isAppSessionBoundaryPending() || ownerBoundaryPending === true };
+    },
   });
   disposeSkillhubAutoSyncAuthListener = authManager.onAuthStateChange((state) => {
     if (!state.isAuthenticated) return;
