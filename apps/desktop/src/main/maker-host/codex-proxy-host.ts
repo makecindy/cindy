@@ -405,8 +405,12 @@ const sessionToThreads = new Map<string, Set<string>>();
 const threadToSession = new Map<string, string>();
 const childThreadToParentThread = new Map<string, string>();
 const observedCatalogModelByThread = new Map<string, string>();
-const observedCollabChannelByThread = new Map<string, string>();
-const observedCollabAuthorChannelsBySession = new Map<string, Map<string, string>>();
+interface CollabChannels {
+  byAuthor: Map<string, string>;
+  byMessageId: Map<string, string>;
+}
+
+const collabChannelsBySession = new Map<string, CollabChannels>();
 const subagentRouteByParentThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentRouteByThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentCredentialRevisions = new WeakMap<CodexSubagentRouteSnapshot, number>();
@@ -2961,7 +2965,7 @@ function recordObservedCollabChannel(
   providerId: string | null | undefined,
   upstreamBase: string,
   catalogModel: string,
-): { sessionId: string; threadId: string; channelKey: string } | null {
+): { channels: CollabChannels; threadId: string; channelKey: string } | null {
   if (guardianParentThreadIdFromHeaders(headers)) return null;
   const sessionId = sessionIdFromHeaders(headers);
   const threadId = selectedThreadIdFromHeaders(headers);
@@ -2970,41 +2974,24 @@ function recordObservedCollabChannel(
   }
   const channelKey = collabEncryptionChannelKey(providerId, upstreamBase, catalogModel);
   if (!channelKey) return null;
-  observedCollabChannelByThread.set(threadId, channelKey);
-  let authorChannels = observedCollabAuthorChannelsBySession.get(sessionId);
-  if (!authorChannels) {
-    authorChannels = new Map<string, string>();
-    observedCollabAuthorChannelsBySession.set(sessionId, authorChannels);
+  let channels = collabChannelsBySession.get(sessionId);
+  if (!channels) {
+    channels = { byAuthor: new Map(), byMessageId: new Map() };
+    collabChannelsBySession.set(sessionId, channels);
   }
   if (sessionToThread.get(sessionId) === threadId) {
-    authorChannels.set('/root', channelKey);
+    channels.byAuthor.set('/root', channelKey);
   } else if (isPlainObject(body) && Array.isArray(body.input)) {
     for (let index = body.input.length - 1; index >= 0; index -= 1) {
       const item = body.input[index];
       if (!isPlainObject(item) || item.type !== 'agent_message') continue;
       const recipient = typeof item.recipient === 'string' ? item.recipient.trim() : '';
       if (!recipient || recipient === '/root') continue;
-      authorChannels.set(recipient, channelKey);
+      channels.byAuthor.set(recipient, channelKey);
       break;
     }
   }
-  return { sessionId, threadId, channelKey };
-}
-
-function hasCrossChannelChildForRootThread(
-  sessionId: string,
-  threadId: string,
-  currentChannelKey: string,
-): boolean {
-  if (sessionToThread.get(sessionId) !== threadId) return false;
-  const sessionThreads = sessionToThreads.get(sessionId);
-  if (!sessionThreads) return false;
-  for (const peerThreadId of sessionThreads) {
-    if (peerThreadId === threadId) continue;
-    const peerChannel = observedCollabChannelByThread.get(peerThreadId);
-    if (peerChannel && peerChannel !== currentChannelKey) return true;
-  }
-  return false;
+  return { channels, threadId, channelKey };
 }
 
 interface CrossChannelAgentMessageStripResult {
@@ -3015,17 +3002,10 @@ interface CrossChannelAgentMessageStripResult {
 
 function stripCrossChannelAgentMessageEncryptedParts(
   body: unknown,
-  sessionId: string,
-  threadId: string,
+  channels: CollabChannels,
   channelKey: string,
 ): CrossChannelAgentMessageStripResult | null {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
-  const authorChannels = observedCollabAuthorChannelsBySession.get(sessionId);
-  const hasCrossChannelChild = hasCrossChannelChildForRootThread(
-    sessionId,
-    threadId,
-    channelKey,
-  );
   let strippedAgentMessageEncryptedParts = 0;
   let droppedAgentMessages = 0;
   const input: unknown[] = [];
@@ -3036,11 +3016,13 @@ function stripCrossChannelAgentMessageEncryptedParts(
       );
       if (hasEncryptedPart) {
         const author = typeof item.author === 'string' ? item.author.trim() : '';
-        const authorChannel = author ? authorChannels?.get(author) : undefined;
-        const shouldStrip = authorChannel
-          ? authorChannel !== channelKey
-          : hasCrossChannelChild && author !== '/root';
-        if (shouldStrip) {
+        const messageId = typeof item.id === 'string' ? item.id.trim() : '';
+        let sourceChannel = messageId ? channels.byMessageId.get(messageId) : undefined;
+        if (!sourceChannel && author) {
+          sourceChannel = channels.byAuthor.get(author);
+          if (sourceChannel && messageId) channels.byMessageId.set(messageId, sourceChannel);
+        }
+        if (sourceChannel && sourceChannel !== channelKey) {
           const content = item.content.filter(
             (part) => !(isPlainObject(part) && part.type === 'encrypted_content'),
           );
@@ -3076,8 +3058,7 @@ function createCrossProviderCompactionCompatTransform(): RequestTransform {
       if (!observedChannel) return null;
       const stripped = stripCrossChannelAgentMessageEncryptedParts(
         body,
-        observedChannel.sessionId,
-        observedChannel.threadId,
+        observedChannel.channels,
         observedChannel.channelKey,
       );
       if (!stripped) return null;
@@ -5138,7 +5119,7 @@ async function createCodexProxyHandle(
           ? recordObservedCollabChannel(ctx.headers, body, fastProviderId, ctx.upstreamBase, context.catalogModel)
           : null;
         const crossChannelStripped = wsChannel
-          ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.sessionId, wsChannel.threadId, wsChannel.channelKey)
+          ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.channels, wsChannel.channelKey)
           : null;
         if (crossChannelStripped && wsChannel) {
           log.info('stripped cross-channel Codex agent_message encrypted content', {
@@ -5902,7 +5883,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.delete(sessionId);
   sessionToThread.delete(sessionId);
   reviewerModelBySession.delete(sessionId);
-  observedCollabAuthorChannelsBySession.delete(sessionId);
+  collabChannelsBySession.delete(sessionId);
   hostedWebSocketSessionIds.delete(sessionId);
   wsAccessFallbackBySession.delete(sessionId);
   for (const threadId of threadIds) {
@@ -5913,7 +5894,6 @@ function clearSessionThreads(sessionId: string): string[] {
       threadToSession.delete(threadId);
       childThreadToParentThread.delete(threadId);
       observedCatalogModelByThread.delete(threadId);
-      observedCollabChannelByThread.delete(threadId);
       activeResponsesByThread.delete(threadId);
       responsesAttemptsByThread.delete(threadId);
       downshiftByThread.delete(threadId);
@@ -5956,8 +5936,7 @@ function clearSessionThreads(sessionId: string): string[] {
   threadToSession.clear();
   childThreadToParentThread.clear();
   observedCatalogModelByThread.clear();
-  observedCollabChannelByThread.clear();
-  observedCollabAuthorChannelsBySession.clear();
+  collabChannelsBySession.clear();
   activeResponsesByThread.clear();
   responsesAttemptsByThread.clear();
   downshiftByThread.clear();

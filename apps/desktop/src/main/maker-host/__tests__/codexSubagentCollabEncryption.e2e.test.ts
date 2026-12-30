@@ -590,6 +590,33 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect(JSON.stringify(parentSent.input)).toContain('gAAAA_SAME_CHILD_CIPHERTEXT');
       expect(JSON.stringify(parentSent.input)).toContain('gAAAA_PARENT_REASONING');
       expect(JSON.stringify(parentSent.input)).toContain('gAAAA_PARENT_COMPACTION');
+
+      const switchedModel = 'gpt-5.6-luna';
+      expect((await postResponses(
+        { model: switchedModel, input: [diffChildReply, sameChildReply] },
+        { 'thread-id': 'parent-dual' },
+      )).status).toBe(200);
+      expect(captured.at(-1)?.body.input).toEqual([
+        diffChildReply,
+        { ...sameChildReply, content: sameChildReply.content.slice(0, 1) },
+      ]);
+
+      const newTask = {
+        ...parentNewTaskToDiffChild,
+        id: 'amsg_after_switch',
+        content: [
+          { type: 'input_text', text: 'Follow up' },
+          { type: 'encrypted_content', encrypted_content: 'gAAAA_AFTER_SWITCH' },
+        ],
+      };
+      expect((await postResponses(
+        { model: switchedModel, input: [parentNewTaskToDiffChild, newTask] },
+        { 'thread-id': 'child-diff-channel' },
+      )).status).toBe(200);
+      expect(captured.at(-1)?.body.input).toEqual([
+        { ...parentNewTaskToDiffChild, content: parentNewTaskToDiffChild.content.slice(0, 1) },
+        newTask,
+      ]);
     } finally {
       unregister(sessionId);
       clearSessionProvider(sessionId);
@@ -818,7 +845,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     }
   });
 
-  it('handles disabled candidates, unmapped-author root fallback, mid-session parent model switch, and guardian isolation', async () => {
+  it('handles disabled candidates, unknown authors on mixed channels, mid-session parent model switch, and guardian isolation', async () => {
     const captured: CapturedRequest[] = [];
     const upstream = createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
@@ -902,6 +929,11 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
           { type: 'encrypted_content', encrypted_content: 'gAAAA_UNMAPPED_CHILD' },
         ],
       };
+      const opaqueReply = {
+        ...unmappedChildReply,
+        id: 'amsg_unmapped_opaque',
+        content: [{ type: 'encrypted_content', encrypted_content: 'gAAAA_UNMAPPED_OPAQUE' }],
+      };
       const selfRootNote = {
         type: 'agent_message',
         id: 'amsg_self_root',
@@ -914,20 +946,11 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       };
       expect(
         (await postResponses(
-          { model: 'byok-openai-codex/gpt-6-luna', input: [unmappedChildReply, selfRootNote] },
+          { model: 'byok-openai-codex/gpt-6-luna', input: [unmappedChildReply, opaqueReply, selfRootNote] },
           { 'thread-id': 'edge-parent' },
         )).status,
       ).toBe(200);
-      expect(captured.at(-1)?.body.input).toEqual([
-        {
-          type: 'agent_message',
-          id: 'amsg_unmapped_worker',
-          author: '/root/unmapped_worker',
-          recipient: '/root',
-          content: [{ type: 'input_text', text: 'Unmapped worker output' }],
-        },
-        selfRootNote,
-      ]);
+      expect(captured.at(-1)?.body.input).toEqual([unmappedChildReply, opaqueReply, selfRootNote]);
 
       const oldSameChannelChild = {
         type: 'agent_message',
