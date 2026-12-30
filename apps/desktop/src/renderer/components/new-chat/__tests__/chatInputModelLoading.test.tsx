@@ -2977,11 +2977,11 @@ it('blocks queue edit saves while voice capture is active', async () => {
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-it.each([280, 448, 800])('shows the topic source and model inside the existing picker until a confirmed pick (width=%s)', async width => {
+it.each([280, 448, 800])('shows the topic source only while the picker displays the inherited model (width=%s)', async width => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
   h.renderRealModelSelector = true;
   const model = sshModel('gpt-5.4', { name: 'GPT-5.4' });
-  const provider = sshNativeCodexProvider([model]);
+  const provider = sshNativeCodexProvider([model, sshModel('gpt-5.5', { name: 'GPT-5.5' })]);
   h.localProviders = [provider];
   h.t = key => key === 'newChat.modelSelector.follow.mainChat' ? '跟随主对话' : key;
   const inputProps = { ...props, sessionId: 'topic-model', deviceLinkDeviceId: null, hideRuntimeControls: false,
@@ -2995,6 +2995,17 @@ it.each([280, 448, 800])('shows the topic source and model inside the existing p
     expect(trigger().textContent).toContain('跟随主对话');
     expect(trigger().textContent).toContain('GPT-5.4');
     expect(trigger().getAttribute('aria-label')).toContain('跟随主对话');
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(inputProps.sessionId, {
+        targetAgentKind: 'codex', providerId: provider.id, model: 'gpt-5.5',
+      });
+    });
+    expect(trigger().textContent).toContain('GPT-5.5');
+    expect(trigger().textContent).not.toContain('跟随主对话');
+    expect(trigger().getAttribute('aria-label')).not.toContain('跟随主对话');
+    await act(async () => { makerChatStore.clearAgentSwitchIntent(inputProps.sessionId); });
+    expect(trigger().textContent).toContain('GPT-5.4');
+    expect(trigger().textContent).toContain('跟随主对话');
     fireEvent.click(trigger());
     await waitFor(() => expect(trigger().getAttribute('aria-expanded')).toBe('true'));
     view.rerender(<ChatInput {...inputProps} dmThreadFollowsRoot={false} />);
@@ -3002,6 +3013,7 @@ it.each([280, 448, 800])('shows the topic source and model inside the existing p
     expect(trigger().textContent).not.toContain('跟随主对话');
   } finally {
     cleanup();
+    makerChatStore.clearAgentSwitchIntent(inputProps.sessionId);
     h.renderRealModelSelector = false;
   }
 });

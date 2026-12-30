@@ -9112,7 +9112,9 @@ export function ChatInput({
     isCreateAgentVariant && (toolbarWidthMeasured ? autoNarrowToolbar : narrowToolbar);
   const useUltraCompactToolbar =
     useNarrowToolbar && (!toolbarWidthMeasured || toolbarWidthMode === 'ultra' || toolbarWidthMode === 'tight');
-  const narrowFollowingTopic = dmThreadFollowsRoot && useNarrowToolbar && !hideRuntimeControls && !sessionModelLoading;
+  const showThreadFollow = dmThreadFollowsRoot && !composerSelection.pending && !pluginEngineSwitchIntent &&
+    !modelGroups?.managedMeta?.pendingSwitch;
+  const narrowFollowingTopic = showThreadFollow && useNarrowToolbar && !hideRuntimeControls && !sessionModelLoading;
   const allowToolbarWrap = narrowFollowingTopic || toolbarWidthMode === 'tight' ||
     (useUltraCompactToolbar && voiceInput.isListening) ||
     (hasPluginToolbar && (useUltraCompactToolbar || voiceBusyOnCurrentComposer || showSecondaryStop));
@@ -9163,7 +9165,7 @@ export function ChatInput({
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
-      dmThreadFollowsRoot={dmThreadFollowsRoot}
+      dmThreadFollowsRoot={showThreadFollow}
       draftModelPending={draftModelPending}
       changeCue={modelChangeCue}
       openRequest={modelPickerRequest}
