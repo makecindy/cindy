@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { scanProcessTable } from '../../../scripts/desktop-whoami.mjs';
 import { resolveDevCliFlags } from '../src/main/devCliFlags';
 import { resolveRegionUserDataDirName } from '../src/main/regionUserData';
 import {
   assertIsolatedUserDataDir,
   buildPackagedLaunchSpec,
   buildProdBundleLaunchSpec,
+  ensureIsolatedLocalSession,
   extractUserDataDirArg,
   verifyConnectedDesktopProfile,
 } from './session-switch-verification.e2e.mjs';
@@ -93,9 +95,12 @@ describe('session-switch-verification launch configuration', () => {
     expect(spec.command).toBe(appPath);
     expect(spec.args).toContain(`--user-data-dir=${profile}`);
     expect(spec.args).toContain('--remote-debugging-port=19333');
+    expect(spec.args).toContain('--no-protocol-registration');
+    expect(spec.args).toContain('--use-mock-keychain');
     expect(spec.args).toContain('--mock');
     expect(spec.args).toContain('--passive');
     expect(spec.env.XDT_USER_DATA_DIR).toBe(profile);
+    expect(spec.env.XDT_MOCK_AUTH).toBeUndefined();
     expect(spec.env.XDT_USER_DATA_DIR_EPOCH).toBeUndefined();
     expect(spec.env.XDT_ISOLATED_NAME).toBeUndefined();
     expect(spec.env.CINDY_HOST_API).toBeUndefined();
@@ -448,5 +453,156 @@ describe('verifyConnectedDesktopProfile', () => {
       })()).rejects.toThrow();
       expect(writes).toBe(0);
     }
+  });
+
+  it('verifies long isolated paths when ps runs under narrow COLUMNS via scanProcessTable -ww', async () => {
+    const profile = createSandboxDir(`CindyGlobal-dev2-switch-verify-${'long-segment-'.repeat(6)}pkg`);
+    writeRegistration(profile, 7100, {
+      schemaVersion: 1,
+      pid: 7100,
+      isolated: false,
+      profileKind: 'production-shared',
+      state: 'ready',
+      userDataDir: profile,
+    });
+    const browserRow = `  7100     1 /Applications/Cindy.app/Contents/MacOS/Cindy --user-data-dir=${profile} --remote-debugging-port=9222 --mock --passive\n`;
+    const rendererRow = `  7101  7100 /Applications/Cindy.app/Contents/Frameworks/Cindy Helper --type=renderer --user-data-dir=${profile}\n`;
+    const columnsLimit = 128;
+    const runCommand = (_command, args) => {
+      const unlimited = args.includes('-ww');
+      const rows = [browserRow, rendererRow].map(row => (unlimited ? row : `${row.slice(0, columnsLimit)}\n`)).join('');
+      return { status: 0, stdout: rows };
+    };
+
+    const result = await verifyConnectedDesktopProfile({
+      browserCdp: makeBrowserCdp([
+        { type: 'browser', id: 7100 },
+        { type: 'renderer', id: 7101 },
+      ]),
+      expectedProfileDir: profile,
+      mode: 'packaged',
+      scanProcesses: () => scanProcessTable({ platform: 'linux', runCommand }),
+    });
+
+    expect(result.browserPid).toBe(7100);
+    expect(result.actualUserDataDir).toBe(fs.realpathSync(profile));
+  });
+});
+
+function createFakePage(electronAPI) {
+  return {
+    evaluate: async (fn, arg) => {
+      const prevWindow = globalThis.window;
+      globalThis.window = { electronAPI };
+      try {
+        return await fn(arg);
+      } finally {
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
+      }
+    },
+  };
+}
+
+describe('ensureIsolatedLocalSession', () => {
+  it('enters local mode and readies local-v1 database when a fresh packaged profile starts signed-out', async () => {
+    const calls = [];
+    let mode = 'signed-out';
+    const page = createFakePage({
+      authInitialize: async () => {
+        calls.push('authInitialize');
+        return mode === 'local'
+          ? { mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true }
+          : { mode: 'signed-out', isAuthenticated: false, dataOwnerId: null, canEnterApp: false };
+      },
+      authEnterLocal: async () => {
+        calls.push('authEnterLocal');
+        mode = 'local';
+        return { mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true };
+      },
+      localDb: {
+        ensureReady: async (ownerId) => {
+          calls.push(`ensureReady:${ownerId}`);
+          return { ready: true };
+        },
+      },
+    });
+
+    const result = await ensureIsolatedLocalSession(page, { timeoutMs: 1000, pollIntervalMs: 10 });
+    expect(result).toEqual({ mode: 'local', dataOwnerId: 'local-v1', enteredLocalMode: true });
+    expect(calls).toEqual(['authInitialize', 'authEnterLocal', 'ensureReady:local-v1']);
+  });
+
+  it('keeps an already-local isolated dev session without re-entering local mode', async () => {
+    let enterLocalCalls = 0;
+    const ensureReadyOwners = [];
+    const page = createFakePage({
+      authInitialize: async () => ({ mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true }),
+      authEnterLocal: async () => {
+        enterLocalCalls += 1;
+        return { mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true };
+      },
+      localDb: {
+        ensureReady: async (ownerId) => {
+          ensureReadyOwners.push(ownerId);
+          return { ready: true };
+        },
+      },
+    });
+
+    const result = await ensureIsolatedLocalSession(page, { timeoutMs: 1000, pollIntervalMs: 10 });
+    expect(result).toEqual({ mode: 'local', dataOwnerId: 'local-v1', enteredLocalMode: false });
+    expect(enterLocalCalls).toBe(0);
+    expect(ensureReadyOwners).toEqual(['local-v1']);
+  });
+
+  it('retries transient IPC startup races before entering local mode', async () => {
+    let attempts = 0;
+    const page = createFakePage({
+      authInitialize: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('No handler registered for auth:initialize');
+        return { mode: 'signed-out', isAuthenticated: false, dataOwnerId: null, canEnterApp: false };
+      },
+      authEnterLocal: async () => ({ mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true }),
+      localDb: {
+        ensureReady: async () => ({ ready: true }),
+      },
+    });
+
+    const result = await ensureIsolatedLocalSession(page, { timeoutMs: 1000, pollIntervalMs: 10 });
+    expect(attempts).toBe(2);
+    expect(result.dataOwnerId).toBe('local-v1');
+  });
+
+  it('fails fast when signed-out cannot enter local mode, when cloud auth is active, or when localDb is not ready', async () => {
+    const missingEnterLocal = createFakePage({
+      authInitialize: async () => ({ mode: 'signed-out', isAuthenticated: false, dataOwnerId: null, canEnterApp: false }),
+      localDb: { ensureReady: async () => ({ ready: true }) },
+    });
+    await expect(ensureIsolatedLocalSession(missingEnterLocal, { timeoutMs: 500, pollIntervalMs: 10 }))
+      .rejects.toThrow(/authEnterLocal/);
+
+    let cloudDbCalls = 0;
+    const cloudSession = createFakePage({
+      authInitialize: async () => ({ mode: 'cloud', isAuthenticated: true, dataOwnerId: 'user-123', canEnterApp: true }),
+      authEnterLocal: async () => ({ mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true }),
+      localDb: {
+        ensureReady: async () => {
+          cloudDbCalls += 1;
+          return { ready: true };
+        },
+      },
+    });
+    await expect(ensureIsolatedLocalSession(cloudSession, { timeoutMs: 500, pollIntervalMs: 10 }))
+      .rejects.toThrow(/isolated local session/i);
+    expect(cloudDbCalls).toBe(0);
+
+    const dbFailed = createFakePage({
+      authInitialize: async () => ({ mode: 'local', isAuthenticated: false, dataOwnerId: 'local-v1', canEnterApp: true }),
+      localDb: { ensureReady: async () => ({ ready: false, error: { code: 'DB_OPEN_FAILED', message: 'locked' } }) },
+    });
+    await expect(ensureIsolatedLocalSession(dbFailed, { timeoutMs: 500, pollIntervalMs: 10 }))
+      .rejects.toThrow(/DB_OPEN_FAILED/);
   });
 });

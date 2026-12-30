@@ -258,14 +258,20 @@ export function buildPackagedLaunchSpec({ appPath, port, profile, baseEnv = proc
     XDT_USER_DATA_DIR: profile,
     XDT_CDP_PORT: String(port),
     XDT_PASSIVE_MODE: '1',
-    XDT_MOCK_AUTH: '1',
   };
-  for (const key of ['XDT_USER_DATA_DIR_EPOCH', 'XDT_ISOLATED_NAME', 'XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API']) {
+  for (const key of ['XDT_USER_DATA_DIR_EPOCH', 'XDT_ISOLATED_NAME', 'XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API', 'XDT_MOCK_AUTH']) {
     delete env[key];
   }
   return {
     command: appPath,
-    args: [`--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, '--mock', '--passive'],
+    args: [
+      `--user-data-dir=${profile}`,
+      `--remote-debugging-port=${port}`,
+      '--no-protocol-registration',
+      '--use-mock-keychain',
+      '--mock',
+      '--passive',
+    ],
     env,
   };
 }
@@ -462,6 +468,90 @@ export async function verifyConnectedDesktopProfile({
   };
 }
 
+export async function ensureIsolatedLocalSession(page, { timeoutMs = 15_000, pollIntervalMs = 200 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastTransientError = null;
+  while (Date.now() < deadline) {
+    const step = await page.evaluate(async () => {
+      const api = window.electronAPI;
+      if (!api || typeof api.authInitialize !== 'function' || typeof api.localDb?.ensureReady !== 'function') {
+        return { status: 'waiting', reason: 'electronAPI auth/localDb preload bridge is not ready yet' };
+      }
+      let auth;
+      try {
+        auth = await api.authInitialize();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('No handler registered')) {
+          return { status: 'waiting', reason: message };
+        }
+        return { status: 'error', message: `authInitialize failed: ${message}` };
+      }
+      let enteredLocalMode = false;
+      if (auth?.mode === 'signed-out') {
+        if (typeof api.authEnterLocal !== 'function') {
+          return {
+            status: 'error',
+            message: 'Connected isolated Desktop is signed-out and window.electronAPI.authEnterLocal is unavailable',
+          };
+        }
+        try {
+          auth = await api.authEnterLocal();
+          enteredLocalMode = true;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message.includes('No handler registered')) {
+            return { status: 'waiting', reason: message };
+          }
+          return { status: 'error', message: `authEnterLocal failed: ${message}` };
+        }
+      }
+      if (auth?.mode !== 'local' || auth?.isAuthenticated || auth?.dataOwnerId !== 'local-v1') {
+        return {
+          status: 'error',
+          message: `Expected isolated local session (mode=local, dataOwnerId=local-v1), got mode=${String(auth?.mode)}, isAuthenticated=${String(auth?.isAuthenticated)}, dataOwnerId=${String(auth?.dataOwnerId)}`,
+        };
+      }
+      let database;
+      try {
+        database = await api.localDb.ensureReady(auth.dataOwnerId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('No handler registered')) {
+          return { status: 'waiting', reason: message };
+        }
+        return { status: 'error', message: `localDb.ensureReady failed: ${message}` };
+      }
+      if (!database?.ready) {
+        return {
+          status: 'error',
+          message: `Isolated local database is not ready (${auth.dataOwnerId}): ${JSON.stringify(database?.error ?? database)}`,
+        };
+      }
+      return {
+        status: 'ready',
+        mode: auth.mode,
+        dataOwnerId: auth.dataOwnerId,
+        enteredLocalMode,
+      };
+    });
+
+    if (step?.status === 'ready') {
+      return {
+        mode: step.mode,
+        dataOwnerId: step.dataOwnerId,
+        enteredLocalMode: step.enteredLocalMode,
+      };
+    }
+    if (step?.status === 'error') {
+      throw new Error(step.message);
+    }
+    lastTransientError = step?.reason ?? 'unknown startup state';
+    await delay(pollIntervalMs);
+  }
+  throw new Error(`Timed out entering isolated local session after ${timeoutMs}ms (${lastTransientError})`);
+}
+
 async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
   const appDir = path.join(root, 'apps/desktop');
   const electronBin = createRequire(path.join(appDir, 'package.json'))('electron');
@@ -478,6 +568,9 @@ async function launchProdBundleDesktop(port, sandbox, profile, evidenceDir) {
   child.stdout?.on('data', chunk => { log += chunk.toString(); });
   child.stderr?.on('data', chunk => { log += chunk.toString(); });
   await until('prod-bundle Electron CDP port', async () => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`prod-bundle Electron exited before CDP port opened (code=${child.exitCode}, signal=${child.signalCode})`);
+    }
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/version`);
       return res.ok;
@@ -500,6 +593,9 @@ async function launchPackagedDesktop(appPath, port, profile, evidenceDir) {
   child.stdout?.on('data', chunk => { log += chunk.toString(); });
   child.stderr?.on('data', chunk => { log += chunk.toString(); });
   await until('packaged Electron CDP port', async () => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Packaged Desktop exited before CDP port opened (code=${child.exitCode}, signal=${child.signalCode})`);
+    }
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/version`);
       return res.ok;
@@ -917,6 +1013,7 @@ async function main() {
       profileIsolationRejected = true;
       throw error;
     }
+    await ensureIsolatedLocalSession(page);
     page.on('pageerror', err => consoleErrors.push(`pageerror: ${err.message}`));
     page.on('console', msg => {
       if (msg.type() === 'error') consoleErrors.push(`console.error: ${msg.text()}`);
