@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, enterLegacyWriter, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { publishWindowsTransportClose } from '../../../desktop/src/main/host-cutover-launch.js';
 import { linuxCutoverPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { managedBinding, managedRoute, runManagedCoordinator } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { recoveryMessage } from '../../../desktop/src/main/profileHandoverRecovery.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { captureCutoverStartup, startHostProfileCutover } from '../agent/production-cutover.js';
 import { captureWindowsStartup, openWindowsCutover, type WindowsCutoverPorts } from '../agent/windows-production-cutover.js';
 import {
@@ -22,11 +23,14 @@ import {
   type WindowsShutdownCommitGuard,
   type WindowsShutdownDispatchResult,
 } from '../agent/windowsShutdownLifecycleCore.js';
-import { publishHostEndpoint } from '../control.mjs';
+import { publishHostEndpoint, readHostEndpoint } from '../control.mjs';
+import { finishHostShutdown } from '../finish-host-shutdown.ts';
 import {
   attachHostWindowsShutdown,
   createIpcWindowsShutdownSource,
+  createManagedHostStop,
   probeWindowsNativeShutdownCapability,
+  type ManagedHostStopOccupancy,
   type WindowsShutdownEventSource,
   type WindowsShutdownIpcChannel,
 } from './windows-shutdown.js';
@@ -93,6 +97,10 @@ function assertDispatch(actual: WindowsShutdownDispatchResult, expected: Partial
   for (const [k, v] of Object.entries(expected)) {
     assert.equal(actual[k as keyof WindowsShutdownDispatchResult], v, `${label ?? 'dispatch'}.${k}`);
   }
+}
+
+function expectPendingStop(promise: Promise<void>, reason: string, label: string): Promise<void> {
+  return assert.rejects(boundedWait(promise, label), new RegExp(`WINDOWS_SHUTDOWN_DRAIN_PENDING:${reason}`));
 }
 
 function lossPayloadFor(lossKind: 'source-error' | 'source-closed', replyId: string): Record<string, unknown> {
@@ -350,10 +358,11 @@ function createSyntheticShutdownServer() {
       });
       return task;
     },
-    async stopAccepting(handoff: Promise<void>): Promise<void> {
+    async stopAccepting(handoff: Promise<void>): Promise<{ drained: boolean }> {
       accepting = false;
       await handoff;
       if (inflight.size > 0) await new Promise<void>(r => { drainResolvers.push(r); });
+      return { drained: true };
     },
     closeAllConnections(): void { closedConnections++; },
   };
@@ -607,6 +616,75 @@ async function verifyNormalMemoryConfirm(st: TestContext, mode: 'in-place' | 'cr
   }
 }
 
+async function assertHeldThenLateSettle(
+  h: Pick<ShutdownHarness, 'attachment' | 'counts' | 'errors' | 'unhandled' | 'f' | 'host' | 'releaseDrain' | 'closeDone'>,
+  label: string,
+  lateMode: 'resolve' | 'reject',
+): Promise<void> {
+  const f = h.f!;
+  assert.deepEqual(
+    [h.attachment.canRecordCleanExitForHostStop(), h.counts.drain, h.counts.clean, h.counts.close,
+      h.host!.signal?.aborted, h.errors.length, f.readCleanColumn()],
+    [false, 1, 0, 0, false, 1, null],
+    `${label}:held`,
+  );
+  if (lateMode === 'resolve') h.releaseDrain.resolve();
+  else h.releaseDrain.reject(new Error(`late-drain-failure:${label}`));
+  await boundedWait(h.closeDone.promise, `closeDone:${label}`);
+  await tick();
+  assert.deepEqual(
+    [h.counts.drain, h.counts.clean, h.counts.close, h.errors.length, f.readCleanColumn(), h.unhandled],
+    [1, 0, 1, 1, null, []],
+    `${label}:settled`,
+  );
+  await boundedWait(h.attachment.requestStop(), `post-settle-stop:${label}`);
+  assert.equal(h.counts.close, 1, label);
+  await f.assertRestartRequired(label);
+}
+
+async function triggerProducerConfirmFailure(
+  h: ShutdownHarness,
+  queryId: string,
+  failureMode: 'timeout' | 'source-lost',
+  label: string,
+  crashCode: number,
+  beforeTrigger?: () => void,
+) {
+  const producer = h.producer!;
+  await producer.emitAndAwaitAck({ type: 'query', queryId, endsSession: false }, `rq-${label}`);
+  let confirmP: Promise<WindowsShutdownDispatchResult> | null = null;
+  if (failureMode === 'timeout') confirmP = producer.emitAndAwaitAck({ type: 'confirm', queryId }, `rc-${label}`);
+  else producer.emitRaw({ type: 'confirm', queryId });
+  await boundedWait(h.drainEntered.promise, `drainEntered:${label}`);
+  beforeTrigger?.();
+  if (confirmP) {
+    h.manualTimer!.triggerNext(`timeout:${label}`);
+    assertDispatch(await boundedWait(confirmP, `confirmAck:${label}`), TIMEOUT_ACK, label);
+  } else {
+    await producer.crash(crashCode);
+    await boundedWait(h.firstError.promise, `firstError:${label}`);
+  }
+}
+
+function wireSingleFlightManagedStop(
+  host: ManagedHostStopOccupancy & { release(): void },
+  extra: { readonly directoryPinBinary?: string; readonly drainTimeoutMs?: number; readonly source?: WindowsShutdownEventSource },
+) {
+  let drained = 0, shuttingDown = false;
+  let drainFlight: Promise<void> | undefined;
+  const trigger = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    drainFlight = Promise.resolve().then(() => { drained++; });
+    managedStop();
+  };
+  const managedStop = createManagedHostStop({
+    ...extra, profileOccupancy: host, removeEndpoint() {}, releaseService: host.release,
+    drain: () => { trigger(); return drainFlight ?? Promise.resolve(); },
+  });
+  return { managedStop, trigger, getDrained: () => drained };
+}
+
 test('S1: default mode stays disabled; opt-in native probe honestly reports missing export without faking availability', () => {
   const nonWin = probeWindowsNativeShutdownCapability({ platform: 'darwin', binaryPath: '/unused/directory_pin.node' });
   assert.equal(nonWin.available, false);
@@ -723,6 +801,60 @@ test('S2: coordinator strictly separates query, cancel, refuse, confirm, duplica
   await budgetCoord.dispatch({ type: 'query', queryId: 'q-budget', endsSession: false });
   assertDispatch(await budgetCoord.dispatch({ type: 'confirm', queryId: 'q-budget' }), TIMEOUT_ACK, 'budgetRes');
   assert.equal(budgetWrites, 0);
+});
+
+test('S3: windowless controlled multi-process normal shutdown drains live in-flight request, delivers IPC ack, and records windows_reboot.clean only after full drain', inPlace, async t => {
+  const entered = Promise.withResolvers<void>();
+  const releaseReq = Promise.withResolvers<void>();
+  const handoffEntered = Promise.withResolvers<void>();
+  let requestFinished = false;
+  const instanceId = 'sd-clean-' + randomUUID();
+  const origin = 'http://127.0.0.1:43191';
+  const server = createSyntheticShutdownServer();
+  let withdrawEndpoint!: () => void;
+  t.after(() => { releaseReq.resolve(); server.closeAllConnections(); });
+
+  const h = await createShutdownHarness(t, {
+    mode: 'in-place', transport: 'producer', drainTimeoutMs: 2_000, blockDrain: false,
+    onDrain: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
+      async handoff() { handoffEntered.resolve(); },
+      async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {}, releaseService() {},
+    }),
+    onRecordCleanExit: async guard => { guard.assertCanPublish(); await h.host!.finishCleanShutdown(withdrawEndpoint); },
+  });
+  const f = h.f!, producer = h.producer!;
+  withdrawEndpoint = publishHostEndpoint(f.profile, origin, instanceId);
+
+  assertDispatch(
+    await producer.emitAndAwaitAck({ type: 'query', queryId: 'win-q1', endsSession: false }, 'r-q1'),
+    { accepted: true, allowShutdown: true, phase: 'querying', cleanExitRecorded: false },
+    'S3-qAck',
+  );
+  assert.deepEqual([readHostEndpoint(f.profile), f.readCleanColumn()], [{ instanceId, pid: process.pid, baseUrl: origin }, null]);
+
+  const inFlight = server.runRequest(async () => {
+    entered.resolve();
+    await releaseReq.promise;
+    requestFinished = true;
+    return { sessions: [] as unknown[] };
+  });
+  await entered.promise;
+
+  const confirmPromise = producer.emitAndAwaitAck({ type: 'confirm', queryId: 'win-q1' }, 'r-c1');
+  await handoffEntered.promise;
+  assert.equal(server.accepting, false);
+  await assert.rejects(server.runRequest(async () => ({ sessions: [] })), /SERVER_NOT_ACCEPTING/);
+  assert.deepEqual([requestFinished, f.readCleanColumn()], [false, null]);
+
+  releaseReq.resolve();
+  assert.deepEqual(await inFlight, { sessions: [] });
+  assertDispatch(await confirmPromise, CLEAN_ACK, 'S3-cAck');
+  assert.deepEqual([requestFinished, server.closedConnections, readHostEndpoint(f.profile), h.counts.close], [true, 1, null, 1]);
+
+  const cleanRow = f.readCleanColumn();
+  assert.ok(cleanRow && cleanRow.boot === f.state.boot && typeof cleanRow.clean === 'string');
+  await f.assertCleanRestartable();
+  await producer.close();
 });
 
 test('S4: post-query source-lost permanently latches clean-exit revocation so ordinary requestStop and replaceSource cannot sign clean exit', inPlace, async t => {
@@ -888,6 +1020,208 @@ test('S6: generation replacement isolates stale old-generation events and re-arm
     [g2.detaches(), h.events, typeof h.f!.readCleanColumn()?.clean],
     [1, ['drain-entered', 'drain-released', 'record-clean-exit', 'record-clean-exit-done', 'close-host'], 'string'],
   );
+});
+
+test('S7: Fast Startup (BootType=1) vs crash vs confirmed clean shutdown and createManagedHostStop default-off production path', inPlace, async t => {
+  const { f, host: host0 } = await bootCutoverHost(t);
+  const w0 = wireSingleFlightManagedStop(host0, { directoryPinBinary: 'C:\\Cindy\\directory_pin.node' });
+  assert.equal(w0.managedStop.attachment.mode, 'disabled');
+  w0.trigger();
+  await w0.managedStop.attachment.requestStop();
+  assert.deepEqual([w0.getDrained(), typeof f.readCleanColumn()?.clean], [1, 'string']);
+
+  const host1 = await f.launchHost();
+  const producer = await spawnControlledProducer(t);
+  const w1 = wireSingleFlightManagedStop(host1, { drainTimeoutMs: 1_500, source: createIpcWindowsShutdownSource(producer.child) });
+  await producer.emitAndAwaitAck({ type: 'query', queryId: 'q-fs', endsSession: false }, 'rq-fs');
+  const cAck = await producer.emitAndAwaitAck({ type: 'confirm', queryId: 'q-fs' }, 'rc-fs');
+  assert.deepEqual(
+    [cAck.cleanExitRecorded, w1.getDrained(), w1.managedStop.attachment.coordinator.lifecycle.phase(), typeof f.readCleanColumn()?.clean],
+    [true, 1, 'drained', 'string'],
+  );
+  const cleanBoot = f.state.boot;
+
+  const host2 = await f.launchHost();
+  await host2.closeAfterShutdown(host2.release);
+  assert.equal(f.readCleanColumn(), null);
+  await f.assertRebootRoute(t);
+  assert.equal(f.readCleanColumn()?.clean, null);
+
+  f.nextBoot(1);
+  await f.assertRebootRoute(t);
+  assert.deepEqual([f.readCleanColumn()?.boot, f.readCleanColumn()?.clean], [cleanBoot, null]);
+
+  f.nextBoot(0);
+  await f.assertCleanRestartable(() => { assert.throws(() => enterLegacyWriter(f.profile), { code: 'WRITER_STILL_RUNNING' }); });
+  const coldCleanBoot = f.state.boot;
+  assert.equal(typeof f.readCleanColumn()?.clean, 'string');
+
+  f.nextBoot(1);
+  await f.assertRestartRequired();
+  assert.equal(f.readCleanColumn()?.boot, coldCleanBoot);
+
+  f.nextBoot(0);
+  await f.assertCleanRestartable();
+  await producer.close();
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = (globalThis as Record<symbol, { first: number[]; seed: number }>)[Symbol.for('cindy.testSlowFs')];
+    assert.ok(slow.first.some(n => n > 0));
+    t.diagnostic('slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
+  }
+});
+
+test('S9: pending Windows querying/refused blocks ordinary requestStop clean exit, matching cancel restores it, and concurrent confirm failure never mis-signs', inPlace, async t => {
+  const startPending = async (st: TestContext, pendingMode: 'querying' | 'refused', qid: string) => {
+    const h = await createShutdownHarness(st, {
+      mode: 'in-place', transport: 'producer', drainTimeoutMs: 1_000, blockDrain: false,
+      shouldAllowEndSession: () => pendingMode === 'querying',
+    });
+    assert.equal((await h.producer!.emitAndAwaitAck({ type: 'query', queryId: qid, endsSession: false }, `rq-${qid}`)).phase, pendingMode);
+    assert.equal(h.attachment.canRecordCleanExitForHostStop(), false);
+    return h;
+  };
+
+  for (const pendingMode of ['querying', 'refused'] as const) {
+    await t.test(`pending-${pendingMode}-blocks-requestStop`, async st => {
+      const h = await startPending(st, pendingMode, `q-${pendingMode}`);
+      const wrongCancel = await h.producer!.emitAndAwaitAck({ type: 'cancel', queryId: 'q-wrong' }, `rwc-${pendingMode}`);
+      assertDispatch(wrongCancel, { accepted: false, phase: pendingMode }, 'S9-wrongCancel');
+      assert.equal(h.attachment.canRecordCleanExitForHostStop(), false);
+      await h.attachment.requestStop();
+      assert.deepEqual([h.counts.drain, h.counts.clean, h.counts.close, h.f!.readCleanColumn()], [1, 0, 1, null]);
+      await h.f!.assertRestartRequired();
+      await h.producer!.close();
+    });
+
+    await t.test(`cancel-from-${pendingMode}-restores-normal-requestStop`, async st => {
+      const h = await startPending(st, pendingMode, `q-ok-${pendingMode}`);
+      const okCancel = await h.producer!.emitAndAwaitAck({ type: 'cancel', queryId: `q-ok-${pendingMode}` }, `rc-ok-${pendingMode}`);
+      assertDispatch(okCancel, { accepted: true, phase: 'running' }, 'S9-cAck');
+      assert.equal(h.attachment.canRecordCleanExitForHostStop(), true);
+      await h.attachment.requestStop();
+      assert.deepEqual([h.counts.clean, typeof h.f!.readCleanColumn()?.clean], [1, 'string']);
+      await h.f!.assertCleanRestartable();
+      await h.producer!.close();
+    });
+  }
+
+  for (const failureMode of ['timeout', 'source-lost'] as const) {
+    await t.test(`concurrent-confirm-${failureMode}-with-requestStop-never-signs`, async st => {
+      const h = await createShutdownHarness(st, { mode: 'in-place', transport: 'producer', useManualTimer: failureMode === 'timeout' });
+      const expectedReason = failureMode === 'timeout' ? 'drain-timeout' : 'source-lost';
+      let stopExp!: Promise<void>;
+      await triggerProducerConfirmFailure(h, `q-conc-${failureMode}`, failureMode, `S9-${failureMode}`, 88, () => {
+        stopExp = expectPendingStop(h.attachment.requestStop(), expectedReason, `S9-conc:${failureMode}`);
+      });
+      await stopExp;
+      assert.equal(h.lc.phase(), 'failed');
+      await assertHeldThenLateSettle(h, `S9-conc-${failureMode}`, 'resolve');
+      await h.producer!.close();
+    });
+  }
+});
+
+test('S10: post-timeout, post-source-lost, reentrant, ordinary-stop bounded pending drain, and custom-scheduler microtask race never mis-sign or unlock early', inPlace, async t => {
+  for (const scenario of [
+    { name: 'sequential-after-confirm-timeout-late-resolve', failureMode: 'timeout' as const, lateMode: 'resolve' as const },
+    { name: 'sequential-after-confirm-source-lost-late-reject', failureMode: 'source-lost' as const, lateMode: 'reject' as const },
+  ]) {
+    await t.test(scenario.name, async st => {
+      const h = await createShutdownHarness(st, { mode: 'in-place', transport: 'producer', useManualTimer: scenario.failureMode === 'timeout' });
+      await triggerProducerConfirmFailure(h, `q-${scenario.name}`, scenario.failureMode, scenario.name, 91);
+      assert.deepEqual([h.counts.close, h.host!.signal?.aborted], [0, false]);
+      const reason = scenario.failureMode === 'timeout' ? 'drain-timeout' : 'source-lost';
+      await Promise.all([
+        expectPendingStop(h.attachment.requestStop(), reason, `S10-s1:${scenario.name}`),
+        expectPendingStop(h.attachment.requestStop(), reason, `S10-s2:${scenario.name}`),
+      ]);
+      await assertHeldThenLateSettle(h, scenario.name, scenario.lateMode);
+      await h.producer!.close();
+    });
+  }
+
+  await t.test('reentrant-and-concurrent-managed-stop-during-confirm-timeout-never-unlocks-early', async st => {
+    const { f, host } = await bootCutoverHost(st);
+    const producer = await spawnControlledProducer(st);
+    const drainEntered = Promise.withResolvers<void>();
+    const releaseDrain = Promise.withResolvers<void>();
+    const closeDone = Promise.withResolvers<void>();
+    st.after(() => releaseDrain.resolve());
+    const unhandled = trackUnhandled(st);
+    const manualTimer = createManualShutdownTimer();
+    const counts = { drain: 0, clean: 0, close: 0 };
+    const errors: unknown[] = [];
+    let reentrantStopP!: Promise<void>;
+
+    const managedStop = createManagedHostStop({
+      source: createIpcWindowsShutdownSource(producer.child), drainTimeoutMs: 40,
+      now: manualTimer.now, scheduleTimeout: manualTimer.scheduleTimeout,
+      profileOccupancy: {
+        signal: host.signal,
+        finishCleanShutdown: remove => { counts.clean++; return host.finishCleanShutdown(remove); },
+        closeAfterShutdown: async release => {
+          counts.close++;
+          try { await host.closeAfterShutdown(release); } finally { closeDone.resolve(); }
+        },
+      },
+      removeEndpoint() {}, releaseService: host.release,
+      drain: async () => {
+        counts.drain++;
+        managedStop();
+        reentrantStopP = managedStop.attachment.requestStop();
+        drainEntered.resolve();
+        await releaseDrain.promise;
+      },
+      onError(err) { errors.push(err); },
+    });
+
+    await producer.emitAndAwaitAck({ type: 'query', queryId: 'q-reentrant', endsSession: false }, 'rq-reentrant');
+    const confirmP = producer.emitAndAwaitAck({ type: 'confirm', queryId: 'q-reentrant' }, 'rc-reentrant');
+    await boundedWait(drainEntered.promise, 'S10-reentrant-drainEntered');
+    const rExp = expectPendingStop(reentrantStopP, 'drain-timeout', 'S10-reentrantStop');
+    const eExp = expectPendingStop(managedStop.attachment.requestStop(), 'drain-timeout', 'S10-externalStop');
+    manualTimer.triggerNext('S10-reentrant-timeout');
+
+    const [confirmAck] = await Promise.all([boundedWait(confirmP, 'S10-reentrant-confirmAck'), rExp, eExp]);
+    assertDispatch(confirmAck, { accepted: false, failureReason: 'drain-timeout' }, 'S10-reentrant');
+    await assertHeldThenLateSettle(
+      { attachment: managedStop.attachment, counts, errors, unhandled, f, host, releaseDrain, closeDone },
+      'S10-reentrant',
+      'resolve',
+    );
+    await producer.close();
+  });
+
+  for (const lateMode of ['resolve', 'reject'] as const) {
+    await t.test(`ordinary-requestStop-hanging-drain-bounded-timeout-late-${lateMode}`, async st => {
+      const h = await createShutdownHarness(st, { mode: 'in-place', transport: 'none', useManualTimer: true });
+      const [s1, s2] = [h.attachment.requestStop(), h.attachment.requestStop()];
+      await boundedWait(h.drainEntered.promise, `S10-ord-drain:${lateMode}`);
+      const s1Exp = expectPendingStop(s1, 'drain-timeout', `S10-ord-s1:${lateMode}`);
+      const s2Exp = expectPendingStop(s2, 'drain-timeout', `S10-ord-s2:${lateMode}`);
+      h.manualTimer!.triggerNext(`S10-ord-timeout:${lateMode}`);
+      await Promise.all([s1Exp, s2Exp]);
+      await assertHeldThenLateSettle(h, `S10-ord-${lateMode}`, lateMode);
+    });
+  }
+
+  await t.test('custom-scheduler-microtask-race-after-drain-rejection-never-signs-clean', async st => {
+    let fireTimeout!: () => void;
+    const h = await createShutdownHarness(st, {
+      mode: 'in-place', transport: 'none', blockDrain: false,
+      scheduleTimeout(onTimeout) { fireTimeout = onTimeout; return () => {}; },
+      onDrain: () => {
+        const rejected = Promise.reject(new Error('DRAIN_REJECTED_BEFORE_MICROTASK_TIMER'));
+        void rejected.catch(() => queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => { fireTimeout(); }))));
+        return rejected;
+      },
+    });
+    await boundedWait(h.attachment.requestStop(), 'S10-microtask-race');
+    assert.deepEqual([h.counts.clean, h.counts.close, h.errors.length, h.f!.readCleanColumn(), h.unhandled], [0, 1, 1, null, []]);
+    assert.match(String(h.errors[0]), /DRAIN_REJECTED_BEFORE_MICROTASK_TIMER/);
+    await h.f!.assertRestartRequired();
+  });
 });
 
 test('S11: IPC message source-error and source-closed bypass blocked confirm queue across real adapter and memory transport', async t => {
