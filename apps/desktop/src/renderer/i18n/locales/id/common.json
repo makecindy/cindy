@@ -407,6 +407,9 @@
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "anotherComputer": "komputer lain"
+    },
+    "headerChip": {
+      "waiting": "Akan pindah ke {{name}}"
     }
   },
   "taskMigration": {

@@ -11,6 +11,8 @@ import type { User } from '../../../../desktop/src/shared/authUser.js';
 import type { InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { createLogger, flushMainLogSync, initLogger } from '../../../../desktop/src/main/logger.js';
+import { collectLogsFromDisk } from '../../../../desktop/src/main/log-upload/collectRuntime.js';
 import { ContributionApiCore } from '../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import type { ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
@@ -123,7 +125,8 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
     else removalWaiters.push({ count, resolve });
   });
   const rm = fs.promises.rm;
-  const staged = (target: unknown) => [temp, fs.realpathSync(temp)].some(prefix => String(target).startsWith(prefix));
+  const tempRoots = [temp, fs.realpathSync(temp)];
+  const staged = (target: unknown) => tempRoots.some(prefix => String(target).startsWith(prefix));
   const mkdtemp = fs.promises.mkdtemp;
   const writeFile = fs.promises.writeFile;
   t.mock.method(fs.promises, 'mkdtemp', async (...args: Parameters<typeof mkdtemp>) => {
@@ -998,3 +1001,23 @@ for (const edge of ['account switch', 'owner generation', 'lost lease', 'documen
     }
   });
 }
+
+test('manual diagnostics include one Host contribution upload failure and exclude general Host logs', async t => {
+  const f = await fixture(t);
+  initLogger({ logDir: path.join(f.ownerData, 'logs'), isPackaged: true, level: 'warn' });
+  createLogger('host').warn('PRIVATE_HOST_LOG');
+  const route = 'PUT /dev-local/member-upload';
+  f.server.statuses.set(route, 503);
+  f.server.replies.set(route, { message: 'PRIVATE_STORAGE_RESPONSE' });
+  const { prepared } = await prepareAndSubmit(f, f.scope);
+  const view = await settle(f.untilRemoved(1), () => f.runtime.contributions.contributionTransferStatus(prepared.preparedId));
+  assert.equal(view.errorCode, 'CONTRIBUTION_UPLOAD_UNCONFIRMED');
+  flushMainLogSync({ enterSyncMode: true });
+  const { records } = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
+  const uploads = records.filter(record => record.scope === 'plugin-contributions:upload');
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0].msg, /"status":503/);
+  assert.match(uploads[0].msg, /"reason":"HTTP"/);
+  assert.ok(uploads[0].msg.includes(crypto.createHash('sha256').update(OPERATION).digest('hex').slice(0, 12)));
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_HOST_LOG|PRIVATE_STORAGE_RESPONSE|member-upload/);
+});

@@ -407,6 +407,9 @@
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "anotherComputer": "another computer"
+    },
+    "headerChip": {
+      "waiting": "Moving to {{name}}"
     }
   },
   "taskMigration": {

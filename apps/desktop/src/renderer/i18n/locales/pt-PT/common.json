@@ -412,6 +412,9 @@
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, por isso continua com {{to}}",
       "anotherComputer": "outro computador"
+    },
+    "headerChip": {
+      "waiting": "A mover para {{name}}"
     }
   },
   "taskMigration": {
