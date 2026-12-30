@@ -915,6 +915,7 @@ describe('translateErrorNotification', () => {
     expect(isAuthMissingErrorMessage(refreshMsg)).toBe(true);
     expect(isAuthMissingErrorMessage('Your session has ended')).toBe(true);
     expect(isAuthMissingErrorMessage('Your authentication token has been invalidated')).toBe(true);
+    expect(isAuthMissingErrorMessage('Error running remote compact task: {"code":"400","message":"unsupported field app_session_terminated"}')).toBe(false);
 
     const rt = newCodexRuntimeState();
     const warn = vi.fn();

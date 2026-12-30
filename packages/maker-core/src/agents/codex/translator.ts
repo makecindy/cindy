@@ -677,7 +677,7 @@ export function translateOmittedItem(
 }
 
 const CODEX_AUTH_INVALIDATION_RE =
-  /access token could not be refreshed|authentication token has been (?:revoked|invalidated)|refresh token (?:was|has been) (?:revoked|already used)|refresh_token.*(?:revoked|already used)|token_(?:revoked|invalidated)|app_session_terminated|Your session has ended/i;
+  /access token could not be refreshed|authentication token has been (?:revoked|invalidated)|refresh token (?:was|has been) (?:revoked|already used)|refresh_token.*(?:revoked|already used)|token_(?:revoked|invalidated)|Your session has ended/i;
 
 export function isAuthMissingErrorMessage(message: string, errorStatus?: number): boolean {
   return errorStatus === 401
