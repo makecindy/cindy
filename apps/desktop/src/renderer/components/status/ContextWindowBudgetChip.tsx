@@ -49,6 +49,7 @@ export interface ContextWindowBudgetChipProps {
   onInspect?: () => void;
   onCompact?: () => void;
   sessionId: string;
+  useSavedTaskRoute?: boolean;
   contextTokens: number;
   model: string;
   providerId?: string | null;
@@ -77,6 +78,7 @@ export function ContextWindowBudgetChip({
   onInspect,
   onCompact,
   sessionId,
+  useSavedTaskRoute = false,
   contextTokens,
   model,
   providerId,
@@ -204,7 +206,7 @@ export function ContextWindowBudgetChip({
     boundsFetchedAt,
     refresh: refreshBounds,
     refreshIfStale: refreshBoundsIfStale,
-  } = useSessionContextWindowBounds(deviceId, sessionId, model, makerAgent, providerId ?? null, agentDeviceId);
+  } = useSessionContextWindowBounds(deviceId, sessionId, model, makerAgent, providerId ?? null, agentDeviceId, useSavedTaskRoute);
   const authoritativeBounds = agentDeviceId ? null : taskBounds;
   useEffect(() => {
     refreshIfStaleRef.current = refreshBoundsIfStale;
@@ -327,7 +329,7 @@ export function ContextWindowBudgetChip({
     try {
       let current = storedBudget;
       if (next === storedBudget) {
-        const fresh = await queryAuthoritativeBounds(deviceId, sessionId, {
+        const fresh = await queryAuthoritativeBounds(deviceId, sessionId, useSavedTaskRoute ? undefined : {
           agent: makerAgent, providerId: providerId ?? null, model,
         }, agentDeviceId).catch(() => null);
         if (fresh) current = normalizeContextWindowBudget(fresh.budget);
@@ -704,7 +706,7 @@ function notifyBoundsReload(exceptId: number, taskKey: string): void {
 async function queryAuthoritativeBounds(
   deviceId: string | undefined,
   sessionId: string,
-  route: { agent: MakerAgentKindWire; providerId: string | null; model: string },
+  route: { agent: MakerAgentKindWire; providerId: string | null; model: string } | undefined,
   agentDeviceId?: string,
 ): Promise<SessionContextWindowBounds | null> {
   const raw = deviceId
@@ -722,6 +724,7 @@ export function useSessionContextWindowBounds(
   agentKind: MakerAgentKindWire,
   providerId?: string | null,
   agentDeviceId?: string,
+  useSavedTaskRoute = false,
 ): {
   bounds: SessionContextWindowBounds | null;
   routeKey: string;
@@ -730,7 +733,7 @@ export function useSessionContextWindowBounds(
   refreshIfStale: () => void;
 } {
   const taskKey = JSON.stringify([deviceId, sessionId]);
-  const key = JSON.stringify([deviceId, sessionId, agentKind, providerId, model, agentDeviceId]);
+  const key = JSON.stringify([deviceId, sessionId, agentKind, providerId, model, agentDeviceId, useSavedTaskRoute]);
   const [boundsState, setBoundsState] = useState<{
     key: string;
     value: SessionContextWindowBounds | null;
@@ -782,7 +785,7 @@ export function useSessionContextWindowBounds(
     }
     let cancelled = false;
     void (async () => {
-      const route = { agent: agentKind, providerId: providerId ?? null, model };
+      const route = useSavedTaskRoute ? undefined : { agent: agentKind, providerId: providerId ?? null, model };
       try {
         const view = await queryAuthoritativeBounds(deviceId, sessionId, route, agentDeviceId);
         if (cancelled) return;
@@ -798,15 +801,15 @@ export function useSessionContextWindowBounds(
     return () => {
       cancelled = true;
     };
-  }, [deviceId, agentDeviceId, key, taskKey, sessionId, model, agentKind, providerId, reloadToken]);
+  }, [deviceId, agentDeviceId, key, taskKey, sessionId, model, agentKind, providerId, useSavedTaskRoute, reloadToken]);
 
   const refresh = useCallback(() => {
     notifyBoundsReload(instanceIdRef.current, taskKey);
     setReloadToken((token) => token + 1);
   }, [taskKey]);
   const refreshIfStale = useCallback(() => {
-    if (!isBoundsCacheEntryStale(boundsCache.get(key), Date.now())) return;
+    if (!useSavedTaskRoute && !isBoundsCacheEntryStale(boundsCache.get(key), Date.now())) return;
     setReloadToken((token) => token + 1);
-  }, [key]);
+  }, [key, useSavedTaskRoute]);
   return { bounds, routeKey: key, boundsFetchedAt, refresh, refreshIfStale };
 }
