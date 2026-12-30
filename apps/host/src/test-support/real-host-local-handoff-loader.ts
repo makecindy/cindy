@@ -3,9 +3,12 @@ import { isMainThread } from 'node:worker_threads';
 import { useSynchronousHooks } from '../loaders/hook-mode.mjs';
 
 const nativeCodecModule = new URL('../credentials/native-codec.mjs', import.meta.url).href;
+const credentialStoreModule = new URL('../credentials/store.mjs', import.meta.url).href;
 const cutoverModule = new URL('../agent/production-cutover.ts', import.meta.url).href;
 const handoverAdmissionModule = new URL('../agent/handover-admission.ts', import.meta.url).href;
 const virtualNativeCodec = 'cindy:real-host-local-handoff-codec';
+const virtualCredentialStore = 'cindy:real-host-local-handoff-store';
+const realCredentialStoreToken = 'cindy:real-host-local-handoff-store-real';
 const virtualCutover = 'cindy:real-host-local-handoff-cutover';
 
 export function resolve(
@@ -13,11 +16,17 @@ export function resolve(
   context: nodeModule.ResolveHookContext,
   next: Parameters<nodeModule.ResolveHookSync>[2],
 ): ReturnType<nodeModule.ResolveHookSync> {
+  if (specifier === realCredentialStoreToken) {
+    return next(credentialStoreModule, { ...context, parentURL: import.meta.url });
+  }
   if (context.parentURL && specifier.startsWith('.')) {
     const requested = new URL(specifier, context.parentURL).href;
     const withoutExt = requested.replace(/\.(?:js|mjs|ts)$/, '');
     if (requested === nativeCodecModule || withoutExt === nativeCodecModule.replace(/\.mjs$/, '')) {
       return { url: virtualNativeCodec, shortCircuit: true };
+    }
+    if (requested === credentialStoreModule || withoutExt === credentialStoreModule.replace(/\.mjs$/, '')) {
+      return { url: virtualCredentialStore, shortCircuit: true };
     }
     if (withoutExt === cutoverModule.replace(/\.ts$/, '')) {
       return { url: virtualCutover, shortCircuit: true };
@@ -55,6 +64,36 @@ export function load(
             },
           };
           return codec;
+        }
+      `,
+    };
+  }
+  if (url === virtualCredentialStore) {
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        import * as realStore from ${JSON.stringify(realCredentialStoreToken)};
+        export * from ${JSON.stringify(realCredentialStoreToken)};
+        export function createCredentialStore(options) {
+          return realStore.createCredentialStore({
+            ...options,
+            codec: options?.codec ?? {
+              encrypt(plain) {
+                return 'stub-enc:' + Buffer.from(String(plain), 'utf8').toString('base64');
+              },
+              decrypt(bytes) {
+                const text = Buffer.from(bytes).toString('utf8');
+                if (!text.startsWith('stub-enc:')) throw new Error('BAD_STUB_CIPHERTEXT');
+                return Buffer.from(text.slice('stub-enc:'.length), 'base64').toString('utf8');
+              },
+              decryptSnapshot: async (bytes) => {
+                const text = Buffer.from(bytes).toString('utf8');
+                if (!text.startsWith('stub-enc:')) throw new Error('BAD_STUB_CIPHERTEXT');
+                return Buffer.from(text.slice('stub-enc:'.length), 'base64').toString('utf8');
+              },
+            },
+          });
         }
       `,
     };
