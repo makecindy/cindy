@@ -322,8 +322,14 @@ describe('long development commands', () => {
     expect(isShareCredentialCommand("cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok", roots)).toBe(false);
     expect(isShareCredentialCommand('echo "$((1 << 2))"', roots)).toBe(false);
     expect(isShareCredentialCommand('echo "$[1 << 2]"', roots)).toBe(false);
+    expect(isShareCredentialCommand("python3 - <<'PY'\nprint(1 << 2)\nPY", roots)).toBe(false);
+    expect(isShareCredentialCommand("node <<'JS'\nconsole.log(1 << 4)\nJS", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.py\nx = 1 << 2\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.cpp\nstd::cout << 1;\nEOF", roots)).toBe(false);
     expect(isShareCredentialCommand("{\ncat <<'EOF'\ncat .env\nEOF\n} | sh", roots)).toBe(true);
     expect(isShareCredentialCommand("bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"", roots)).toBe(true);
     expect(isShareCredentialCommand("cat <<EOF > a.md\nunterminated", roots)).toBe(true);
+    const deepShift = 'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000);
+    expect(isShareCredentialCommand(deepShift, roots)).toBe(true);
   });
 });

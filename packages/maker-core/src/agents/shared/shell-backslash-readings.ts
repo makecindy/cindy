@@ -2,6 +2,7 @@ import {
   consumeHeredocLines,
   findMatchingCommandSubClose,
   findMatchingLegacyArithmeticClose,
+  MATCH_DEPTH_EXCEEDED,
   parseHeredocOperator,
   rewriteUnquotedHeredocSubstitutions,
   type HeredocSpec,
@@ -64,9 +65,11 @@ function posixReading(
       end = quotedSpanEnd(command, index + 1, true);
     } else if (handleHeredocs && char === '$' && next === '(' && command[index + 2] === '(') {
       const close = findMatchingCommandSubClose(command, index + 1);
+      if (close === MATCH_DEPTH_EXCEEDED) return out + command.slice(index);
       end = close > index + 1 ? close + 1 : index + 3;
     } else if (handleHeredocs && char === '$' && next === '[') {
       const close = findMatchingLegacyArithmeticClose(command, index + 1);
+      if (close === MATCH_DEPTH_EXCEEDED) return out + command.slice(index);
       end = close > index + 1 ? close + 1 : index + 2;
     } else if (handleHeredocs && wordStart && char === '(' && next === '(') {
       arithmeticDepth += 1;

@@ -631,4 +631,84 @@ describe('shell heredoc command splitting', () => {
     expect(classifyShellCommand(explosive, roots)).toBe('prompt-each-time');
     expect(performance.now() - explosiveStart).toBeLessThan(1000);
   });
+
+  it('matches baseline strictness for non-shell heredoc bodies containing << while keeping shell/unknown consumers strict', () => {
+    const ordinaryNonShellCommands = [
+      "python3 - <<'PY'\nprint(1 << 2)\nPY",
+      "node <<'JS'\nconsole.log(1 << 4)\nJS",
+      "node - <<'JS'\nfunction mask() {\n  return 1 << 4;\n}\nJS",
+      "ruby <<'RB'\narr = []\narr << 1\nRB",
+      "psql <<'SQL'\nSELECT 1 << 2;\nSQL",
+      "cat <<'EOF' > a.py\nx = 1 << 2\nEOF",
+      "tee a.py <<'EOF'\nx = 1 << 2\nEOF",
+      "cat <<'EOF' > a.js\nconst mask = 1 << 4;\nEOF",
+      "tee a.js <<'EOF'\nfunction mask() {\n  return 1 << 4;\n}\nEOF",
+      "cat <<'EOF' > a.cpp\n#include <iostream>\nint main() {\n  std::cout << \"hi\" << std::endl;\n}\nEOF",
+      "tee a.cpp <<'EOF'\nstd::cout << 1 << '\\n';\nEOF",
+      "cat <<'EOF' > a.go\npackage main\nfunc main() {\n  x := 1 << 3\n  _ = x\n}\nEOF",
+      "tee a.go <<'EOF'\nconst flag = 1 << iota\nEOF",
+      "cat <<'EOF' > deploy.sh\n#!/bin/sh\ncat <<INNER\nhello\nINNER\nEOF",
+      "tee deploy.sh <<'EOF'\n#!/bin/sh\ncat <<INNER\nhello\nEOF",
+      "cat <<'EOF' > notes.md\nBitwise shift uses 1 << 2 in Python.\nEOF",
+      "tee notes.md <<'EOF'\n```sh\ncat <<INNER\nhello\nINNER\n```\nEOF",
+      "cat <<'EOF' > config.yaml\ndefaults: &defaults\n  timeout: 30\nservice:\n  <<: *defaults\nEOF",
+      "tee config.yaml <<'EOF'\nservice:\n  <<: *base\nEOF",
+      "cd src && cat > a.py <<'EOF'\nx = 1 << 2\nEOF",
+    ];
+
+    for (const command of ordinaryNonShellCommands) {
+      const baseline = reviewShellCommandWithoutHeredocPreprocessing(command, roots, {
+        homeDir,
+        platform: 'linux',
+      });
+      expect(shellCommandReadsCredentials(command, roots, { platform: 'linux' }), command)
+        .toBe(baseline.readsCredentials);
+      expect(classifyShellCommand(command, roots, { platform: 'linux' }), command)
+        .toBe(baseline.verdict);
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' }), command)
+        .toEqual(baseline.catastrophicDelete);
+    }
+
+    for (const command of [
+      "sh <<'EOF'\ncat <<INNER\nhello\nEOF",
+      "bash <<'EOF'\ncat <<INNER\nhello\nEOF",
+      "cat <<'EOF' | sh\ncat <<INNER\nhello\nEOF",
+      "cat <<'EOF' |\ncat <<INNER\nhello\nEOF\nbash",
+      "{\ncat <<'EOF'\ncat <<INNER\nhello\nEOF\n} | sh",
+      "./custom-tool <<'EOF'\ncat <<INNER\nhello\nEOF",
+      "cat <<'EOF' > a.py\nhello",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots, { platform: 'linux' }), command).toBe(true);
+      expect(classifyShellCommand(command, roots, { platform: 'linux' }), command).toBe('prompt-each-time');
+    }
+
+    for (const command of [
+      'cat <<EOF > a.py\nx = 1 << 2\n$(rm -rf ~)\nEOF',
+      "cat <<'EOF' > a.py\nit's\nx = 1 << 2\nEOF\nrm -rf ~",
+      "python3 - <<'PY'\nprint(1 << 2)\nrm -rf ~\nPY",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots, { platform: 'linux' }), command).toBe('prompt-each-time');
+    }
+  });
+
+  it('bounds deeply nested matcher recursion without throwing and fails closed quickly', () => {
+    const deepInputs = [
+      'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000),
+      'echo ' + '$('.repeat(4000) + '1 << 2' + ')'.repeat(4000),
+      'echo ' + '$['.repeat(4000) + '1 << 2' + ']'.repeat(4000),
+      'echo "$(' + '${a:-'.repeat(4000) + '1 << 2' + '}'.repeat(4000) + ')"',
+    ];
+
+    const start = performance.now();
+    for (const command of deepInputs) {
+      expect(() => findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })).not.toThrow();
+      expect(shellCommandReadsCredentials(command, roots, { platform: 'linux' })).toBe(true);
+      expect(isReadOnlyShellInspectionCommand(command, roots, { platform: 'linux' })).toBe(false);
+    }
+    const shortDeep = 'echo ' + '$[$(echo '.repeat(120) + '1 << 2' + ')]'.repeat(120);
+    expect(classifyShellCommand(shortDeep, roots, { platform: 'linux' })).toBe('prompt-each-time');
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
 });

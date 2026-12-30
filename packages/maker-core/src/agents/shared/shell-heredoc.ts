@@ -20,6 +20,22 @@ export interface PreprocessedShellHeredocs {
 }
 
 const MAX_HEREDOC_DEPTH = 6;
+const MAX_MATCHER_DEPTH = 64;
+export const MATCH_DEPTH_EXCEEDED = -2;
+
+const NON_SHELL_HEREDOC_CONSUMERS: ReadonlySet<string> = new Set([
+  'cat', 'tee', 'head', 'tail', 'wc', 'tr', 'cut', 'uniq',
+  'base64', 'shasum', 'sha256sum', 'md5', 'md5sum',
+  'sed', 'grep', 'rg', 'jq', 'yq',
+  'node', 'nodejs', 'deno', 'bun',
+  'psql', 'sqlite3', 'mysql', 'mariadb', 'mongosh', 'redis-cli',
+  'bc', 'awk', 'gawk', 'mawk', 'nawk', 'swift', 'osascript', 'r', 'rscript', 'julia',
+]);
+
+const NON_SHELL_INTERPRETER_RE = /^(?:python|pypy|ruby|perl|php|lua)\d*(?:\.\d+)*$/;
+const SYSTEM_BIN_PREFIX = /^\/(?:usr\/)?bin\//;
+const SHELL_REDEFINITION_RE =
+  /(?:^|[ \t\r\n;|&({])(?:function[ \t]+[^ \t\r\n;|&()]+|[^ \t\r\n;|&()]+[ \t]*\([ \t]*\)|alias(?=[ \t]|$))/;
 
 function isShellBlankOrNewline(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n';
@@ -308,9 +324,14 @@ function findClosingBacktick(source: string, openIndex: number): number {
   return -1;
 }
 
-export function findMatchingLegacyArithmeticClose(source: string, openBracketIndex: number): number {
+export function findMatchingLegacyArithmeticClose(
+  source: string,
+  openBracketIndex: number,
+  depth = 0,
+): number {
+  if (depth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
   if (source[openBracketIndex] !== '[') return -1;
-  let depth = 1;
+  let bracketDepth = 1;
   let quote: "'" | '"' | null = null;
   for (let i = openBracketIndex + 1; i < source.length; i += 1) {
     const ch = source[i]!;
@@ -333,11 +354,12 @@ export function findMatchingLegacyArithmeticClose(source: string, openBracketInd
       } else if (ch === '$' && next === '$') {
         i += 1;
       } else if (ch === '$' && next === '(') {
-        const end = findMatchingCommandSubClose(source, i + 1);
-        if (end < 0) return -1;
+        const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth);
+        if (end < 0) return end;
         i = end;
       } else if (ch === '$' && next === '[') {
-        depth += 1;
+        bracketDepth += 1;
+        if (depth + bracketDepth > MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
         i += 1;
       } else if (ch === '`') {
         const btEnd = findClosingBacktick(source, i);
@@ -355,8 +377,8 @@ export function findMatchingLegacyArithmeticClose(source: string, openBracketInd
       continue;
     }
     if (ch === '$' && next === '(') {
-      const end = findMatchingCommandSubClose(source, i + 1);
-      if (end < 0) return -1;
+      const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth);
+      if (end < 0) return end;
       i = end;
       continue;
     }
@@ -371,12 +393,13 @@ export function findMatchingLegacyArithmeticClose(source: string, openBracketInd
       continue;
     }
     if (ch === '[') {
-      depth += 1;
+      bracketDepth += 1;
+      if (depth + bracketDepth > MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
       continue;
     }
     if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return i;
+      bracketDepth -= 1;
+      if (bracketDepth === 0) return i;
     }
   }
   return -1;
@@ -390,7 +413,12 @@ interface ParenFrame {
   inDoubleQuotes: boolean;
 }
 
-export function findMatchingCommandSubClose(source: string, openParenIndex: number): number {
+export function findMatchingCommandSubClose(
+  source: string,
+  openParenIndex: number,
+  depth = 0,
+): number {
+  if (depth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
   const inArithmetic = source[openParenIndex + 1] === '(';
   const frames: ParenFrame[] = [{
     quote: null,
@@ -427,6 +455,7 @@ export function findMatchingCommandSubClose(source: string, openParenIndex: numb
       } else if (ch === '$' && next === '$') {
         i += 1;
       } else if (ch === '$' && next === '(') {
+        if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
         frames.push({
           quote: null,
           atWordStart: true,
@@ -436,10 +465,11 @@ export function findMatchingCommandSubClose(source: string, openParenIndex: numb
         });
         i += 1;
       } else if (ch === '$' && next === '[') {
-        const end = findMatchingLegacyArithmeticClose(source, i + 1);
-        if (end < 0) return -1;
+        const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length);
+        if (end < 0) return end;
         i = end;
       } else if (ch === '$' && next === '{') {
+        if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
         frames.push({
           quote: null,
           atWordStart: false,
@@ -467,13 +497,14 @@ export function findMatchingCommandSubClose(source: string, openParenIndex: numb
       continue;
     }
     if (ch === '$' && next === '[') {
-      const end = findMatchingLegacyArithmeticClose(source, i + 1);
-      if (end < 0) return -1;
+      const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length);
+      if (end < 0) return end;
       i = end;
       frame.atWordStart = false;
       continue;
     }
     if (ch === '$' && next === '{') {
+      if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
       frames.push({
         quote: null,
         atWordStart: false,
@@ -485,6 +516,7 @@ export function findMatchingCommandSubClose(source: string, openParenIndex: numb
       continue;
     }
     if (ch === '$' && next === '(') {
+      if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
       frames.push({
         quote: null,
         atWordStart: true,
@@ -546,6 +578,7 @@ export function findMatchingCommandSubClose(source: string, openParenIndex: numb
       if (after === undefined || isWordStartDelimiter(after)) return -1;
     }
     if (frame.closeChar === ')' && ch === '(') {
+      if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
       frames.push({
         quote: null,
         atWordStart: true,
@@ -668,6 +701,113 @@ export function extractHeredocSubstitutions(body: string): string[] {
   return subs;
 }
 
+function isNonShellConsumerToken(token: string): boolean {
+  if (/['"\\$`(){}[\]*?~!]/.test(token)) return false;
+  if (token.includes('/')) {
+    if (!SYSTEM_BIN_PREFIX.test(token) || token.split('/').includes('..')) return false;
+  }
+  const base = token.slice(token.lastIndexOf('/') + 1).toLowerCase();
+  return NON_SHELL_HEREDOC_CONSUMERS.has(base) || NON_SHELL_INTERPRETER_RE.test(base);
+}
+
+function stripTrailingLineComment(text: string): string {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\' && quote !== "'") { escaped = true; continue; }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '#' && (i === 0 || isWordStartDelimiter(text[i - 1]!))) {
+      return text.slice(0, i);
+    }
+  }
+  return text;
+}
+
+function stageIsNonShellConsumer(stage: string): boolean {
+  const cleaned = stripTrailingLineComment(stage).trim();
+  if (!cleaned) return false;
+  const tokens = cleaned.match(
+    /(?:\d*|&)?(?:<<<|<<-?|>>?|<>|<)(?:&\d+|&-)?|(?:'[^']*'|"[^"]*"|\\.|[^ \t\r\n<>])+/g,
+  );
+  if (!tokens) return false;
+  let skipNextTarget = false;
+  for (const raw of tokens) {
+    if (skipNextTarget) {
+      skipNextTarget = false;
+      continue;
+    }
+    if (/^(?:\d*|&)?(?:<<<|<<-?|>>?|<>|<)(?:&\d+|&-)?$/.test(raw)) {
+      if (!/(?:&\d+|&-)$/.test(raw)) skipNextTarget = true;
+      continue;
+    }
+    if (/^[A-Za-z_]\w*=/.test(raw)) continue;
+    return isNonShellConsumerToken(raw);
+  }
+  return false;
+}
+
+function isNonShellHeredocHeader(
+  headerLine: string,
+  targetOffset: number,
+  precedingOuter: string,
+): boolean {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let start = 0;
+  let end = headerLine.length;
+  for (let i = 0; i < headerLine.length; i += 1) {
+    const ch = headerLine[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\' && quote !== "'") { escaped = true; continue; }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    const isListBoundary = ch === ';'
+      || (ch === '|' && headerLine[i + 1] === '|')
+      || (ch === '&' && headerLine[i - 1] !== '|' && headerLine[i - 1] !== '>' && headerLine[i - 1] !== '<' && headerLine[i + 1] !== '>');
+    if (!isListBoundary) continue;
+    const sepLen = (ch === '|' && headerLine[i + 1] === '|') || (ch === '&' && headerLine[i + 1] === '&') ? 2 : 1;
+    if (targetOffset < i) {
+      end = i;
+      break;
+    }
+    i += sepLen - 1;
+    start = i + 1;
+  }
+  if (SHELL_REDEFINITION_RE.test(precedingOuter + headerLine.slice(0, start))) return false;
+  const pipeline = headerLine.slice(start, end);
+  const stages: string[] = [];
+  quote = null;
+  escaped = false;
+  let stageStart = 0;
+  for (let i = 0; i < pipeline.length; i += 1) {
+    const ch = pipeline[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\' && quote !== "'") { escaped = true; continue; }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '{' || ch === '}' || ch === '(' || ch === ')') return false;
+    if (ch === '|') {
+      stages.push(pipeline.slice(stageStart, i));
+      if (pipeline[i + 1] === '&') i += 1;
+      stageStart = i + 1;
+    }
+  }
+  stages.push(pipeline.slice(stageStart));
+  return stages.length > 0 && stages.every(stageIsNonShellConsumer);
+}
+
 export function preprocessShellHeredocs(
   source: string,
   opts?: { powerShellQuotes?: boolean; depth?: number },
@@ -683,12 +823,13 @@ export function preprocessShellHeredocs(
   let quote: "'" | '"' | null = null;
   let atWordStart = true;
   let arithmeticDepth = 0;
+  let groupDepth = 0;
   let lineStartInOut = 0;
   let chunkStartInOut = 0;
   let hasHeredoc = false;
   let unterminatedHeredoc = false;
   const chunks: string[] = [];
-  const pendingHeredocs: Array<HeredocSpec & { outStart: number; outEnd: number }> = [];
+  const pendingHeredocs: Array<HeredocSpec & { lineOffset: number; outStart: number; outEnd: number }> = [];
   const flushOutChunk = (): void => {
     if (chunkStartInOut < out.length) {
       chunks.push(out.slice(chunkStartInOut));
@@ -737,6 +878,9 @@ export function preprocessShellHeredocs(
       }
       if (ch === '$' && next === '[') {
         const end = findMatchingLegacyArithmeticClose(source, i + 1);
+        if (end === MATCH_DEPTH_EXCEEDED) {
+          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+        }
         if (end > i + 1) {
           out += source.slice(i, end + 1);
           i = end;
@@ -745,6 +889,9 @@ export function preprocessShellHeredocs(
       }
       if (ch === '$' && next === '(') {
         const end = findMatchingCommandSubClose(source, i + 1);
+        if (end === MATCH_DEPTH_EXCEEDED) {
+          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+        }
         if (end > i + 1) {
           const innerSource = source.slice(i + 2, end);
           const isArithmetic = source[i + 2] === '(';
@@ -794,6 +941,9 @@ export function preprocessShellHeredocs(
     }
     if (ch === '$' && next === '[') {
       const end = findMatchingLegacyArithmeticClose(source, i + 1);
+      if (end === MATCH_DEPTH_EXCEEDED) {
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+      }
       if (end > i + 1) {
         out += source.slice(i, end + 1);
         i = end;
@@ -813,6 +963,9 @@ export function preprocessShellHeredocs(
     }
     if ((ch === '$' || ch === '<' || ch === '>') && next === '(') {
       const end = findMatchingCommandSubClose(source, i + 1);
+      if (end === MATCH_DEPTH_EXCEEDED) {
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+      }
       if (end > i + 1) {
         const innerSource = source.slice(i + 2, end);
         const isArithmetic = ch === '$' && source[i + 2] === '(';
@@ -847,6 +1000,11 @@ export function preprocessShellHeredocs(
       atWordStart = true;
       continue;
     }
+    if (arithmeticDepth === 0 && (ch === '{' || ch === '(')) {
+      groupDepth += 1;
+    } else if (arithmeticDepth === 0 && (ch === '}' || ch === ')') && groupDepth > 0) {
+      groupDepth -= 1;
+    }
     if (ch === '`') {
       const end = findClosingBacktick(source, i);
       if (end > i) {
@@ -874,15 +1032,18 @@ export function preprocessShellHeredocs(
         if (fdStart < out.length && (fdStart === lineStartInOut || isWordStartDelimiter(out[fdStart - 1]!))) {
           outStart = fdStart;
         }
+        const lineOffset = out.length - lineStartInOut;
         out += source.slice(i, spec.endIndex + 1);
         const outEnd = out.length;
-        pendingHeredocs.push({ ...spec, outStart, outEnd });
+        pendingHeredocs.push({ ...spec, lineOffset, outStart, outEnd });
         i = spec.endIndex;
         atWordStart = false;
         continue;
       }
     }
     if (ch === '\n') {
+      const precedingOuter = out.slice(0, lineStartInOut);
+      const headerLine = out.slice(lineStartInOut);
       out += '\n';
       atWordStart = true;
       if (pendingHeredocs.length > 0) {
@@ -911,9 +1072,14 @@ export function preprocessShellHeredocs(
             continue;
           }
           blankSpans.push({ start: hd.outStart, end: hd.outEnd });
+          const propagateBodyUnterminated = !(
+            depth === 0
+            && groupDepth === 0
+            && isNonShellHeredocHeader(headerLine, hd.lineOffset, precedingOuter)
+          );
           const bodyForInspection = hd.quoted ? consumed.body : joinUnquotedBodyContinuations(consumed.body);
           const inner = preprocessShellHeredocs(bodyForInspection, { ...opts, depth: depth + 1 });
-          unterminatedHeredoc ||= inner.unterminatedHeredoc;
+          if (propagateBodyUnterminated) unterminatedHeredoc ||= inner.unterminatedHeredoc;
           appendInlineSubshell(inlineChunks, inner.chunks);
           if (!hd.quoted) {
             for (const sub of extractHeredocSubstitutions(consumed.body)) {

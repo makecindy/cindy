@@ -485,6 +485,19 @@ describe('permission ceiling', () => {
 
     const quotedShift = { kind: 'exec' as const, command: 'echo "$((1 << 2))"', cwd: project };
     expect(gate.needsCredentialConsent(quotedShift)).toBe(false);
+
+    const pythonShift = { kind: 'exec' as const, command: "python3 - <<'PY'\nprint(1 << 2)\nPY", cwd: project };
+    expect(gate.needsCredentialConsent(pythonShift)).toBe(false);
+    expect(gate.authorize(pythonShift).ok).toBe(true);
+
+    const deepShift = {
+      kind: 'exec' as const,
+      command: 'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000),
+      cwd: project,
+    };
+    expect(() => gate.catastrophicDeleteTarget(deepShift)).not.toThrow();
+    expect(gate.needsCredentialConsent(deepShift)).toBe(true);
+    expect(gate.authorize(deepShift).ok).toBe(false);
   });
 
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {

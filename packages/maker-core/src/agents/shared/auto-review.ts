@@ -3180,10 +3180,11 @@ function scopedDestructionReadingNeedsConsent(
       if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
         && EXECUTABLE_SCRIPT_BLOCK.test(chunk)) return true;
       if (depth < MAX_EXEC_REVIEW_DEPTH) {
+        const blockOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
         for (const inner of blocks.payloads) {
           if (inner.trim().length > 0
             && scopedDestructionNeedsConsent(
-              inner, workspaceRoots, opts, depth + 1, scanPowerShellDotNet)) return true;
+              inner, workspaceRoots, blockOpts, depth + 1, scanPowerShellDotNet)) return true;
         }
       }
     }
@@ -5890,8 +5891,9 @@ function classifyShellReading(
   if ((opts.platform ?? process.platform) !== 'win32') {
     scopedVariants.push(scopedBase.deEscaped, scopedBase.deExpanded, scopedBase.deSubstituted);
   }
+  const scopedVariantOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
   if (scopedVariants.some((variant) =>
-    scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return 'prompt-each-time';
+    scopedDestructionNeedsConsent(variant, workspaceRoots, scopedVariantOpts, 0, false))) return 'prompt-each-time';
   const reviewRequired = REVIEW_REQUIRED_PATTERNS.some((re) =>
     [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = split.segments.map((s) => s.text);
