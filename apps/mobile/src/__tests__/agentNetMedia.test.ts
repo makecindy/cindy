@@ -350,3 +350,37 @@ it('still closes the oldest unused video stream when opening a fifth stream', as
   expect(receipts[0].isAvailable?.()).toBe(false);
   expect(streams.slice(1).every((s) => s.isOpen())).toBe(true);
 });
+
+it('bounds retained preview overflow to reserve native-engine headroom and recovers after close or release', async () => {
+  const streams = [1, 2, 3, 4, 5, 6, 7, 8].map(trackedStream);
+  for (const s of streams) fake.open.mockResolvedValueOnce(s);
+
+  const releases: Array<() => void> = [];
+  for (let i = 0; i < 6; i += 1) {
+    const opened = await openMobileAgentNetMedia(videoKey(i + 1));
+    releases.push(opened.protectLocalFile());
+  }
+
+  expect(fake.open).toHaveBeenCalledTimes(6);
+  await expect(openMobileAgentNetMedia(videoKey(7))).rejects.toThrow('MEDIA_SESSION_LIMIT');
+  expect(fake.open).toHaveBeenCalledTimes(6);
+  expect(streams.slice(0, 6).every((s) => s.isOpen())).toBe(true);
+
+  const reusedFirst = await openMobileAgentNetMedia(videoKey(1));
+  expect(reusedFirst.getUrl).toBe(streams[0].url);
+  expect(fake.open).toHaveBeenCalledTimes(6);
+
+  await streams[0].close();
+  const seventh = await openMobileAgentNetMedia(videoKey(7));
+  expect(seventh.getUrl).toBe(streams[6].url);
+  expect(fake.open).toHaveBeenCalledTimes(7);
+  releases.push(seventh.protectLocalFile());
+
+  releases[1]();
+  const eighth = await openMobileAgentNetMedia(videoKey(8));
+  expect(eighth.getUrl).toBe(streams[7].url);
+  expect(streams[1].isOpen()).toBe(false);
+  expect(streams.slice(2, 8).every((s) => s.isOpen())).toBe(true);
+
+  for (const release of releases) release();
+});

@@ -19,8 +19,11 @@ import { mobileAgentNetSharingMediaSource, mobileAgentNetSharingMediaTarget } fr
 import { MobileAgentNetEngine } from './agentNetNative';
 
 const caches = new Map<string, ReturnType<typeof createRemoteMediaDiskCache>>();
+const MAX_IDLE_PREVIEWS = 4;
+const MAX_RETAINED_PREVIEWS = 6;
 interface PreviewEntry {
   promise: Promise<NativeMediaStream>;
+  stream?: NativeMediaStream;
   retainers: number;
 }
 const previews = new Map<string, PreviewEntry>();
@@ -191,11 +194,13 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     }
     if (!entry) {
       for (const [candidateKey, candidate] of [...previews.entries()]) {
-        if (previews.size < 4) break;
-        if (candidate.retainers > 0) continue;
+        const closed = candidate.stream !== undefined && !candidate.stream.isOpen();
+        if (!closed && previews.size < MAX_IDLE_PREVIEWS) continue;
+        if (!closed && candidate.retainers > 0) continue;
         previews.delete(candidateKey);
-        void candidate.promise.then(stream => stream.close(), () => undefined);
+        if (!closed) void candidate.promise.then(stream => stream.close(), () => undefined);
       }
+      if (previews.size >= MAX_RETAINED_PREVIEWS) throw new Error('MEDIA_SESSION_LIMIT');
       const promise = (async () => {
         const engine = await identity.newCryptoEngine(stableGuard);
         const currentApi = () => {
@@ -212,10 +217,14 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
       const created: PreviewEntry = { promise, retainers: 0 };
       entry = created;
       previews.set(previewKey, created);
-      void promise.catch(() => { if (previews.get(previewKey) === created) previews.delete(previewKey); });
+      void promise.then(
+        resolved => { created.stream = resolved; },
+        () => { if (previews.get(previewKey) === created) previews.delete(previewKey); },
+      );
     }
     const activeEntry = entry;
     const stream = await activeEntry.promise;
+    activeEntry.stream = stream;
     try { guard(); }
     catch (error) { await stream.close(); throw error; }
     return localAgentNetMediaReceipt({
