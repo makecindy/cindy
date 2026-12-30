@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { packageHasManagedHost } from '../updateHostPackage';
 
@@ -66,4 +67,8 @@ it('reports no Host for a missing, cut-short or unsupported package instead of t
   await expect(packageHasManagedHost(cut, process.platform)).resolves.toBe(false);
   await expect(packageHasManagedHost(path.join(root, 'missing.zip'), process.platform)).resolves.toBe(false);
   await expect(packageHasManagedHost(file, 'freebsd')).resolves.toBe(false);
+});
+
+it.each(['cn', 'global'] as const)('reads the Mac app folder that the %s release is packaged under', region => {
+  expect(`${brandExecutableName(region)}.app`).toBe('Cindy.app');
 });
