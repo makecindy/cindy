@@ -2277,7 +2277,7 @@ describe('Bot canonical Session lifecycle', () => {
     const error = Object.assign(new Error('INVALID_INPUT'), { status: 400, details: [{ path: ['name'], code: 'too_big' }] });
     const { api, calls } = fakeApi(() => { throw error; });
     await expect(publishCompanionActorProfile({
-      actor, profile: { id: 'cloud-actor', displayName: 'New name', avatar: 'cindy://avatar/live/blackcat' }, keepCloudAvatar: false,
+      actor, profile: { id: 'bot-1', displayName: 'New name', avatar: 'cindy://avatar/live/blackcat' }, keepCloudAvatar: false,
       api, supportsLiveBlackCat: true, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
     })).rejects.toBe(error);
     expect(actor.name).toBe('Previous name');

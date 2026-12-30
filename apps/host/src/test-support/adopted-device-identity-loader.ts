@@ -99,6 +99,8 @@ export function load(
           if (!raw.startsWith('fixture-enc:')) throw new Error('Invalid fixture ciphertext');
           return raw.slice('fixture-enc:'.length);
         }
+        export const MAC_OS_CRYPT_PREFIX = 'v10';
+        export function decryptOsCryptBytes() { throw new Error('Unexpected desktop credential key'); }
       `,
     };
   }
