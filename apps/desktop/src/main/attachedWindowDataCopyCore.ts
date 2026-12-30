@@ -57,7 +57,9 @@ const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EACCES', 'EPERM']);
 const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [50, 150] as const;
 const CLOUD_GUEST_TRANSIENT_RETRY_DELAYS_MS = [50, 150, 350, 750] as const;
 const DEFAULT_COPY_LOCK_POLL_MS = 50;
-const DEFAULT_STALE_LOCK_GRACE_MS = 2_000;
+const DEFAULT_STALE_LOCK_GRACE_MS = 5_000;
+const DEFAULT_STALE_ACTIVE_LOCK_MS = 60_000;
+const COPY_LOCK_HEARTBEAT_INTERVAL_MS = 1_000;
 const ALLOWED_ERROR_CODE_RE = /^[A-Z0-9_]{1,32}$/;
 
 export interface WindowDataCopyFsOps {
@@ -130,6 +132,7 @@ function copyTree(
   copyMode: number,
   skipDirs: ReadonlySet<string>,
   fsOps: WindowDataCopyFsOps,
+  onProgress?: () => void,
 ): void {
   mkdirSync(destDir, { recursive: true, mode: 0o700 });
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
@@ -141,10 +144,11 @@ function copyTree(
     const lower = entry.name.toLowerCase();
     if (stat.isDirectory()) {
       if (skipDirs.has(lower)) continue;
-      copyTree(srcPath, destPath, copyMode, skipDirs, fsOps);
+      copyTree(srcPath, destPath, copyMode, skipDirs, fsOps, onProgress);
     } else if (stat.isFile()) {
       if (SKIPPED_FILES.has(lower)) continue;
       fsOps.copyFileSync(srcPath, destPath, copyMode);
+      onProgress?.();
     }
   }
 }
@@ -154,6 +158,7 @@ export function copyAttachedWindowDataOnce(
   options: {
     platform?: NodeJS.Platform;
     fsOps?: Partial<WindowDataCopyFsOps>;
+    onProgress?: () => void;
   } = {},
 ): WindowDataCopyResult {
   const platform = options.platform ?? process.platform;
@@ -198,11 +203,13 @@ export function copyAttachedWindowDataOnce(
         path.join(stagingSession, WINDOWS_LOCAL_STATE_FILE),
         copyMode,
       );
+      options.onProgress?.();
       copiedFiles.push(path.join('session', WINDOWS_LOCAL_STATE_FILE));
     }
 
     for (const file of rootFiles) {
       fsOps.copyFileSync(path.join(plan.profileDir, file), path.join(staging, file), copyMode);
+      options.onProgress?.();
       copiedFiles.push(file);
     }
 
@@ -213,6 +220,7 @@ export function copyAttachedWindowDataOnce(
         copyMode,
         new Set<string>(),
         fsOps,
+        options.onProgress,
       );
       copiedDirs.push(path.join('session', WINDOW_DATA_LOCAL_STORAGE_DIR));
     }
@@ -224,6 +232,7 @@ export function copyAttachedWindowDataOnce(
         copyMode,
         SKIPPED_BROWSER_DIRS,
         fsOps,
+        options.onProgress,
       );
       copiedDirs.push(path.join('session', WINDOW_DATA_BROWSER_PARTITION_REL));
     }
@@ -285,7 +294,37 @@ function readLockPid(lockDir: string): number | null {
   }
 }
 
-function tryReclaimStaleCopyLock(lockDir: string, staleLockGraceMs: number): boolean {
+function latestLockActivity(
+  plan: AttachedClientDataPlan,
+  lockDir: string,
+  lockMtimeMs: number,
+  pid: number,
+): { freshestMs: number; hasStagingDir: boolean } {
+  let freshestMs = lockMtimeMs;
+  for (const file of ['pid', 'heartbeat']) {
+    const stat = lstatSync(path.join(lockDir, file), { throwIfNoEntry: false });
+    if (stat && stat.mtimeMs > freshestMs) freshestMs = stat.mtimeMs;
+  }
+  let hasStagingDir = false;
+  const stagingPrefix = `.${plan.name}.copying-${pid}-`;
+  try {
+    for (const entry of readdirSync(plan.parent, { withFileTypes: true })) {
+      if (!entry.name.startsWith(stagingPrefix)) continue;
+      hasStagingDir = true;
+      const stat = lstatSync(path.join(plan.parent, entry.name), { throwIfNoEntry: false });
+      if (stat && stat.mtimeMs > freshestMs) freshestMs = stat.mtimeMs;
+    }
+  } catch {
+  }
+  return { freshestMs, hasStagingDir };
+}
+
+function tryReclaimStaleCopyLock(
+  plan: AttachedClientDataPlan,
+  lockDir: string,
+  staleLockGraceMs: number,
+  staleActiveLockMs: number,
+): boolean {
   const stat = lstatSync(lockDir, { throwIfNoEntry: false });
   if (!stat) return true;
   if (!stat.isDirectory() || stat.isSymbolicLink()) {
@@ -297,12 +336,23 @@ function tryReclaimStaleCopyLock(lockDir: string, staleLockGraceMs: number): boo
   }
   const pid = readLockPid(lockDir);
   if (pid !== null) {
-    if (isProcessAlive(pid)) return false;
-    try {
-      rmSync(lockDir, { recursive: true, force: true });
-    } catch {
+    if (pid === process.pid || !isProcessAlive(pid)) {
+      try {
+        rmSync(lockDir, { recursive: true, force: true });
+      } catch {
+      }
+      return true;
     }
-    return true;
+    const { freshestMs, hasStagingDir } = latestLockActivity(plan, lockDir, stat.mtimeMs, pid);
+    const maxAgeMs = hasStagingDir ? staleActiveLockMs : staleLockGraceMs;
+    if (Date.now() - freshestMs >= maxAgeMs) {
+      try {
+        rmSync(lockDir, { recursive: true, force: true });
+      } catch {
+      }
+      return true;
+    }
+    return false;
   }
   if (Date.now() - stat.mtimeMs >= staleLockGraceMs) {
     try {
@@ -321,11 +371,13 @@ async function withWindowDataCopyLock<T>(
     pollMs: number;
     timeoutMs?: number;
     staleLockGraceMs: number;
+    staleActiveLockMs: number;
     writeLockPid?: (pidPath: string, content: string) => void;
   },
-  fn: () => T,
+  fn: (touchHeartbeat: () => void) => T,
 ): Promise<T> {
   const lockDir = copyLockDirPath(plan);
+  const heartbeatPath = path.join(lockDir, 'heartbeat');
   const writePid = options.writeLockPid ?? ((pidPath, content) => writeFileSync(pidPath, content, 'utf8'));
   const deadline = options.timeoutMs === undefined ? null : Date.now() + options.timeoutMs;
   let acquired = false;
@@ -349,7 +401,7 @@ async function withWindowDataCopyLock<T>(
       if (lstatSync(plan.root, { bigint: true, throwIfNoEntry: false })) {
         break;
       }
-      if (tryReclaimStaleCopyLock(lockDir, options.staleLockGraceMs)) {
+      if (tryReclaimStaleCopyLock(plan, lockDir, options.staleLockGraceMs, options.staleActiveLockMs)) {
         continue;
       }
       if (deadline !== null && Date.now() >= deadline) {
@@ -360,8 +412,19 @@ async function withWindowDataCopyLock<T>(
       await options.sleep(options.pollMs);
     }
   }
+  let lastBeat = Date.now();
+  const touchHeartbeat = () => {
+    if (!acquired) return;
+    const now = Date.now();
+    if (now - lastBeat < COPY_LOCK_HEARTBEAT_INTERVAL_MS) return;
+    lastBeat = now;
+    try {
+      writeFileSync(heartbeatPath, String(now), 'utf8');
+    } catch {
+    }
+  };
   try {
-    return fn();
+    return fn(touchHeartbeat);
   } finally {
     if (acquired) {
       try {
@@ -380,21 +443,23 @@ export async function runAttachedWindowDataStartupCopy(input: {
   prepareDialog: () => Promise<() => void>;
   promptChoice: () => Promise<WindowDataFailureChoice>;
   createEmptyTarget: () => void;
-  copy?: (plan: AttachedClientDataPlan) => WindowDataCopyResult;
+  copy?: (plan: AttachedClientDataPlan, onProgress?: () => void) => WindowDataCopyResult;
   retryDelaysMs?: readonly number[];
   sleep?: (ms: number) => Promise<void>;
   lockPollMs?: number;
   lockTimeoutMs?: number;
   staleLockGraceMs?: number;
+  staleActiveLockMs?: number;
   writeLockPid?: (pidPath: string, content: string) => void;
 }): Promise<WindowDataStartupOutcome> {
-  const copy = input.copy ?? ((plan) => copyAttachedWindowDataOnce(plan, { platform: input.platform }));
+  const copy = input.copy ?? ((plan, onProgress) => copyAttachedWindowDataOnce(plan, { platform: input.platform, onProgress }));
   const sleep = input.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const lockOptions = {
     sleep,
     pollMs: input.lockPollMs ?? DEFAULT_COPY_LOCK_POLL_MS,
     timeoutMs: input.lockTimeoutMs,
     staleLockGraceMs: input.staleLockGraceMs ?? DEFAULT_STALE_LOCK_GRACE_MS,
+    staleActiveLockMs: input.staleActiveLockMs ?? DEFAULT_STALE_ACTIVE_LOCK_MS,
     writeLockPid: input.writeLockPid,
   };
   const cloudGuest = input.isCloudGuest();
@@ -403,7 +468,7 @@ export async function runAttachedWindowDataStartupCopy(input: {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
-      await withWindowDataCopyLock(input.plan, lockOptions, () => copy(input.plan));
+      await withWindowDataCopyLock(input.plan, lockOptions, (touchHeartbeat) => copy(input.plan, touchHeartbeat));
       return 'continue';
     } catch (error) {
       if (error instanceof AdmissionError) throw error;
@@ -442,7 +507,7 @@ export async function runAttachedWindowDataStartupCopy(input: {
         }
       }
       try {
-        await withWindowDataCopyLock(input.plan, lockOptions, () => copy(input.plan));
+        await withWindowDataCopyLock(input.plan, lockOptions, (touchHeartbeat) => copy(input.plan, touchHeartbeat));
         return 'relaunch';
       } catch (retryError) {
         if (retryError instanceof AdmissionError) throw retryError;
