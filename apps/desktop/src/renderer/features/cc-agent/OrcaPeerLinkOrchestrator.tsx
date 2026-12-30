@@ -287,9 +287,18 @@ export function OrcaPeerLinkOrchestrator({
   const saveConfirmImpactSigRef = useRef('');
   const conflictsRef = useRef<PeerLinkConflict[]>(conflicts);
   conflictsRef.current = conflicts;
+  const overridePressGestureRef = useRef<{
+    conflicts: PeerLinkConflict[];
+    teamId: string;
+    scope: OrcaBoardScopeIdentity | null;
+    draftDeltaSig: string;
+  } | null>(null);
+  const overridePressCleanupRef = useRef<(() => void) | null>(null);
   const saveConfirmPreOverrideRef = useRef<{
     draft: PeerLinkDraftState;
     conflicts: PeerLinkConflict[];
+    teamId: string;
+    scope: OrcaBoardScopeIdentity | null;
   } | null>(null);
   const pointerClientRef = useRef(pointerClient);
   pointerClientRef.current = pointerClient;
@@ -442,6 +451,83 @@ export function OrcaPeerLinkOrchestrator({
     setOverlayWire(null);
   }, []);
 
+  const clearOverridePressGesture = useCallback(() => {
+    overridePressCleanupRef.current?.();
+    overridePressCleanupRef.current = null;
+    overridePressGestureRef.current = null;
+  }, []);
+
+  const captureOverridePressGesture = useCallback(
+    (buttonTarget?: EventTarget | null) => {
+      clearOverridePressGesture();
+      if (savingRef.current || disabledExternallyRef.current) return;
+      overridePressGestureRef.current = {
+        conflicts: conflictsRef.current,
+        teamId,
+        scope: snapshotScopeRef.current,
+        draftDeltaSig: buildDeltaChangeSignature(computePeerLinkDeltaChanges(draftRef.current)),
+      };
+      if (buttonTarget instanceof Node && typeof window !== 'undefined') {
+        const onWindowPointerUp = (ev: PointerEvent) => {
+          overridePressCleanupRef.current?.();
+          overridePressCleanupRef.current = null;
+          if (!(ev.target instanceof Node) || !buttonTarget.contains(ev.target)) {
+            overridePressGestureRef.current = null;
+          }
+        };
+        const onWindowPointerCancel = () => {
+          clearOverridePressGesture();
+        };
+        window.addEventListener('pointerup', onWindowPointerUp, true);
+        window.addEventListener('pointercancel', onWindowPointerCancel, true);
+        overridePressCleanupRef.current = () => {
+          window.removeEventListener('pointerup', onWindowPointerUp, true);
+          window.removeEventListener('pointercancel', onWindowPointerCancel, true);
+        };
+      }
+    },
+    [clearOverridePressGesture, teamId],
+  );
+
+  useEffect(() => clearOverridePressGesture, [clearOverridePressGesture, teamId]);
+
+  useEffect(() => {
+    if (conflicts.length === 0 || disabledExternally || saving) {
+      clearOverridePressGesture();
+    }
+  }, [clearOverridePressGesture, conflicts.length, disabledExternally, saving]);
+
+  const restorePreOverrideAgainstLatest = useCallback(
+    (
+      preOverride: {
+        draft: PeerLinkDraftState;
+        conflicts: PeerLinkConflict[];
+        teamId: string;
+        scope: OrcaBoardScopeIdentity | null;
+      } | null,
+      serverLinks: readonly OrcaBoardLinkView[] = latestServerLinksRef.current,
+    ) => {
+      if (
+        !preOverride
+        || disabledExternallyRef.current
+        || preOverride.teamId !== teamId
+        || !sameSnapshotScopeIdentity(preOverride.scope, snapshotScopeRef.current)
+      ) {
+        return null;
+      }
+      const restored = detectPeerLinkConflicts({
+        draft: preOverride.draft,
+        latestServerLinks: serverLinks,
+      });
+      draftRef.current = restored.nonConflictingRebasedDraft;
+      setDraft(restored.nonConflictingRebasedDraft);
+      conflictsRef.current = restored.conflicts;
+      setConflicts(restored.conflicts);
+      return restored;
+    },
+    [teamId],
+  );
+
   const clearSaveConfirmState = useCallback((opts?: { restorePreOverride?: boolean }) => {
     const preOverride = saveConfirmPreOverrideRef.current;
     saveConfirmPreOverrideRef.current = null;
@@ -457,12 +543,9 @@ export function OrcaPeerLinkOrchestrator({
     saveConfirmBaselineRef.current = null;
     saveConfirmPreviewRef.current = null;
     if (opts?.restorePreOverride && preOverride) {
-      draftRef.current = preOverride.draft;
-      setDraft(preOverride.draft);
-      conflictsRef.current = preOverride.conflicts;
-      setConflicts(preOverride.conflicts);
+      restorePreOverrideAgainstLatest(preOverride);
     }
-  }, []);
+  }, [restorePreOverrideAgainstLatest]);
 
   const applyDisabledExternally = useCallback(() => {
     snapshotSeqRef.current += 1;
@@ -471,6 +554,7 @@ export function OrcaPeerLinkOrchestrator({
     applyLiveQueueIfFresher(null, true);
     lastSnapshotLiveQueueSeqRef.current = null;
     cancelWire();
+    clearOverridePressGesture();
     setLoading(false);
     disabledExternallyRef.current = true;
     setDisabledExternally(true);
@@ -522,9 +606,10 @@ export function OrcaPeerLinkOrchestrator({
       serverPreconditionSupportedRef.current = supported;
       setServerPreconditionSupported(supported);
       const incomingPreview = supported ? (response.disconnectPreviewByPair ?? null) : null;
-      const nextPreview =
-        incomingPreview && mergeDisconnectPreview && !scopeChanged && disconnectPreviewByPairRef.current
-          ? { ...disconnectPreviewByPairRef.current, ...incomingPreview }
+      const nextPreview = !supported
+        ? null
+        : mergeDisconnectPreview && !scopeChanged && disconnectPreviewByPairRef.current
+          ? (incomingPreview ? { ...disconnectPreviewByPairRef.current, ...incomingPreview } : disconnectPreviewByPairRef.current)
           : incomingPreview;
       disconnectPreviewByPairRef.current = nextPreview;
       setDisconnectPreviewByPair(nextPreview);
@@ -679,7 +764,7 @@ export function OrcaPeerLinkOrchestrator({
     [],
   );
 
-  const refreshPendingPromptsAfterPreviewUpdate = useCallback(() => {
+  const refreshPendingPromptsAfterPreviewUpdate = useCallback((opts?: { skipPendingDisconnectImpactUpdate?: boolean }) => {
     const latestByPair = indexLinksByPair(latestServerLinksRef.current);
     const activePreview = serverPreconditionSupportedRef.current ? disconnectPreviewByPairRef.current : null;
 
@@ -688,7 +773,7 @@ export function OrcaPeerLinkOrchestrator({
       if (!isPairActiveInDraft(draftRef.current, activePendingDisconnect.memberASessionId, activePendingDisconnect.memberBSessionId)) {
         pendingDisconnectRef.current = null;
         setPendingDisconnect(null);
-      } else {
+      } else if (!opts?.skipPendingDisconnectImpactUpdate) {
         const updatedImpact = buildPairDisconnectImpactFromPreview({
           memberASessionId: activePendingDisconnect.memberASessionId,
           memberBSessionId: activePendingDisconnect.memberBSessionId,
@@ -831,7 +916,7 @@ export function OrcaPeerLinkOrchestrator({
         return;
       }
       const previouslySupported = serverPreconditionSupportedRef.current;
-      const supported = applySnapshotData(response, false, previewPairs.length > 0);
+      const supported = applySnapshotData(response, false, true);
       setRefreshWarning(null);
       if (!supported) {
         setSaveError(
@@ -884,9 +969,11 @@ export function OrcaPeerLinkOrchestrator({
       if (detected.length === 0) {
         setConflictReverifyNotice(null);
       }
-      if (bgDisconnectPreviewSeq === null || bgDisconnectPreviewSeq === disconnectPreviewReqSeqRef.current) {
-        refreshPendingPromptsAfterPreviewUpdate();
-      }
+      const skipPendingDisconnectImpactUpdate =
+        bgDisconnectPreviewSeq === null
+          ? pendingDisconnectRef.current !== null
+          : bgDisconnectPreviewSeq !== disconnectPreviewReqSeqRef.current;
+      refreshPendingPromptsAfterPreviewUpdate({ skipPendingDisconnectImpactUpdate });
     } catch {
       if (
         mountedRef.current
@@ -1678,7 +1765,15 @@ export function OrcaPeerLinkOrchestrator({
     void loadInitialLinks();
   }, [isDirty, loadInitialLinks]);
 
-  const beginSaveFlow = useCallback(async (allowOverrideConflicts = false) => {
+  const beginSaveFlow = useCallback(async (
+    allowOverrideConflicts = false,
+    pressedGesture: {
+      conflicts: PeerLinkConflict[];
+      teamId: string;
+      scope: OrcaBoardScopeIdentity | null;
+      draftDeltaSig: string;
+    } | null = null,
+  ) => {
     if (disabledExternallyRef.current || savingRef.current) return;
     if (armedSessionId) cancelWire();
     const currentDelta = computePeerLinkDeltaChanges(draftRef.current);
@@ -1692,11 +1787,18 @@ export function OrcaPeerLinkOrchestrator({
       setSaveError(translateRef.current('orca.peerLink.errors.invalidMember'));
       return;
     }
-    const presentedConflicts = conflictsRef.current;
-    const presentedConflictSig = buildPeerLinkConflictSignature(presentedConflicts);
     const presentedTeamId = teamId;
     const presentedScope = snapshotScopeRef.current;
     const presentedDraftDeltaSig = buildDeltaChangeSignature(currentDelta);
+    const validPressedGesture =
+      pressedGesture
+      && pressedGesture.teamId === presentedTeamId
+      && sameSnapshotScopeIdentity(pressedGesture.scope, presentedScope)
+      && pressedGesture.draftDeltaSig === presentedDraftDeltaSig
+        ? pressedGesture
+        : null;
+    const presentedConflicts = validPressedGesture ? validPressedGesture.conflicts : conflictsRef.current;
+    const presentedConflictSig = buildPeerLinkConflictSignature(presentedConflicts);
     setSaveError(null);
     setRefreshWarning(null);
     setConflictReverifyNotice(null);
@@ -1751,7 +1853,12 @@ export function OrcaPeerLinkOrchestrator({
 
       let preparedDraft = nonConflictingRebasedDraft;
       let overrideUpgradeChanges: PeerLinkChange[] = [];
-      let preOverrideSnapshot: { draft: PeerLinkDraftState; conflicts: PeerLinkConflict[] } | null = null;
+      let preOverrideSnapshot: {
+        draft: PeerLinkDraftState;
+        conflicts: PeerLinkConflict[];
+        teamId: string;
+        scope: OrcaBoardScopeIdentity | null;
+      } | null = null;
       if (allowOverrideConflicts) {
         const latestConflictSig = buildPeerLinkConflictSignature(detected);
         const currentDraftDeltaSig = buildDeltaChangeSignature(computePeerLinkDeltaChanges(draftRef.current));
@@ -1774,7 +1881,12 @@ export function OrcaPeerLinkOrchestrator({
           return;
         }
         preOverrideSnapshot = detected.length > 0
-          ? { draft: nonConflictingRebasedDraft, conflicts: detected }
+          ? {
+              draft: nonConflictingRebasedDraft,
+              conflicts: detected,
+              teamId,
+              scope: snapshotScopeRef.current,
+            }
           : null;
         overrideUpgradeChanges = computeOverrideOwnershipUpgradeChanges({
           conflicts: detected,
@@ -2074,7 +2186,7 @@ export function OrcaPeerLinkOrchestrator({
       pendingAfterSaveRef.current = null;
       if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
       setSaving(false);
-      clearSaveConfirmState();
+      clearSaveConfirmState({ restorePreOverride: true });
       setSaveError(translateRef.current('orca.peerLink.errors.saveFailed'));
       if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
         trailingRefreshNeededRef.current = false;
@@ -2125,10 +2237,7 @@ export function OrcaPeerLinkOrchestrator({
               return;
             }
             if (preOverride) {
-              draftRef.current = preOverride.draft;
-              setDraft(preOverride.draft);
-              conflictsRef.current = preOverride.conflicts;
-              setConflicts(preOverride.conflicts);
+              restorePreOverrideAgainstLatest(preOverride);
             }
             setSaveError(
               translateRef.current(
@@ -2181,10 +2290,7 @@ export function OrcaPeerLinkOrchestrator({
             && !disabledExternallyRef.current
           ) {
             if (preOverride) {
-              draftRef.current = preOverride.draft;
-              setDraft(preOverride.draft);
-              conflictsRef.current = preOverride.conflicts;
-              setConflicts(preOverride.conflicts);
+              restorePreOverrideAgainstLatest(preOverride);
             }
             setSaveError(
               translateRef.current(
@@ -2209,10 +2315,7 @@ export function OrcaPeerLinkOrchestrator({
       }
 
       if (preOverride) {
-        draftRef.current = preOverride.draft;
-        setDraft(preOverride.draft);
-        conflictsRef.current = preOverride.conflicts;
-        setConflicts(preOverride.conflicts);
+        restorePreOverrideAgainstLatest(preOverride);
       }
 
       if (saveResponse.errorCode === 'UNSUPPORTED_CAPABILITY') {
@@ -2327,6 +2430,7 @@ export function OrcaPeerLinkOrchestrator({
     computeConfirmedOverrideUpgradesIfStillMatching,
     fetchSnapshot,
     mapBackendError,
+    restorePreOverrideAgainstLatest,
     runBackgroundSnapshotRefresh,
     teamId,
   ]);
@@ -2629,9 +2733,27 @@ export function OrcaPeerLinkOrchestrator({
               palette="confirmation"
               data-testid="peer-link-conflict-override"
               disabled={saving || disabledExternally}
+              onPointerDown={(event) => {
+                captureOverridePressGesture(event.currentTarget);
+              }}
+              onPointerCancel={() => {
+                clearOverridePressGesture();
+              }}
+              onBlur={() => {
+                clearOverridePressGesture();
+              }}
+              onKeyDown={(event) => {
+                if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) {
+                  captureOverridePressGesture();
+                } else if (event.key !== ' ' && event.key !== 'Enter') {
+                  clearOverridePressGesture();
+                }
+              }}
               onClick={() => {
+                const captured = overridePressGestureRef.current;
+                clearOverridePressGesture();
                 pendingAfterSaveRef.current = null;
-                void beginSaveFlow(true);
+                void beginSaveFlow(true, captured);
               }}
             >
               {t('orca.peerLink.overrideWithUserDecision')}
@@ -2733,7 +2855,7 @@ export function OrcaPeerLinkOrchestrator({
       >
         {loading ? (
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-2 text-13 text-[var(--text-secondary)]">
-            <Spinner size="md" />
+            <Spinner size={18} />
             <span>{t('orca.peerLink.loading')}</span>
           </div>
         ) : (

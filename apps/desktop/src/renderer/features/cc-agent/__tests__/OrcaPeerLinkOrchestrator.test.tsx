@@ -1718,6 +1718,310 @@ describe('OrcaPeerLinkOrchestrator', () => {
     expect(screen.getByText(/disconnectPendingImpact.*count=2/)).toBeTruthy();
   });
 
+  it('rebases pre-override draft onto latest server links on cancel, Escape, invalidation, and save throw while preserving user intent and undo', async () => {
+    const fourMembers = buildDefaultMembers([makeMember('w4', 'Docs', { projectLabel: 'docs' })]);
+    const api = installPeerCollabApi({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    renderOrchestrator({ members: fourMembers });
+    await waitFor(() => expect(screen.getByTestId('peer-link-chip-disconnect-session-w2')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    fireEvent.click(await screen.findByText('orca.peerLink.confirmDisconnect'));
+
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    fireEvent.click(screen.getByTestId('peer-link-save'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-conflict-banner')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('peer-link-conflict-override'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy());
+
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+        makeLink('session-w3', 'session-w4', { status: 'disconnected', decisionSource: 'lead', linkEpoch: 2 }),
+        makeLink('session-w2', 'session-w3', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    const callsBeforeBg1 = api.getBoardSnapshot.mock.calls.length;
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 3100 }));
+    });
+    await waitFor(() => expect(api.getBoardSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeBg1));
+    expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.cancelEdit' }));
+    await waitFor(() => expect(screen.queryByTestId('peer-link-save-preview')).toBeNull());
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+    expect(screen.getByTestId('peer-link-conflict-banner')).toBeTruthy();
+    expect(screen.getByTestId('peer-link-draft-summary')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('peer-link-member-w3'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-chip-disconnect-session-w2')).toBeTruthy());
+    expect(screen.queryByTestId('peer-link-chip-disconnect-session-w4')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('peer-link-conflict-override'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy());
+
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+        makeLink('session-w2', 'session-w3', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    const callsBeforeBg2 = api.getBoardSnapshot.mock.calls.length;
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 3200 }));
+    });
+    await waitFor(() => expect(api.getBoardSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeBg2));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('peer-link-save-preview')).toBeNull());
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+    expect(screen.getByTestId('peer-link-chip-disconnect-session-w4')).toBeTruthy();
+    expect(screen.getByTestId('peer-link-chip-disconnect-session-w2')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('peer-link-conflict-override'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy());
+    api.setTeamLinks.mockRejectedValueOnce(new Error('network_fail'));
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+        makeLink('session-w3', 'session-w4', { status: 'disconnected', decisionSource: 'lead', linkEpoch: 4 }),
+        makeLink('session-w2', 'session-w3', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.confirmSave' }));
+    await waitFor(() => expect(screen.getByTestId('peer-link-error-banner')).toBeTruthy());
+    expect(screen.getByTestId('peer-link-conflict-banner')).toBeTruthy();
+    expect(screen.queryByTestId('peer-link-chip-disconnect-session-w4')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('peer-link-undo'));
+    await waitFor(() => expect(screen.queryByTestId('peer-link-draft-summary')).toBeNull());
+  });
+
+  it('captures override conflicts at gesture start across mouse, touch, Space/Enter, true same-count pair swap, assistive click, and clears aborted gestures without leak', async () => {
+    const fourMembers = buildDefaultMembers([makeMember('w4', 'Docs', { projectLabel: 'docs' })]);
+    const api = installPeerCollabApi({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    renderOrchestrator({ members: fourMembers });
+    await waitFor(() => expect(screen.getByTestId('peer-link-chip-disconnect-session-w2')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    fireEvent.click(await screen.findByText('orca.peerLink.confirmDisconnect'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w3'));
+    fireEvent.click(await screen.findByTestId('peer-link-chip-disconnect-session-w4'));
+    fireEvent.click(await screen.findByText('orca.peerLink.confirmDisconnect'));
+
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 2 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+      ],
+    });
+    fireEvent.click(screen.getByTestId('peer-link-save'));
+    await waitFor(() => expect(screen.getByTestId('peer-link-conflict-banner')).toBeTruthy());
+    expect(screen.getByTestId('peer-link-conflict-banner').textContent).toContain('count=1');
+
+    const overrideBtn = screen.getByTestId('peer-link-conflict-override');
+    fireEvent.pointerDown(overrideBtn, { pointerType: 'mouse' });
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 2 }),
+      ],
+    });
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 4100 }));
+    });
+    await waitFor(() => expect(screen.getByTestId('peer-link-conflict-banner').textContent).toContain('QA'));
+    expect(screen.getByTestId('peer-link-conflict-banner').textContent).toContain('count=1');
+
+    fireEvent.click(overrideBtn);
+    await waitFor(() => expect(screen.getByTestId('peer-link-conflict-reverify-notice')).toBeTruthy());
+    expect(screen.queryByTestId('peer-link-save-preview')).toBeNull();
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+
+    fireEvent.keyDown(overrideBtn, { key: ' ', repeat: false });
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 3 }),
+      ],
+    });
+    const callsBeforeSpace = api.getBoardSnapshot.mock.calls.length;
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 4200 }));
+    });
+    await waitFor(() => expect(api.getBoardSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeSpace));
+    fireEvent.keyDown(overrideBtn, { key: ' ', repeat: true });
+    fireEvent.click(overrideBtn);
+    await waitFor(() => expect(screen.getByTestId('peer-link-conflict-reverify-notice')).toBeTruthy());
+    expect(screen.queryByTestId('peer-link-save-preview')).toBeNull();
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerDown(overrideBtn, { pointerType: 'touch' });
+    fireEvent.pointerUp(document.body);
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 4 }),
+      ],
+    });
+    const callsBeforeTouchLeak = api.getBoardSnapshot.mock.calls.length;
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 4300 }));
+    });
+    await waitFor(() => expect(api.getBoardSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeTouchLeak));
+
+    fireEvent.click(overrideBtn);
+    await waitFor(() => expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy());
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.cancelEdit' }));
+    await waitFor(() => expect(screen.queryByTestId('peer-link-save-preview')).toBeNull());
+
+    const btnAfterCancel = screen.getByTestId('peer-link-conflict-override');
+    fireEvent.keyDown(btnAfterCancel, { key: 'Enter', repeat: false });
+    fireEvent.blur(btnAfterCancel);
+    api.setServerState({
+      links: [
+        makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 }),
+        makeLink('session-w3', 'session-w4', { status: 'active', decisionSource: 'lead', linkEpoch: 5 }),
+      ],
+    });
+    const callsBeforeBlurLeak = api.getBoardSnapshot.mock.calls.length;
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 4400 }));
+    });
+    await waitFor(() => expect(api.getBoardSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeBlurLeak));
+    fireEvent.click(btnAfterCancel);
+    await waitFor(() => expect(screen.getByTestId('peer-link-save-preview')).toBeTruthy());
+    expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+  });
+
+  it('prevents pre-open background refresh from clobbering exact disconnect preview while still closing when Lead disconnects same pair and uses numeric Spinner SVG size', async () => {
+    const ab = makeLink('session-w1', 'session-w2', { status: 'active', decisionSource: 'lead', linkEpoch: 1 });
+    const api = installPeerCollabApi({ links: [ab] });
+    let releaseInit: (() => void) | null = null;
+    let releasePreOpenBg: (() => void) | null = null;
+    let releasePreOpenCut: (() => void) | null = null;
+    let callCount = 0;
+
+    const makeSnap = (
+      afterSeq: number,
+      links: ReturnType<typeof makeLink>[],
+      disconnectPreviewByPair: Record<string, OrcaBoardPairDisconnectPreview>,
+    ) => ({
+      ok: true as const,
+      links,
+      messages: [],
+      hasMore: false,
+      nextCursor: null,
+      cursor: {
+        teamId: 'team-1',
+        callerSessionId: 'lead-1',
+        callerRole: 'lead' as const,
+        accountScopeId: 'acct-1',
+        hostInstanceId: 'host-1',
+        dbInstanceId: 'db-1',
+        syncEpoch: 1,
+        teamCreatedAt: 1000,
+        boardEpoch: 1,
+        afterSeq,
+      },
+      disconnectPreviewByPair,
+    });
+
+    api.getBoardSnapshot.mockImplementation(async (params: Record<string, unknown>) => {
+      callCount += 1;
+      const requested = Array.isArray(params.disconnectPreviewPairs) ? params.disconnectPreviewPairs : [];
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseInit = resolve;
+        });
+        return makeSnap(1, [ab], {});
+      }
+      if (callCount === 2 && requested.length === 0) {
+        await new Promise<void>((resolve) => {
+          releasePreOpenBg = resolve;
+        });
+        return makeSnap(2, [ab], {});
+      }
+      if (requested.length > 0) {
+        return makeSnap(2, [ab], {
+          'session-w1::session-w2': {
+            pairKey: 'session-w1::session-w2',
+            memberASessionId: 'session-w1',
+            memberBSessionId: 'session-w2',
+            voidableMessageIds: ['m-ab-v1'],
+            uncertainMessageIds: [],
+            inFlightMessageIds: [],
+          },
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releasePreOpenCut = resolve;
+      });
+      return makeSnap(
+        3,
+        [makeLink('session-w1', 'session-w2', { status: 'disconnected', decisionSource: 'lead', linkEpoch: 2 })],
+        {},
+      );
+    });
+
+    renderOrchestrator();
+    await waitFor(() => expect(releaseInit).toBeTypeOf('function'));
+    const loadingSvg = screen.getByTestId('peer-link-viewport').querySelector('svg');
+    expect(loadingSvg?.getAttribute('width')).toBe('18');
+    expect(loadingSvg?.getAttribute('height')).toBe('18');
+
+    releaseInit!();
+    await waitFor(() => expect(screen.getByTestId('peer-link-chip-disconnect-session-w2')).toBeTruthy());
+
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 5100 }));
+    });
+    await waitFor(() => expect(releasePreOpenBg).toBeTypeOf('function'));
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    await waitFor(() => expect(screen.getByText(/disconnectPendingImpact.*count=1/)).toBeTruthy());
+
+    releasePreOpenBg!();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/disconnectPendingImpact.*count=1/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText('orca.peerLink.keepConnected'));
+    await waitFor(() => expect(screen.queryByText(/disconnectPendingImpact/)).toBeNull());
+
+    await act(async () => {
+      api.emitBoardChanged(makeBoardChangeEvent({ kind: 'links_changed', teamId: 'team-1', emittedAt: 5200 }));
+    });
+    await waitFor(() => expect(releasePreOpenCut).toBeTypeOf('function'));
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    await waitFor(() => expect(screen.getByText(/disconnectPendingImpact.*count=1/)).toBeTruthy());
+
+    releasePreOpenCut!();
+    await waitFor(() => expect(screen.queryByText(/disconnectPendingImpact/)).toBeNull());
+    expect(screen.queryByTestId('peer-link-chip-disconnect-session-w2')).toBeNull();
+  });
+
   it('M4: server disconnectPreviewByPair preserves page-2+ pending and uncertain counts across unrelated page-1 message_changed', async () => {
     const ab = makeLink('session-w1', 'session-w2');
     const api = installPeerCollabApi({
