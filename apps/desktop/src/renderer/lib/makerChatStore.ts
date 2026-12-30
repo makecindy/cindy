@@ -18996,6 +18996,7 @@ function answerUserQuestion(
             : s
         ));
         syncAskUserDraftAttachmentUrls();
+        options.onOutcome?.('ended');
         return;
       }
     } else {
@@ -19006,9 +19007,10 @@ function answerUserQuestion(
         imageFiles.length ? imageFiles : undefined,
         skippedKeys,
         Boolean(options.onOutcome),
-      ).finally(() => options.onOutcome?.(
-        hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'accepted',
-      ));
+      ).then(
+        (outcome) => options.onOutcome?.(outcome),
+        () => options.onOutcome?.('unconfirmed'),
+      );
       return;
     }
   }
@@ -19200,10 +19202,12 @@ async function sendProtectedQuestionSupplement(
   attachments?: AttachedFile[],
   skippedKeys?: string[],
   silent = false,
-): Promise<void> {
+): Promise<InteractionOutcome> {
   const state = getOrCreateState(sessionId);
   const protectedQuestion = state.protectedAskUser;
-  if (protectedQuestion?.pending.requestId !== requestId) return;
+  if (protectedQuestion?.pending.requestId !== requestId) {
+    return hasPendingAskQuestion(state, requestId) ? 'unconfirmed' : 'ended';
+  }
   const rawImageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
   const hasAttachments = rawImageFiles.length > 0;
   const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers,
@@ -19213,8 +19217,11 @@ async function sendProtectedQuestionSupplement(
       ? { ...s, ...removePendingQuestion(s, requestId, true) } : s);
     syncAskUserDraftAttachmentUrls();
   };
+  const fallbackOutcome = (): InteractionOutcome => (
+    hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'ended'
+  );
   const key = questionDecisionInFlightKey(sessionId, requestId);
-  if (questionDecisionsInFlight.has(key)) return;
+  if (questionDecisionsInFlight.has(key)) return 'unconfirmed';
   questionDecisionsInFlight.add(key);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
@@ -19227,7 +19234,7 @@ async function sendProtectedQuestionSupplement(
     const materializedAttachments = hasAttachments
       ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
       : undefined;
-    if (!current()) return;
+    if (!current()) return fallbackOutcome();
     const decisionAttachments = materializedAttachments?.length
       ? serializeAskUserImageAttachments(materializedAttachments)
       : undefined;
@@ -19279,7 +19286,7 @@ async function sendProtectedQuestionSupplement(
         return raw;
       }, requestId,
     );
-    if (!current()) return;
+    if (!current()) return resolvedLocally ? 'accepted' : fallbackOutcome();
     if (!needsSupplement) {
       bumpInteractionReconcileEpoch(sessionId);
       const winningAnswers = resolvedLocally ? { ...answers } : settledAnswersFromDb?.answers;
@@ -19313,9 +19320,9 @@ async function sendProtectedQuestionSupplement(
           : {}),
       }));
       syncAskUserDraftAttachmentUrls();
-      return;
+      return resolvedLocally ? 'accepted' : 'ended';
     }
-    if (!text && !materializedAttachments?.length) { clear(); return; }
+    if (!text && !materializedAttachments?.length) { clear(); return 'ended'; }
     const session = await getSessionFor(sessionId);
     const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers, { hasAttachments });
     const digestSource = materializedAttachments?.length
@@ -19323,7 +19330,7 @@ async function sendProtectedQuestionSupplement(
       : answerText;
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(digestSource));
     const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    if (!current()) return;
+    if (!current()) return fallbackOutcome();
     const queued = buildQueuedMessage(sessionId,
       formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
       session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, undefined,
@@ -19342,32 +19349,34 @@ async function sendProtectedQuestionSupplement(
         }));
       if (steered === true) {
         if (current()) clear();
-        return;
+        return 'accepted';
       }
       if (steered !== false) throw new Error('Supplement receipt unavailable');
     }
-    if (!current()) return;
+    if (!current()) return fallbackOutcome();
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
-    if (!current()) return;
+    if (!current()) return 'accepted';
     if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
         && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
       projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
-    if (!current()) return;
+    if (!current()) return 'accepted';
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
+    return 'accepted';
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
-      if (silent) return;
+      if (silent) return fallbackOutcome();
       if (isModelImageInputUnsupportedError(error)) {
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       } else {
         toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
       }
     }
+    return fallbackOutcome();
   } finally {
     questionDecisionsInFlight.delete(key);
   }
