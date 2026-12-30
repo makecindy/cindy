@@ -6781,6 +6781,43 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it('stops a settled queued claim before its delayed send finishes', async () => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      runtime.claimQueuedInput = () => () => true;
+      runtime.persistQueuedClaim = () => vi.fn();
+      runtime.prepareDirectTurn = async (_id, check) => { check?.(); };
+      runtime.rejectClaimedInput = vi.fn();
+      const entered = deferred<void>();
+      const resume = deferred<void>();
+      const { adapter, setTyping } = makeTypingAdapter();
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'first', attachments: [], userMessageId: 'typing-first' });
+        await localRunner.runAgentTurn({ botContextId: BOT_ID, userId: USER_ID, text: 'second', attachments: [], userMessageId: 'typing-second' });
+        mocks.persistUserMessage.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; return null; });
+        harness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(2_000);
+        await entered.promise;
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false], [USER_ID, true]]);
+        emitMakerEvent({ type: 'session:closed', sessionId: harness.session.id, session: harness.session, reason: 'requested' });
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false], [USER_ID, true], [USER_ID, false]]);
+        resume.resolve();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(setTyping.mock.calls).toHaveLength(4);
+      } finally {
+        resume.resolve();
+        await localRunner.disposeAllSessions();
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+        delete runtime.prepareDirectTurn;
+        delete runtime.rejectClaimedInput;
+        vi.useRealTimers();
+      }
+    });
+
     it('does not restart typing if retry auto-review options cannot be read', async () => {
       vi.useFakeTimers();
       const runtime = readImRuntimePorts();
