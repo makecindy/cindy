@@ -1558,9 +1558,7 @@ async function prepareAndStartRemoteAgentSession(
       .catch(() => undefined);
     requireOpen();
     const managedSkillDigests = caps.managedSkills
-      ? (skipSkillCache
-          ? {}
-          : { ...(caps.personalFileCache?.managedDigests ?? {}), ...caps.managedSkills.digests })
+      ? (skipSkillCache ? {} : caps.managedSkills.digests)
       : undefined;
     const collectedPersonal = await timing
       .measure(
@@ -1582,15 +1580,10 @@ async function prepareAndStartRemoteAgentSession(
         : [];
     requireOpen();
     const cachedPersonal = !skipSkillCache && caps.personalFileCache
-      ? applyPersonalFileCache(personal, caps.personalFileCache.digests)
+      ? applyPersonalFileCache(personal, caps.personalFileCache.digests, caps.personalFileCache.managedDigests)
       : { personal, hitCount: 0 };
     const finalPersonal = cachedPersonal.personal;
-    const usedManagedCache = !skipSkillCache && Boolean(caps.personalFileCache?.managedDigests)
-      && Boolean(finalPersonal.managedSkills?.some((skill) =>
-        skill.reuse === true && skill.digest
-        && caps.personalFileCache?.managedDigests?.[skill.command] === skill.digest
-        && caps.managedSkills?.digests?.[skill.command] !== skill.digest));
-    const acceptsCacheMiss = cachedPersonal.hitCount > 0 || usedManagedCache;
+    const acceptsCacheMiss = cachedPersonal.hitCount > 0;
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
     const homeDir = os.homedir();

@@ -3428,12 +3428,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return next;
   }
 
-  async function hydrateAndStoreSkillCache(
+  async function hydrateSkillCache(
     controller: string,
     trust: RemoteAgentControllerTrust,
     payload: RemoteAgentOpenPayload,
-    rawPersonal: RemoteAgentWirePersonal,
-  ): Promise<RemoteAgentOpenPayload> {
+  ): Promise<{
+    payload: RemoteAgentOpenPayload;
+    usedPersonalKeys: string[];
+    usedManagedCommands: string[];
+  }> {
     const scopeDir = controllerDir(controller);
     const files = [...payload.personal.files];
     let totalFileBytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
@@ -3446,14 +3449,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files are no longer available');
         }
         usedPersonalKeys.push(bundle.key);
+        const expanded: RemoteAgentWireFile[] = [];
         for (const file of cached) {
-          for (const asset of trust === 'guest' ? guestInstructionAsset(file) : [file]) {
-            const bytes = Buffer.byteLength(asset.data, 'base64');
-            if (files.length >= REMOTE_AGENT_MAX_PERSONAL_FILES || totalFileBytes + bytes > REMOTE_AGENT_SYNC_TOTAL_BYTES) continue;
-            files.push(asset);
-            totalFileBytes += bytes;
-          }
+          expanded.push(...(trust === 'guest' ? guestInstructionAsset(file) : [file]));
         }
+        const addBytes = expanded.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+        if (files.length + expanded.length > REMOTE_AGENT_MAX_PERSONAL_FILES
+          || totalFileBytes + addBytes > REMOTE_AGENT_SYNC_TOTAL_BYTES) {
+          if (payload.acceptsCacheMiss === true) {
+            fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files exceed sync budget');
+          }
+          continue;
+        }
+        files.push(...expanded);
+        totalFileBytes += addBytes;
       }
     }
     let managedSkills = payload.personal.managedSkills;
@@ -3493,25 +3502,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           managedFiles.push(...expanded);
           managedBytes += addBytes;
           nextManagedSkills.push({ command: skill.command, dir: skill.dir, ...(skill.digest ? { digest: skill.digest } : {}) });
+        } else if (payload.acceptsCacheMiss === true) {
+          fail('REMOTE_AGENT_CACHE_MISS', 'cached managed skills exceed sync budget');
         }
       }
       managedSkills = nextManagedSkills;
     }
-    await skillCache.store(scopeDir, controller, {
-      personalFiles: rawPersonal.files,
-      usedPersonalKeys,
-      managedSkills: rawPersonal.managedSkills,
-      managedFiles: rawPersonal.managedFiles,
-      usedManagedCommands,
-    }).catch((error) => {
-      deps.log?.warn('remote agent: failed to persist skill cache', { error: String(error) });
-    });
     const nextPersonal: RemoteAgentWirePersonal = { ...payload.personal, files };
     delete nextPersonal.cachedBundles;
     if (managedSkills !== undefined) nextPersonal.managedSkills = managedSkills;
     delete nextPersonal.managedFiles;
     if (managedFiles.length) nextPersonal.managedFiles = managedFiles;
-    return { ...payload, personal: nextPersonal };
+    return {
+      payload: { ...payload, personal: nextPersonal },
+      usedPersonalKeys,
+      usedManagedCommands,
+    };
   }
 
   function relayedOpenPayload(run: Run, payload: RemoteAgentOpenPayload, member: GroupRelayMember): RemoteAgentOpenPayload {
@@ -6112,12 +6118,27 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           providerId = resolved;
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
         }
+        let skillCachePersist: {
+          personalFiles: readonly RemoteAgentWireFile[];
+          usedPersonalKeys: readonly string[];
+          managedSkills?: readonly RemoteAgentWireManagedSkill[];
+          managedFiles?: readonly RemoteAgentWireFile[];
+          usedManagedCommands: readonly string[];
+        } | null = null;
         if (relayKey) {
           if (payload.personal.cachedBundles?.length) {
             fail('REMOTE_AGENT_INVALID', 'relayed open payload cannot reference cached personal bundles');
           }
         } else if (rawPersonalForCache) {
-          payload = await hydrateAndStoreSkillCache(controller, trust, payload, rawPersonalForCache);
+          const hydrated = await hydrateSkillCache(controller, trust, payload);
+          payload = hydrated.payload;
+          skillCachePersist = {
+            personalFiles: rawPersonalForCache.files,
+            usedPersonalKeys: hydrated.usedPersonalKeys,
+            managedSkills: rawPersonalForCache.managedSkills,
+            managedFiles: rawPersonalForCache.managedFiles,
+            usedManagedCommands: hydrated.usedManagedCommands,
+          };
         }
         let relayTo: GroupRelayMember | null = null;
         let groupOpen: 'new' | 'continuation' | undefined;
@@ -6275,6 +6296,28 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             });
             if (runs.has(key(controller, request.runId))) {
               await clearArchiveMarker(archiveMarker);
+              reserved?.release();
+              return {};
+            }
+          }
+          if (skillCachePersist) {
+            assertOpenAllowed();
+            const isCachePersistAllowed = () => {
+              try {
+                assertOpenAllowed();
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            await skillCache.store(controllerDir(controller), controller, {
+              ...skillCachePersist,
+              shouldPersist: isCachePersistAllowed,
+            }).catch((error) => {
+              deps.log?.warn('remote agent: failed to persist skill cache', { error: String(error) });
+            });
+            if (runs.has(key(controller, request.runId))) {
+              if (archiveMarker) await clearArchiveMarker(archiveMarker);
               reserved?.release();
               return {};
             }
