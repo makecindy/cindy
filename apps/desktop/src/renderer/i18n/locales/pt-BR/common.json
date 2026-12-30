@@ -1,4 +1,41 @@
 {
+  "deviceShare": {
+    "title": "Compartilhamento de dispositivos",
+    "refresh": "Atualizar",
+    "join": "Entrar em um dispositivo",
+    "invite": "Convidar membro",
+    "linux": "Linux (bubblewrap / bwrap + Python 3) - Os comandos são executados sem rede no diretório escolhido. Não é possível baixar arquivos.",
+    "trust": "O modo somente leitura se limita à pasta escolhida. Reserve os outros dois modos para pessoas de plena confiança. Elas podem executar comandos e ler ou gravar arquivos fora da pasta com sua conta do sistema. Os convidados confirmam as próprias ações.",
+    "directories": "Pastas de trabalho (a primeira é a padrão)",
+    "remove": "Remover",
+    "add": "Adicionar pasta",
+    "permissions": "Limite de permissões",
+    "plan": "Somente leitura",
+    "ask": "O convidado confirma gravações e comandos",
+    "bypassPermissions": "Acesso total",
+    "tree": "Árvore de trabalho Git",
+    "optional": "Opcional",
+    "required": "Obrigatória",
+    "disabled": "Desativada",
+    "cancel": "Cancelar",
+    "generate": "Criar convite",
+    "oneUse": "Envie este link de uso único em particular para a pessoa convidada.",
+    "close": "Fechar",
+    "copy": "Copiar link",
+    "invitation": "Link do convite",
+    "accept": "Aceitar convite",
+    "unavailable": "Não foi possível conectar. Verifique o convite, as permissões e o dispositivo e atualize.",
+    "pending": "Convite pendente",
+    "runningCount": " · {{total}} tarefas em execução",
+    "edit": "Editar",
+    "revoke": "Revogar acesso",
+    "received": "Compartilhados comigo",
+    "revokeHint": "O convite deixará de funcionar e as tarefas em execução serão interrompidas.",
+    "joinHint": "Entre apenas em dispositivos de confiança. O computador remoto processa o conteúdo e os arquivos das tarefas.",
+    "directory": "Pasta de trabalho",
+    "modelHint": "O conteúdo dos arquivos e a saída dos comandos são enviados ao modelo escolhido. As tarefas pausam se o seu provedor ficar offline.",
+    "send": "Enviar"
+  },
   "unattendedService": {
     "title": "Inicialização autônoma",
     "hint": "Após reiniciar, execute tarefas de outro dispositivo antes de entrar na área de trabalho.",
@@ -40,8 +77,13 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
+    "KEYCHAIN_UNREADABLE": "O Cindy não conseguiu ler seu login neste Mac e por isso não foi aberto. Seu login e seus dados continuam intactos. Desbloqueie o Mac e abra o Cindy novamente. Se o macOS perguntar se o Cindy pode usar as chaves, escolha Permitir. Se a mensagem voltar a aparecer, envie o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
-    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo."
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo.",
+    "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (logins do navegador integrado, ajustes da interface, rascunhos e posições de janela). Os arquivos originais continuam intactos. Você pode tentar novamente ou abrir a Cindy sem copiá-los.",
+    "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
+    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
+    "WINDOW_DATA_COPY_CANCEL": "Sair"
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -412,6 +454,9 @@
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
       "anotherComputer": "outro computador"
+    },
+    "headerChip": {
+      "waiting": "Indo para {{name}}"
     }
   },
   "taskMigration": {
@@ -703,6 +748,8 @@
       "loadFailed": "Não foi possível carregar os detalhes do compartilhamento. Tente novamente em instantes.",
       "gateRemoteControl": "Este computador não permite controle remoto, então os compartilhamentos existentes estão pausados e você não pode criar novos links.",
       "gateInvocation": "“Permitir uso remoto” está desativado para este provedor, então os compartilhamentos existentes estão pausados e você não pode criar novos links.",
+      "unavailable": "Este provedor não pode ser usado remotamente nem compartilhado no momento. Se estiver desconectado ou desativado, volte aos detalhes para resolver isso primeiro.",
+      "unavailableReceived": "Outra pessoa compartilhou este provedor com você, então ela gerencia as configurações de compartilhamento.",
       "pending": {
         "title": "Pendente",
         "applying": "solicitou acesso",
@@ -1822,6 +1869,8 @@
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado em outro lugar, então esta ação não foi aplicada. Revise as configurações mais recentes e tente novamente.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto usado e, por isso, não pode confirmar se ele cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Não foi possível salvar. Uma tarefa com este modelo está perto do novo limite de contexto ou já o ultrapassou. Compacte o contexto dessa tarefa e tente de novo.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Não foi possível salvar. Uma tarefa com este modelo já usa quase toda a janela de contexto. Compacte o contexto dessa tarefa e tente de novo.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a conexão está configurada, acesse “Configurações → Provedores”, selecione a conexão, abra “Configurações avançadas” do modelo e informe a janela real em “Limite de contexto”. Depois, selecione o modelo novamente. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar seu contexto com segurança para a janela menor. Mantenha o modelo atual ou escolha o modelo de destino em uma nova tarefa.",
@@ -3115,6 +3164,9 @@
       "sessionDoneLabel": "Notificações do sistema",
       "sessionDoneHint": "Notifique quando uma tarefa terminar, encontrar um erro ou precisar de uma resposta. Tarefas comuns só notificam quando a janela está em segundo plano. Quando o Agent Notch ou a Dynamic Island está ativado, eles cuidam desses alertas; só com a Dynamic Island, erros ainda chegam como notificação do sistema.",
       "sessionDoneAria": "Ativar ou desativar notificações do sistema para tarefas",
+      "strongReminderLabel": "Lembretes reforçados",
+      "strongReminderHint": "Quando uma tarefa termina, encontra um erro ou precisa de uma resposta, a linha dela na lista e a borda da conversa piscam brevemente e ficam destacadas até você visualizar. Útil com vários painéis ou janelas abertos.",
+      "strongReminderAria": "Ativar ou desativar lembretes reforçados",
       "feishuLabel": "Enviar mensagem privada pelo Feishu / Lark quando uma tarefa terminar ou precisar de uma resposta",
       "feishuHint": "Envia uma mensagem privada pelo bot vinculado do Feishu ou Lark; apenas quando a janela está sem foco.",
       "feishuDisabledHint": "Primeiro configure o bot em “Bot do Feishu / Lark” e envie uma mensagem privada a ele para concluir a vinculação.",
@@ -5181,6 +5233,7 @@
         "errors": {
           "nameRequired": "O nome de exibição é obrigatório",
           "runtimeRequired": "Configure pelo menos um ambiente de execução (URL base e modelos)",
+          "noAuthLoopbackOnly": "Sem autenticação, só são permitidos endereços de loopback. Para um serviço na rede local, configure o encaminhamento de porta local e insira o endereço local (por exemplo, http://127.0.0.1:11434).",
           "baseUrlInvalid": "A URL base deve ser um endereço http(s) válido",
           "contextWindowInvalid": "A janela de contexto deve ser um número inteiro positivo válido (separadores entre grupos de dígitos são permitidos)",
           "requestPathInvalid": "Comece o caminho exato da requisição com uma única /. Não use fragmentos nem segmentos de caminho . e ..; codifique espaços e caracteres inseguros com codificação percentual.",
@@ -5244,7 +5297,7 @@
           "apiKey": "Chave de API",
           "oauth": "Conta de assinatura",
           "none": "Sem autenticação",
-          "noneHelp": "Para proxies locais ou próprios confiáveis. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
+          "noneHelp": "Sem autenticação, só são permitidos endereços de loopback. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
           "oauthHelp": "Para provedores que permitem entrar com OAuth. Escolha um fluxo pelo navegador ou por código de dispositivo e, após salvar, entre pela lista de provedores. As credenciais ficam neste dispositivo.",
           "flowLabel": "Fluxo OAuth",
           "flow": {
@@ -10837,7 +10890,7 @@
         },
         "emptyFiltered": "Nenhum plugin correspondente",
         "useAria": "Usar {{name}}",
-        "usePanelAction": "Usar",
+        "usePanelAction": "Abrir painel",
         "chatAction": "Conversar",
         "chatAria": "Conversar com {{name}}",
         "manageAction": "Gerenciar",
@@ -11664,6 +11717,8 @@
         "readmeTitle": "Sobre",
         "useAction": "Usar plugin",
         "chatAction": "Conversa",
+        "openPanelAction": "Abrir painel",
+        "closePanelAction": "Fechar painel",
         "enabledLabel": "Ativado",
         "disabledLabel": "Desativado",
         "useDisabled": "Ative este plugin antes de usá-lo",
@@ -11795,7 +11850,7 @@
         "revertDefault": "Restaurar local padrão",
         "unbind": "Esquecer local personalizado",
         "relocateConfirmTitle": "Mover a biblioteca?",
-        "relocateConfirmDescription": "Todos os dados de trabalho serão copiados para o novo local e verificados item por item; a pasta antiga será mantida por 14 dias para permitir a reversão. Bibliotecas grandes podem levar alguns minutos — evite usar o plugin durante a movimentação.",
+        "relocateConfirmDescription": "Todos os dados de trabalho serão copiados para o novo local e verificados item por item; a pasta antiga será renomeada e mantida, sem remoção automática — depois de confirmar que o novo local funciona normalmente, você pode excluí-la por conta própria. Bibliotecas grandes podem levar alguns minutos — evite usar o plugin durante a movimentação.",
         "relocateConfirmText": "Iniciar movimentação",
         "relocateDone": "Biblioteca movida",
         "relocateFailed": "Falha ao mover",
@@ -11811,7 +11866,7 @@
         "deleteData": "Excluir dados armazenados…",
         "deleteBusy": "Excluindo…",
         "deleteConfirmTitle": "Excluir todos os dados de trabalho deste plugin?",
-        "deleteConfirmDescription": "Isso é independente da desinstalação do plugin. Os dados excluídos são movidos para uma pasta de lixeira e mantidos por 30 dias, depois são removidos permanentemente. Desinstalar ou reinstalar o plugin não afeta esses dados.",
+        "deleteConfirmDescription": "Isso é independente da desinstalação do plugin. Os dados excluídos são movidos para uma pasta de lixeira e não são removidos automaticamente. Desinstalar ou reinstalar o plugin não afeta esses dados.",
         "deleteConfirmText": "Excluir dados",
         "deleteDone": "Dados de trabalho movidos para a lixeira",
         "deleteFailed": "Falha ao excluir",
@@ -11831,7 +11886,7 @@
         "legacyReattach": "Revincular dados de trabalho anteriores",
         "legacyReattachBusy": "Revinculando…",
         "legacyReattachConfirmTitle": "Revincular dados de trabalho anteriores?",
-        "legacyReattachConfirmDescription": "O plugin passará a usar os dados de trabalho anteriores. Seus dados de trabalho atuais serão movidos para a lixeira e mantidos por 30 dias, depois serão removidos permanentemente.",
+        "legacyReattachConfirmDescription": "O plugin passará a usar os dados de trabalho anteriores. Seus dados de trabalho atuais serão movidos para a lixeira e não serão removidos automaticamente.",
         "legacyReattachConfirmText": "Revincular",
         "legacyReattachDone": "Dados de trabalho anteriores revinculados",
         "legacyReattachFailed": "Falha ao revincular",
@@ -12302,6 +12357,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em análise. Visualize ou cancele essa análise primeiro.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Há uma solicitação de remoção em análise para este plugin. Aguarde a conclusão antes de enviar uma nova versão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente.",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "Não foi possível confirmar o envio do pacote do plugin. Envie o plugin novamente para repetir o upload.",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "O resultado deste envio ainda não foi confirmado. Verifique nos seus envios se ele já entrou em análise ou tente novamente mais tarde.",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Outra versão deste plugin ainda tem um envio não confirmado. Aguarde a conclusão ou verifique o status desse envio antes de enviar uma nova versão.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador pode publicá-lo novamente.",
@@ -12436,6 +12492,9 @@
         "keepCurrent": "Manter a visibilidade atual",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "payloadTooLarge": "A lista de visibilidade ultrapassa 512 KiB. Remova alguns itens e tente novamente.",
+        "previousPage": "Página anterior",
+        "nextPage": "Próxima página",
         "notFound": "Não encontrado",
         "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
         "unresolvedLabel": "Nomes não encontrados",
@@ -12508,6 +12567,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na conexão. Verifique a rede e a URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos salvos neste dispositivo. Edite para reinserir os cabeçalhos ou exclua este servidor.",
       "editAria": "Editar",
       "deleteAria": "Excluir",
       "addCustom": {
@@ -12533,6 +12593,7 @@
         "tokenSaved": "Salvo",
         "tokenHelp": "Usado para autenticação: Claude o envia como um cabeçalho Authorization: Bearer; Codex só oferece suporte à autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos salvos neste dispositivo. Insira novos cabeçalhos e salve para substituí-los, ou deixe em branco para manter os dados criptografados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",
@@ -13334,6 +13395,9 @@
           "line": "Desconecta toda hora",
           "title": "A conexão cai toda hora",
           "body": "Verifique a rede primeiro. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registro no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -15510,6 +15574,51 @@
   "bots": {
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
+    "decisions": {
+      "waiting_one": "{{count}} decisão espera por você",
+      "waiting_other": "{{count}} decisões esperam por você",
+      "waiting_many": "{{count}} decisões esperam por você",
+      "allDone": "Tudo decidido",
+      "mainChat": "Chat principal",
+      "thisComputer": "este computador",
+      "runsOn": "Executa em {{device}}",
+      "recommended": "Recomendado",
+      "condition": "Adicionar uma condição (opcional)",
+      "reply": "Escreva sua resposta",
+      "send": "Enviar",
+      "deny": "Não permitir",
+      "allowOnce": "Permitir uma vez",
+      "visual": "Você precisa ver as imagens para escolher.",
+      "failed_one": "{{count}} falhou",
+      "failed_other": "{{count}} falharam",
+      "failed_many": "{{count}} falharam",
+      "openTask": "Abrir tarefa",
+      "openMain": "Abrir chat principal",
+      "recovered": "Recuperado ou já resolvido",
+      "problem": {
+        "interrupted": "Parou no meio do caminho.",
+        "attention": "Algo precisa de você.",
+        "blocked": "Está travado e precisa de você.",
+        "config": "A configuração está incompleta.",
+        "signIn": "A conta do modelo saiu ou não tem acesso.",
+        "quota": "A cota do modelo acabou."
+      },
+      "openTopic": "Abrir tópico",
+      "openToChoose": "Ver imagens e escolher",
+      "offline": "Esse computador está offline. Resolva quando ele se reconectar.",
+      "elsewhere": "Resolvido em outro lugar",
+      "ended": "Já havia terminado e sua resposta não foi usada",
+      "allowed": "Permitido uma vez",
+      "denied": "Não permitido",
+      "answered": "Respondido: {{answer}}",
+      "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "retry": "Não foi entregue. Você pode tentar de novo.",
+      "open": {
+        "complex": "Isso precisa ser resolvido no tópico original.",
+        "long": "O conteúdo é longo. Leia tudo no tópico antes de decidir.",
+        "unavailable": "Não foi possível carregar o conteúdo agora. Veja no tópico."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Precisa da sua confirmação",
       "error": "Precisa de atenção",
@@ -19830,6 +19939,15 @@
       "progressCheckout": "Fazendo checkout",
       "progressRefreshingIndex": "Atualizando o índice"
     },
+    "repositoryTrust": {
+      "title": "Confiar neste repositório git?",
+      "description": "Esta pasta está em um repositório git que pertence a outra conta do sistema. Isso é comum em pastas criadas por um administrador e em unidades externas ou de rede.",
+      "effect": "As configurações de um repositório confiável podem executar programas neste computador. Sua escolha fica salva na configuração global do git, então terminais e outras ferramentas também vão confiar nele. Confie apenas se você souber de onde ele veio.",
+      "declineHint": "Se não confiar, você ainda pode usá-lo como uma pasta comum, sem recursos do git.",
+      "confirm": "Confiar no repositório",
+      "decline": "Não confiar",
+      "failed": "Não foi possível salvar sua escolha. A pasta será aberta como uma pasta comum."
+    },
     "worktree": {
       "detecting": "Detectando ambiente…",
       "detectFailed": "Falha na detecção do ambiente; worktree indisponível por enquanto",
@@ -20066,6 +20184,7 @@
       "credentialSwitchDeferred": "Provedor de modelos alterado — a mudança entra em vigor quando a tarefa atual terminar.",
       "effortRuntimeDirty": "O esforço de raciocínio ainda está sendo atualizado. Aguarde um momento e envie novamente.",
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; seu rascunho foi mantido.",
+      "clearNotDelivered": "A conversa não foi limpa. Execute /clear novamente.",
       "credentialSwitchApplied": "A troca de provedor de modelo entrou em vigor.",
       "credentialSwitchFailed": "Falha ao trocar o provedor de modelo. Escolha o modelo novamente.",
       "credentialSwitchKeptSettings": "A troca não foi concluída. A tarefa continuará usando as configurações anteriores.",
@@ -21050,6 +21169,7 @@
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
       "piRetryContextUnavailable": "A mensagem não foi enviada. O Pi não conseguiu confirmar espaço de contexto suficiente para tentar novamente a resposta incompleta. Compacte a tarefa ou continue em uma nova tarefa.",
+      "piRetryContextCompactionNoop": "A mensagem não foi enviada. O Pi não encontrou histórico que pudesse compactar para liberar espaço. Continue em uma nova tarefa.",
       "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com o login atual. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
       "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível.",
       "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
@@ -21183,6 +21303,7 @@
       "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "piContextWindowEstimate": "A estimativa local indica que incluir os resultados das ferramentas pode exceder o limite de contexto do modelo. Por isso, esta solicitação não foi enviada ao modelo. Compacte o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que esta solicitação precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). A solicitação não foi enviada ao modelo. Compacte o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
+      "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local retornou um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
@@ -21472,6 +21593,7 @@
       "openModelFailed": "Falha ao abrir modelo",
       "modelLoading": "Carregando modelo 3D…",
       "modelLoadFailed": "Falha ao carregar modelo 3D",
+      "modelRemoteOnly": "Por enquanto, modelos 3D só podem ser girados no computador da tarefa.",
       "videoCopied": "Vídeo copiado",
       "copyVideo": "Copiar vídeo",
       "revealVideo": "Mostrar vídeo na pasta",
@@ -21481,6 +21603,11 @@
       "audioDescriptionCopied": "Descrição copiada",
       "revealAudio": "Mostrar áudio na pasta",
       "audioUnavailable": "Áudio indisponível",
+      "audioLoading": "Carregando áudio. Clique para cancelar",
+      "audioSlow": "A rede está lenta. Ainda carregando…",
+      "audioUnreachable": "Não foi possível acessar o computador da tarefa. Tente de novo quando ele estiver online.",
+      "audioMissing": "Este arquivo de áudio não está mais no computador da tarefa.",
+      "audioLoadFailed": "Não foi possível carregar o áudio.",
       "audioUntitled": "Sem título",
       "soundEffectUntitled": "Efeito sonoro sem título",
       "revealSoundEffect": "Mostrar efeito sonoro na pasta"
@@ -22239,6 +22366,7 @@
       "REMOTE_AGENT_EXPIRED": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_NOT_FOUND": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_BUSY": "Há tarefas demais em execução no outro computador. Encerre algumas e tente novamente.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Muitas tarefas compartilhadas foram iniciadas em pouco tempo. Tente novamente mais tarde. Você pode continuar usando as tarefas existentes.",
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent não está disponível no outro computador. Instale-o ou entre na conta dele lá, ou escolha outro Agent.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Este computador não consegue restaurar o estado anterior da tarefa. Selecione um modelo de outro computador ou provedor para continuar com uma transferência de contexto. As mensagens existentes são mantidas.",
       "REMOTE_AGENT_INVALID": "Ocorreu um erro na comunicação com o computador que executa o Agent. Tente novamente; se o problema persistir, atualize o Cindy nos dois computadores.",
@@ -23213,6 +23341,8 @@
         "needsAttention": "Aguardando sua resposta",
         "done": "Concluída — clique para ver",
         "error": "Falhou — clique para ver",
+        "needsAttentionShort": "Responder",
+        "errorShort": "Falhou",
         "autoContinuePending": "Aguardando para continuar automaticamente"
       },
       "scheduleBinding": {
@@ -24421,6 +24551,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respostas rápidas com raciocínio leve",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio estendido para problemas complexos",
+      "max": "Raciocínio máximo em um único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autônomo prolongado; não cria Subagents automaticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {
@@ -26971,7 +27112,7 @@
       "title": {
         "permissionDenied": "Não foi possível acessar o diretório do worktree",
         "gitCryptLocked": "O repositório git-crypt não está desbloqueado",
-        "dubiousOwnership": "Propriedade duvidosa do repositório git",
+        "dubiousOwnership": "Este repositório git pertence a outra conta do sistema",
         "lfsError": "Falha na sincronização do git-lfs",
         "notAGitRepo": "O diretório atual não é um repositório git",
         "gitNotInstalled": "git não detectado",
@@ -26980,7 +27121,7 @@
       "hint": {
         "permissionDenied": "Verifique as permissões do diretório ou escolha outro diretório de trabalho e tente novamente.",
         "gitCryptLocked": "Execute `git-crypt unlock` em um terminal e tente novamente.",
-        "dubiousOwnership": "A adição automática de safe.directory ainda falhou; verifique manualmente sua configuração global do git.",
+        "dubiousOwnership": "Abra o Cindy no computador onde está o repositório, escolha a pasta novamente e confirme que confia nele.",
         "lfsError": "Certifique-se de que o git-lfs esteja instalado e consiga acessar o remoto, ou execute `git lfs pull`.",
         "notAGitRepo": "Altere o diretório de trabalho para a raiz de um repositório git.",
         "gitNotInstalled": "Instale o git e certifique-se de que ele esteja no PATH do sistema.",

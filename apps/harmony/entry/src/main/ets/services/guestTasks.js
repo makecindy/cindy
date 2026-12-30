@@ -209,11 +209,24 @@ export class GuestTasks {
       if (this.active === active) this.app.show({ guestRevision: (this.app.state.guestRevision || 0) + 1 });
     }, 150);
   }
-  async open(id) {
+  async linkTarget({ task, host, message }, { allowMissing = false } = {}) {
+    if (allowMissing && !supportsSharing(this.app.client)) return;
+    const matches = (await this.api.list()).filter(row =>
+      row.sessionId === task && !isCindyMakeSource(row.sessionSource) &&
+      (host ? sharedTaskHostPeer(row.sharedTaskId, row.hostDeviceId) === host : row.ownerAccountId !== this.app.session?.id));
+    if (allowMissing && !matches.length) return;
+    if (matches.length !== 1) throw feedbackError('guest_closed');
+    const match = matches[0];
+    return { id: match.sharedTaskId, task, host: match.hostDeviceId, message: message || '' };
+  }
+  async open(id, expected) {
     this.close();
     const generation = this.generation;
     const listed = (await this.api.list()).find((t) => t.sharedTaskId === id && !isCindyMakeSource(t.sessionSource));
-    if (!listed || generation !== this.generation) throw feedbackError('guest_closed');
+    if (!listed || generation !== this.generation || (expected &&
+        (id !== expected.id || listed.hostDeviceId !== expected.host || listed.sessionId !== expected.task))) {
+      throw feedbackError('guest_closed');
+    }
     const guest = listed.ownerAccountId !== this.app.session.id;
     if (!guest && !this.app.available(listed.hostDeviceId)) throw feedbackError('guest_closed');
     const peer = guest ? sharedTaskHostPeer(id, listed.hostDeviceId) : listed.hostDeviceId;
@@ -223,6 +236,7 @@ export class GuestTasks {
       guest,
       client: this.app.client,
       task: listed.sessionId,
+      host: listed.hostDeviceId,
       owner: this.app.session.id,
       epoch: this.app.authEpoch,
       title: listed.title,
@@ -238,7 +252,9 @@ export class GuestTasks {
         { topics: ['session:' + active.task], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES },
       ]);
       active.subscribed = true;
-      const page = await this.history();
+      const latest = await this.history();
+      if (this.active !== active) throw feedbackError('guest_closed');
+      const page = expected?.message ? await this.historyForLink(expected, latest) : latest;
       if (this.active !== active) throw feedbackError('guest_closed');
       active.opened = true;
       this.watchAccess();
@@ -247,6 +263,36 @@ export class GuestTasks {
       if (this.active === active) this.close();
       throw e;
     }
+  }
+  async historyForLink(target, page, current = () => true) {
+    const active = this.active;
+    const checkAccess = () => {
+      if (!active || this.active !== active || active.id !== target.id || active.host !== target.host ||
+          active.task !== target.task || active.client !== this.app.client || active.epoch !== this.app.authEpoch ||
+          active.owner !== this.app.session?.id) throw feedbackError('guest_closed');
+    };
+    checkAccess();
+    const matches = row => row.id === target.message || row.clientId === target.message;
+    if (!target.message || !page.before || page.rows.some(matches)) return page;
+    const visited = new Set();
+    const known = new Set(page.rows.map(row => row.id));
+    const pages = [page.rows];
+    let before = page.before;
+    while (before && this.foreground && current()) {
+      visited.add(before);
+      const older = await this.history(before);
+      checkAccess();
+      if (!current()) return page;
+      const rows = older.rows.filter(row => {
+        if (known.has(row.id)) return false;
+        known.add(row.id);
+        return true;
+      });
+      pages.push(rows);
+      before = visited.has(older.before) ? '' : older.before;
+      if (rows.some(matches)) break;
+    }
+    return { ...page, rows: pages.reverse().flat(), before };
   }
   async invoke(active, channel, args) {
     const guard = () => {

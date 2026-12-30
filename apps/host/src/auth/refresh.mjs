@@ -150,7 +150,9 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
   let current;
   try { current = store.read(LEGACY_RESOURCE_REFRESH_TOKEN_KEY); } catch { current = undefined; }
   if (current === null || current === refreshToken) return;
-  try { store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken); }
+  try {
+    store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken);
+  }
   catch (error) {
     console.warn('[host] auth refresh: the legacy credential file was not updated; older apps catch up at the next renewal:',
       error instanceof Error ? error.message : String(error));
@@ -171,6 +173,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  *   refresh(refreshToken: string): Promise<{accessToken: string, refreshToken?: string, membership?: {id: string, passportId?: string}}>,
  *   withVaultLock<T>(task: () => T | Promise<T>): Promise<T>,
  *   buildRegion: 'cn' | 'global',
+ *   assertWritable?: () => void,
  *   sleep?: (ms: number) => Promise<void>,
  * }} deps
  * @returns {Promise<RefreshResult>}
@@ -179,6 +182,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  * @throws {AuthApiError} a definitive rejection (or DEVICE_MISMATCH) of the token still stored
  */
 export async function refreshHostSession(deps) {
+  deps.assertWritable?.();
   let raw;
   try { raw = deps.store.read(AUTH_SESSION_KEY); }
   catch { throw new HostRefreshDeferredError('the stored Cindy session cannot be read now'); }
@@ -187,9 +191,13 @@ export async function refreshHostSession(deps) {
   if (!record) throw new HostRefreshDeferredError('the stored Cindy session cannot be read now');
   const deviceId = readSessionDeviceId(raw);
   const { realm } = record;
+  deps.assertWritable?.();
 
   const run = await runRefreshWithReplacementRetry(record.refreshToken, {
-    doRefresh: token => requestRefresh(deps.refresh, token),
+    doRefresh: token => {
+      deps.assertWritable?.();
+      return requestRefresh(deps.refresh, token);
+    },
     readLatestStoredTokens: () => readStoredRefreshTokenCandidates(deps.store, realm, deps.buildRegion),
     maxReplacementRetries: HOST_REFRESH_REPLACEMENT_RETRY_LIMIT,
     replacementRecheck: { delaysMs: HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS, sleep: deps.sleep },
@@ -209,9 +217,14 @@ export async function refreshHostSession(deps) {
   const rotated = Boolean(pair.refreshToken && pair.refreshToken !== requestedToken);
   if (rotated || requestedToken !== record.refreshToken) {
     const { owned } = await deps.withVaultLock(() => commitRenewal(deps.store, {
-      pair: { ...pair, refreshToken: pair.refreshToken || requestedToken }, realm, requestedToken, buildRegion: deps.buildRegion, deviceId,
+      pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
+      realm,
+      requestedToken,
+      buildRegion: deps.buildRegion,
+      deviceId,
     }));
     if (!owned) throw new HostRefreshDeferredError('another process holds the stored session now');
   }
+  deps.assertWritable?.();
   return { sessionToken: pair.accessToken, realm, rotated, replacementRetries: run.replacementRetries };
 }
