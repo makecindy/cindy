@@ -407,6 +407,9 @@
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此處無 {{from}}，改以 {{to}} 續之",
       "anotherComputer": "他機"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {

@@ -12,7 +12,7 @@ type CreateTaskWorktree = NonNullable<XdtHelperMcpDeps['createTaskWorktree']>;
 type CreateTaskWorktreeResult = Awaited<ReturnType<CreateTaskWorktree>>;
 
 export function createTaskWorktreeHost(): CreateTaskWorktree {
-  const inFlight = new Map<string, Promise<CreateTaskWorktreeResult>>();
+  const inFlight = new Map<string, { sparseProfile?: string; repoDir?: string; run: Promise<CreateTaskWorktreeResult> }>();
   const worktree = {
     getForSession: WorktreeManager.getForSession,
     listAll: WorktreeManager.listAll,
@@ -23,9 +23,13 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     createWorktree: (req: Parameters<typeof WorktreeManager.createWorktree>[0]) => WorktreeManager.createWorktree(req, { awaitFullCheckout: true }),
     ...handoffSourceResolvers,
   };
-  return ({ callerSessionId, repoDir, baseRef }) => {
+  return ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
     const pending = inFlight.get(callerSessionId);
-    if (pending) return pending;
+    if (pending) {
+      if (pending.sparseProfile !== sparseProfile || (sparseProfile && pending.repoDir !== repoDir))
+        return Promise.resolve({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Another worktree request is in progress with a different repository or profile.' });
+      return pending.run;
+    }
     const run = withLocalProjectContext<Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>>(
       callerSessionId,
       async ({ client, assertCurrent }) => {
@@ -42,6 +46,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           sessionId: callerSessionId,
           caller,
           ...(repoDir ? { repoDir } : {}),
+          ...(sparseProfile !== undefined ? { sparseProfile } : {}),
           ...(baseRef ? { baseRef } : {}),
         });
         if (!result.ok) return result;
@@ -72,13 +77,14 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           baseRepo: result.meta.baseRepo,
           sourceBranch: result.meta.sourceBranch,
           created: result.created,
+          ...(result.meta.sparseProfile ? { sparseProfile: result.meta.sparseProfile } : {}),
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
           ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
           ...(result.meta.multiboxWarnings?.length ? { multiboxWarnings: result.meta.multiboxWarnings } : {}),
         };
       },
     ).finally(() => inFlight.delete(callerSessionId));
-    inFlight.set(callerSessionId, run);
+    inFlight.set(callerSessionId, { run, sparseProfile, repoDir });
     return run;
   };
 }

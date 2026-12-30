@@ -34,6 +34,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   isLocalUser?(message: T): boolean;
   isLocalMessage?(message: T): boolean;
   placeBeforeLaterWork?(message: T): boolean;
+  preserveWorkDetailAnchor?(message: T): boolean;
   structure: {
     placeholder(summary: HistoryWorkSummary): T;
     children(item: TItem): readonly TItem[] | undefined;
@@ -59,8 +60,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   const partialWorkBySourceId = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
   const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
-  const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
-    || isEphemeral(row);
+  const isLocalUserRow = (row: T) => row.role === 'user' && options.isLocalUser?.(row) === true;
+  const isLocal = (row: T) => isLocalUserRow(row) || isEphemeral(row);
   const isStaleTail = (row: T) => options.staleTail?.has(row.clientId) === true && !isLocal(row);
   const isLive = (row: T) => options.isLive?.(row) || isPendingHandoff(row) || isStaleTail(row);
   const live = new Map(options.liveMessages.filter(isLive).map((row) => [row.clientId, row]));
@@ -156,31 +157,92 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     } else if (isStaleTail(row) || createdAt >= endMs || isPendingHandoff(row)) rows.push(row);
   }
   const renderedIds = new Set(rows.map((row) => row.clientId));
+  const isEphemeralCard = (row: T) => isEphemeral(row) && !isFoldableWorkRole(row.role);
   let beforeClientId: string | undefined;
+  let beforeNonCardClientId: string | undefined;
+  const anchoredBefore = new Map<string, string>();
+  const laterLiveRowsByLocal = new Map<string, T[]>();
+  const trailingNonLocal: T[] = [];
   for (let index = orderedLiveMessages.length - 1; index >= 0; index--) {
     const row = orderedLiveMessages[index];
     if (renderedIds.has(row.clientId)) {
       beforeClientId = row.clientId;
+      beforeNonCardClientId = row.clientId;
+      trailingNonLocal.length = 0;
     } else if (isLocal(row)) {
       const before = beforeClientId === undefined ? -1 : rows.findIndex((item) => item.clientId === beforeClientId);
       rows.splice(before < 0 ? rows.length : before, 0, row);
       renderedIds.add(row.clientId);
+      if (beforeNonCardClientId !== undefined) anchoredBefore.set(row.clientId, beforeNonCardClientId);
+      if (isLocalUserRow(row)) {
+        trailingNonLocal.length = 0;
+      } else if (trailingNonLocal.length > 0) {
+        laterLiveRowsByLocal.set(row.clientId, [...trailingNonLocal]);
+      }
+      if (!isEphemeralCard(row)) {
+        beforeNonCardClientId = row.clientId;
+      }
       beforeClientId = row.clientId;
+    } else if (row.role === 'user') {
+      trailingNonLocal.length = 0;
+    } else {
+      trailingNonLocal.push(row);
     }
   }
   if (options.placeBeforeLaterWork && references.size > 0) {
+    let precedingNonWorkClientId: string | undefined;
+    let precedingLocalUserClientId: string | undefined;
     for (const row of orderedLiveMessages) {
+      if (renderedIds.has(row.clientId) && !isLocal(row) && !references.has(row.clientId)) {
+        precedingNonWorkClientId = row.clientId;
+      }
+      if (renderedIds.has(row.clientId) && isLocalUserRow(row)) {
+        precedingLocalUserClientId = row.clientId;
+      }
       if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
       const current = rows.findIndex(item => item.clientId === row.clientId);
+      if (current < 0) continue;
+      const preserveInline = options.preserveWorkDetailAnchor?.(row) === true;
+      const anchoredId = anchoredBefore.get(row.clientId);
+      if (preserveInline && anchoredId !== undefined && references.has(anchoredId)) continue;
       const time = Date.parse(row.createdAt);
-      const beforeWork = rows.findIndex((item, index) => {
-        if (index >= current || sourceIds.has(item.clientId)) return false;
-        const summary = references.get(item.clientId);
-        return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
+      const laterLiveRows = laterLiveRowsByLocal.get(row.clientId) ?? [];
+      const hasLaterWorkRow = laterLiveRows.some((later) => isFoldableWorkRole(later.role));
+      const historyMinIndex = findHistoryMinIndex(rows, current, time, sourceIds);
+      const overlayMinIndex =
+        preserveInline && !hasLaterWorkRow && precedingNonWorkClientId !== undefined
+          ? rows.findIndex(item => item.clientId === precedingNonWorkClientId)
+          : -1;
+      const localUserMinIndex =
+        precedingLocalUserClientId !== undefined
+          ? rows.findIndex(item => item.clientId === precedingLocalUserClientId)
+          : -1;
+      const minIndex = Math.max(historyMinIndex, overlayMinIndex, localUserMinIndex);
+      const beforeWork = findWorkPlacementIndex({
+        rows,
+        current,
+        minIndex,
+        localUserMinIndex,
+        time,
+        laterLiveRows,
+        hasLaterWorkRow,
+        preserveInline,
+        isLocal,
+        isEphemeral,
+        sourceIds,
+        references,
+        placeholders,
+        expanded: snapshot.expanded,
       });
-      if (beforeWork >= 0) {
-        const [moved] = rows.splice(current, 1);
-        rows.splice(beforeWork, 0, moved);
+      if (beforeWork >= 0 && beforeWork < current) {
+        let chainStart = current;
+        while (chainStart > beforeWork && isEphemeralCard(rows[chainStart - 1])) {
+          chainStart--;
+        }
+        if (beforeWork < chainStart) {
+          const moved = rows.splice(chainStart, current - chainStart + 1);
+          rows.splice(beforeWork, 0, ...moved);
+        }
       }
     }
   }
@@ -244,4 +306,181 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     });
   };
   return options.build(rows, options.streaming, historyArtifactsFor(snapshot), partialWorkBySourceId).map(bind);
+}
+
+function isFoldableWorkRole(role: string): boolean {
+  return role === 'thinking' || role === 'tool_use' || role === 'tool_result';
+}
+
+function summaryMatchesLiveRow<T extends HistoryMessageSource>(
+  summary: HistoryWorkSummary,
+  row: T,
+): boolean {
+  if (summary.anchorClientId === row.clientId) return true;
+  if (summary.lastMessageId === row.id || summary.lastMessageId === row.clientId) return true;
+  if (summary.firstMessageId === row.id || summary.firstMessageId === row.clientId) return true;
+  if (summary.liveMessageIds?.includes(row.clientId) === true) return true;
+  return summary.lines?.some(
+    (line) => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`),
+  ) === true;
+}
+
+function findHistoryMinIndex<T extends HistoryMessageSource>(
+  rows: readonly T[],
+  current: number,
+  time: number,
+  sourceIds: ReadonlySet<string>,
+): number {
+  if (!Number.isFinite(time)) return -1;
+  let minIndex = -1;
+  for (let index = 0; index < current; index++) {
+    const item = rows[index];
+    if (!sourceIds.has(item.clientId)) continue;
+    const itemTime = Date.parse(item.createdAt);
+    if (Number.isFinite(itemTime) && itemTime <= time) {
+      minIndex = index;
+    }
+  }
+  return minIndex;
+}
+
+function findInlinePlacementInSummary<T extends HistoryMessageSource>({
+  rows,
+  startIndex,
+  current,
+  time,
+  summary,
+  isLocal,
+  sourceIds,
+  references,
+  placeholders,
+}: {
+  rows: readonly T[];
+  startIndex: number;
+  current: number;
+  time: number;
+  summary: HistoryWorkSummary;
+  isLocal: (row: T) => boolean;
+  sourceIds: ReadonlySet<string>;
+  references: ReadonlyMap<string, HistoryWorkSummary>;
+  placeholders: ReadonlySet<string>;
+}): number {
+  let lastDetailIndex = -1;
+  let inlineIndex = -1;
+  for (let cursor = startIndex; cursor < current; cursor++) {
+    const candidate = rows[cursor];
+    if (sourceIds.has(candidate.clientId) || references.get(candidate.clientId) !== summary) continue;
+    if (placeholders.has(candidate.clientId)) continue;
+    lastDetailIndex = cursor;
+    if (inlineIndex < 0 && Number.isFinite(time) && Date.parse(candidate.createdAt) > time) {
+      inlineIndex = cursor;
+    }
+  }
+  if (lastDetailIndex >= 0) {
+    if (inlineIndex >= 0) return inlineIndex;
+    let afterDetailIndex = lastDetailIndex + 1;
+    while (afterDetailIndex < current && isLocal(rows[afterDetailIndex])) {
+      afterDetailIndex++;
+    }
+    return afterDetailIndex;
+  }
+  return startIndex;
+}
+
+function findWorkPlacementIndex<T extends HistoryMessageSource>({
+  rows,
+  current,
+  minIndex,
+  localUserMinIndex,
+  time,
+  laterLiveRows,
+  hasLaterWorkRow,
+  preserveInline,
+  isLocal,
+  isEphemeral,
+  sourceIds,
+  references,
+  placeholders,
+  expanded,
+}: {
+  rows: readonly T[];
+  current: number;
+  minIndex: number;
+  localUserMinIndex: number;
+  time: number;
+  laterLiveRows: readonly T[];
+  hasLaterWorkRow: boolean;
+  preserveInline: boolean;
+  isLocal: (row: T) => boolean;
+  isEphemeral: (row: T) => boolean;
+  sourceIds: ReadonlySet<string>;
+  references: ReadonlyMap<string, HistoryWorkSummary>;
+  placeholders: ReadonlySet<string>;
+  expanded: ReadonlySet<string>;
+}): number {
+  if (!preserveInline) {
+    return rows.findIndex((item, index) => {
+      if (index <= minIndex || index >= current || sourceIds.has(item.clientId)) return false;
+      const summary = references.get(item.clientId);
+      return summary !== undefined && !expanded.has(summary.key) && time < summary.endedAtMs;
+    });
+  }
+  if (laterLiveRows.length > 0) {
+    const visitedMatches = new Set<string>();
+    for (let index = Math.max(0, localUserMinIndex + 1); index < current; index++) {
+      const item = rows[index];
+      if (sourceIds.has(item.clientId)) continue;
+      const summary = references.get(item.clientId);
+      if (!summary || visitedMatches.has(summary.key)) continue;
+      visitedMatches.add(summary.key);
+      if (!laterLiveRows.some((later) => summaryMatchesLiveRow(summary, later))) continue;
+      const placed = findInlinePlacementInSummary({
+        rows,
+        startIndex: index,
+        current,
+        time,
+        summary,
+        isLocal,
+        sourceIds,
+        references,
+        placeholders,
+      });
+      if (placed >= 0) return placed;
+    }
+  }
+  let contiguousWorkSummaryKey: string | undefined;
+  for (let index = current - 1; index > minIndex; index--) {
+    const item = rows[index];
+    if (sourceIds.has(item.clientId)) continue;
+    const summary = references.get(item.clientId);
+    if (summary) {
+      contiguousWorkSummaryKey = summary.key;
+      break;
+    }
+    if (!isEphemeral(item)) break;
+  }
+  const visitedSummaries = new Set<string>();
+  for (let index = minIndex + 1; index < current; index++) {
+    const item = rows[index];
+    if (sourceIds.has(item.clientId)) continue;
+    const summary = references.get(item.clientId);
+    if (!summary || visitedSummaries.has(summary.key)) continue;
+    visitedSummaries.add(summary.key);
+    const timeBeforeEnd = Number.isFinite(time) && time < summary.endedAtMs;
+    const matchesContiguousLaterWork = hasLaterWorkRow && summary.key === contiguousWorkSummaryKey;
+    if (!timeBeforeEnd && !matchesContiguousLaterWork) continue;
+    const placed = findInlinePlacementInSummary({
+      rows,
+      startIndex: index,
+      current,
+      time,
+      summary,
+      isLocal,
+      sourceIds,
+      references,
+      placeholders,
+    });
+    if (placed >= 0) return placed;
+  }
+  return -1;
 }
