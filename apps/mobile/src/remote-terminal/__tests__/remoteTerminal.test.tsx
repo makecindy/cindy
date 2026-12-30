@@ -624,9 +624,124 @@ describe('RemoteTerminalScreen', () => {
       hasMore: false, droppedBytes: 10, exit: null,
     }));
     await pushOutput(sessionId, cursor + 1, '[live]', 'gen-2');
-    expect(renderedRows()[0]?.textContent).toBe(cursor ? '[new][live]' : '[live]');
+    expect(Array.from(renderedRows(), (row) => row.textContent)).toEqual([
+      '— remoteTerminal.closedIdle —',
+      cursor ? '[new][live]' : '[live]',
+    ]);
     expect(readsBeforeOldReply).toEqual(cursor ? ['gen-1', 'gen-2'] : ['gen-1']);
     expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'ping')).toBe(false);
+  });
+
+  it('preserves previous output, resets input mode, and shows idle closure notice when reconnect gets a new terminal', async () => {
+    const sessionId = 'term_bg_replaced';
+    await mountRunningSession(sessionId);
+    await pushOutput(sessionId, 1, '$ npm run build\r\n\x1b[?2004h\x1b[31mstep 1 of 9\r\n');
+
+    mocks.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockResolvedValueOnce(replacementTerminal(sessionId, 1))
+      .mockResolvedValueOnce({
+        version: 1,
+        sessionId,
+        generation: 'gen-2',
+        cursor: 1,
+        chunks: [{ seq: 1, data: 'fresh$ ' }],
+        resetRequired: false,
+        truncated: false,
+        hasMore: false,
+        droppedBytes: 0,
+        exit: null,
+      });
+
+    await disconnectHost();
+    await act(async () => {});
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('step 1 of 9');
+    expect(text).toContain('remoteTerminal.closedIdle');
+    expect(text).toContain('fresh$');
+
+    mocks.clipboardText = 'echo one\necho two';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it('appends idle notice and replacement output after the last row even when CSI A moved the cursor upward', async () => {
+    const sessionId = 'term_bg_cursor_up';
+    await mountRunningSession(sessionId);
+    await pushOutput(sessionId, 1, 'line one\r\nline two\r\nline three\x1b[2A');
+
+    mocks.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockResolvedValueOnce(replacementTerminal(sessionId, 1))
+      .mockResolvedValueOnce({
+        version: 1,
+        sessionId,
+        generation: 'gen-2',
+        cursor: 1,
+        chunks: [{ seq: 1, data: 'fresh$ ' }],
+        resetRequired: false,
+        truncated: false,
+        hasMore: false,
+        droppedBytes: 0,
+        exit: null,
+      });
+
+    await disconnectHost();
+    await act(async () => {});
+
+    expect(Array.from(renderedRows(), (row) => row.textContent)).toEqual([
+      'line one',
+      'line two',
+      'line three',
+      '— remoteTerminal.closedIdle —',
+      'fresh$ ',
+    ]);
+  });
+
+  it('keeps original output without idle notice when reattaching to the same terminal', async () => {
+    const sessionId = 'term_bg_reattach';
+    await mountRunningSession(sessionId);
+    await pushOutput(sessionId, 1, '$ npm run build\r\nstep 1 of 9\r\n');
+
+    mocks.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockResolvedValueOnce({
+        version: 1,
+        sessionId,
+        generation: 'gen-1',
+        shellId: 'zsh',
+        shellDisplayName: 'zsh',
+        pid: 1012,
+        cwd: '/work/app',
+        cols: 80,
+        rows: 24,
+        cursor: 2,
+        status: 'running',
+        exit: null,
+        reattached: true,
+      })
+      .mockResolvedValueOnce({
+        version: 1,
+        sessionId,
+        generation: 'gen-1',
+        cursor: 2,
+        chunks: [{ seq: 2, data: 'step 2 of 9\r\n' }],
+        resetRequired: false,
+        truncated: false,
+        hasMore: false,
+        droppedBytes: 0,
+        exit: null,
+      });
+
+    await disconnectHost();
+    await act(async () => {});
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('step 1 of 9');
+    expect(text).toContain('step 2 of 9');
+    expect(text).not.toContain('remoteTerminal.closedIdle');
   });
 
   it.each(['status', 'open'])('keeps reconnecting when the old terminal closes during %s', async (op) => {

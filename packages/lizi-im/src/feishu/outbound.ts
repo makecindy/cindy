@@ -1830,11 +1830,14 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void },
+  opts?: {
+    threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void;
+    expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
+  },
 ): Promise<FeishuSendFileResult> {
   try {
     const send = (target: SendTarget) =>
-      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
+      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent, opts?.expectedFileIdentity);
     const replyToMessageId = opts?.replyToMessageId;
     if (replyToMessageId) {
       return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
@@ -2437,6 +2440,7 @@ async function sendFileToTarget(
   displayName?: string,
   asDocument = false,
   assertCurrent?: () => void,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -2451,6 +2455,8 @@ async function sendFileToTarget(
     const stat = await handle.stat({ bigint: true });
     const identity = { dev: String(stat.dev), ino: String(stat.ino) };
     const realPath = await attestedRealPath(handle.fd, identity);
+    if (expectedFileIdentity && (stat.dev !== expectedFileIdentity.dev || stat.ino !== expectedFileIdentity.ino ||
+        fs.realpathSync(absPath) !== expectedFileIdentity.realPath)) return { ok: false, reason: 'FILE_ACCESS_DENIED' };
     assertCurrent?.();
     ensureClient();
     let bytes: Buffer | undefined;

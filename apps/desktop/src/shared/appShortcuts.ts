@@ -289,9 +289,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     yieldsToUserBindings: true,
     platforms: ['darwin', 'win32', 'linux'],
     linuxX11Only: true,
-    getDefaultCombos: (platform) => platform === 'win32' || platform === 'darwin'
-      ? [modCombo('KeyC', platform, { alt: true })]
-      : [],
+    getDefaultCombos: (platform) => platform === 'win32' ? [modCombo('KeyC', platform, { alt: true })] : [],
   },
   {
     id: 'region-screenshot',
