@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
     "SERVICE_UPDATE": "Build desktop dan layanan latar belakang berbeda. Instal build yang sama untuk wilayah yang sama, lalu buka kembali Cindy.",
-    "WRITER_RESTART_REQUIRED": "Peralihan sudah dimulai. Mulai ulang komputer ini satu kali, lalu buka Cindy terlebih dahulu. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
+    "WRITER_RESTART_REQUIRED": "Peralihan sudah dimulai. Mulai ulang komputer ini satu kali, lalu buka Cindy terlebih dahulu. Pembukaan pertama bisa memakan waktu satu atau dua menit tanpa menampilkan jendela, jadi jangan membuka Cindy berulang kali. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
     "HOST_RESTART_REQUIRED": "Layanan latar belakang Cindy tidak dapat dimulai dan komputer perlu dimulai ulang satu kali. Setelah itu, buka Cindy lagi. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",

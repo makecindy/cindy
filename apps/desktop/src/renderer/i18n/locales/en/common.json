@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
     "SERVICE_UPDATE": "Desktop and the background service have different builds. Install matching builds for the same region, then reopen Cindy.",
-    "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy first. If you already restarted, send the code below to support instead of restarting again.",
+    "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy first. The first launch can take a minute or two with no window showing, so don’t open Cindy again while you wait. If you already restarted, send the code below to support instead of restarting again.",
     "HOST_RESTART_REQUIRED": "The Cindy background service couldn’t start and needs a computer restart. Restart once, then open Cindy again. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",

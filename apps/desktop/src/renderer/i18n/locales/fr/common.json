@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",
     "SERVICE_UPDATE": "Le bureau et le service en arrière-plan ont des versions différentes. Installez la même version pour la même région, puis rouvrez Cindy.",
-    "WRITER_RESTART_REQUIRED": "Le passage a commencé. Redémarrez cet ordinateur une fois, puis ouvrez d’abord Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
+    "WRITER_RESTART_REQUIRED": "Le passage a commencé. Redémarrez cet ordinateur une fois, puis ouvrez d’abord Cindy. La première ouverture peut prendre une à deux minutes sans qu’aucune fenêtre ne s’affiche ; n’ouvrez pas Cindy une deuxième fois. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
     "HOST_RESTART_REQUIRED": "Le service d’arrière-plan de Cindy n’a pas pu démarrer : il faut redémarrer l’ordinateur une fois. Rouvrez ensuite Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",

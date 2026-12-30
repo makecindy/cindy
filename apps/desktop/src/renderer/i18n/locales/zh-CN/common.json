@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
     "SERVICE_UPDATE": "桌面版与后台服务的版本不一致。请将两者更新到同一区域的同一构建版本，再打开 Cindy。",
-    "WRITER_RESTART_REQUIRED": "切换已经开始。请重启这台电脑一次，重启后先打开 Cindy。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
+    "WRITER_RESTART_REQUIRED": "切换已经开始。请重启这台电脑一次，重启后先打开 Cindy。第一次打开可能要等一两分钟，期间看不到窗口，请不要重复打开。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
     "HOST_RESTART_REQUIRED": "Cindy 后台服务这次没能启动，需要重启一次电脑。请重启后再打开 Cindy。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
