@@ -2864,7 +2864,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } as WebSocket.ClientOptions)),
   };
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
-    enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
+    enabled: () => current() && deps.canRegister() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
   const agentNetSharing = agentNet ? agentNetNodeSharingView(agentNet) : null;
   let canStartOnSession: (peer: string) => boolean = () => false;
@@ -3843,7 +3843,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off');
-      if (!setupWindows.size) client.stop();
+      if (!setupWindows.size) {
+        client.stop();
+        agentNet?.close();
+      }
       releaseAppsInBackground();
     } else {
       client.start();
@@ -4605,6 +4608,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           handlePeerPresence(snap);
         }
       }
+    },
+    syncRegistrationState() {
+      sync();
     },
     setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
       const previousConnectionIssue = effectiveConnectionIssue();
