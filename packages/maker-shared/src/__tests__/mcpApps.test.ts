@@ -540,6 +540,7 @@ it('gates ui/message in the sandbox wrapper on browser userActivation with a sin
   receive({ source: window, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {} } });
   posted.length = 0;
 
+  page({ type: 'cindy:resource-activation' });
   page({ type: 'cindy:resource-interaction' });
   page(send(1));
   expect(posted).toEqual([]);
@@ -584,7 +585,7 @@ it('gates ui/message in the sandbox wrapper on browser userActivation with a sin
   page(send(11));
   expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11]);
 
-  page({ type: 'cindy:resource-interaction' });
+  page({ type: 'cindy:resource-activation' });
   userActivation.isActive = false;
   now += 6_000;
   page(send(12));
@@ -593,4 +594,60 @@ it('gates ui/message in the sandbox wrapper on browser userActivation with a sin
   expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
     jsonrpc: '2.0', id: 13, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
   }, origin);
+});
+
+it('reports trusted non-repeating interactions from data-cindy-runtime and reinstalls after document.open', () => {
+  const prepared = withHostAppSdk('<!doctype html><head></head><body>App</body>', sdkUrl);
+  const match = prepared.match(/<script data-cindy-runtime>([\s\S]*?)<\/script>/);
+  expect(match).toBeTruthy();
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
+  const postMessage = vi.fn();
+  const windowObj = {
+    parent: { postMessage },
+    addEventListener: (name: string, fn: (event: unknown) => void) => {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+    },
+    removeEventListener: vi.fn(),
+  };
+  class FakeForm {
+    get method() { return 'get'; }
+    submit() {}
+  }
+  class FakeDocument {
+    open() { listeners.clear(); return this; }
+    write() {}
+    writeln() {}
+  }
+  const doc = new FakeDocument();
+  new Script(match![1]).runInNewContext({
+    window: windowObj,
+    document: doc,
+    Document: FakeDocument,
+    HTMLFormElement: FakeForm,
+  });
+  const emit = (type: string, event: { isTrusted: boolean; repeat?: boolean }) => {
+    for (const fn of listeners.get(type) ?? []) fn(event);
+  };
+  emit('pointerdown', { isTrusted: false });
+  emit('pointerup', { isTrusted: true, repeat: true });
+  emit('keydown', { isTrusted: true, repeat: true });
+  expect(postMessage).not.toHaveBeenCalled();
+
+  emit('pointerdown', { isTrusted: true });
+  emit('pointerup', { isTrusted: true });
+  emit('touchend', { isTrusted: true });
+  emit('keydown', { isTrusted: true, repeat: false });
+  expect(postMessage.mock.calls).toEqual([
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+  ]);
+
+  postMessage.mockClear();
+  doc.open();
+  emit('pointerup', { isTrusted: true });
+  expect(postMessage.mock.calls).toEqual([[{ type: 'cindy:resource-activation' }, '*']]);
 });

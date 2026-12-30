@@ -121,6 +121,10 @@ window.addEventListener('message',event=>{
   localNotice('${mcpAppSandboxNotice.resourceLoaded}');
   return;
  }
+ if(message?.type==='cindy:resource-activation'){
+  if(!windowPaused&&navigator.userActivation?.isActive)messageGrantUntil=performance.now()+10000;
+  return;
+ }
  if(message?.type==='cindy:resource-interaction'){
   if(!windowPaused&&navigator.userActivation?.isActive){
    messageGrantUntil=performance.now()+10000;

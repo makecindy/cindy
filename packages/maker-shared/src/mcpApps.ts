@@ -365,7 +365,7 @@ window.addEventListener('message',event=>{
   if(message?.type==='cindy:resource-presented'){
    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
   }
-  if(message?.type==='cindy:resource-interaction'){
+  if(message?.type==='cindy:resource-activation'||message?.type==='cindy:resource-interaction'){
    const now=typeof performance==='object'?performance.now():Date.now();
    if(typeof navigator==='object'&&navigator.userActivation?.isActive)messageGrantUntil=now+10000;
    return;

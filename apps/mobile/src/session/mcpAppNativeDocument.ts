@@ -169,12 +169,6 @@ export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
  document.addEventListener('keyup',schedule);
  document.addEventListener('scroll',schedule,true);
  window.addEventListener('resize',schedule);
- const reportInteraction=event=>{
-  if(event.isTrusted&&!event.repeat)parent.postMessage({type:'cindy:resource-interaction'},'*');
- };
- window.addEventListener('pointerup',reportInteraction,true);
- window.addEventListener('touchend',reportInteraction,true);
- window.addEventListener('keydown',reportInteraction,true);
 })();
 </script>`;
 

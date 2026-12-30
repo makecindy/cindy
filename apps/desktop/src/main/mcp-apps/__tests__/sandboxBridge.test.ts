@@ -842,4 +842,21 @@ it('gates ui/message on browser userActivation with a single-use async grace win
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
     jsonrpc: '2.0', id: 15, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
   }, resourceOrigin);
+
+  f.parent.postMessage.mockClear();
+  page({ type: 'cindy:resource-activation' });
+  page(sendMessage(16));
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14]);
+  f.userActivation.isActive = true;
+  page({ type: 'cindy:resource-activation' });
+  f.userActivation.isActive = false;
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(6_000);
+  page(sendMessage(17));
+  page(sendMessage(18));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14, 17]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 18, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
 });
