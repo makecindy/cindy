@@ -647,6 +647,8 @@ interface PendingReliableMessage {
   bytes: number;
   attempts: number;
   lastSentAt: number;
+  lastWriteMonotonicAt?: number;
+  overtakenByReopen?: boolean;
   sent: boolean;
   enqueuedAt: number;
   relaySigningSession?: object;
@@ -4313,6 +4315,9 @@ export class DeviceLinkClient {
               const resume = this.planReliableSendResume(peer);
               this.commitReliableReceiveReady(env.src, peer);
               this.commitReliableSendResume(env.src, peer, resume);
+              if (resume.duplicateOpen) {
+                this.markPendingOvertakenByReopen(peer, p.linkOpenRetry?.firstWriteMonotonicAt());
+              }
               if (
                 Array.isArray(accepted?.capabilities)
                 && accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM)
@@ -5743,6 +5748,7 @@ export class DeviceLinkClient {
     }
     pending.attempts++;
     pending.lastSentAt = Date.now();
+    pending.lastWriteMonotonicAt = this.monotonicNow();
     if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
       this.checkDirectAckProgress(pending.envelope.dst!, peer, pending);
     }
@@ -7574,6 +7580,16 @@ export class DeviceLinkClient {
     this.sendConfirmedGapHead(dst, peer, repair.throughSeq);
   }
 
+  private markPendingOvertakenByReopen(peer: PeerTransportState, openWrittenAt: number | undefined): void {
+    if (openWrittenAt === undefined || this.timing.transportMaxRetryAttempts <= 1) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.sent && pending.path === 'relay' && pending.attempts === 1
+        && pending.lastWriteMonotonicAt !== undefined && pending.lastWriteMonotonicAt <= openWrittenAt) {
+        pending.overtakenByReopen = true;
+      }
+    }
+  }
+
   private sendConfirmedGapHead(dst: string, peer: PeerTransportState, throughSeq: number): void {
     peer.confirmedGapRepair = null;
     const head = peer.pending.values().next().value;
@@ -7960,9 +7976,10 @@ export class DeviceLinkClient {
   }
 
   private reliableMessageRetryDelayMs(peer: PeerTransportState, pending: PendingReliableMessage): number {
+    const scaledBytes = pending.overtakenByReopen && pending.attempts === 1 ? 1 : pending.bytes;
     const sizeIntervals = Math.min(
       RELIABLE_RETRY_MAX_SIZE_INTERVALS,
-      Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
+      Math.ceil(scaledBytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
     );
     return pending.path === 'direct'
       ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
@@ -7971,7 +7988,7 @@ export class DeviceLinkClient {
         this.timing.transportRetryIntervalMs,
         sizeIntervals,
         pending.attempts,
-        pending.bytes,
+        scaledBytes,
       );
   }
 
@@ -8833,6 +8850,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.attempts = 0;
   pending.lastSentAt = 0;
+  pending.overtakenByReopen = undefined;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
   pending.ackTimingUnusable = undefined;
