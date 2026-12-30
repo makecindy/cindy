@@ -2905,7 +2905,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     item: AgentInputQueuedMessage;
     messageIds?: readonly string[];
   }): Promise<void> {
-    if (checkEnvMode() !== 'on' || !isOrcaPeerDeliveryItem(params.item)) return;
+    if ((!checkEnabled() && checkEnvMode() !== 'on') || !isOrcaPeerDeliveryItem(params.item)) return;
     const rawIds =
       params.messageIds !== undefined
         ? params.messageIds
@@ -2980,7 +2980,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     item: AgentInputQueuedMessage;
     errorCode?: string;
   }): Promise<void> {
-    if (checkEnvMode() !== 'on' || isOrcaPeerDeliveryItem(params.item)) return;
+    if ((!checkEnabled() && checkEnvMode() !== 'on') || isOrcaPeerDeliveryItem(params.item)) return;
     const reviewClientId = resolveOrcaReviewNoticeClientId(params.item);
     if (!reviewClientId) return;
     const reviewRef = parseReviewNoticeClientId(reviewClientId);
