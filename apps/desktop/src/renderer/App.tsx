@@ -128,6 +128,7 @@ import {
   subscribeProviderModelMemory,
 } from '@/state/providerModelMemory';
 import {
+  applyHostAgentDeviceModelMemory,
   subscribeAgentDeviceModelMemory,
 } from '@/state/agentDeviceModelMemory';
 import {
@@ -243,10 +244,12 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
   else inFlightHostDefaultsRefreshCount += 1;
   try {
     let snapshot: Record<string, unknown>;
+    let preImportSignature: string | null = null;
     if (needsImport) {
       const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
       if (!built) return false;
-      lastHostDefaultsPayloadSignature = serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>);
+      preImportSignature = serializeHostDefaultsPayload(built.payload as unknown as Record<string, unknown>);
+      lastHostDefaultsPayloadSignature = preImportSignature;
       snapshot = await hostApi.importFromWindow(built.payload as unknown as Record<string, unknown>);
     } else {
       snapshot = await hostApi.getSnapshot();
@@ -254,7 +257,10 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
     if (!isDataOwnerPushStampCurrent(stamp)) return false;
     if (needsImport) {
       hostDefaultsHydratedKey = key;
-      if (hostDefaultsLocalDirtySeq !== dirtyAtStart) {
+      const postImportSignature = computeCurrentHostDefaultsSignature(owner);
+      if (hostDefaultsLocalDirtySeq !== dirtyAtStart
+        && postImportSignature !== null
+        && postImportSignature !== preImportSignature) {
         syncNewMakerPrefs();
         return true;
       }
@@ -264,6 +270,7 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
     applyingHostDefaults = true;
     try {
       applyHostProviderModelMemory(owner.dataOwnerId, snapshot.providerModelMemory);
+      applyHostAgentDeviceModelMemory(owner.dataOwnerId, snapshot.agentDeviceModelMemory);
       applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, snapshot);
     } finally {
       applyingHostDefaults = false;
@@ -279,10 +286,10 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
   }
 }
 
-function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
+function syncNewMakerPrefs(appDefaultModelRequestId?: string, fromLocalEdit = false) {
   const owner = getDataOwnerGeneration();
   const isHostMode = window.electronAPI?.hostClientMode === true && Boolean(window.electronAPI.hostNewMakerDefaults);
-  if (isHostMode) noteLocalDefaultsMutationIfChanged();
+  if (isHostMode && fromLocalEdit) noteLocalDefaultsMutationIfChanged();
   if (!canSendHostDefaultsSync(owner)) return;
   const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
   if (!draft) return;
@@ -400,7 +407,7 @@ export function App() {
     makerChatStore.initGlobalListeners();
 
     syncNewMakerPrefs();
-    return subscribeDraft(syncNewMakerPrefs);
+    return subscribeDraft(() => syncNewMakerPrefs(undefined, true));
   }, []);
 
   useEffect(() => {
@@ -462,15 +469,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const sync = () => {
+    const sync = (fromLocalEdit = false) => {
       if (canSendHostDefaultsSync(getDataOwnerGeneration())) {
         window.electronAPI.syncProviderModelMemory(snapshotForSeed());
       }
-      syncNewMakerPrefs();
+      syncNewMakerPrefs(undefined, fromLocalEdit);
     };
-    sync();
-    const offLocal = subscribeProviderModelMemory(sync);
-    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs());
+    sync(false);
+    const offLocal = subscribeProviderModelMemory(() => sync(true));
+    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs(undefined, true));
     return () => {
       offLocal();
       offRemote();

@@ -8,6 +8,7 @@ import {
   accessHostModelFavorites,
   isModelFavoritesHostSynced,
   readDurableModelFavorites,
+  recordHostConfirmedFavorites,
   replaceModelFavoritesFromHost,
   runSerializedHostFavoriteOp,
   setModelFavoritesHostSynced,
@@ -36,6 +37,7 @@ export function syncHostModelFavoritesForActiveOwner(forceImport: boolean): Prom
         items = (await hostApi.get()) as ModelFavoriteItem[];
       }
       if (!isDataOwnerPushStampCurrent(stamp)) return false;
+      recordHostConfirmedFavorites(owner.dataOwnerId, owner.generation, items);
       if (needsImport) setModelFavoritesHostSynced(owner.dataOwnerId, true, owner.generation);
       if (!isLatest()) return true;
       replaceModelFavoritesFromHost(owner.dataOwnerId, items);

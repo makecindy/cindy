@@ -397,6 +397,25 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   emit();
 }
 
+export function applyHostAgentDeviceModelMemory(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  const next = sanitize(raw);
+  const current = load();
+  if (JSON.stringify(current) === JSON.stringify(next)) return;
+  const key = storageKey();
+  if (typeof window !== 'undefined') {
+    try {
+      if (Object.keys(next).length === 0) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+    }
+  }
+  pendingOpsByStorageKey.delete(key);
+  cache = next;
+  emit();
+}
+
 export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;

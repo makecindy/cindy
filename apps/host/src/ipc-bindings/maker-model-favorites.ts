@@ -1,4 +1,7 @@
-import type { RemoteModelFavorite } from '@cindy/device-link';
+import {
+  PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH,
+  type RemoteModelFavorite,
+} from '@cindy/device-link';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import {
@@ -48,16 +51,17 @@ export function makerModelFavoritesIpcBindings(
     if (!isCurrent(ctx)) throwIpcError('OWNER_CHANGED', 'Active account changed');
     deps.assertWritable();
   };
+  const localMaxProviderIdLength = { maxProviderIdLength: PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH };
   return {
     'maker:model-favorites:apply': async ([mutation], ctx) => {
       assertWrite(ctx);
-      const result = await applyHostModelFavorite(mutation, () => assertWrite(ctx));
+      const result = await applyHostModelFavorite(mutation, () => assertWrite(ctx), localMaxProviderIdLength);
       if (isCurrent(ctx)) deps.broadcastModelFavoritesChanged();
       return result;
     },
     'maker:model-favorites:get': async (_args, ctx) => {
       if (!isCurrent(ctx)) throwIpcError('OWNER_CHANGED', 'Active account changed');
-      return getHostModelFavorites();
+      return getHostModelFavorites(localMaxProviderIdLength);
     },
     'maker:model-favorites:import-window': async ([items], ctx) => {
       if (!isCurrent(ctx)) throwIpcError('OWNER_CHANGED', 'Active account changed');

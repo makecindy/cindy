@@ -277,6 +277,59 @@ test('remote agent switch after desktop import updates selectedAppDefaultRoute s
   assert.equal(snap.selectedAppDefaultRoute?.model, 'gpt-5-4');
 });
 
+test('long provider-share favorites survive local desktop IPC while device-link default keeps 512-char wire cap', async t => {
+  t.after(async () => {
+    await resetOwner('owner-alpha');
+  });
+  await resetOwner('owner-alpha');
+
+  const longProviderId = `share:${'a'.repeat(700)}`;
+  const bindings = makerModelFavoritesIpcBindings({
+    assertWritable: () => {},
+    broadcastModelFavoritesChanged: () => {},
+  });
+  const imported = await bindings['maker:model-favorites:import-window']!([[
+    { uid: 'fav-1', providerId: longProviderId, modelId: 'claude-opus-4-8', agent: 'cc', effort: 'high' },
+    { uid: 'fav-2', providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agent: 'cc' },
+  ]], {} as never) as Array<{ providerId: string }>;
+  assert.equal(imported.length, 2);
+  assert.equal(imported[0]?.providerId, longProviderId);
+
+  const localGet = await bindings['maker:model-favorites:get']!([], {} as never) as Array<{ providerId: string }>;
+  assert.equal(localGet.length, 2);
+  assert.equal(localGet[0]?.providerId, longProviderId);
+
+  const wireGet = await getHostModelFavorites();
+  assert.deepEqual(wireGet.map(item => item.providerId), ['anthropic']);
+});
+
+test('non-expanded model group after ACP selection falls back to local built-in default route instead of clearing it', async t => {
+  t.after(async () => {
+    await resetOwner('owner-alpha');
+  });
+  await resetOwner('owner-alpha');
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedPluginEngine: { providerId: 'acp-plugin:cindy-codex-acp:codex', modelId: 'gpt-5-4' },
+    selectedAppDefaultRoute: { harness: 'acp', providerId: 'acp-plugin:cindy-codex-acp:codex', model: 'gpt-5-4', fastMode: false },
+    lastByVendor: {
+      cc: { model: 'claude-opus-4-8', effort: 'high', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+    worktreeEnabled: true,
+  });
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'group-local' },
+  });
+  const snap = await getHostNewMakerDraftSnapshot();
+  assert.equal(snap.selectedPluginEngine, undefined);
+  assert.equal(snap.selectedAppDefaultRoute?.harness, 'claude');
+  assert.equal(snap.selectedAppDefaultRoute?.model, 'claude-opus-4-8');
+  assert.equal(snap.selectedAppDefaultRoute?.modelGroup, 'group-local');
+});
+
 test('switching accounts isolates favorites and defaults with zero cross-account leakage', async t => {
   t.after(async () => {
     await resetOwner('owner-beta');

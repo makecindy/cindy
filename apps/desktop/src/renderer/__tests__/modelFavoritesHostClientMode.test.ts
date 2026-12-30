@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as favs from '@/state/modelFavorites';
 import * as draft from '@/state/newMakerDraft';
 import * as memory from '@/state/providerModelMemory';
+import * as deviceMemory from '@/state/agentDeviceModelMemory';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
@@ -28,12 +29,14 @@ beforeEach(() => {
   favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
+  deviceMemory.__resetForTest();
 });
 
 afterEach(() => {
   favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
+  deviceMemory.__resetForTest();
 });
 
 describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
@@ -203,6 +206,63 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(draft.getDraft().agentDeviceId).toBeNull();
     expect(draft.getDraft().remoteModelChoice).toBeUndefined();
     expect(draft.getDraft().vendor).toBe('cc');
+
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    deviceMemory.applyHostAgentDeviceModelMemory('owner-a', {
+      'peer-mac-1': {
+        'codex:openai': {
+          effortByModel: { 'gpt-5-4': 'max' },
+          fastByModel: { 'gpt-5-4': true },
+          thinkingByModel: { 'gpt-5-4': true },
+        },
+      },
+    });
+    expect(deviceMemory.snapshotAllAgentDeviceModelMemoryForOwner('owner-a')?.['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4']).toBe('max');
+    deviceMemory.applyHostAgentDeviceModelMemory('owner-b', {});
+    expect(deviceMemory.snapshotAllAgentDeviceModelMemoryForOwner('owner-a')?.['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4']).toBe('max');
+  });
+
+  it('reconciles optimistic local UID to Host-assigned UID before executing a dependent remove mutation', async () => {
+    let hostItems: favs.ModelFavoriteItem[] = [];
+    let releaseAdd: (() => void) | null = null;
+    const seenExpectedUids: string[] = [];
+    const hostModelFavorites = {
+      get: vi.fn(async () => hostItems),
+      importFromWindow: vi.fn(async () => hostItems),
+      apply: vi.fn(async (mutation: { kind: string; item?: favs.ModelFavoriteConfig; expected?: favs.ModelFavoriteItem }) => {
+        if (mutation.kind === 'add' && mutation.item) {
+          await new Promise<void>(resolve => { releaseAdd = resolve; });
+          hostItems = [{ uid: 'fav-99', ...mutation.item }];
+          return hostItems;
+        }
+        if (mutation.kind === 'remove' && mutation.expected) {
+          seenExpectedUids.push(mutation.expected.uid);
+          const match = hostItems.find(item => item.uid === mutation.expected!.uid);
+          if (!match) throw new Error('PRECONDITION_FAILED');
+          hostItems = hostItems.filter(item => item.uid !== match.uid);
+          return hostItems;
+        }
+        return hostItems;
+      }),
+      onChanged: vi.fn(() => () => {}),
+    };
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      electronAPI: { hostClientMode: true, hostModelFavorites },
+    });
+
+    favs.setModelFavoritesOwner('owner-a');
+    favs.replaceModelFavoritesFromHost('owner-a', []);
+    favs.setModelFavoritesHostSynced('owner-a', true);
+
+    const optimisticUid = favs.addModelFavorite({ providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc', effort: 'high' });
+    expect(optimisticUid).toBe('fav-1');
+    await vi.waitFor(() => expect(releaseAdd).not.toBeNull());
+
+    favs.removeModelFavorite(optimisticUid);
+    releaseAdd!();
+    await vi.waitFor(() => expect(seenExpectedUids).toEqual(['fav-99']));
+    expect(favs.listModelFavorites()).toEqual([]);
   });
 
   it('preserves both back-to-back pre-import favorite mutations when a second op queues during importFromWindow', async () => {

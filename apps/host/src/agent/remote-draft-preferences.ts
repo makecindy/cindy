@@ -422,7 +422,24 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
           if (!isExpandedModelGroupId(modelGroup.id)) {
             delete next.selectedPluginEngine;
             if (next.selectedAppDefaultRoute?.harness === 'acp') {
-              if (next.selectedRoute) next.selectedAppDefaultRoute = { ...next.selectedRoute, modelGroup: modelGroup.id };
+              let fallback = next.selectedRoute;
+              if (!fallback) {
+                const ordered: Array<'cc' | 'codex' | 'pi'> = ['cc', 'codex', 'pi'];
+                const chosenVendor = ordered.find(v => next.modelChosenByVendor?.[v] && next.lastByVendor[v]?.model)
+                  ?? ordered.find(v => next.lastByVendor[v]?.model);
+                const prefs = chosenVendor ? next.lastByVendor[chosenVendor] : undefined;
+                if (chosenVendor && prefs?.model) {
+                  fallback = normalizeBuiltInRoute({
+                    harness: chosenVendor === 'cc' ? 'claude' : chosenVendor,
+                    model: prefs.model,
+                    providerId: prefs.providerId ?? null,
+                    effort: prefs.effort,
+                    fastMode: next.fastModeByModel[prefs.model],
+                  });
+                  if (fallback) next.selectedRoute = fallback;
+                }
+              }
+              if (fallback) next.selectedAppDefaultRoute = { ...fallback, modelGroup: modelGroup.id };
               else delete next.selectedAppDefaultRoute;
             }
           }

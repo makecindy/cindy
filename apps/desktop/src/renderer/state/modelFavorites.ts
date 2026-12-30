@@ -46,8 +46,32 @@ const UID_PREFIX = 'fav-';
 
 let activeDataOwnerId: string | null = null;
 let hostSyncedOwnerKey: string | null = null;
+let hostConfirmedFavorites: { ownerKey: string; items: readonly ModelFavoriteItem[] } | null = null;
 let hostFavoriteOpChain: Promise<void> = Promise.resolve();
 let hostFavoriteOpSeq = 0;
+
+export function recordHostConfirmedFavorites(
+  ownerId: string | null,
+  ownerGeneration: number,
+  items: readonly ModelFavoriteItem[],
+): void {
+  const key = ownerStampKey(ownerId, ownerGeneration);
+  if (!key) return;
+  hostConfirmedFavorites = { ownerKey: key, items };
+}
+
+function resolveConfirmedExpectedItem(
+  stamp: { dataOwnerId: string | null; ownerGeneration: number },
+  expected: ModelFavoriteItem,
+): ModelFavoriteItem {
+  const key = ownerStampKey(stamp.dataOwnerId, stamp.ownerGeneration);
+  if (!key || !hostConfirmedFavorites || hostConfirmedFavorites.ownerKey !== key) return expected;
+  const byUid = hostConfirmedFavorites.items.find(item => item.uid === expected.uid);
+  if (byUid && sameModelFavorite(byUid, expected)) return byUid;
+  const identity = modelConfigCopyIdentity(expected);
+  const byIdentity = hostConfirmedFavorites.items.find(item => modelConfigCopyIdentity(item) === identity);
+  return byIdentity ?? expected;
+}
 
 function normalizeOwnerId(ownerId: string | null): string | null {
   return typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
@@ -97,24 +121,35 @@ function enqueueHostFavoriteMutation(
     if (!api || !isOwnerStampStillCurrent(stamp)) return;
     if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) {
       try {
-        await api.importFromWindow(preMutationLocalItems);
+        const imported = (await api.importFromWindow(preMutationLocalItems)) as ModelFavoriteItem[];
         if (!isOwnerStampStillCurrent(stamp)) return;
+        recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, imported);
         setModelFavoritesHostSynced(stamp.dataOwnerId, true, stamp.ownerGeneration);
       } catch {
         return;
       }
     }
     if (!isOwnerStampStillCurrent(stamp)) return;
+    const resolvedMutation: ModelFavoriteMutation = mutation.kind === 'add'
+      ? mutation
+      : {
+          ...mutation,
+          expected: resolveConfirmedExpectedItem(stamp, mutation.expected as ModelFavoriteItem),
+        };
     try {
-      const items = await api.apply(mutation);
-      if (!isOwnerStampStillCurrent(stamp) || !isLatest()) return;
-      replaceModelFavoritesFromHost(stamp.dataOwnerId, items as ModelFavoriteItem[]);
+      const items = (await api.apply(resolvedMutation)) as ModelFavoriteItem[];
+      if (!isOwnerStampStillCurrent(stamp)) return;
+      recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, items);
+      if (!isLatest()) return;
+      replaceModelFavoritesFromHost(stamp.dataOwnerId, items);
     } catch {
       if (!isModelFavoritesHostSynced(stamp.dataOwnerId, stamp.ownerGeneration)) return;
       try {
-        const refreshed = await api.get();
-        if (!isOwnerStampStillCurrent(stamp) || !isLatest()) return;
-        replaceModelFavoritesFromHost(stamp.dataOwnerId, refreshed as ModelFavoriteItem[]);
+        const refreshed = (await api.get()) as ModelFavoriteItem[];
+        if (!isOwnerStampStillCurrent(stamp)) return;
+        recordHostConfirmedFavorites(stamp.dataOwnerId, stamp.ownerGeneration, refreshed);
+        if (!isLatest()) return;
+        replaceModelFavoritesFromHost(stamp.dataOwnerId, refreshed);
       } catch {
       }
     }
@@ -565,6 +600,7 @@ export function setModelFavoritesOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   activeDataOwnerId = normalized;
   hostSyncedOwnerKey = null;
+  hostConfirmedFavorites = null;
   hostFavoriteOpSeq += 1;
   cache = null;
   emit();
@@ -574,6 +610,7 @@ export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;
   hostSyncedOwnerKey = null;
+  hostConfirmedFavorites = null;
   hostFavoriteOpChain = Promise.resolve();
   hostFavoriteOpSeq = 0;
   listeners.clear();

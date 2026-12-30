@@ -94,8 +94,11 @@ function assertScope(scope: string): void {
   }
 }
 
-function projectWireItems(items: readonly RemoteModelFavorite[]): RemoteModelFavorite[] {
-  return items.filter(item => item.providerId.length <= MODEL_FAVORITE_TEXT_MAX_LENGTH);
+function projectItems(
+  items: readonly RemoteModelFavorite[],
+  maxProviderIdLength: number = MODEL_FAVORITE_TEXT_MAX_LENGTH,
+): RemoteModelFavorite[] {
+  return items.filter(item => item.providerId.length <= maxProviderIdLength);
 }
 
 let favoritesQueue: Promise<unknown> = Promise.resolve();
@@ -106,16 +109,19 @@ function serializeFavoritesUpdate<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export async function getHostModelFavorites(): Promise<RemoteModelFavorite[]> {
+export async function getHostModelFavorites(
+  options?: { maxProviderIdLength?: number },
+): Promise<RemoteModelFavorite[]> {
   const scope = currentScope();
   const state = await store.read();
   assertScope(scope);
-  return projectWireItems(state.items);
+  return projectItems(state.items, options?.maxProviderIdLength);
 }
 
 export async function applyHostModelFavorite(
   mutation: unknown,
   assertWritable?: () => void,
+  options?: { maxProviderIdLength?: number },
 ): Promise<RemoteModelFavorite[]> {
   if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
   const scope = currentScope();
@@ -176,7 +182,7 @@ export async function applyHostModelFavorite(
       return { next: updated, result: updated };
     }, assertFence);
     assertScope(scope);
-    return projectWireItems(next.items);
+    return projectItems(next.items, options?.maxProviderIdLength);
   });
 }
 
@@ -193,7 +199,7 @@ export async function importHostModelFavoritesFromWindow(
     const existing = await store.read();
     assertScope(scope);
     if (existing.windowImported) {
-      return { items: projectWireItems(existing.items), changed: false };
+      return { items: projectItems(existing.items, PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH), changed: false };
     }
     const assertFence = () => {
       assertScope(scope);
@@ -206,7 +212,7 @@ export async function importHostModelFavoritesFromWindow(
       return { next: merged.next, result: merged };
     }, assertFence);
     assertScope(scope);
-    return { items: projectWireItems(result.next.items), changed: result.changed };
+    return { items: projectItems(result.next.items, PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH), changed: result.changed };
   });
 }
 
