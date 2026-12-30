@@ -220,7 +220,9 @@ import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
-import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
+import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
+import { toast } from '@/lib/toast';
+import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 
 interface OutletContextShape {
   setRightSidebarSessionId: (id: string | null) => void;
@@ -320,6 +322,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       onStateChanged: vi.fn(noopUnsubscribe),
       onTabHandoff: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
+      sendCommand: vi.fn(async () => 'attached'),
       setContext: vi.fn(async () => {}),
       open: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -722,4 +725,44 @@ describe('MainLayout session notifications across settings routes', () => {
     expect(show).toHaveBeenCalledTimes(2);
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
   });
+});
+
+it('surfaces the tab limit when a returned sidebar command cannot add a file tab in the main window', async () => {
+  const sessionId = 'limit-task';
+  const { api } = await mountDraftRoute({ platform: 'win32', sessionId });
+  const tabs = [
+    { id: 'tab-a', kind: 'file-browser', state: { selectedFilePath: 'drafts/report.pdf' } },
+    ...Array.from({ length: 18 }, (_, index) => ({
+      id: `other-${index}`,
+      kind: 'file-browser',
+      state: { selectedFilePath: `other-${index}.pdf` },
+    })),
+    { id: 'follow-up', kind: 'side-chat', state: { sessionId: 'child' } },
+  ];
+  window.electronAPI.localDb = {
+    rightSidebarTabs: {
+      list: async () => ({ tabs, activeTabId: 'follow-up' }),
+      upsert: vi.fn(async () => ({ ok: true })),
+      setActive: vi.fn(async () => ({ ok: true })),
+    },
+  } as unknown as Window['electronAPI']['localDb'];
+  await act(() => ensureHydrated(sessionId));
+  const onCommandCalls = api.rightSidebarWindow.onCommand.mock.calls as unknown as Array<
+    [(command: RsbWindowCommand) => void]
+  >;
+  const listener = onCommandCalls[0]?.[0];
+  expect(listener).toBeTypeOf('function');
+  const errorSpy = vi.spyOn(toast, 'error');
+  await act(async () => {
+    listener({
+      type: 'open-file-browser',
+      sessionId,
+      relPath: 'reference/report.pdf',
+      targetKind: 'file',
+    });
+  });
+  await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1));
+  expect(String(errorSpy.mock.calls[0][0])).toMatch(/RIGHT_SIDEBAR_TOO_MANY_TABS|tab limit|标签/);
+  expect(getBucket(sessionId).tabs).toEqual(tabs);
+  expect(getBucket(sessionId).activeTabId).toBe('follow-up');
 });
