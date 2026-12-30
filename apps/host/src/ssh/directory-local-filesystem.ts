@@ -222,11 +222,8 @@ function sameLinuxBtrfsFilesystem(
   if (!leftSource.startsWith('/') || !rightSource.startsWith('/')) return true;
   const leftBlock = btrfsBlockDeviceKey(leftSource);
   const rightBlock = btrfsBlockDeviceKey(rightSource);
-  if (leftBlock === null && rightBlock === null) return false;
-  if (leftBlock === null || rightBlock === null) return true;
-  if (leftBlock === rightBlock) return true;
+  if (leftBlock === null || rightBlock === null || leftBlock === rightBlock) return true;
   const deviceUuids = getDeviceUuids();
-  if (deviceUuids.size === 0) return false;
   const leftUuid = deviceUuids.get(leftBlock);
   const rightUuid = deviceUuids.get(rightBlock);
   if (!leftUuid || !rightUuid) return true;

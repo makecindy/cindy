@@ -472,7 +472,8 @@ test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs f
     }
     return readdir(dir, options);
   });
-  t.mock.method(fs, 'statfsSync', () => ({ type: 0x9123683en }));
+  let fsMagic = 0x9123683en;
+  t.mock.method(fs, 'statfsSync', () => ({ type: fsMagic }));
 
   const f = fixture(t);
   const sshPath = path.dirname(f.files.userConfig);
@@ -494,6 +495,7 @@ test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs f
     ['/tmp/profile', 256n],
   ]);
   const blockDevices = new Map();
+  let fixedDirDev = null;
   const realpath = fs.realpathSync;
   t.mock.method(fs, 'realpathSync', file => physical.get(file) ?? realpath(file));
   t.mock.method(fs, 'statSync', file => {
@@ -508,7 +510,7 @@ test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs f
     }
     if (!inodes.has(file)) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
     return {
-      dev: file === '/' || file === '/tmp' ? 38n : file === '/home/user/.ssh' ? 45n : 40n,
+      dev: fixedDirDev ?? (file === '/' || file === '/tmp' ? 38n : file === '/home/user/.ssh' ? 45n : 40n),
       ino: inodes.get(file),
       isDirectory: () => true,
       isBlockDevice: () => false,
@@ -521,8 +523,7 @@ test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs f
     '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-ssh rw,subvol=/',
     '',
   ].join('\n');
-  const independent = await checkSshDirectoryLocation(f.options, 'linux');
-  independent.assertCurrent();
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
 
   physical.set(f.profileDir, '/tmp/profile');
   mountinfo = [
@@ -576,6 +577,50 @@ test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs f
   ].join('\n');
   const distinctByUuid = await checkSshDirectoryLocation(f.options, 'linux');
   distinctByUuid.assertCurrent();
+
+  sysfsDirs.clear();
+  sysfsFiles.clear();
+  assert.throws(() => distinctByUuid.assertCurrent(), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/tmp/profile');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '4 1 0:46 /inside /tmp/profile rw,relatime shared:4 - btrfs /dev/fixture-raid-b rw,subvol=/inside',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  sysfsDirs.set('/sys/fs/btrfs', [sharedUuid]);
+  sysfsDirs.set(`/sys/fs/btrfs/${sharedUuid}/devices`, ['sda1']);
+  sysfsFiles.set(`/sys/fs/btrfs/${sharedUuid}/devices/sda1/dev`, '8:1\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+  physical.set(f.profileDir, '/home/user/.config/Cindy');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '',
+  ].join('\n');
+  assert.throws(() => distinctByUuid.assertCurrent(), { reason: 'unavailable' });
+
+  sysfsDirs.clear();
+  sysfsFiles.clear();
+  inodes.set('/home/user/.ssh', 258n);
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '',
+  ].join('\n');
+  const normalBtrfsWithoutSysfs = await checkSshDirectoryLocation(f.options, 'linux');
+  normalBtrfsWithoutSysfs.assertCurrent();
+
+  fsMagic = 0xef53n;
+  fixedDirDev = 2049n;
+  mountinfo = '1 0 8:1 / / rw - ext4 /dev/fixture-ext4 rw\n';
+  const ext4WithoutSysfs = await checkSshDirectoryLocation(f.options, 'linux');
+  ext4WithoutSysfs.assertCurrent();
 });
 
 test('SSH directory: one asynchronous Windows volume query per operation and none during rechecks', async t => {
