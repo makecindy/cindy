@@ -1807,16 +1807,22 @@ export class Scheduler extends EventEmitter {
         ? null
         : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
-      const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        ...(!keepTiming && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
-          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
-          ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
-        ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-        ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
-      }));
+      let updated: Schedule | null | undefined;
+      try {
+        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
+          ...(!keepTiming && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
+            current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
+            ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
+          ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
+          ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
+        }));
+      } catch (error) {
+        if (!options?.webhook) throw error;
+        this.logger?.warn?.('webhook run deferred, reschedule not saved', { scheduleId: schedule.id, runId, error: String(error) });
+      }
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
-      } else this.activeSchedules.delete(schedule.id);
+      } else if (updated !== undefined) this.activeSchedules.delete(schedule.id);
       this.emitEvent({
         type: 'deferred',
         scheduleId: schedule.id,
@@ -2443,9 +2449,17 @@ export class Scheduler extends EventEmitter {
         throw error;
       }
     }
-    const firedSnapshot = !recovery
-      ? await this.storage.update(schedule.id, { lastFiredAt: firedAt })
-      : null;
+    let firedSnapshot: Schedule | null = null;
+    if (!recovery) {
+      try {
+        firedSnapshot = await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+      } catch (error) {
+        if (!options?.webhook) throw error;
+        this.logger?.warn?.('webhook run not started, deferred', { scheduleId: schedule.id, runId, error: String(error) });
+        await this.storage.deleteRun(runId).catch(() => undefined);
+        return { runId, deferred: true };
+      }
+    }
     const hadInMemoryBackoffAtStart = !recovery
       ? this.persistentPrecheck.get(schedule.id)?.state?.backoffUntil
       : undefined;

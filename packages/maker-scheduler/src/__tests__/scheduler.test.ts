@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   Scheduler,
   DEFAULT_MAX_CONCURRENT_RUNS,
@@ -7,6 +7,7 @@ import {
   RUN_LEGACY_STALE_MS,
   STARTUP_MISFIRE_GRACE_MS,
 } from '../engine/scheduler.js';
+import { SCHEDULE_WEBHOOK_LIMITS, ScheduleWebhookQueue, type ScheduleWebhookQueueState } from '../webhook-queue.js';
 import type {
   Schedule,
   ScheduleRun,
@@ -12552,5 +12553,229 @@ describe('Scheduler pause/delete during the pre-registration window', () => {
     ]);
     expect(await storage.get(sch.id)).toMatchObject({ status: 'paused' });
     await h.scheduler.stop();
+  });
+});
+
+describe('webhook dispatch when run records cannot be written', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  const busy = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+  const modes = {
+    agent: {},
+    script: {
+      executionMode: 'script' as const, workspaceKind: 'project' as const, workingDir: '/repo',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+    },
+  };
+
+  async function connect(h: ReturnType<typeof makeHarness>, mode: keyof typeof modes = 'agent', maxRuns = 5) {
+    const schedule = await h.scheduler.create({ ...baseInput, ...modes[mode], webhookTrigger: { maxRuns } });
+    let saved: ScheduleWebhookQueueState = { endpoints: {} };
+    const onMaxRunsReached = vi.fn();
+    const queue = new ScheduleWebhookQueue({
+      load: async () => structuredClone(saved),
+      save: async (state) => { saved = state; },
+      getSchedule: (id) => h.scheduler.get(id),
+      isBusy: (id) => h.scheduler.getInflightCount(id) > 0,
+      onMaxRunsReached,
+      runStarted: async (id, runId) => {
+        const run = await h.scheduler.findRun(id, runId);
+        if (!run) return false;
+        return !!run.sessionId || (run.status !== 'running' && run.status !== 'interrupted')
+          || (await h.scheduler.get(id))?.executionMode === 'script';
+      },
+      fire: (id, webhook, onRunCreated) => h.scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated }),
+      now: () => Date.now(),
+    });
+    await queue.start();
+    const deliver = async () => {
+      await queue.accept(schedule.id, { deliveryId: 'a', event: 'push', receivedAt: Date.now() });
+      await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.debounceMs);
+    };
+    return { queue, schedule, deliver, onMaxRunsReached, endpoint: () => saved.endpoints[schedule.id]! };
+  }
+
+  function breakFireRecord(h: ReturnType<typeof makeHarness>) {
+    const state = { broken: true };
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (state.broken && !expected && 'lastFiredAt' in patch) throw busy();
+      return update(id, patch, expected);
+    };
+    return state;
+  }
+
+  it('runs a finished automation only once while both of its record writes keep failing', async () => {
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        await ctx.onSessionBound?.('session-1');
+        return { sessionId: 'session-1' };
+      },
+    });
+    const updateRun = h.storage.updateRun.bind(h.storage);
+    h.storage.updateRun = async (runId, patch) => {
+      if ('sessionId' in patch || 'status' in patch) throw busy();
+      return updateRun(runId, patch);
+    };
+    const webhook = await connect(h);
+    await webhook.deliver();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 6);
+
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect([...h.storage.runs.values()].map((run) => [run.status, run.sessionId])).toEqual([['running', undefined]]);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it.each(['agent', 'script'] as const)('in %s mode keeps a request whose executor never started and runs it once', async (mode) => {
+    const h = makeHarness();
+    const fault = breakFireRecord(h);
+    const webhook = await connect(h, mode);
+    await webhook.deliver();
+
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.storage.runs.size).toBe(0);
+    expect(webhook.endpoint().dispatched ?? 0).toBe(0);
+    expect(webhook.endpoint().pending.map((item) => item.deliveryId)).toEqual(['a']);
+    fault.broken = false;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.retryMs);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it('runs once after a long outage and settles the run limit once', async () => {
+    const h = makeHarness();
+    const fault = breakFireRecord(h);
+    const webhook = await connect(h, 'agent', 1);
+    await webhook.deliver();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 2);
+
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(webhook.onMaxRunsReached).not.toHaveBeenCalled();
+    fault.broken = false;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(h.storage.runs.size).toBe(1);
+    expect(webhook.onMaxRunsReached.mock.calls).toEqual([[webhook.schedule.id, { maxRuns: 1, dispatched: 1 }]]);
+    webhook.queue.stop();
+  });
+
+  it('keeps a request the executor deferred when the reschedule cannot be written', async () => {
+    let failNextUpdate = false;
+    let deferred = false;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (deferred) return { sessionId: 'session-1' };
+        deferred = true;
+        failNextUpdate = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failNextUpdate) {
+        failNextUpdate = false;
+        throw busy();
+      }
+      return update(id, patch, expected);
+    };
+    const webhook = await connect(h);
+    await webhook.deliver();
+
+    expect(webhook.endpoint().pending.map((item) => item.deliveryId)).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WEBHOOK_LIMITS.minGapMs * 3);
+    expect(h.runner.fire).toHaveBeenCalledTimes(2);
+    expect(webhook.endpoint()).toMatchObject({ pending: [], dispatched: 1 });
+    webhook.queue.stop();
+  });
+
+  it('keeps dispatching past a running record that could not be removed until the sweep closes it', async () => {
+    const h = makeHarness({ maxConcurrentRuns: 1 });
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    await h.scheduler.start();
+    try {
+      const dispatch = () => h.scheduler.dispatchEvent(schedule.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      vi.spyOn(h.storage, 'update').mockRejectedValueOnce(busy());
+      vi.spyOn(h.storage, 'deleteRun').mockRejectedValueOnce(busy());
+      expect((await dispatch()).deferred).toBe(true);
+      const [leftover] = [...h.storage.runs.values()];
+      expect(leftover!.status).toBe('running');
+      expect(h.scheduler.getInflightCount(schedule.id)).toBe(0);
+
+      expect((await dispatch()).deferred).toBeUndefined();
+      expect(h.runner.fire).toHaveBeenCalledTimes(1);
+      for (let tick = 0; tick < 8; tick += 1) {
+        h.clock.advance(RUN_HEARTBEAT_STALE_MS / 4);
+        await h.scheduler.tick();
+      }
+      expect(h.storage.runs.get(leftover!.id)!.status).toBe('interrupted');
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  function deferOnceThenFailReschedule() {
+    let calls = 0;
+    let failNextUpdate = false;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (++calls > 1) return { sessionId: 'session-1' };
+        failNextUpdate = true;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    const update = h.storage.update.bind(h.storage);
+    h.storage.update = async (id, patch, expected) => {
+      if (failNextUpdate) {
+        failNextUpdate = false;
+        throw busy();
+      }
+      return update(id, patch, expected);
+    };
+    return h;
+  }
+
+  it('still reports the deferral and keeps the timer when the reschedule cannot be written', async () => {
+    const h = deferOnceThenFailReschedule();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const events: string[] = [];
+    h.scheduler.on('deferred', (event) => events.push(event.type));
+    h.clock.advance(5_000);
+    await h.scheduler.start();
+    try {
+      const result = await h.scheduler.dispatchEvent(schedule.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      expect(result.deferred).toBe(true);
+      expect(events).toContain('deferred');
+      expect(h.storage.runs.size).toBe(0);
+      h.clock.advance(25_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('leaves a deferred manual run failing as before when the reschedule cannot be written', async () => {
+    const h = deferOnceThenFailReschedule();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toThrow('database is locked');
+  });
+
+  it('leaves the failure of a manual run as it was', async () => {
+    const h = makeHarness();
+    const schedule = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const failure = busy();
+    vi.spyOn(h.storage, 'update').mockRejectedValueOnce(failure);
+
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toBe(failure);
+    expect(h.storage.runs.size).toBe(1);
   });
 });
