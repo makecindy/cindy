@@ -3,6 +3,7 @@ import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { botGroupErrorCode, botGroupResourceRef } from './botGroupRemote';
 
 export type PendingHostGroupRead =
@@ -39,7 +40,8 @@ revokedDevicesStore.subscribe(() => {
 export function isRetryableHostGroupReadError(error: unknown): boolean {
   const code = botGroupErrorCode(error);
   if (code === 'NOT_FOUND' || code === 'PERMISSION_DENIED' || code === 'INVALID_PARAMS') return false;
-  return isTransientRemoteError(error) || code === 'SERVICE_ERROR' || code === 'CHAT_UNAVAILABLE' || code === 'HOST_NOT_READY';
+  return isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)
+    || code === 'SERVICE_ERROR' || code === 'CHAT_UNAVAILABLE' || code === 'HOST_NOT_READY';
 }
 
 export function clearPendingHostGroupRead(deviceId: string, groupId: string, sent?: PendingHostGroupRead): void {

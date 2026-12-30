@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { statEntry } from '@cindy/file-browser-core';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 
 export interface ReusableUploadRecord {
   key: string;
@@ -244,7 +245,7 @@ export function createFileExports<TScope extends FileExportScope>(onError: (tran
         }
         const realAbs = await realpath(path.join(workdir, st.relPath));
         const realRoot = await realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${st.relPath}`);
         }
         scope.assertCurrent();

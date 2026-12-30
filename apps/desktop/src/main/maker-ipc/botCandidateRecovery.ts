@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -142,6 +142,7 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
 const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
+const PI_BYOM_UNAVAILABLE_TEXT = /pi: BYOM provider '[^']+' cannot serve model '[^']+' \(provider absent, or it no longer offers this model\)/;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[(?:SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i;
 
 export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
@@ -161,7 +162,7 @@ const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
@@ -170,6 +171,9 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const message = signals.message ?? '';
   if (isSafetyRefusalErrorSignals(signals)) {
     return false;
+  }
+  if (MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && PI_BYOM_UNAVAILABLE_TEXT.test(message)) {
+    return true;
   }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
   const agentCode = parseAgentErrorCode(message)?.code;
@@ -290,7 +294,7 @@ const CONNECTION_QUOTA_TEXT =
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (isAcpMcpSetupErrorMessage(input.message ?? '')) return null;
-  if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
+  if (input.reason === ACP_ACTION_REQUIRED_REASON || input.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(input)) return null;
   if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   input = withoutCoolingDetails(input);
@@ -434,6 +438,7 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
     || status === 410 || tag === 'model_not_found'
     || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
     || isMemberBudgetPaused(text)
+    || PI_BYOM_UNAVAILABLE_TEXT.test(text)
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';
   return 'failed';
 }

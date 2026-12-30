@@ -21,8 +21,8 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 ));
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
-  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'releaseDisclosureForNewTail',
+  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'resumeDisclosureFollow', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'holdForOpenDisclosure',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -68,8 +68,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
     focusedItemKeyRef: ref<string | null>(null),
-    disclosureResizePendingRef: ref(new Map<string, boolean>()),
-    disclosureUnmeasuredRef: ref(new Set<string>()),
+    disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
     disclosureFollowSuspendedRef: ref(false),
     disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
@@ -135,7 +134,10 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
         state.scrollMetricsRef.current.offsetY = offset;
       },
     }), bottomOverlayHeight: undefined,
-    useRef: ref, useCallback: (callback: unknown) => callback,
+    useRef: ref, useCallback: (callback: unknown) => callback, useStableCallback: (callback: unknown) => callback,
+    usePositionBoundHandler: (_position: unknown, run: (event: unknown, isCurrentPosition: boolean) => void) => (
+      (event: unknown) => run(event, true)
+    ),
     listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),

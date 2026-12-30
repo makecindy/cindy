@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
+import { createCollaborationPortableSettings } from '../../maker-ipc/collaborationSettingsCore.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../maker-host/override-settings-file.js';
 import type { GhostManifest } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
@@ -173,6 +174,34 @@ describe('applySetupPlan', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { values: { remoteWorkerModel: null }, outcome: 'skipped', saved: {} },
+    { values: { remoteWorkerModel: null, workerSoftLimit: 3 }, outcome: 'done', saved: { workerSoftLimit: 3 } },
+  ])('does not record a null remote Worker model as written when importing $values', async ({ values, outcome, saved }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-collaboration-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const settings = createCollaborationPortableSettings(dir, { info() {}, warn() {} });
+    const source = snapshot({ settings: [{ id: 'collaboration', values }] });
+    const key = 'settings:collaboration';
+    const migrate = async () => {
+      const plan = buildSetupPlan(planInputs({
+        snapshot: source, settings: [{ id: 'collaboration', customized: settings.readCustomized() }],
+      }));
+      const execute = await captureSetupExecution(() => dir, () => {});
+      return execute(plan.source.deviceId, async () => async publish => publish?.(), async execution => {
+        const { deps } = harness({ execution, settingsGroup: () => settings });
+        const result = await applySetupPlan(
+          { plan, snapshot: source, keys: new Set([key]), approvedPluginKeys: new Set(), emit: () => {} }, deps,
+        );
+        await execution.finishSummary(publish => publish(() => {}));
+        return result.results;
+      });
+    };
+    expect(await migrate()).toEqual([{ key, outcome }]);
+    expect(settings.readCustomized()).toEqual(saved);
+    expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
   });
 
   describe('same-source shortcut migration', () => {
