@@ -5077,6 +5077,7 @@ assertRouteCurrent();
       startedAtMs: number;
       model?: string;
       serviceTier?: ServiceTier | null;
+      inferredFromOverlappingStarts?: boolean;
     }>();
 
     const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
@@ -5466,11 +5467,19 @@ assertRouteCurrent();
     ): void => {
       const origin = turnId ? turnOriginByTurnId.get(turnId) : undefined;
       if (origin !== undefined) {
-        if (origin.sendGen === sendGeneration) clearPlanCycleState(clearPendingTurnStart);
+        if (origin.inferredFromOverlappingStarts) {
+          if (turnId && planCycleActive && isTurnStartPending) {
+            unattributedPlanCleanupTurnIds.add(turnId);
+          }
+          return;
+        }
+        if (origin.sendGen === sendGeneration) {
+          clearPlanCycleState(clearPendingTurnStart || isSoleCurrentPendingStart());
+        }
         return;
       }
       if (matchesCurrentTurn || isSoleCurrentPendingStart()) {
-        clearPlanCycleState(clearPendingTurnStart);
+        clearPlanCycleState(clearPendingTurnStart || isSoleCurrentPendingStart());
         return;
       }
       if (turnId && planCycleActive && isTurnStartPending) {
@@ -12973,6 +12982,11 @@ assertRouteCurrent();
           ? startedOwnerEntries[0]
           : undefined;
         const existingTurnOrigin = turnOriginByTurnId.get(params.turn.id);
+        const hasConfirmedOrigin =
+          existingTurnOrigin !== undefined && !existingTurnOrigin.inferredFromOverlappingStarts;
+        const inferredFromOverlappingStarts =
+          !hasConfirmedOrigin
+          && (startedOwnerEntries.length > 1 || existingTurnOrigin?.inferredFromOverlappingStarts === true);
         const turnModel = startedOwner?.[1].model ?? existingTurnOrigin?.model ?? activeTurnModel;
         const startedServiceTier = startedOwner?.[1].serviceTier;
         const turnServiceTier = startedServiceTier !== undefined
@@ -12990,6 +13004,7 @@ assertRouteCurrent();
               : (startedOwnerEntries.length === 0 ? Date.now() : 0)),
           ...(turnModel ? { model: turnModel } : {}),
           ...(turnServiceTier !== undefined ? { serviceTier: turnServiceTier } : {}),
+          ...(inferredFromOverlappingStarts ? { inferredFromOverlappingStarts: true } : {}),
         });
         if (
           !wasSameTurn &&
