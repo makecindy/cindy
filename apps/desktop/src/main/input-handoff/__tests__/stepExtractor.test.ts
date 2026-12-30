@@ -1878,6 +1878,39 @@ describe('logical field plans', () => {
       expect(singleLineNameAfterNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
     });
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'prefers own-area final and exact continuation actions over button-only iframe buttons (%s)',
+      (iframeUrl) => {
+        const cases: Array<[string, string, string[], string]> = [
+          ['Phone', '确认', ['Continue'], 'Continue'],
+          ['手机号', '确认', ['下一步'], '下一步'],
+          ['手机号', '确认', ['继续'], '继续'],
+          ['手机号', '确认', ['发送验证码', '下一步'], '下一步'],
+          ['验证码', '确认', ['发送验证码', '下一步'], '下一步'],
+          ['Phone', 'Confirm', ['Continue'], 'Continue'],
+          ['Phone', 'Confirm', ['Next'], 'Next'],
+          ['手机号', '确认', ['登录账号'], '登录账号'],
+          ['手机号', '确认', ['同意用户协议并登录'], '同意用户协议并登录'],
+          ['Phone', '下一步', ['Continue'], 'Continue'],
+          ['Phone', 'Submit', ['Continue with password'], 'Submit'],
+          ['手机号', '提交', ['使用密码登录'], '提交'],
+          ['Phone', 'Submit', ['Send code'], 'Submit'],
+          ['手机号', '提交', ['取消'], '提交'],
+          ['手机号', '下一步', ['取消'], '下一步'],
+        ];
+        for (const [field, framed, ownButtons, expected] of cases) {
+          const step = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/v', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: field, frame: [100, 100, 300, 30] }),
+            node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 80] }),
+            node('0.3.1', 'AXButton', { title: framed, depth: 3, frame: [100, 220, 140, 36] }),
+            ...ownButtons.map((label, i) => node(`0.${5 + i}`, 'AXButton', { title: label, frame: [100, 320 + i * 50, 180, 36] })),
+          ]));
+          expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([expected]);
+        }
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

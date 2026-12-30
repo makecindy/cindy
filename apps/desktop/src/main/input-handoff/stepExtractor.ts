@@ -625,17 +625,31 @@ function primaryActionIndex(
     const area = areaOf(control, controlAreas);
     return !!area && !!fieldAreas?.size && !fieldAreas.has(area);
   };
+  const own = (match: (control: ScreenControl, i: number) => boolean) =>
+    controls.findIndex((control, i) => match(control, i) && !isButtonOnlyFrame(control));
+  const ownContinuation = own((control, i) =>
+    i > lastInput && i < end && isSubmitAction(control) &&
+    PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !isSendCodeHelper(control) && !isBareSendAction(control));
   const pick = (match: (control: ScreenControl, i: number) => boolean) => {
-    const own = controls.findIndex((control, i) => match(control, i) && !isButtonOnlyFrame(control));
-    return own >= 0 ? own : controls.findIndex(match);
+    const direct = own(match);
+    if (direct >= 0) return direct;
+    const framed = controls.findIndex(match);
+    return framed >= 0 && ownContinuation >= 0 ? ownContinuation : framed;
   };
   if (lastField >= 0) {
-    const exact = pick((control, i) =>
-      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
-    if (exact >= 0) return exact;
-    const submit = pick((control, i) =>
-      i > lastField && i < end && isFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
-    if (submit >= 0) return submit;
+    const isExact = (control: ScreenControl, i: number) =>
+      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control));
+    const isSubmit = (control: ScreenControl, i: number) =>
+      i > lastField && i < end && isFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control));
+    const direct = own(isExact);
+    if (direct >= 0) return direct;
+    const directSubmit = own(isSubmit);
+    if (directSubmit >= 0) return directSubmit;
+    const framed = pick(isExact);
+    if (framed >= 0) return framed;
+    const framedSubmit = pick(isSubmit);
+    if (framedSubmit >= 0) return framedSubmit;
   }
   const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
     isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
