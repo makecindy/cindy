@@ -14,7 +14,7 @@ const POOL_PREFIX = '!agent-net:';
 
 export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
-  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void> },
+  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void | 'retained'> },
 ) {
 
 const log = createLogger('provider-share-availability');
@@ -30,23 +30,33 @@ const registry = createOverrideSettingsFile<{ shares: Record<string, string> | n
     return { shares: { ...shares } as Record<string, string> };
   }, log, label: 'provider-share-availability',
   maxBytes: 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
+  ...(options?.assertWritable ? { assertWritable: options.assertWritable } : {}),
 });
 const mutation = new AsyncLocalStorage<{ active: boolean }>();
 let tail: Promise<unknown> = Promise.resolve();
 function withAvailabilityPolicyLock<T>(work: () => Promise<T>): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
-  const result = tail.then(async () => {
+  const check = () => {
     assertCurrent();
+    options?.assertWritable?.();
+  };
+  const result = tail.then(async () => {
+    check();
     const file = ownerScopedUserDataPath('provider-share-availability.lock');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    return withCrossProcessLock(file, { label: 'provider-share-availability', waitMs: 12_000 }, async status => {
+    return withCrossProcessLock(file, { label: 'provider-share-availability', waitMs: 12_000, beforeAttempt: check }, async status => {
       if (!status.held) throw new Error('Shared standby permissions are busy');
-      assertCurrent();
+      check();
       return work();
     });
   });
   tail = result.catch(() => undefined);
   return result;
+}
+function hasAvailabilityRegistrations(): boolean {
+  registry.invalidateIfChanged();
+  const shares = registry.read().shares;
+  return shares !== null && Object.keys(shares).length > 0;
 }
 function hasAgentNetPoolRegistration(shareId: string): boolean {
   registry.invalidateIfChanged();
@@ -59,7 +69,7 @@ async function rememberAvailabilityShare(shareId: string, providerId: string, tr
   await registry.updateAtomic(({ value }) => {
     if (value.shares === null) throw new Error('Shared standby registrations could not be read');
     return { shares: { ...value.shares, [key]: providerId } };
-  });
+  }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
   const owner = activeOwnerScopeKey();
@@ -71,26 +81,37 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
     if (registered === null) throw new Error('Shared standby registrations could not be read');
     const shares = Object.entries(registered).filter(([, provider]) => !providerId || provider === providerId);
     if (shares.length) {
+      const pruned: string[] = [];
       for (const [id] of shares) {
+        if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
         options?.assertWritable?.();
         try {
           if (id.startsWith(POOL_PREFIX)) {
             if (!options?.disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
-            await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+            const outcome = await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+            if (outcome === 'retained') continue;
           } else await disableShareAvailability(id);
+          pruned.push(id);
         } catch (error) {
           if (!isShareAvailabilityNotFoundError(error)) throw error;
           log.debug('shared standby registration already absent on server; pruning stale entry');
+          pruned.push(id);
         }
       }
-      if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
-      options?.assertWritable?.();
-      await registry.updateAtomic(({ value }) => {
-        options?.assertWritable?.();
-        const retained = { ...value.shares };
-        for (const [id] of shares) delete retained[id];
-        return { shares: retained };
-      });
+      if (pruned.length) {
+        const assertStillWritable = () => {
+          if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+          options?.assertWritable?.();
+        };
+        assertStillWritable();
+        await registry.updateAtomic(({ value }) => {
+          assertStillWritable();
+          if (value.shares === null) throw new Error('Shared standby registrations could not be read');
+          const retained = { ...value.shares };
+          for (const id of pruned) delete retained[id];
+          return { shares: retained };
+        }, { assertWritable: assertStillWritable });
+      }
     }
     if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
     options?.assertWritable?.();
@@ -104,5 +125,5 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
   });
 }
 
-return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration };
+return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration, hasAvailabilityRegistrations };
 }

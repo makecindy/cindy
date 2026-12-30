@@ -89,7 +89,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
-import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
+import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   attachHandoffToUserMessage,
@@ -1992,6 +1992,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           });
         }
       };
+      if (requestedSendOpts.signal?.aborted) {
+        await cleanupRejectedMaterialization();
+        return toCompatibleMakerSendResult(
+          toDesktopSessionDispatchOutcome(
+            { accepted: false, reason: 'cancelled-before-dispatch' },
+            { source: 'maker-ipc', context: `SEND/${sessionId}/materialize` },
+          ),
+        );
+      }
       let normalized: IpcUserMessage;
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
@@ -2279,7 +2288,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
-        planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
+        planModeEnabled: plannedModes?.planMode ?? effectiveRoutineLivePlanMode(sess),
       }) : null;
       let latestScheduledModes: { permissionMode: unknown; planModeEnabled: unknown } | null = null;
       const assertScheduledModes = () => {
@@ -2687,6 +2696,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           ...(typeof (createOpts as { planMode?: unknown } | undefined)?.planMode === 'boolean'
             ? { planMode: (createOpts as { planMode: boolean }).planMode }
+            : {}),
+          ...((createOpts as { preservePlanMode?: unknown } | undefined)?.preservePlanMode === true
+            ? { preservePlanMode: true }
             : {}),
           ...(sess.agentKind === 'pi' &&
           transcriptUserClientId &&

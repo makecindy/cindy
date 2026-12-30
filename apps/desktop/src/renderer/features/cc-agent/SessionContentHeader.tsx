@@ -55,6 +55,7 @@ import {
 import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { GitContextBadge } from './GitContextBadge';
 import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
+import { PendingTaskMoveChip } from './PendingTaskMoveChip';
 import { SessionOriginChip } from './SessionOriginChip';
 import { BotTaskOwnerChip } from '@/features/bots/BotTaskOwnerChip';
 import { SessionRenameInput } from './SessionRenameInput';
@@ -420,7 +421,6 @@ export function SessionContentHeader({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });
@@ -891,6 +891,8 @@ export function SessionContentHeader({
       )}
 
       <GitContextBadge session={session} />
+
+      {!isEditing && <PendingTaskMoveChip session={session} />}
 
       {tagEditorOpen && !previewOnly && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 
