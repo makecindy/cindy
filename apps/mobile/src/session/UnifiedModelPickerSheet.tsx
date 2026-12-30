@@ -23,6 +23,7 @@ import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from "./nativeModalPresentation";
 import * as ExpoCrypto from "expo-crypto";
 import {
   agentDeviceFavoriteSource,
+  type PresenceSnapshot,
   isModelGroupFavoriteProviderId,
   MODEL_GROUP_FAVORITE_PROVIDER_ID,
   MODEL_GROUP_FAVORITE_WIRE_AGENT,
@@ -32,6 +33,7 @@ import {
   providerShareFavoriteWireKey,
 } from "@cindy/device-link";
 import { useTranslation } from "react-i18next";
+import { remoteModelVersionMismatch } from "@cindy/maker-shared/agent-input-projection";
 import type { MobileProviderMarkProps } from "./MobileProviderMark";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { isModelVisible } from "@cindy/model-providers/sections";
@@ -236,6 +238,7 @@ export interface UnifiedMobileRemoteOptions {
   catalogs: readonly RemoteAgentCatalog[];
   selectedDeviceId: string | null;
   hostDeviceId?: string;
+  getPresenceSnapshots?: () => readonly Pick<PresenceSnapshot, 'deviceId' | 'online' | 'appVersion'>[];
   hostDeviceName?: string | null;
   providerGroup?: {
     bound: MobileProviderGroupEntry | null;
@@ -1269,9 +1272,40 @@ function UnifiedModelPickerSheetBody(
     const identity = quota?.accountIdentity;
     return identity === null ? "" : identity;
   };
-  const windowNotice = (entry: UnifiedModelEntry, config: MobileModelConfiguration, provider?: ProviderView | null) => {
+  const versionNotices = useMemo(() => {
+    const notices = new Map<string, { host: string; supplier: string }>();
+    if (!p.visible || !p.existingSessionRoute || p.agentKind !== 'claude-code' || !hostDeviceId) return notices;
+    const devices = p.unified.remote?.getPresenceSnapshots?.();
+    if (!devices) return notices;
+    for (const { deviceId } of remoteCatalogs) {
+      if (isProviderShareAgentDeviceId(deviceId)) continue;
+      const versions = remoteModelVersionMismatch(devices, hostDeviceId, deviceId);
+      if (versions) notices.set(deviceId, versions);
+    }
+    return notices;
+  }, [p.visible, p.existingSessionRoute, p.agentKind, hostDeviceId, p.unified.remote, remoteCatalogs]);
+  const windowNotice = (
+    entry: UnifiedModelEntry,
+    config: MobileModelConfiguration,
+    provider?: ProviderView | null,
+    remoteDeviceId?: string | null,
+    verifiedSize?: string,
+  ) => {
+    if (config.agent === 'claude-code') {
+      const capability = entry.capabilities['claude-code'];
+      if (!capability || !p.existingSessionRoute) return undefined;
+      const deviceId = remoteDeviceId ?? sourceRoutes.hit(entry.providerId, capability.wireModelId, config.agent)?.candidate.agentDeviceId;
+      if (!deviceId || deviceId === hostDeviceId || isProviderShareAgentDeviceId(deviceId)) return undefined;
+      const verified = !remoteCatalogById.get(deviceId)?.providerContinuity?.stale
+        && capability.contextWindowVerified && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
+      const inDeviceTab = remoteDeviceId && filter === remoteFilterId(deviceId, entry.providerId) && !p.unified.warningNotice;
+      const versions = !inDeviceTab && versionNotices.get(deviceId);
+      return [verified ? verifiedSize : t("models.picker.windowUnverified"), versions && t("message.queue.remoteModelVersions", versions)]
+        .filter(Boolean).join(" · ") || undefined;
+    }
+    if (config.agent !== 'pi') return undefined;
     const capability = entry.capabilities.pi;
-    if (config.agent !== 'pi' || !capability || capability.contextWindowVerified) return undefined;
+    if (!capability || capability.contextWindowVerified) return undefined;
     const source = isMobileSourceRouteProviderId(entry.providerId)
       ? sourceRoutes.hit(entry.providerId, capability.wireModelId, 'pi')?.providerSource
       : provider?.source;
@@ -1562,7 +1596,7 @@ function UnifiedModelPickerSheetBody(
         remoteDevice: { deviceId: catalog.deviceId, name: catalog.name },
         selected: selected && !otherChoiceActive,
         disabled: !entry.capabilities[config.agent],
-        windowNotice: windowNotice(entry, config, provider),
+        windowNotice: windowNotice(entry, config, provider, catalog.deviceId),
         subtitle: favorite
           ? [catalog.name, details].filter(Boolean).join(" · ")
           : details,
@@ -1724,6 +1758,10 @@ function UnifiedModelPickerSheetBody(
     remoteDirectories,
     remoteCatalogs,
     remoteCatalogById,
+    hostDeviceId,
+    filter,
+    versionNotices,
+    p.unified.warningNotice,
     sourceRoutes,
     sourceRouteShortNames,
     sourceRoutePluginEngines,
@@ -2814,6 +2852,9 @@ function UnifiedModelPickerSheetBody(
     });
   };
   const cap = row?.entry.capabilities[row.config.agent];
+  const windowSize = cap?.contextWindow
+    ? t("models.picker.contextSuffix", { size: `${Math.round(cap.contextWindow / 1000)}K` })
+    : undefined;
   const provider =
     row &&
     (sourceRemoteCatalog?.providers ?? displayProviders).find(
@@ -3784,6 +3825,7 @@ function UnifiedModelPickerSheetBody(
     (all || (shownFilter === MODEL_GROUPS_FILTER_ID && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === "custom")))
     && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported),
   );
+  const versions = shownRemoteCatalog ? versionNotices.get(shownRemoteCatalog.deviceId) : null;
   const managedMetaRouteName = modelGroupOptions?.managedMeta?.routeName;
   const managedMetaIsSourceRoute = modelGroupOptions?.managedMeta?.isSourceRoute;
   const stableManagedMeta = useMemo(
@@ -3928,11 +3970,7 @@ function UnifiedModelPickerSheetBody(
         onChange: change,
         context: [
           rowProviderName(row),
-          windowNotice(row.entry, row.config, provider) ?? (cap?.contextWindow
-            ? t("models.picker.contextSuffix", {
-                size: `${Math.round(cap.contextWindow / 1000)}K`,
-              })
-            : null),
+          windowNotice(row.entry, row.config, provider, row.remoteDevice?.deviceId, windowSize) ?? windowSize,
         ]
           .filter(Boolean)
           .join(" · "),
@@ -4150,7 +4188,7 @@ function UnifiedModelPickerSheetBody(
       rowQuick={rowQuick}
       {...(viewModelGroups ? { modelGroups: viewModelGroups } : {})}
       {...(shownFallbackOption ? { fallbackOption: shownFallbackOption } : {})}
-      warningNotice={p.unified.warningNotice ?? null}
+      warningNotice={p.unified.warningNotice ?? (versions ? t('message.queue.remoteModelVersions', versions) : null)}
       catalogDeviceLabel={knownMobileDeviceName(
         hostDeviceId ?? '',
         p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName,

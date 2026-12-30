@@ -3,12 +3,14 @@ import type { ProviderShareApi } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { sharingVaultFiles } from '../../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import { providerShareSource } from '../../../../desktop/src/main/device-link/providerShareSourceCore.js';
 import type { ProviderShareAliasCategory, ProviderShareAliasPorts } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
 import {
   createHostAgentNetShareRoutes, sameAgentNetShareOrigin,
   type HostAgentNetShareRoutesInput, type HostProviderShareAliasExtras,
 } from './agentNetShareRoutesCore.js';
 import { createVaultOwnerPost, type ShareVaultAliasPendingError } from './providerShareVaultReceiptCore.js';
+import { ownedShareLists } from './providerShareListMergeCore.js';
 import { guardedVaultCodec, type ShareVaultSession, type VaultCheck, type ShareWriteView } from './providerShareVaultCore.js';
 
 export interface ShareVaultRoutes {
@@ -379,6 +381,9 @@ export function createVaultRouteView(
       if (!shareId || shareId.trim() !== shareId) conflict();
       return open().route(kind, shareId) ? true : null;
     },
+    source: (shareId: string) => providerShareSource(open().route(kind, shareId), sources.network.realm),
+    nextSource: () => providerShareSource(open().selected(), sources.network.realm),
+    lists: (endpoint: string) => ownedShareLists(open(), endpoint, sources.network.realm),
   });
 }
 

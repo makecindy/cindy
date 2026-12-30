@@ -39,6 +39,7 @@ import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/
 import { i18n } from '@/i18n';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { AttachmentUploadTiming } from './mobileLocalAttachmentUpload';
+import { noteAccountRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
 import { AttachmentCopyError } from '@/session/attachmentUploadFailure';
@@ -149,6 +150,9 @@ export async function presignMobileAttachmentUpload(
           ext: uploadExtForName(candidate.name),
           ...(options.sharedTaskId ? { sharedTaskId: options.sharedTaskId } : {}),
         },
+      }).catch((error: unknown) => {
+        noteAccountRequestFailure(error, options.sharedTaskId);
+        throw error;
       });
     },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },
@@ -634,6 +638,7 @@ export async function uploadMobileAttachmentFromFile(
     restartProgress?: () => (loaded: number, total: number) => void;
     pendingTransfer?: MobileAttachmentOssPendingTransfer;
     timing?: AttachmentUploadTiming;
+    onPreparationProgress?: (hashedBytes?: number) => void;
     onPendingTransfer?: (transfer: MobileAttachmentOssPendingTransfer | null) => Promise<void> | void;
   },
 ): Promise<RemoteSerializedAttachment> {
@@ -659,6 +664,7 @@ export async function uploadMobileAttachmentFromFile(
   }
   const { timing } = options;
   const startTransfer = (route: 'peer' | 'encrypted' | 'oss') => {
+    options.onPreparationProgress?.();
     if (!timing) return;
     timing.transfer = { route, startedAt: performance.now() };
     mobileDebugLog('debug', 'files', 'attachment transfer', { trace: timing.trace, route });
@@ -669,6 +675,7 @@ export async function uploadMobileAttachmentFromFile(
     : options.deps?.readFileChunk
       ? { uri: fileUri, size: candidate.size }
       : await snapshotMobileAttachmentFile(fileUri);
+  options.onPreparationProgress?.();
   if (timing) mobileDebugLog('debug', 'files', 'attachment snapshot', {
     trace: timing.trace, ms: Math.round(performance.now() - snapshotStarted),
   });
@@ -701,6 +708,7 @@ export async function uploadMobileAttachmentFromFile(
       const hash = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
         readChunk: options.deps?.readFileChunk,
         openFile: options.deps?.openFile,
+        onProgress: options.onPreparationProgress,
         signal,
       });
       if (timing) mobileDebugLog('debug', 'files', 'attachment digest', {

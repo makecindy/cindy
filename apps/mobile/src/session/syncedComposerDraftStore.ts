@@ -30,6 +30,14 @@ const PERSIST_DEBOUNCE_MS = 250;
 const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
+interface PendingPersist {
+  timer: ReturnType<typeof setTimeout>;
+  accountKey: string;
+  deviceId: string;
+  sessionKey: string;
+  writeEpoch: number;
+}
+
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const activeObserverCounts = new Map<string, number>();
 const observedRevisions = new Map<string, number>();
@@ -37,7 +45,7 @@ const evictedKeys = new Set<string>();
 const pendingEvictedTextEdits = new Map<string, { text: string; updatedAt: number; observedRevision: number }>();
 const pendingDiskMerges = new Map<string, Promise<void>>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const persistTimers = new Map<string, PendingPersist>();
 const entryMutationEpochs = new Map<string, number>();
 let mutationCounter = 0;
 let mutationEpochFloor = 0;
@@ -49,7 +57,7 @@ let activeClearPromise: Promise<void> | null = null;
 let storeResetEpoch = 0;
 
 function clearInMemoryState(): void {
-  for (const timer of persistTimers.values()) clearTimeout(timer);
+  for (const pending of persistTimers.values()) clearTimeout(pending.timer);
   persistTimers.clear();
   memoryCache.clear();
   activeObserverCounts.clear();
@@ -104,12 +112,16 @@ function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   }
 }
 
-function currentAccountKey(): string {
+function currentAuthOwner(): authOwnerGeneration.MobileAuthOwnerGeneration | null {
   try {
-    return authOwnerGeneration.getMobileAuthOwner().accountKey;
+    return authOwnerGeneration.getMobileAuthOwner();
   } catch {
-    return '';
+    return null;
   }
+}
+
+function currentAccountKey(): string {
+  return currentAuthOwner()?.accountKey ?? '';
 }
 
 function makeCacheKey(accountKey: string, deviceId: string, sessionKey: string): string {
@@ -328,6 +340,22 @@ function flushEntryToStorage(
 }
 
 subscribeMobileAuthOwnerSafe(() => {
+  const owner = currentAuthOwner();
+  if (owner?.accountKey || owner?.switching) {
+    for (const [cKey, pending] of persistTimers) {
+      clearTimeout(pending.timer);
+      const latest = memoryCache.get(cKey);
+      if (latest) {
+        flushEntryToStorage(
+          pending.accountKey,
+          pending.deviceId,
+          pending.sessionKey,
+          latest,
+          pending.writeEpoch,
+        );
+      }
+    }
+  }
   clearInMemoryState();
 });
 
@@ -417,9 +445,9 @@ export function writeSyncedComposerDraft(
   entryMutationEpochs.delete(cKey);
   entryMutationEpochs.set(cKey, ++mutationCounter);
   trimMutationEpochs(cKey);
-  const prevTimer = persistTimers.get(cKey);
-  if (prevTimer) {
-    clearTimeout(prevTimer);
+  const prevPending = persistTimers.get(cKey);
+  if (prevPending) {
+    clearTimeout(prevPending.timer);
     persistTimers.delete(cKey);
   }
   if (!entry || !hasRetainedEntryState(entry)) {
@@ -439,6 +467,7 @@ export function writeSyncedComposerDraft(
   const scheduledWriteEpoch = clearStorageEpoch;
   const scheduledResetEpoch = storeResetEpoch;
   const timer = setTimeout(() => {
+    if (persistTimers.get(cKey)?.timer !== timer) return;
     persistTimers.delete(cKey);
     if (clearStorageEpoch !== scheduledWriteEpoch || storeResetEpoch !== scheduledResetEpoch) {
       return;
@@ -446,7 +475,13 @@ export function writeSyncedComposerDraft(
     const latest = memoryCache.get(cKey);
     flushEntryToStorage(accountKey, deviceId, sessionKey, latest, scheduledWriteEpoch);
   }, PERSIST_DEBOUNCE_MS);
-  persistTimers.set(cKey, timer);
+  persistTimers.set(cKey, {
+    timer,
+    accountKey,
+    deviceId,
+    sessionKey,
+    writeEpoch: scheduledWriteEpoch,
+  });
   trimMemoryCache(cKey);
 }
 
@@ -762,16 +797,16 @@ export async function hasSyncedComposerDraft(
   }
   const resetEpochAtRead = storeResetEpoch;
   try {
-    let pendingClear = activeClearPromise;
-    while (pendingClear) {
-      await pendingClear;
+    let pending = activeClearPromise ?? pendingIndexFlushes.get(accountKey);
+    while (pending) {
+      await pending;
       if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
         return false;
       }
       if (hasSyncedComposerDraftSync(sessionKey)) return true;
-      const nextClear = activeClearPromise;
-      if (nextClear === pendingClear) break;
-      pendingClear = nextClear;
+      const nextPending = activeClearPromise ?? pendingIndexFlushes.get(accountKey);
+      if (nextPending === pending) break;
+      pending = nextPending;
     }
     const raw = await AsyncStorage.getItem(makeIndexStorageKey(accountKey));
     if (!raw || currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) return false;
@@ -785,6 +820,9 @@ export async function hasSyncedComposerDraft(
       const memberSession = member.slice(sep + 1);
       if (memberSession !== sessionKey) continue;
       const entry = await readSyncedComposerDraft(memberDevice, memberSession);
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return false;
+      }
       if (hasVisibleDraftContent(entry)) return true;
     }
   } catch {

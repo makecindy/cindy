@@ -4779,3 +4779,42 @@ describe('vLLM preset thinking token budget', () => {
     });
   });
 });
+
+it('skips custom providers whose pi runtime has headersState unknown even when an API key is readable while keeping healthy providers', () => {
+  const skipped: Array<{ id: string; reason: string }> = [];
+  const result = buildPiNativeProvidersFromConfigs(
+    [
+      {
+        id: 'broken-headers',
+        name: 'Broken Headers',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://broken.example.invalid/v1',
+            wireProtocol: 'openai-chat',
+            headersState: 'unknown',
+            models: [{ id: 'gpt-broken', name: 'GPT Broken' }],
+          },
+        },
+      },
+      {
+        id: 'healthy-provider',
+        name: 'Healthy Provider',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://healthy.example.invalid/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'gpt-healthy', name: 'GPT Healthy' }],
+          },
+        },
+      },
+    ],
+    (id) => (id === 'broken-headers' ? 'invalid-broken-key' : 'invalid-healthy-key'),
+    (id, reason) => skipped.push({ id, reason }),
+  );
+
+  expect(result.providers.map((provider) => provider.id)).toEqual(['healthy-provider']);
+  expect(Object.values(result.env)).toEqual(['invalid-healthy-key']);
+  expect(skipped).toEqual([{ id: 'broken-headers', reason: 'custom headers are unreadable' }]);
+});

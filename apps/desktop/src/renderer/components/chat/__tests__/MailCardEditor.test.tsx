@@ -18,6 +18,7 @@ import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActio
 import { localCardActionReply } from '../../../../main/cindy-brain/pluginInteractionCommandsCore';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { InstalledGhost } from '../../../../shared/ghost';
+import { buildRemoteMediaUrl, parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
@@ -1819,6 +1820,89 @@ it('rebinds iframe audio after a retained GhostToolCard returns from a non-retai
   await act(async () => { play!.click(); });
   expect(created).toHaveLength(2);
   expect(created[1].play).toHaveBeenCalledTimes(1);
+});
+
+async function openRemoteCard(html: string, invoke = vi.fn().mockResolvedValue({ ok: false })) {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const api = {
+    ghosts: {
+      getRemoteCard: vi.fn().mockResolvedValue({
+        card: { ghostId: 'xd-sites', html, height: 80, revision: 'r1', externalLinks: true },
+      }),
+      ...hostReports,
+    },
+    deviceLink: { onRemotePush: () => () => {}, invoke },
+    logToMain: vi.fn(),
+    copyMediaToClipboard: vi.fn(),
+    readImageBytes: vi.fn().mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline')),
+  };
+  vi.stubGlobal('electronAPI', api);
+  ensureRemoteCard('remote-studio', 's-remote', 'remote-media-card');
+  await act(async () => {});
+  render(<GhostToolCard callId="remote-media-card" sessionId="s-remote" ghostId="xd-sites" toolName="demo"
+    toolInput={{}} height={80} running={false} html={html} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  const doc = frame.contentDocument!;
+  doc.querySelectorAll('img').forEach(img => { Object.defineProperty(img, 'complete', { value: true }); });
+  await act(async () => { fireEvent.load(frame); });
+  return { doc, api };
+}
+
+it('tells why a remote card sound failed and reads it again on retry', async () => {
+  const created: HTMLAudioElement[] = [];
+  vi.stubGlobal('Audio', function FakeAudio() {
+    const audio = document.createElement('audio');
+    vi.spyOn(audio, 'play').mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(audio, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(audio, 'load').mockImplementation(() => undefined);
+    created.push(audio);
+    return audio;
+  });
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const original = `cindy-media://blobs/${'e'.repeat(64)}.mp3`;
+  const url = buildRemoteMediaUrl({ kind: 'device', deviceId: 'remote-studio' }, original);
+  const invoke = vi.fn().mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+  const { doc } = await openRemoteCard(`<div data-ghost-audio="${url}" data-ghost-audio-duration="12"></div>`, invoke);
+  const [audio] = created;
+  const button = () => doc.querySelector<HTMLButtonElement>('[data-x-play]')!;
+  expect(doc.querySelector('[data-x-dur]')!.textContent).toBe('0:12');
+
+  await act(async () => { button().click(); });
+  expect(button().getAttribute('aria-label')).toBe('chat.media.audioLoading');
+  invoke.mockClear();
+  Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
+  await act(async () => { audio.dispatchEvent(new Event('error')); });
+  expect(invoke.mock.calls.map(([deviceId, channel, [request]]) => [deviceId, channel, request.url]))
+    .toEqual([['remote-studio', 'device-link:media:fetch', original]]);
+  expect(doc.querySelector('[role="status"]')!.textContent).toContain('chat.media.audioUnreachable');
+
+  await act(async () => { doc.querySelector<HTMLButtonElement>('[data-x-retry]')!.click(); });
+  expect(doc.querySelector('[role="status"]')).toBeNull();
+  expect(audio.src).not.toBe(url);
+  expect(parseRemoteMediaUrl(audio.src)?.origUrl).toBe(original);
+  await act(async () => { audio.dispatchEvent(new Event('playing')); });
+  expect(button().getAttribute('aria-label')).toBe('chat.media.audioPause');
+  created.length = 0;
+});
+
+it('opens the cover of a remote 3D model and says where it can be rotated', async () => {
+  const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+  const cover = buildRemoteMediaUrl({ kind: 'device', deviceId: 'remote-studio' }, `cindy-media://blobs/${'f'.repeat(64)}.png`);
+  const { doc } = await openRemoteCard(`<img src="${cover}" data-ghost-model="cindy-media://blobs/${'f'.repeat(64)}.glb">`);
+  await act(async () => { doc.querySelector('img')!.click(); });
+  expect(info).toHaveBeenCalledWith('chat.media.modelRemoteOnly');
+  expect(document.querySelector('[data-lightbox-layer] img')?.getAttribute('src')).toBe(cover);
+});
+
+it('copies a remote card image through the remote reader instead of a local path', async () => {
+  const image = buildRemoteMediaUrl({ kind: 'device', deviceId: 'remote-studio' }, `cindy-media://blobs/${'f'.repeat(64)}.png`);
+  const { doc, api } = await openRemoteCard(`<img src="${image}">`);
+  await act(async () => { fireEvent.contextMenu(doc.querySelector('img')!); });
+  expect(screen.queryByText('chat.media.revealImage')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText('chat.media.copyImage')); });
+  expect(api.copyMediaToClipboard).not.toHaveBeenCalled();
+  expect(api.readImageBytes).toHaveBeenCalled();
 });
 
 it('shows an error, blocks sending stale body on oversized or NUL mail edits, and recovers when shortened', async () => {
