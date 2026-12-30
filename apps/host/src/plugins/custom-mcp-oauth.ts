@@ -190,6 +190,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       closed ||
       !ports.isCurrent() ||
       !storageAvailable() ||
+      config.transport === 'stdio' ||
       config.headersUnreadable ||
       hasAuthorizationHeader(config.headers) ||
       ports.readCustomMcpToken(config.id)

@@ -432,6 +432,7 @@ test('refresh failure marks needs_relogin, re-auth recovers end-to-end, and forg
   hostOAuth.forgetMcpOAuth(config.id, { ...config, headers: { 'X-Tenant': 'acme' } });
   assert.equal(hostOAuth.oauthState(config), 'connected');
 
+  assert.equal(hostOAuth.oauthFor({ ...config, transport: 'stdio' }), undefined);
   assert.equal(hostOAuth.oauthFor({ ...config, headers: { Authorization: 'Bearer static' } }), undefined);
   staticToken = 'static-secret';
   assert.equal(hostOAuth.oauthFor(config), undefined);

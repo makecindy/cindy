@@ -76,6 +76,21 @@ const CUSTOM_MCP_LIST_ENTRY_V2: HostIpcSchema = {
   properties: {
     id: { type: 'string' },
     name: { type: 'string' },
+    transport: MCP_TRANSPORT,
+    url: { type: 'string' },
+    headers: { type: 'record', values: { type: 'string' } },
+    headersUnreadable: { type: 'boolean', optional: true },
+    available: { type: 'boolean', optional: true },
+    initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
+    oauthState: { ...CUSTOM_MCP_OAUTH_STATE, optional: true },
+  },
+};
+
+const CUSTOM_MCP_LIST_ENTRY_V3: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    name: { type: 'string' },
     transport: MCP_TRANSPORT_WITH_STDIO,
     url: { type: 'string' },
     headers: { type: 'record', values: { type: 'string' } },
@@ -219,6 +234,22 @@ export const MAKER_MCP_IPC: readonly HostIpcEntry[] = [
       type: 'object',
       properties: {
         servers: { type: 'array', items: CUSTOM_MCP_LIST_ENTRY_V2 },
+        agentKind: { ...AGENT_KIND, optional: true },
+        engineKind: { ...ENGINE_KIND, optional: true },
+      },
+    },
+  },
+  {
+    channel: 'maker:mcp:custom:list:v3',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [CUSTOM_MCP_LIST_CONTEXT],
+    result: {
+      type: 'object',
+      properties: {
+        servers: { type: 'array', items: CUSTOM_MCP_LIST_ENTRY_V3 },
         agentKind: { ...AGENT_KIND, optional: true },
         engineKind: { ...ENGINE_KIND, optional: true },
       },

@@ -179,9 +179,13 @@ const CUSTOM_MCP_STDIO_FIELDS = {
 
 const CUSTOM_MCP_LIST_ENTRY_V2_FIELDS = {
   ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
+  oauthState: 'optional',
+} as const satisfies ResultFields<CustomMcpListEntryV2>;
+
+const CUSTOM_MCP_LIST_ENTRY_V3_FIELDS = {
+  ...CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
   stdio: 'optional',
   readError: 'optional',
-  oauthState: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntryV2>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
@@ -223,6 +227,11 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:list:v2': {
     result: CUSTOM_MCP_LIST_RESULT_V2_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
+  },
+  'maker:mcp:custom:list:v3': {
+    result: CUSTOM_MCP_LIST_RESULT_V2_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_V3_FIELDS,
     'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
     'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
   },
@@ -564,7 +573,17 @@ export function makerMcpIpcBindings(
 
     'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => legacyCustomMcpList(await listServers(rawContext, false)),
 
-    'maker:mcp:custom:list:v2': async ([rawContext]): Promise<CustomMcpListResultV2> => listServers(rawContext, true),
+    'maker:mcp:custom:list:v2': async ([rawContext]): Promise<CustomMcpListResultV2> => {
+      const result = await listServers(rawContext, true);
+      return {
+        ...result,
+        servers: result.servers
+          .filter((server) => server.transport !== 'stdio')
+          .map(({ stdio: _stdio, readError: _readError, ...server }) => server),
+      };
+    },
+
+    'maker:mcp:custom:list:v3': async ([rawContext]): Promise<CustomMcpListResultV2> => listServers(rawContext, true),
 
     'maker:mcp:custom:refresh': async (_args, ctx) => {
       deps.assertWritable();

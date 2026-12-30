@@ -401,6 +401,7 @@ describe('host IPC proxy', () => {
     const extendedCreate = findHostIpcEntry('maker:mcp:custom:create:v2')!;
     const list = findHostIpcEntry('maker:mcp:custom:list')!;
     const extendedList = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+    const stdioList = findHostIpcEntry('maker:mcp:custom:list:v3')!;
     const config = { id: 'local-tools', name: 'Local tools', transport: 'stdio', url: 'stdio://local-tools', stdio: { command: 'npx', args: ['-y', 'local-tools'], env: {} } };
     const old = fakeHost();
     old.host.offered.set(create.channel, hostIpcFingerprint(create));
@@ -415,9 +416,13 @@ describe('host IPC proxy', () => {
     current.host.offered.set(extendedCreate.channel, hostIpcFingerprint(extendedCreate));
     current.host.offered.set(list.channel, hostIpcFingerprint(list));
     current.host.offered.set(extendedList.channel, hostIpcFingerprint(extendedList));
+    current.host.offered.set(stdioList.channel, hostIpcFingerprint(stdioList));
     await current.proxy().invoke(create, [config]);
     expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extendedCreate));
     expect(current.host.ipc[0]?.body.args).toEqual([config]);
+    current.host.replies.push(() => ({ status: 200, body: { ok: true, result: { servers: [] } } }));
+    await current.proxy().invoke(list, []);
+    expect(current.host.ipc[1]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(stdioList));
   });
 
   it('sends the real edit form as clear keys on update and drops them on create', async () => {
