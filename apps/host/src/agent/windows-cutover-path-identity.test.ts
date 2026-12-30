@@ -226,7 +226,7 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   const beforeExec = process.execPath;
   try {
     process.execPath = desktopExe;
-    assert.equal(await enterManagedDesktop(input, resources, verify), 'retire');
+    assert.equal(await enterManagedDesktop(input, resources, verify, undefined, undefined, () => Buffer.alloc(16, 1)), 'retire');
   } finally {
     process.execPath = beforeExec;
   }

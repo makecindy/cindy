@@ -35,6 +35,7 @@ import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
+import { readDesktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
@@ -175,7 +176,7 @@ async function startDesktop(): Promise<void> {
         const check = await verify();
         expectedRelease = check.release;
         return check;
-      }, result, handover.record);
+      }, result, handover.record, diagnostic => readDesktopCredentialKey(app.getName(), diagnostic));
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }
