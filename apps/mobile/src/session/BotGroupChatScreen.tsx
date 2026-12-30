@@ -414,6 +414,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const estimatedMentionPosition = useRef<{ generation: number; origin: number; completion?: Promise<void> } | null>(null);
   const personalLocate = useRef<string | null>(mentionLocate ? messageId ?? null : null);
   const jumpAttempts = useRef(0);
+  const jumpCursor = useRef<number | undefined>(undefined);
   const positionsFromReading = useRef(false);
   const viewportIntent = useRef(0);
   const tailFrame = useRef<number | null>(null);
@@ -1235,8 +1236,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       else scrollToGroupMessage(activeScroll(), jumpTarget, restoreOffset.current?.offset ?? (top + spacing.md));
       return;
     }
-    if (chat.verified === false) return;
-    if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
+    if (chat.verified === false || chat.loadingOlder) return;
+    const cursor = tailFloor ?? latestGroup?.messages[0]?.sequence;
+    if (jumpAttempts.current === 0 || (personalLocate.current === jumpTarget && cursor !== undefined
+      && (jumpCursor.current === undefined || cursor < jumpCursor.current))) {
+      jumpCursor.current = cursor;
+      jumpAttempts.current = 0;
+    }
+    if (!group.hasMoreBefore || !latestGroup?.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
       if (restoreOffset.current === null) presentNativeInformationalAlert(t('groupChat.quote.unavailable'));
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget(''); return;
@@ -1249,7 +1256,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, restoreTargetMissing, chat.verified, chat.loadOlder, chat.pending, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
+  }, [jumpTarget, group, latestGroup, tailFloor, restoreTargetMissing, chat.verified, chat.loadingOlder, chat.loadOlder, chat.pending, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);

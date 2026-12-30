@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearDraft, getDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { useAttachments } from '@/hooks/useAttachments';
 import type { BotGroupMemberView } from '../../../../shared/botGroupChat';
 import { BotGroupComposer } from '../BotGroupComposer';
@@ -376,4 +376,59 @@ it('keeps a file that is still preparing when an earlier thread reply finishes s
   });
   expect(state.attachments.map((file) => file.path)).toEqual(['/staged/deploy.bin']);
   expect(state.pendingImages).toBeUndefined();
+});
+
+it('removes an inline image from the thread draft when the panel closes while sending', async () => {
+  const url = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const inlineImage = {
+    id: 'thread-inline-shot',
+    name: 'shot.png',
+    ext: '.png',
+    path: 'clipboard://paste',
+    mimeType: 'image/png',
+    size: payload.length * 0.75,
+    category: 'image' as const,
+    base64: payload,
+  };
+  let resolveReply!: (value: { ok: true; messageId: string }) => void;
+  const sendReply = vi.fn(() => new Promise<{ ok: true; messageId: string }>((resolve) => { resolveReply = resolve; }));
+  h.cacheImageFromBuffer.mockResolvedValue({ url });
+  saveDraft(THREAD_DRAFT_KEY, {
+    text: plainTextToTiptapDoc('Inline reply'),
+    attachments: [inlineImage],
+  });
+
+  function ThreadComposer() {
+    const state = useAttachments(THREAD_DRAFT_KEY);
+    return (
+      <Tooltip.Provider>
+        <BotGroupComposer
+          mode="thread"
+          groupId={GROUP_ID}
+          draftKey={THREAD_DRAFT_KEY}
+          members={MEMBERS}
+          running={false}
+          attachments={state}
+          attachmentScope={THREAD_DRAFT_KEY}
+          sendReply={sendReply}
+        />
+      </Tooltip.Provider>
+    );
+  }
+
+  const view = render(<ThreadComposer />);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+  await waitFor(() => expect(sendReply).toHaveBeenCalledOnce());
+
+  view.unmount();
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    resolveReply({ ok: true, messageId: 'reply-inline-1' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+
+  expect(getDraft(THREAD_DRAFT_KEY)?.attachments ?? []).toEqual([]);
 });

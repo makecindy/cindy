@@ -1578,7 +1578,7 @@ function isUnsupportedResponsesAudioInput(text: string): boolean {
   const details = text.trim().replace(/^Bad request\r?\n/i, '');
   const unsupported = /^Audio input is not supported for this request\.$/i;
   if (!details.startsWith('{')) {
-    return unsupported.test(details.replace(/^(?:unsupported_parameter\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+    return unsupported.test(details.replace(/^(?:(?:unsupported_parameter|codex_unsupported_capability)\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
   }
   let frame: unknown;
   try { frame = JSON.parse(details); } catch { return false; }
@@ -1587,7 +1587,7 @@ function isUnsupportedResponsesAudioInput(text: string): boolean {
   return isPlainObject(error)
     && (error.type == null || error.type === 'invalid_request_error')
     && (error.param == null || error.param === 'input')
-    && (error.code == null || error.code === 'unsupported_parameter')
+    && (error.code == null || error.code === 'unsupported_parameter' || error.code === 'codex_unsupported_capability')
     && typeof error.message === 'string' && unsupported.test(error.message);
 }
 
