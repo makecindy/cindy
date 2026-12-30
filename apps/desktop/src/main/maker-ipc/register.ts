@@ -390,7 +390,16 @@ import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provide
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget } from '../maker-host/model-context-settings.js';
 import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
-import { resolveRemoteSessionContextWindowBounds, resolveSessionContextWindowCompactionPercent } from './sessionContextWindowControl.js';
+import {
+  resolveRemoteSessionContextWindowBounds,
+  resolveRequestedSessionContextWindowProviderId,
+  resolveSessionContextWindowBoundsAcrossCatalogs,
+  resolveSessionContextWindowCompactionPercent,
+} from './sessionContextWindowControl.js';
+import {
+  getDesktopProviderLastConfirmedCatalog,
+  getDesktopProviderModelAccessCatalog,
+} from '../maker-host/subscriptionPoolCatalog.desktop.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
@@ -577,6 +586,7 @@ import {
   getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
   isOrcaPeerDeliveryItem,
+  resolveOrcaPeerHostNoticeClientId,
   shouldTouchInputActivity,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
@@ -2668,6 +2678,9 @@ export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void
   activeStartupQueuedInputResumeRunner = runner;
   try {
     await runner.run();
+    if (isCurrent() && orcaPeerCollabHubForEvents?.isEnabled()) {
+      await orcaPeerCollabHubForEvents.recoverPeerCollabOnStartup();
+    }
   } catch (error) {
     log.warn('startup queued input auto-resume failed', { error: String(error) });
   }
@@ -2676,6 +2689,7 @@ export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void
 export function cancelStartupQueuedSessionResumes(): void {
   activeStartupQueuedInputResumeRunner?.cancel();
   activeStartupQueuedInputResumeRunner = null;
+  orcaPeerCollabHubForEvents?.resetTransientState();
 }
 
 const usageLimitAutoResume = new UsageLimitAutoResume({
@@ -9343,7 +9357,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
     }).then(() => refreshActiveModelContextSettings({
-      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getActiveCatalog(), agent, null, model),
+      targets, inferProviderId: (model, agent) => resolveDesktopModelContextProviderId(getDesktopProviderModelAccessCatalog(), agent, null, model),
       withSessionLock: withSendToSessionLock,
       applyPiRefresh: applyPiModelSettingsRefresh,
       hasPendingSelection: (sessionId) => {
@@ -9361,7 +9375,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   configureAdditionalModelRuntime({ pricingChanged: broadcastReferenceModelPricing, refreshTools: async () => { await refreshCodexMcpEnvironment({ restartCodex: restartCodexAfterAuthModeChange, shutdownCodexEnvironment, onDeferred: () => deferredCodexRestartHolder?.schedule('Codex Browser capability routing changed'), logger: log }); }, refreshContext: () => refreshContextSettings(), accessChanged: () => { broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); } });
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile({
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, getCatalog: () => getDesktopProviderModelAccessCatalog(), readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   });
   sessionContextWindowBudgetApplier = contextWindowBudgetReconcile.sessionContextWindowBudgetApplier;
@@ -21875,6 +21889,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.getActiveInputClientId(sessionId, vendorGeneration),
     getActiveTurnDeliveredInputs: (sessionId, opts) =>
       inputCoordinator.getActiveTurnDeliveredInputs(sessionId, opts),
+    getPeerCollabHub: () => orcaPeerCollabHubForEvents,
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
@@ -21893,7 +21908,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           context: `worker_auto_bridge/${leadSessionId}/${workerId}`,
         },
       });
-      return { accepted: result.ok, ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}) };
+      if (!result.ok && result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN') {
+        return { accepted: false, deliveryUnknown: true as const };
+      }
+      return {
+        accepted: result.ok,
+        ...(result.ok && result.mode === 'queued' && result.clientId ? { queuedMessageId: result.clientId } : {}),
+        ...(result.ok && result.mode !== 'queued' ? { delivered: true as const } : {}),
+        ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}),
+      };
     },
     log,
   }));
@@ -21933,8 +21956,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           context: `peer_message/${params.senderSessionId}/${params.targetSessionId}`,
         },
       }),
+    dispatchHostNotice: (params) =>
+      dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: params.targetSessionId,
+        rawContent: params.rawContent,
+        initialTaskClientId: params.clientId,
+        source: params.targetRole === 'lead' ? 'worker' : 'lead',
+        senderLabel: params.senderLabel,
+        ...(params.senderSessionId ? { senderSessionId: params.senderSessionId } : {}),
+        followUpEvent: { agentText: params.agentText, preserveTools: true },
+        meta: {
+          source: 'maker-ipc/orca-peer-collab-notice',
+          context: params.context,
+        },
+      }),
+    isSessionWorking: (sessionId) =>
+      sessionTurnActivityTracker.isSessionInTurn(sessionId) || Boolean(inputCoordinator.getProjection(sessionId).turnInProgress),
+    resumeWorkerQueueForRecovery: (sessionId) => inputCoordinator.resumeRestoredQueueForStartup(sessionId),
     awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+    isActiveContext: () =>
+      orcaPeerCollabHubForEvents === orcaPeerCollabHub && Boolean(getCurrentDbClientSnapshot()),
   });
+  orcaPeerCollabHubForEvents?.dispose();
   orcaPeerCollabHubForEvents = orcaPeerCollabHub;
   startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
     const result = await orcaTeamService.dispatchWorkerTask({
@@ -21957,10 +22000,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const worker = (await listWorkersByLead(link.leadSessionId)).find((w) => w.id === workerId);
       return worker?.role?.trim() || undefined;
     },
-    reportWithdrawalStanding: (workerSessionId, queuedMessageId) =>
-      orcaTeamService.workerReportWithdrawalStanding(workerSessionId, queuedMessageId),
-    adoptQueuedReport: (workerSessionId, queuedMessageId) =>
-      orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId),
+    reportWithdrawalStanding: (workerSessionId, queuedMessageId, liveQueuedReports) =>
+      orcaTeamService.resolveWorkerReportWithdrawalStanding(
+        workerSessionId,
+        queuedMessageId,
+        liveQueuedReports,
+      ),
+    adoptQueuedReport: (workerSessionId, queuedMessageId, absorbedQueuedMessageIds) =>
+      orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId, absorbedQueuedMessageIds),
     log,
   });
   void restoreOrcaRemoteWorkersForCurrentOwner();
@@ -23601,7 +23648,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agent: read.agent,
           providerId,
           modelId: read.modelId,
-          catalog: getActiveCatalog(),
+          catalog: getDesktopProviderModelAccessCatalog(),
           settledElsewhere: read.settledElsewhere,
         }),
       };
@@ -25834,7 +25881,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : resolveDesktopHandoffWindow(sessionId, { ...route, agentKind: dbToMakerAgentKind(route.agentKind) }),
     resolveVerifiedWindow: (agentKind, modelId, providerId) => {
       if (agentKind === 'acp') return null;
-      const catalog = getActiveCatalog();
+      const catalog = getDesktopProviderModelAccessCatalog();
       const makerAgentKind = dbToMakerAgentKind(agentKind);
       return resolveConfiguredContextWindow(catalog, makerAgentKind, providerId, modelId, undefined, 'required');
     },
@@ -27162,7 +27209,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
-      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+      if (
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
+        && orcaPeerCollabHubForEvents
+      ) {
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'steer' }).catch(() => undefined);
       }
     },
@@ -27172,7 +27222,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     onPeerDeliveryUncertain: async (sessionId, item) => {
-      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+      if (
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
+        && orcaPeerCollabHubForEvents
+      ) {
         await orcaPeerCollabHubForEvents
           .markPeerMessageUncertain({
             sessionId,
@@ -27266,7 +27319,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
       void settleTaskActionInput(item).catch(() => undefined);
-      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+      if (
+        (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null)
+        && orcaPeerCollabHubForEvents
+      ) {
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'turn' }).catch(() => undefined);
       }
       if (item.autoResume === true && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) {
@@ -30090,12 +30146,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
     if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
+    const savedAgent = dbToMakerAgentKind(row?.agentKind);
     const agent = requestedRoute
       ? requestedRoute.agent!
-      : dbToMakerAgentKind(row?.agentKind);
-    const providerId = requestedRoute
-      ? (requestedRoute.providerId ?? null)
-      : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
+      : savedAgent;
+    const providerId = resolveRequestedSessionContextWindowProviderId({
+      requestedRoute,
+      savedAgent,
+      savedModel: row?.model ?? null,
+      liveProviderId: getSessionProvider(sessionId) ?? null,
+      savedProviderId: row?.providerId ?? null,
+    });
     const modelId = requestedRoute?.model ?? row?.model ?? null;
     if (!modelId) return null;
     const budget = readSessionContextWindowBudget(sessionId);
@@ -30121,13 +30182,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
     }
-    const bounds = resolveSessionContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget,
-      budgetCustomized,
+    const bounds = resolveSessionContextWindowBoundsAcrossCatalogs({
+      catalogs: [getDesktopProviderModelAccessCatalog, getDesktopProviderLastConfirmedCatalog],
+      resolve: (catalog) => resolveSessionContextWindowBounds({
+        catalog,
+        agent,
+        providerId,
+        modelId,
+        budget,
+        budgetCustomized,
+      }),
     });
     return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
   }

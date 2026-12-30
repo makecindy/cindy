@@ -43,7 +43,8 @@ export async function resolveAccountUser(options: {
   });
   const machineId = runtime.machineId();
   const physical = () => resolveRuntimeDeviceId(machineId, '', profile());
-  const deviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), physical);
+  const adoptedAtStart = options.adoptedDesktopIdentity?.() === true;
+  const deviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), physical, undefined, { adopted: adoptedAtStart });
   const client = new runtime.CindyAuthClient({
     baseUrl: options.baseUrl, region: realm, deviceId, clientType: 'desktop',
     fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),

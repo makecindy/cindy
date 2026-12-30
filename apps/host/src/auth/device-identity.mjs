@@ -15,10 +15,18 @@ export function serializeHostSession(realm, refreshToken, deviceId) {
   if (!validId(deviceId)) throw new Error('Invalid Host device identity');
   return JSON.stringify({ ...JSON.parse(serializeAuthSessionRecord(realm, refreshToken)), hostDeviceId: deviceId });
 }
-export function resolveSessionDevice(raw, physicalDeviceId, override = process.env.XDT_DEVICE_ID_OVERRIDE) {
+export function resolveSessionDevice(
+  raw,
+  physicalDeviceId,
+  override = process.env.XDT_DEVICE_ID_OVERRIDE,
+  options = {},
+) {
   const bound = readSessionDeviceId(raw);
   const explicit = override?.trim();
   if (explicit && !validId(explicit)) throw new Error('Invalid XDT_DEVICE_ID_OVERRIDE');
+  if (options?.adopted === true) {
+    return explicit || physicalDeviceId();
+  }
   if (bound && explicit && bound !== explicit) throw new Error('Host device identity changed; use the original profile or sign in again.');
   return bound ?? (explicit || physicalDeviceId());
 }
@@ -28,12 +36,16 @@ export function canRegisterHostDevice(
   override = process.env.XDT_DEVICE_ID_OVERRIDE,
   options = {},
 ) {
+  const bound = readSessionDeviceId(raw);
+  const explicit = override?.trim();
+  if (explicit && !validId(explicit)) throw new Error('Invalid XDT_DEVICE_ID_OVERRIDE');
+  if (options?.adopted === true) {
+    const expected = explicit || physicalDeviceId();
+    return parseAuthSessionRecord(raw) !== null && (!bound || bound === expected);
+  }
   const id = resolveSessionDevice(raw, physicalDeviceId, override);
   const physical = physicalDeviceId();
-  if (options?.adopted === true && id === physical) {
-    return parseAuthSessionRecord(raw) !== null;
-  }
-  return Boolean(readSessionDeviceId(raw) || override?.trim()) && id !== physical;
+  return Boolean(bound || explicit) && id !== physical;
 }
 export function resolveAdoptedOrHostDeviceId(
   profile,

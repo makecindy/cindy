@@ -60,6 +60,19 @@ test('adopted desktop profile allows registering desktop device identity without
   assert.equal(canRegisterHostDevice(reloginRaw, () => 'desktop-id', '', { adopted: true }), true);
   assert.equal(canRegisterHostDevice(reloginRaw, () => 'desktop-id', '', { adopted: false }), false);
 
+  const staleHostRaw = serializeHostSession('cn', 'synthetic-old-host-refresh', 'old-host-uuid');
+  assert.equal(resolveSessionDevice(staleHostRaw, () => 'desktop-id', '', { adopted: true }), 'desktop-id');
+  assert.equal(canRegisterHostDevice(staleHostRaw, () => 'desktop-id', '', { adopted: true }), false);
+  assert.equal(resolveSessionDevice(staleHostRaw, () => 'desktop-id', '', { adopted: false }), 'old-host-uuid');
+  assert.equal(canRegisterHostDevice(staleHostRaw, () => 'desktop-id', '', { adopted: false }), true);
+
+  assert.equal(resolveSessionDevice(desktopRaw, () => 'desktop-id', 'override-dev', { adopted: true }), 'override-dev');
+  assert.equal(canRegisterHostDevice(desktopRaw, () => 'desktop-id', 'override-dev', { adopted: true }), true);
+  assert.equal(resolveAdoptedOrHostDeviceId(root, () => 'desktop-id', true, 'override-dev'), 'override-dev');
+  const overrideBoundRaw = serializeHostSession('cn', 'synthetic-override-refresh', 'override-dev');
+  assert.equal(canRegisterHostDevice(overrideBoundRaw, () => 'desktop-id', 'override-dev', { adopted: true }), true);
+  assert.equal(canRegisterHostDevice(reloginRaw, () => 'desktop-id', 'override-dev', { adopted: true }), false);
+
   const standaloneId = resolveAdoptedOrHostDeviceId(root, () => 'desktop-id', false, '');
   assert.notEqual(standaloneId, 'desktop-id');
   assert.equal(fs.existsSync(path.join(root, 'host-device.json')), true);

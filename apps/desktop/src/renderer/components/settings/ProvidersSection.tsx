@@ -162,6 +162,7 @@ import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
 import { useProviderShareDisplayNames } from '@/features/provider-share/providerShareNames';
+import { receivedSharesForDisplay } from '@/features/provider-share/providerShareStore';
 import {
   ProviderShareInvitationDetail,
   ProviderShareReceivedCatalogRetry,
@@ -3738,6 +3739,11 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     { hidden: false, suspended: false },
   );
   const { taskShareProviderCatalogues, taskEngineShareCatalogues } = pageHooks.useSharedTaskCatalogues(receivedShares);
+  const displayShares = useMemo(
+    () => target.kind === 'remote' || !taskShareProviderCatalogues.size
+      ? receivedShares : receivedSharesForDisplay(receivedShares, taskShareProviderCatalogues),
+    [target.kind, receivedShares, taskShareProviderCatalogues, currentOwner],
+  );
   const taskShareNames = useProviderShareDisplayNames(receivedShares, t,
     can('shareReceived') && receivedShares.length > 0 && !hideProviderSelection);
   const taskDeviceNames = useMemo(() => new Map(controllableDevices.map(device => [device.deviceId, device.name] as const)), [controllableDevices]);
@@ -4080,6 +4086,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 </div>
               )}
               {can('shareReceived') && <ProviderShareReceivedRailGroup
+                displayShares={displayShares}
                 selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
                 invitations={receivedInvitations}
@@ -4180,7 +4187,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 onDeclined={handleInvitationDeclined}
               />
             ) : selectedShare ? (
-              <ProviderShareReceivedDetail share={selectedShare} taskUsage={selectedTaskUsage} />
+              <ProviderShareReceivedDetail share={selectedShare} displayShares={displayShares} taskUsage={selectedTaskUsage} />
             ) : retryCatalogShareId ? (
               <ProviderShareReceivedCatalogRetry shareId={retryCatalogShareId} />
             ) : selectedRemote ? (

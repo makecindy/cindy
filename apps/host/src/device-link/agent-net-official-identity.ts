@@ -166,6 +166,14 @@ function readLegacyHostIdentity(
   return value;
 }
 
+function legacyMatchesDevice(legacy: LegacyStoredIdentity, subject: string, deviceId: string): boolean {
+  return Boolean(
+    legacy.agentNet
+    && legacy.agentNet.certificate.deviceId === deviceId
+    && legacy.agentNet.certificate.subject === subject,
+  );
+}
+
 function toOfficialStoredIdentity(
   slot: string,
   deviceId: string,
@@ -256,7 +264,7 @@ export function createHostOfficialAgentNetIdentityStore(deps: {
       }
       const legacyKey = legacyHostAgentNetKey(base, subject);
       const legacy = readLegacyHostIdentity(legacyKey, store);
-      if (!legacy) return null;
+      if (!legacy || !legacyMatchesDevice(legacy, subject, deviceId)) return null;
       return {
         seed: legacy.seed,
         seedContext: legacyKey,
@@ -275,7 +283,7 @@ export function createHostOfficialAgentNetIdentityStore(deps: {
       }
       const legacyKey = legacyHostAgentNetKey(base, subject);
       const legacy = readLegacyHostIdentity(legacyKey, store);
-      if (legacy) {
+      if (legacy && legacyMatchesDevice(legacy, subject, deviceId)) {
         return {
           seed: legacy.seed,
           seedContext: legacyKey,
@@ -288,7 +296,7 @@ export function createHostOfficialAgentNetIdentityStore(deps: {
           return toOfficialStoredIdentity(slot, deviceId, latestOfficial, deps.retiredDeviceIds());
         }
         const latestLegacy = readLegacyHostIdentity(legacyKey, lockedStore);
-        if (latestLegacy) {
+        if (latestLegacy && legacyMatchesDevice(latestLegacy, subject, deviceId)) {
           return {
             seed: latestLegacy.seed,
             seedContext: legacyKey,
@@ -327,7 +335,7 @@ export function createHostOfficialAgentNetIdentityStore(deps: {
           return toOfficialStoredIdentity(slot, deviceId, next, deps.retiredDeviceIds());
         }
         const latestLegacy = readLegacyHostIdentity(legacyKey, lockedStore);
-        if (latestLegacy && latestLegacy.seed === expectedSeed) {
+        if (latestLegacy && legacyMatchesDevice(latestLegacy, subject, deviceId) && latestLegacy.seed === expectedSeed) {
           const next: LegacyStoredIdentity = {
             ...latestLegacy,
             agentNet,

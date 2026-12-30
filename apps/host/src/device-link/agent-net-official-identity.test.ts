@@ -260,6 +260,47 @@ test('Host falls back read-only to legacy safe-storage identity when official De
   assert.equal(fs.existsSync(officialFile), false);
 });
 
+test('when Desktop official file is absent and legacy Host enrollment belongs to an older host deviceId, Host preserves legacy file and enrolls official vault for adopted deviceId', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-an-legacy-mismatch-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+
+  const fixture = await createNodeFixture({ profileDir, realm: 'cn' });
+  const officialFile = officialAgentNetSecretsPath(profileDir, OWNER_A, 'cn', OFFICIAL_BASE);
+  const legacyKey = legacyHostAgentNetKey(OFFICIAL_BASE, OWNER_A);
+  const legacyFile = path.join(profileDir, 'safe-storage', `${legacyKey}.enc`);
+  const oldHostDeviceId = 'old-host-device-uuid-1234';
+  const legacySeed = randomBytes(32).toString('base64url');
+  const legacyKeys = identityFromSeed(legacyKey, legacySeed, oldHostDeviceId);
+  fixture.store.write(legacyKey, JSON.stringify({
+    version: 1,
+    seed: legacySeed,
+    agentNet: {
+      certificate: issueCertificate(root, {
+        networkId: `account:${OWNER_A}`,
+        subject: OWNER_A,
+        identity: legacyKeys,
+        role: 'member',
+      }),
+      rootPublicKey: bootstrap.rootPublicKey,
+      signingPrivateKey: String(legacyKeys.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+      transportPrivateKey: String(legacyKeys.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+    },
+  }));
+  const legacyBefore = fs.readFileSync(legacyFile, 'utf8');
+
+  const member = await fixture.node.member();
+  assert.equal(fixture.getEnrollments(), 1);
+  assert.equal(member.certificate.deviceId, DEVICE_ID);
+  assert.equal(fs.existsSync(officialFile), true);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacyBefore);
+
+  const parsed = parseRelaySecrets(fixture.codec.decrypt(fs.readFileSync(officialFile, 'utf8')));
+  assert.ok(parsed?.agentNet);
+  assert.equal(parsed.agentNet.version, 2);
+  assert.equal(parsed.agentNet.certificate.deviceId, DEVICE_ID);
+  assert.equal(parsed.agentNet.certificate.signature, member.certificate.signature);
+});
+
 test('Host creates official Desktop RelaySecrets v2 format when neither file exists so Desktop accepts it on rollback', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-an-official-create-'));
   t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
