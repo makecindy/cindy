@@ -1598,6 +1598,36 @@ describe('GhostFsSlot', () => {
     });
     expect(await call('read', { path: '合同/2026 补充协议 (终版).md' })).toMatchObject({ ok: true, content: 'signed' });
 
+    const longChineseName = `${'报'.repeat(80)}.txt`;
+    const stagedTmpPaths: string[] = [];
+    const nativeOpen = fs.promises.open.bind(fs.promises);
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, flags, mode) => {
+      const filePath = String(file);
+      if (filePath.endsWith('.xdt-tmp')) stagedTmpPaths.push(filePath);
+      return nativeOpen(file, flags, mode);
+    });
+    try {
+      expect(await call('write', { path: longChineseName, content: 'long-v1' })).toMatchObject({
+        ok: true,
+        op: 'write',
+        path: longChineseName,
+      });
+      expect(await call('write', { path: longChineseName, content: 'long-v2' })).toMatchObject({
+        ok: true,
+        op: 'write',
+        path: longChineseName,
+      });
+      expect(await call('read', { path: longChineseName })).toMatchObject({ ok: true, content: 'long-v2' });
+      expect(stagedTmpPaths).toHaveLength(2);
+      for (const staged of stagedTmpPaths) {
+        expect(path.dirname(staged)).toBe(realWorkdir);
+        expect(Buffer.byteLength(path.basename(staged), 'utf8')).toBeLessThanOrEqual(64);
+      }
+      expect(await call('delete', { path: longChineseName })).toMatchObject({ ok: true, existed: true });
+    } finally {
+      openSpy.mockRestore();
+    }
+
     const watched = await call('watch');
     expect(watched.ok).toBe(true);
     if (!watched.ok || watched.op !== 'watch') throw new Error('picked watch failed');

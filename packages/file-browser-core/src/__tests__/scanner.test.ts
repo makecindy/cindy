@@ -21,6 +21,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  XDT_TMP_SUFFIX,
   createFile,
   createFolder,
   deleteEntry,
@@ -722,6 +723,44 @@ describe('writeFile text encoding', () => {
       await writeFile(root, 'note.txt', `${opened.content}新增\n`, opened.resolvedPath);
       expect(await fsReadFile(path.join(root, 'note.txt'))).toEqual(Buffer.from(`${original}新增\n`));
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('uses a fixed-length temp basename in the same directory when saving long multi-byte filenames', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-')));
+    const longName = `${'报'.repeat(80)}.txt`;
+    expect(Buffer.byteLength(longName, 'utf8')).toBe(244);
+    const stagedPaths: string[] = [];
+    const openFile = fsPromises.open.bind(fsPromises);
+    const openSpy = vi.spyOn(fsPromises, 'open').mockImplementation(async (file, flags, mode) => {
+      const filePath = String(file);
+      if (filePath.endsWith(XDT_TMP_SUFFIX)) stagedPaths.push(filePath);
+      return openFile(file, flags, mode);
+    });
+    try {
+      await writeFileBytes(root, longName, Buffer.from('v1', 'utf8'), async () => {});
+      await writeFileBytes(root, longName, Buffer.from('v2', 'utf8'), async () => {});
+      await writeFile(root, longName, 'v3');
+      let checks = 0;
+      await expect(
+        writeFileBytes(root, longName, Buffer.from('abort', 'utf8'), async () => {
+          checks += 1;
+          if (checks === 3) throw new Error('ABORTED');
+        }),
+      ).rejects.toThrow('ABORTED');
+
+      expect(stagedPaths).toHaveLength(4);
+      for (const staged of stagedPaths) {
+        expect(path.dirname(staged)).toBe(root);
+        const base = path.basename(staged);
+        expect(base.endsWith(XDT_TMP_SUFFIX)).toBe(true);
+        expect(Buffer.byteLength(base, 'utf8')).toBeLessThanOrEqual(64);
+      }
+      expect(await fsReadFile(path.join(root, longName), 'utf8')).toBe('v3');
+      expect((await fsReaddir(root)).filter((name) => name.endsWith(XDT_TMP_SUFFIX))).toEqual([]);
+    } finally {
+      openSpy.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
