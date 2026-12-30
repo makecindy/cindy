@@ -26,6 +26,8 @@ import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PREVIEW_OPEN_CAPABILITY,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -1597,6 +1599,29 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     } finally {
       projectOwner.current = undefined;
     }
+  });
+
+  it('opens a plugin preview only on the capable live computer and reports whether it was sent', () => {
+    const status = vi.fn(() => 'online');
+    const client = mkClient({ getStatus: status });
+    __testing.setActiveClient(client as never);
+    for (const peer of ['laptop', 'other', 'legacy']) {
+      const capabilities = peer === 'legacy' ? [] : [PLUGIN_PREVIEW_OPEN_CAPABILITY];
+      __testing.handleLinkOpen(client as never, peer, 'open-' + peer, {
+        controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities,
+      });
+      subscriptions.subscribe(peer, ['sessions'], peer, capabilities);
+    }
+    const event = { sessionId: 's1', pluginId: 'p', name: 'P', preview: { url: 'http://localhost:8792/' } };
+    const send = (target: unknown) => tapWindowBroadcast(PLUGIN_PREVIEW_OPEN_CHANNEL, { target, ...event });
+    expect(send('laptop')).toBe(true);
+    expect(client.sendPush.mock.calls).toEqual([['laptop', PLUGIN_PREVIEW_OPEN_CHANNEL, event, undefined]]);
+    client.sendPush.mockClear();
+    for (const target of ['legacy', 'unknown', undefined]) expect(send(target)).toBe(false);
+    status.mockReturnValue('offline');
+    expect(send('laptop')).toBe(false);
+    expect(client.sendPush).not.toHaveBeenCalled();
+    expect(__testing.queuedPushesFor('laptop')).toEqual([]);
   });
 
   it('sends diagnostic cards only to the capable live target without offline replay', () => {

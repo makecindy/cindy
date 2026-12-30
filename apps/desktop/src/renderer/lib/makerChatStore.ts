@@ -134,6 +134,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
+import { handleRemotePreviewPush } from '@/cindy-brain/remoteComputerPreview';
 import {
   clearSilentTurnArchivePending,
   markSilentTurnArchivePending,
@@ -10922,6 +10923,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     },
     'ghosts-preview-open',
   );
+
+  if (!isSidebarWindow() && !isSecondaryWindow()) {
+    bindOptionalIpc(
+      window.electronAPI.deviceLink?.onRemotePush,
+      window.electronAPI.deviceLink,
+      handleRemotePreviewPush,
+      'ghosts-remote-preview-open',
+    );
+  }
 
   bindOptionalIpc(
     window.electronAPI.ghosts?.onTaskViewOpen,

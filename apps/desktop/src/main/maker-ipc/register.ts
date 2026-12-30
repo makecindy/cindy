@@ -2154,6 +2154,7 @@ import {
   stampMobileClientOrigin,
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
+import { setTurnInputDeviceReader } from './turnInputDevice.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
@@ -27627,6 +27628,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
+  setTurnInputDeviceReader(sessionId => inputCoordinator.getActiveOwnerInputDevice(sessionId));
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

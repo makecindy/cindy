@@ -1,3 +1,5 @@
+import { pluginPreviewAddresses } from '../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
+import { createHostPluginWindowOpens, type HostPluginWindowOpenCall } from '../agent/wave4/pluginWindowOpensCore.js';
 import assert from 'node:assert/strict';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -254,7 +256,7 @@ async function createRuntimeFixture(
       } }
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
-    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
+    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test', 'localhost', '127.0.0.1'] } } : {}),
     ...(opts.pickPlatform ? { pick: true } : {}),
     ...(opts.workspace ? { workspace: true } : {}),
     ...(opts.routineEvents ? { routineEvents: { events: [{ type: 'ticket.created', name: 'New ticket', fields: ['queue'] }] } } : {}),
@@ -1676,6 +1678,50 @@ test('plugin schedule, task view and preview requests open once in the original 
   assert.ok(String(draft!.prompt).startsWith('Summarize'));
   assert.ok(typeof draft!.requestId === 'string' && draft!.requestId.length > 0);
   assert.ok(Number(draft!.intervalMs) >= 60_000, 'the Host keeps the Desktop minimum interval suggestion');
+});
+
+test('a controlling computer can reach the local addresses a plugin previews until the plugin is turned off', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+  const linkedOrigins = ['http://127.0.0.1:8793'];
+  const reachable = (host: 'localhost' | '127.0.0.1', port: number, sessionId = 'sess-active') => pluginPreviewAddresses.find(sessionId, { host, port });
+  t.after(() => pluginPreviewAddresses.forget('sess-active'));
+
+  assert.equal(reachable('localhost', 8792), null);
+  assert.deepEqual(await bridge.api.preview({ url: 'http://localhost:8792/studio', linkedOrigins }), { ok: true });
+  assert.deepEqual(reachable('localhost', 8792), { linkedOrigins });
+  assert.deepEqual(reachable('127.0.0.1', 8793), { linkedOrigins: [] });
+  assert.equal(reachable('localhost', 8792, 'sess-worker'), null);
+  assert.deepEqual(await f.runtime.setEnabled(f.id, false), { ok: true });
+  assert.equal(reachable('localhost', 8792), null);
+  assert.equal(reachable('127.0.0.1', 8793), null);
+});
+
+test('a previewed address stops being reachable when the plugin no longer allows one of its linked origins', () => {
+  const hosts = ['localhost', '127.0.0.1'];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const remembered: Array<{ isCurrent(): boolean }> = [];
+  const opens = createHostPluginWindowOpens({
+    selectMainDocument: () => null,
+    readOwnerStamp: () => owner,
+    rememberPreview: record => { remembered.push(record); },
+  });
+  const call = {
+    getGhost: () => ({ enabled: true, manifest: { id: 'studio', name: 'Studio', preview: { hosts } } }),
+    isLive: () => true,
+    canWrite: () => true,
+    focusedSessionOf: () => null,
+  } as unknown as HostPluginWindowOpenCall;
+  opens.handlePreviewRequest('studio', { sessionId: 'sess-1', url: 'http://localhost:8792/', linkedOrigins: ['http://127.0.0.1:8793'] }, call);
+  assert.deepEqual(remembered.map(record => record.isCurrent()), [true]);
+  hosts.pop();
+  assert.deepEqual(remembered.map(record => record.isCurrent()), [false]);
 });
 
 test('plugin window opens fail closed without the original main window, under a hold, across accounts or after retirement', async t => {

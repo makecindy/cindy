@@ -3,12 +3,14 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { GhostPreviewSlot } from '../../../../desktop/src/main/cindy-brain/previewSlot.js';
 import { GhostScheduleSlot } from '../../../../desktop/src/main/cindy-brain/scheduleSlot.js';
 import { GhostTaskViewSlot } from '../../../../desktop/src/main/cindy-brain/taskViewSlot.js';
-import type {
-  GhostPipePreviewResult,
-  GhostPipeScheduleDraftResult,
-  GhostPipeTaskViewResult,
-  InstalledGhost,
+import {
+  ghostPreviewUrlAllowed,
+  type GhostPipePreviewResult,
+  type GhostPipeScheduleDraftResult,
+  type GhostPipeTaskViewResult,
+  type InstalledGhost,
 } from '../../../../desktop/src/shared/ghost.js';
+import type { PluginPreviewRecord } from '../../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
 import type { HostPromptDocumentTarget } from '../../host-confirmations.js';
 
 export const HOST_PLUGIN_SCHEDULE_DRAFT_CHANNEL = 'ghosts:schedule-draft';
@@ -25,6 +27,7 @@ export interface HostPluginWindowOpenCall {
 export interface HostPluginWindowOpensPorts {
   selectMainDocument(): HostPromptDocumentTarget | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
+  rememberPreview?(record: PluginPreviewRecord): void;
   now?(): number;
   newRequestId?(): string;
   log?: {
@@ -109,6 +112,20 @@ export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): 
     getGhost,
     focusedSessionId,
     broadcast: payload => deliver(HOST_PLUGIN_PREVIEW_OPEN_CHANNEL, payload),
+    remember: ({ sessionId, url, linkedOrigins }) => {
+      if (!active) return;
+      const { id, owner, call } = active;
+      ports.rememberPreview?.({
+        sessionId, url, linkedOrigins,
+        isCurrent: () => {
+          const ghost = call.getGhost(id);
+          const current = ports.readOwnerStamp();
+          return !!current && matchesHostIpcOwnerStamp(current, owner)
+            && ghost?.enabled === true
+            && [url, ...linkedOrigins].every((address) => ghostPreviewUrlAllowed(ghost.manifest, address));
+        },
+      });
+    },
     ...(ports.now ? { now: ports.now } : {}),
     ...(ports.log ? { log: ports.log } : {}),
   });

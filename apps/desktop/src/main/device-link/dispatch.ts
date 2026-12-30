@@ -65,6 +65,8 @@ import {
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PREVIEW_OPEN_CAPABILITY,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
@@ -3201,7 +3203,22 @@ function endWebTunnelsForClosedTask(channel: string, payload: unknown): void {
   if (sessionId && (patch?.status === 'archived' || patch?.status === 'deleted')) webTunnel?.()?.sessionEnded(sessionId);
 }
 
+function forwardPluginPreview(payload: unknown, ownerStamp?: PushOwnerStamp): boolean {
+  const { target, ...event } = (payload ?? {}) as { target?: unknown };
+  if (typeof target !== 'string' || !activeClient || !isCatalogPeerAllowed(target, readDeviceLinkSettings())
+    || !subscriptions.controllerSupports(target, PLUGIN_PREVIEW_OPEN_CAPABILITY)
+    || !captureInboundController(target)() || !canUsePeerDataPath(activeClient, target)) return false;
+  try {
+    activeClient.sendPush(target, PLUGIN_PREVIEW_OPEN_CHANNEL, event, ownerStamp);
+    return true;
+  } catch (error) {
+    reportPushFailure(target, PLUGIN_PREVIEW_OPEN_CHANNEL, error);
+    return false;
+  }
+}
+
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): boolean | void {
+  if (channel === PLUGIN_PREVIEW_OPEN_CHANNEL) return forwardPluginPreview(payload, ownerStamp);
   endWebTunnelsForClosedTask(channel, payload);
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {

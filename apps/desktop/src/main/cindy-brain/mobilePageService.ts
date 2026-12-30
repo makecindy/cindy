@@ -6,6 +6,7 @@ import {
   PLUGIN_PAGE_MAX_MESSAGE_BYTES,
   isPluginPageSurface,
   parsePluginMobileDeclaration,
+  type PluginComputerPreview,
   type PluginPageDocument,
   type PluginPagePoll,
   type PluginPageSurface,
@@ -86,6 +87,7 @@ interface Dependencies {
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
+  opensComputerPreview?(controllerId: string): boolean;
   unread(id: string): { at: number; summary?: string } | null;
   clearUnread(id: string, seenAt: number): void;
   setEnabled(id: string, enabled: boolean): Promise<void>;
@@ -543,7 +545,7 @@ export class MobilePluginPages {
     pluginId: string,
     intent:
       | { kind: 'task'; taskId: string }
-      | { kind: 'preview'; url: string }
+      | { kind: 'preview'; url: string; computer?: PluginComputerPreview }
       | { kind: 'schedule'; name: string; prompt: string; intervalMs?: number }
       | { kind: 'media'; path: string; mediaKind: 'image' | 'video' },
   ): boolean {
@@ -562,6 +564,14 @@ export class MobilePluginPages {
     } catch {
       return false;
     }
+  }
+  presentPreview(pageId: string, pluginId: string, { url, computer }: { url?: string; computer?: PluginComputerPreview }): 'computer' | 'page' | null {
+    const page = this.source(pageId);
+    const forComputer = computer && page && this.deps.opensComputerPreview?.(page.controller) ? computer : undefined;
+    const address = url ?? forComputer?.url;
+    if (address === undefined
+      || !this.present(pageId, pluginId, { kind: 'preview', url: address, ...(forComputer ? { computer: forComputer } : {}) })) return null;
+    return forComputer ? 'computer' : 'page';
   }
   notify(pageId: string, pluginId: string, text: string): boolean {
     this.sweep();

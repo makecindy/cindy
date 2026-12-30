@@ -5,3 +5,8 @@ export interface RemoteWebPageTarget {
   sessionId: string;
   url: string;
 }
+
+export interface RemoteWebPage {
+  url: string;
+  pageUrl: string;
+}

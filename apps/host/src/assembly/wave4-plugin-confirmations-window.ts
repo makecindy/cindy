@@ -6,6 +6,7 @@ import {
   createPluginConfirmationWindowCapabilities,
   type HostPluginWindowPrompts,
 } from '../agent/wave4/pluginConfirmationsCore.js';
+import { pluginPreviewAddresses } from '../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
 import { createHostPluginWindowOpens, type HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createHostPluginTaskFocus, type HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import {
@@ -81,6 +82,7 @@ export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
   const windowOpens = createHostPluginWindowOpens({
     selectMainDocument: () => confirmations.selectMainPromptDocument(),
     readOwnerStamp: ports.readOwnerStamp,
+    rememberPreview: pluginPreviewAddresses.note,
     ...(ports.now ? { now: ports.now } : {}),
     log: ports.log,
   });

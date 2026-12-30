@@ -353,6 +353,52 @@ describe('remote plugin cards', () => {
     else await expect(fetchPreview()).rejects.toThrow('Expired interaction page');
   });
 
+  it.each(['tunnel', 'phone page', 'nothing'] as const)('opens the computer page of a preview through the %s', async (route) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
+    const { api } = stubApi();
+    const studio = 'http://localhost:8792/_studio/?game=1';
+    const intent = {
+      id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play',
+      url: route === 'phone page' ? 'http://127.0.0.1:8792/_m/index.html' : studio,
+      computer: { url: studio, slot: 'studio', reuseExisting: true, reload: true },
+    };
+    const page = { url: 'http://cindy-1.localhost:5/__cindy/open/t', pageUrl: 'http://cindy-1.localhost:5/_studio/?game=1' };
+    const openWebPage = vi.fn(async () => {
+      if (route !== 'tunnel') throw new Error('[WEB_TUNNEL_UNREACHABLE] nothing answers');
+      return page;
+    });
+    const openRemotePreview = vi.fn(async () => ({ ok: true as const, url: 'http://127.0.0.1:5555/token/' }));
+    Object.assign(api.deviceLink, { openWebPage });
+    Object.assign(api.ghosts, { openRemotePreview });
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'TapTap Play' }, blocks: [] };
+      const request = args[0] as { collectionId: string; actionId: string };
+      if (request.actionId === 'open-interaction') return { effects: [], result: { pageId: 'page-1' } };
+      if (request.actionId === 'poll') return { effects: [], result: { intents: [intent] } };
+      return { effects: [] };
+    });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('preview-card', 'open_phone');
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(openWebPage).toHaveBeenCalledExactlyOnceWith({ deviceId: 'host', sessionId: 'session', url: studio });
+    expect(openRemotePreview).toHaveBeenCalledTimes(route === 'phone page' ? 1 : 0);
+    if (route === 'tunnel') {
+      expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('session', page.url, {
+        instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
+        slot: 'studio', reuseExisting: true, reload: true, pageUrl: page.pageUrl, remoteCard: 'external',
+      }, { isCurrent: expect.any(Function) });
+      expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', source: { name: 'TapTap Play' } })]);
+    } else if (route === 'nothing') {
+      expect(sidebar.open).not.toHaveBeenCalled();
+      expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'error' })]);
+    }
+  });
+
   it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {
     vi.useFakeTimers();
     sidebar.open.mockClear();

@@ -5,6 +5,7 @@ import {
   type WebTunnelTarget,
   type WebTunnelTargetPorts,
 } from '../../desktop/src/main/loopback-tunnel/webTunnelTarget.js';
+import { pluginPreviewAddresses } from '../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
 import { readWebTunnelTask, taskMentionsWebAddress } from '../../desktop/src/main/loopback-tunnel/webTunnelTask.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 
@@ -19,6 +20,7 @@ export function createHostWebTunnelTarget(machine: HostWebTunnelMachine, direct:
     ...machine,
     task: (sessionId) => readWebTunnelTask(sessionId),
     mentions: (sessionId, address) => taskMentionsWebAddress(sessionId, address),
+    preview: (sessionId, address) => pluginPreviewAddresses.find(sessionId, address),
     relayed: (controller) => !direct(controller),
     log: createLogger('web-tunnel'),
   });

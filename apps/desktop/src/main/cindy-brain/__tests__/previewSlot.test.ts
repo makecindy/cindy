@@ -163,3 +163,60 @@ describe('previewSlot · 落点会话与广播', () => {
     });
   });
 });
+
+describe('previewSlot · 在用户正在用的电脑上打开', () => {
+  const studio = 'http://localhost:8792/_studio/?game=1';
+  const linkedOrigins = ['http://127.0.0.1:8792', 'http://127.0.0.1:8793'];
+  const loopbackGhost = () => previewGhost({ hosts: ['localhost', '127.0.0.1'] });
+
+  it('opens on the computer that started the turn and falls back to this one', () => {
+    const openOnSourceComputer = vi.fn(() => true);
+    const remember = vi.fn();
+    const { slot, deps } = makeSlot({ getGhost: loopbackGhost, openOnSourceComputer, remember });
+    const request = { url: studio, sessionId: 'task-1', slot: 'studio', reuseExisting: true, linkedOrigins };
+    expect(slot.handleRequest('preview-ghost', request)).toEqual({ ok: true });
+    expect(openOnSourceComputer).toHaveBeenCalledWith({
+      sessionId: 'task-1', pluginId: 'preview-ghost', name: 'Preview Ghost',
+      preview: { url: studio, slot: 'studio', reuseExisting: true },
+    });
+    expect(remember).toHaveBeenCalledWith({ ghostId: 'preview-ghost', sessionId: 'task-1', url: studio, linkedOrigins });
+    expect(deps.broadcast).not.toHaveBeenCalled();
+    openOnSourceComputer.mockReturnValue(false);
+    expect(slot.handleRequest('preview-ghost', request)).toEqual({ ok: true });
+    expect(deps.broadcast).toHaveBeenCalledWith(expect.not.objectContaining({ linkedOrigins: expect.anything() }));
+  });
+
+  it('offers a remote click both the phone page and the computer page', () => {
+    const openMobile = vi.fn<NonNullable<PreviewSlotDeps['openMobile']>>(() => 'computer');
+    const remember = vi.fn();
+    const { slot, deps } = makeSlot({ getGhost: loopbackGhost, openMobile, remember });
+    const computer = { url: studio, sessionId: 'task-1', slot: 'studio', reload: true, pauseWhenHidden: true, linkedOrigins };
+    const url = 'http://127.0.0.1:8792/_m/index.html';
+    expect(slot.handleRequest('preview-ghost', { url, mobilePageId: 'page-1', computer })).toEqual({ ok: true, openedOn: 'computer' });
+    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { url, computer: { url: studio, slot: 'studio', reload: true, pauseWhenHidden: true } });
+    openMobile.mockReturnValue('page');
+    expect(slot.handleRequest('preview-ghost', { mobilePageId: 'page-1', computer })).toEqual({ ok: true });
+    expect(openMobile).toHaveBeenLastCalledWith('page-1', 'preview-ghost', { computer: { url: studio, slot: 'studio', reload: true, pauseWhenHidden: true } });
+    expect(remember).toHaveBeenCalledTimes(2);
+    openMobile.mockReturnValue(null);
+    expect(slot.handleRequest('preview-ghost', { mobilePageId: 'page-1', computer })).toMatchObject({ errorCode: 'HOST_NOT_READY' });
+    expect(deps.broadcast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['INVALID_REQUEST', { url: studio, linkedOrigins: ['http://127.0.0.1:8793/path'] }],
+    ['INVALID_REQUEST', { url: studio, linkedOrigins: [1, 2, 3, 4].map((n) => `http://127.0.0.1:${n}`) }],
+    ['INVALID_REQUEST', { url: studio, linkedOrigins: ['http://10.0.0.5:8793'] }],
+    ['INVALID_REQUEST', { url: 'https://a.example.dev/', linkedOrigins }],
+    ['URL_NOT_ALLOWED', { url: studio, linkedOrigins }],
+    ['INVALID_REQUEST', { mobilePageId: 'page-1', computer: { url: studio } }],
+    ['INVALID_REQUEST', { mobilePageId: 'page-1', computer: 'studio' }],
+    ['INVALID_REQUEST', { computer: { url: studio, sessionId: 'task-1' } }],
+    ['URL_NOT_ALLOWED', { url: studio, mobilePageId: 'page-1', computer: { url: 'https://evil.com/', sessionId: 'task-1' } }],
+  ])('refuses with %s: %j', (errorCode, request) => {
+    const remember = vi.fn();
+    const { slot } = makeSlot({ remember, openMobile: () => 'page' });
+    expect(slot.handleRequest('preview-ghost', request)).toMatchObject({ ok: false, errorCode });
+    expect(remember).not.toHaveBeenCalled();
+  });
+});

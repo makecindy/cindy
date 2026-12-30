@@ -32,6 +32,12 @@ describe('web tunnel wire format', () => {
     for (const input of WEB_TUNNEL_EXAMPLES.request.invalid) expect(parseWebTunnelRequest(input), JSON.stringify(input)).toBeNull();
     expect(parseWebTunnelAuthorizeReply({ grantId, later: true })).toEqual({ grantId });
     expect(parseWebTunnelAuthorizeReply({ grantId: '../x' })).toBeNull();
+    const linkedOrigins = ['http://127.0.0.1:8792', 'http://localhost'];
+    expect(parseWebTunnelAuthorizeReply({ grantId, linkedOrigins })).toEqual({ grantId, linkedOrigins });
+    for (const invalid of [
+      ['http://127.0.0.1:8792/'], ['http://127.0.0.1:8792', 'http://127.0.0.1:8792'], ['http://10.0.0.5:1'], ['https://localhost:1'],
+      ['http://localhost:80'], [1, 2, 3, 4].map((port) => `http://localhost:${port}`), 'http://localhost:1',
+    ]) expect(parseWebTunnelAuthorizeReply({ grantId, linkedOrigins: invalid }), JSON.stringify(invalid)).toEqual({ grantId });
     expect(webTunnelErrorCode('[WEB_TUNNEL_LIMIT] four')).toBe('WEB_TUNNEL_LIMIT');
     expect(webTunnelErrorCode('[WEB_TUNNEL_SECRET] x')).toBeNull();
   });
