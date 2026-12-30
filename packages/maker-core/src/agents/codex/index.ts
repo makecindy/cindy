@@ -4455,7 +4455,9 @@ assertRouteCurrent();
           data: { requestId, reason, resolvedAs: 'deny' }, source: 'codex' });
       }
       claim.requestIds.clear();
-      if (!overloadRetryPending()) clearPlanCycleState();
+      if (!overloadRetryPending() && !isTurnInFlight && !currentTurnId && !isTurnStartPending) {
+        clearPlanCycleState();
+      }
       return claim;
     };
     const interactionCanFinish = (claim: InteractionContinuationClaim): boolean =>
@@ -8792,7 +8794,11 @@ assertRouteCurrent();
       if (closed || continuationClaim.settled) return;
       if (decision.kind !== 'plan_review') {
         log.warn('plan review got mismatched decision', { decKind: decision.kind });
-        clearPlanCycleState();
+        if (!overloadRetryPending() && !currentTurnPlanModeActive && pendingTurnStartPlanMode !== true) {
+          planCycleActive = false;
+          planCyclePreserveArmed = false;
+          proposedPlanText = null;
+        }
         finishInteractionWithoutFollowUp(requestId);
         return;
       }
@@ -11682,7 +11688,7 @@ assertRouteCurrent();
           ownsSession: sendGeneration === state.sendGen,
         });
         discardOverloadRetry('HTTP recovery retry failed');
-        clearPlanCycleState();
+        if (sendGeneration === state.sendGen) clearPlanCycleState();
         eventQueue.push({
           type: 'error',
           data: {
@@ -12072,7 +12078,8 @@ assertRouteCurrent();
       });
 
       if (suppressTerminalUi) {
-        if (!overloadRetryPending()) {
+        const turnOrigin = turnOriginByTurnId.get(turn.id);
+        if (!overloadRetryPending() && (turnOrigin === undefined || turnOrigin.sendGen === sendGeneration)) {
           clearPlanCycleState();
         }
         if (unsettledBeforeEndTurn.length > 0) {
@@ -12617,7 +12624,7 @@ assertRouteCurrent();
           quarantineTurnsAfterStartFailure('overload retry turn/start failed', {
             ownsSession: sendGeneration === state.sendGen,
           });
-          clearPlanCycleState();
+          if (sendGeneration === state.sendGen) clearPlanCycleState();
           eventQueue.push({
             type: 'error',
             data: { message: `turn/start retry failed: ${String(error)}`, isTerminal: true },
@@ -14090,7 +14097,9 @@ assertRouteCurrent();
           turnThreadProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
         } catch (e) {
           isTurnStartPending = false;
-          endPlanCycleAfterPreStartFailure('workspace permission profile refresh failed');
+          if (mySendGen === sendGeneration) {
+            endPlanCycleAfterPreStartFailure('workspace permission profile refresh failed');
+          }
           flushDeferredTerminalTurnCompletionsIfIdle();
           if (e instanceof TurnDispatchRejectedError) throw e;
           rejectIfCancelled(sendOpts, 'send');
@@ -14591,10 +14600,12 @@ assertRouteCurrent();
           if (reviewGeneration === mySendGen) reviewGeneration = undefined;
           if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
-          if (!initialStartSettledOk && turnStartsInPlanMode) {
-            endPlanCycleAfterPreStartFailure('turn/start did not settle');
+          if (mySendGen === sendGeneration) {
+            if (!initialStartSettledOk && turnStartsInPlanMode) {
+              endPlanCycleAfterPreStartFailure('turn/start did not settle');
+            }
+            pendingTurnStartPlanMode = null;
           }
-          pendingTurnStartPlanMode = null;
           flushDeferredTerminalTurnCompletionsIfIdle();
           const armedState = overloadRetry;
           if (armedState) {
@@ -14609,7 +14620,9 @@ assertRouteCurrent();
           if (overloadRetry?.sendGen === mySendGen) {
             discardOverloadRetry('original turn/start failed');
           }
-          endPlanCycleAfterPreStartFailure('turn/start failed');
+          if (mySendGen === sendGeneration) {
+            endPlanCycleAfterPreStartFailure('turn/start failed');
+          }
           quarantineTurnsAfterStartFailure('original turn/start failed', {
             ownsSession: sendGeneration === mySendGen,
           });
