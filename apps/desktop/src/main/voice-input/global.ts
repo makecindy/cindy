@@ -2255,7 +2255,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
   scheduleMainAppPresenceRestore('global-voice-overlay-hidden');
 }
 
-function destroyOverlayWindow(): void {
+function destroyOverlayWindow(options?: { preservePendingShortcutState?: boolean }): void {
   overlayPrewarmAttempt += 1;
   const window = getOverlayWindow();
   waylandPortalHoldController.reset();
@@ -2266,9 +2266,11 @@ function destroyOverlayWindow(): void {
   overlayPresentationAwaitingShow = false;
   win32OverlayNeedsRecreateOnShow = false;
   pendingOverlayStart = null;
-  pendingModifierOverlaySubmit = false;
-  pendingModifierOverlaySuppressNextTap = false;
-  pendingModifierOverlaySuppressNextRelease = false;
+  if (!options?.preservePendingShortcutState) {
+    pendingModifierOverlaySubmit = false;
+    pendingModifierOverlaySuppressNextTap = false;
+    pendingModifierOverlaySuppressNextRelease = false;
+  }
   clearOverlayPasteTargetState();
   overlayDragSession = null;
   cancelExternalDictionaryLearningWatch();
@@ -2379,7 +2381,7 @@ async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> 
     return;
   }
   if (process.platform === 'win32' && existing && win32OverlayNeedsRecreateOnShow) {
-    destroyOverlayWindow();
+    destroyOverlayWindow({ preservePendingShortcutState: true });
   }
 
   log.debug('global overlay show requested', {

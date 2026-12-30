@@ -858,6 +858,34 @@ describe('Windows global voice overlay paste target preservation', () => {
     expect(globalModule.getGlobalOverlayPasteTarget()).toBeNull();
   });
 
+  it('preserves pending tap suppression when recreating the Windows overlay after a successful paste', async () => {
+    setPlatform('win32');
+    const desktop = createFakeWin32Desktop({
+      foregroundHwnd: 1001n,
+      canRestoreForeground: true,
+      windowPids: { '1001': 4001 },
+      imagePaths: { 4001: 'C:\\Windows\\System32\\notepad.exe' },
+    });
+    await bindWindowsClientToFakeDesktop(desktop);
+
+    const { overlay: firstOverlay } = await startWindowsDictationOverlay();
+    await mocks.handlers.get('voice-input:global-overlay-close')?.({}, { preservePasteTarget: true });
+    expect(await mocks.handlers.get('voice-input:global-paste')?.({}, { text: 'first run' })).toEqual({ ok: true });
+
+    mocks.windowsListenerOptions.onTrigger?.('start');
+    await flushMicrotasks();
+    expect(firstOverlay.destroy).toHaveBeenCalledTimes(1);
+    const secondOverlay = mocks.createdOverlayWindows[mocks.createdOverlayWindows.length - 1]!;
+    mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: secondOverlay.webContents });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(secondOverlay.isVisible()).toBe(true);
+    expect(secondOverlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', { type: 'start' });
+
+    secondOverlay.webContents.send.mockClear();
+    mocks.windowsListenerOptions.onTrigger?.('tap');
+    expect(secondOverlay.webContents.send).not.toHaveBeenCalledWith('voice-input:global-overlay-command', { type: 'submit' });
+  });
+
   it('keeps macOS warm-overlay hiding and Linux X11/Wayland target resolution unchanged', async () => {
     setPlatform('darwin');
     mocks.execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string) => void) => {
