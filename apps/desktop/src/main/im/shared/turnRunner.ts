@@ -2432,8 +2432,8 @@ export function createTurnRunner(
         item,
         runtime.readAutoReviewHistory,
       );
-      failureSource = 'session.send';
       startTypingFor(item.turn);
+      failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
@@ -2701,7 +2701,6 @@ export function createTurnRunner(
       if (isImAccountScopeClosedError(err)) {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
-        stopTypingFor(item.turn);
         endOutboundTurnFor(item.turn);
         throw err;
       }
@@ -4667,6 +4666,7 @@ export function createTurnRunner(
   }
 
   function endOutboundTurnFor(turn: TurnState): void {
+    stopTypingFor(turn);
     const token = turn.outboundTurnToken;
     if (token === null) return;
     turn.outboundTurnToken = null;
@@ -4692,7 +4692,6 @@ export function createTurnRunner(
   }
 
   function completeTurnCallback(turn: TurnState): void {
-    stopTypingFor(turn);
     endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_terminal');
     releaseAttachedImTurnHeadless(turn);
@@ -4713,7 +4712,6 @@ export function createTurnRunner(
   }
 
   async function completeTurnCallbackAfterAck(turn: TurnState): Promise<void> {
-    stopTypingFor(turn);
     endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_not_dispatched');
     releaseAttachedImTurnHeadless(turn);
@@ -5584,6 +5582,7 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
+      startTypingFor(turn);
       const retryAutoReviewSend = buildImAutoReviewSendOptions(
         rowId,
         state.makerSession,
@@ -5591,7 +5590,6 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      startTypingFor(turn);
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
@@ -6484,7 +6482,6 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
-      stopTypingFor(item.turn);
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -6787,7 +6784,6 @@ export function createTurnRunner(
       }
     }
     for (const turn of state.queue) {
-      stopTypingFor(turn);
       endOutboundTurnFor(turn);
       releaseTurnInteractionRoute(turn, 'session_cleanup');
       turn.terminalKind = 'aborted';
