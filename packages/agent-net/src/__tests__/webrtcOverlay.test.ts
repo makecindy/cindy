@@ -3991,6 +3991,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         let clock = 10_000;
         const prevRtc = (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection;
         let currentPair = { id: 'pair-1', localType: 'srflx', remoteType: 'srflx' };
+        let includeTransportSelectedPair = true;
+        let includePriorNominatedPair = false;
         let createdChannel: { onopen?: () => void; readyState: string; bufferedAmount: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> } | null = null;
         let iceTarget: EventTarget | null = null;
 
@@ -4021,12 +4023,25 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           async setLocalDescription(desc: { type: string; sdp: string }) { this.localDescription = desc; }
           async setRemoteDescription() {}
           async getStats() {
-            return new Map<string, Record<string, unknown>>([
-              ['transport-1', { id: 'transport-1', type: 'transport', selectedCandidatePairId: currentPair.id }],
-              [currentPair.id, { id: currentPair.id, type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' }],
-              ['loc-1', { id: 'loc-1', type: 'local-candidate', candidateType: currentPair.localType }],
-              ['rem-1', { id: 'rem-1', type: 'remote-candidate', candidateType: currentPair.remoteType }],
-            ]);
+            const reports = new Map<string, Record<string, unknown>>();
+            if (includeTransportSelectedPair) {
+              reports.set('transport-1', { id: 'transport-1', type: 'transport', selectedCandidatePairId: currentPair.id });
+            }
+            if (includePriorNominatedPair) {
+              reports.set('pair-stale', { id: 'pair-stale', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' });
+            }
+            reports.set(currentPair.id, {
+              id: currentPair.id,
+              type: 'candidate-pair',
+              state: 'succeeded',
+              nominated: true,
+              ...(includePriorNominatedPair ? { selected: true } : {}),
+              localCandidateId: 'loc-1',
+              remoteCandidateId: 'rem-1',
+            });
+            reports.set('loc-1', { id: 'loc-1', type: 'local-candidate', candidateType: currentPair.localType });
+            reports.set('rem-1', { id: 'rem-1', type: 'remote-candidate', candidateType: currentPair.remoteType });
+            return reports;
           }
           close() {}
         }
@@ -4053,6 +4068,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           expect(opened).toEqual([{ route: 'direct' }]);
           expect(routed).toEqual([{ route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 }]);
 
+          includeTransportSelectedPair = false;
           currentPair = { id: 'pair-2', localType: 'srflx', remoteType: 'srflx' };
           iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
           await vi.advanceTimersByTimeAsync(0);
@@ -4061,6 +4077,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 2 },
           ]);
 
+          includePriorNominatedPair = true;
           currentPair = { id: 'pair-3', localType: 'host', remoteType: 'host' };
           iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
           await vi.advanceTimersByTimeAsync(0);
@@ -4068,6 +4085,18 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 },
             { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 2 },
             { route: 'direct', pairType: 'host-host', pairGeneration: 3 },
+          ]);
+
+          currentPair = { id: 'pair-4', localType: 'host', remoteType: 'host' };
+          iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
+          await vi.advanceTimersByTimeAsync(0);
+          iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(routed).toEqual([
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 },
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 2 },
+            { route: 'direct', pairType: 'host-host', pairGeneration: 3 },
+            { route: 'direct', pairType: 'host-host', pairGeneration: 4 },
           ]);
 
           session.close();
