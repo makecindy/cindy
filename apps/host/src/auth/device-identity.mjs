@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
-import { WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const ADOPTED_PROFILE_MARKER_FILE = 'writer-admission.adopted.json';
 const MAX_ADOPTION_MARKER_BYTES = 16 * 1024;
 export function hasAdoptedDesktopProfileMarker(profile) {
   let root;
@@ -13,7 +13,7 @@ export function hasAdoptedDesktopProfileMarker(profile) {
     if (error?.code === 'ENOENT') return false;
     throw error;
   }
-  const file = path.join(root, WRITER_ADMISSION_MARKER_FILE);
+  const file = path.join(root, ADOPTED_PROFILE_MARKER_FILE);
   let stat;
   try { stat = fs.lstatSync(file, { bigint: true }); }
   catch (error) {
