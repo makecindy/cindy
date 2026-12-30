@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { placeBotTaskCardsAfterIntroduction } from '../botCollaboration.js';
 import { projectBotGroupProcess, type BotGroupProcessMessage } from '../botGroupChat.js';
 import { HistoryViewHandoff } from '../historyViewHandoff.js';
+import { placeAnsweredAsyncQuestionsAtReplies } from '../interaction.js';
 import { foldSilentTurns, type SilentTurnRow } from '../silentTurnFold.js';
 import { mergeWorkPhaseSummaries, projectWorkActivities, summarizeWorkPhase } from '../workActivityProjection.js';
 import { groupTeammateProcess, groupWorkRuns } from '../workRunGrouping.js';
@@ -68,6 +69,26 @@ describe('projections of more rows than a call can take as arguments', () => {
       create: (fold) => ({ key: fold.key, row: { kind: 'visible' } as SilentTurnRow, items: fold.items }),
     });
     expect(folded).toMatchObject([{ key: 'silent-turns-letter', items: [{ key: 'letter' }, { key: 'handoff' }] }]);
+  });
+
+  it('keeps a turn open when the last of its tasks was started there', () => {
+    const tasks = rows((index) => ({ sessionId: `task-${index}`, created: index === ROW_COUNT - 1 }));
+    const items: Array<{ key: string; row: SilentTurnRow }> = [
+      { key: 'letter', row: { kind: 'trigger', turnId: 'letter', silenced: true } },
+      { key: 'handoff', row: { kind: 'handoff', tasks } },
+    ];
+    expect(foldSilentTurns(items, {
+      describe: (item) => item.row,
+      withoutTasks: (item) => item,
+      create: (fold) => ({ key: fold.key, row: { kind: 'visible' } as SilentTurnRow }),
+    })).toEqual(items);
+  });
+
+  it('moves every optimistically answered question to the end', () => {
+    const questions = rows((index) => `question-${index}`);
+    expect(placeAnsweredAsyncQuestionsAtReplies([...questions, 'latest'], (row) =>
+      row === 'latest' ? null : { kind: 'answered-ask', requestId: row, optimisticTail: true },
+    )).toEqual(['latest', ...questions]);
   });
 
   it('moves every task card behind the introduction', () => {
