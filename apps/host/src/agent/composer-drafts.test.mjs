@@ -360,12 +360,19 @@ test('Host remote draft attachment staging sanitizes Windows-unsafe names and re
   const beforeSwitchFiles = new Set(fs.readdirSync(ownerADraftsDir));
   const blocked = Promise.withResolvers();
   const entered = Promise.withResolvers();
-  const originalCopyFile = fs.promises.copyFile;
-  t.mock.method(fs.promises, 'copyFile', async (...args) => {
-    const result = await originalCopyFile(...args);
-    entered.resolve();
-    await blocked.promise;
-    return result;
+  const originalOpen = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (filePath, flags, mode) => {
+    const handle = await originalOpen(filePath, flags, mode);
+    if (
+      typeof filePath === 'string' &&
+      filePath.endsWith('switch-leak.pdf') &&
+      typeof flags === 'number' &&
+      (flags & fs.constants.O_CREAT) !== 0
+    ) {
+      entered.resolve();
+      await blocked.promise;
+    }
+    return handle;
   });
   const switchRef = buildAttachmentOssRef({
     ossKey: 'cindy/device-link/att/switch-leak.pdf',

@@ -2310,6 +2310,90 @@ describe('composerDraftsCore', () => {
       }),
     ).rejects.toThrow(/scope changed after drafts swap/);
     expect(await fs.readFile(path.join(draftsDir, 'rollback-swapped.bin'), 'utf8')).toBe('keep-swapped');
+    await expect(fs.access(path.join(movedDraftsDir, 'rollback-swapped.bin'))).rejects.toThrow();
+  });
+
+  it('preserves a same-directory replacement created while copyDraftStagedFile is in flight', async () => {
+    const ownerADir = path.join(tmpDir, 'owner-a');
+    const draftsDir = path.join(ownerADir, 'chat-attachments', 'drafts');
+    await fs.mkdir(draftsDir, { recursive: true });
+    const sourceFile = path.join(tmpDir, 'in-flight-source.pdf');
+    await fs.writeFile(sourceFile, 'downloaded-remote-payload', 'utf8');
+
+    const targetName = 'in-flight-replaced.pdf';
+    const targetPath = path.join(draftsDir, targetName);
+    const replacementTempPath = path.join(draftsDir, 'in-flight-replacement-tmp.pdf');
+    const originalOpen = fs.open;
+    let replaced = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const handle = await originalOpen(filePath, flags, mode);
+      if (
+        !replaced &&
+        typeof filePath === 'string' &&
+        filePath.endsWith(targetName) &&
+        typeof flags === 'number' &&
+        (flags & constants.O_CREAT) !== 0
+      ) {
+        replaced = true;
+        writeFileSync(replacementTempPath, 'persisted-replacement-payload', 'utf8');
+        renameSync(replacementTempPath, targetPath);
+      }
+      return handle;
+    });
+
+    const store = makeStore({
+      materializeAttachment: async ({ assertScopeCurrent }) => {
+        const staged = await copyDraftStagedFile({
+          sourceFile,
+          ownerDirectory: ownerADir,
+          profileRoot: tmpDir,
+          fileName: targetName,
+          assertScopeCurrent,
+        });
+        return {
+          stagedPath: staged.stagedPath,
+          stagedIdentity: staged.stagedIdentity,
+          mimeType: 'application/pdf',
+        };
+      },
+      cleanupMaterializedAttachment: async (att, context) => {
+        cleanupDraftStagedFile(att.stagedPath, context?.ownerDirectory ?? ownerADir, context);
+      },
+    });
+
+    const ref = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/att/in-flight-replaced.pdf',
+      mimeType: 'application/pdf',
+      originalName: targetName,
+      size: 25,
+      sha256: 'e'.repeat(64),
+    });
+
+    try {
+      await expect(
+        store.mutate(
+          {
+            op: 'addAttachment',
+            sessionKey: 'sess-in-flight-replace',
+            attachment: {
+              id: 'att-in-flight-replace',
+              name: targetName,
+              mimeType: 'application/pdf',
+              size: 25,
+              ext: '.pdf',
+              category: 'pdf',
+              remoteRef: ref,
+            },
+          },
+          { caller: 'remote', sourceDeviceId: 'phone-1' },
+        ),
+      ).rejects.toThrow(/Draft attachments directory changed/);
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect(replaced).toBe(true);
+    expect(await fs.readFile(targetPath, 'utf8')).toBe('persisted-replacement-payload');
   });
 
   it('persists image annotation strokes and crop across reload and supports remote annotation updates without re-materializing', async () => {

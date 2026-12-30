@@ -462,6 +462,16 @@ export async function copyDraftStagedFile(params: {
   const resolvedOwner = path.resolve(params.ownerDirectory);
   const chatAttachmentsDir = path.join(resolvedOwner, 'chat-attachments');
   const draftsDir = path.join(chatAttachmentsDir, 'drafts');
+  const destPath = path.join(draftsDir, params.fileName);
+  if (
+    !params.fileName ||
+    params.fileName === '.' ||
+    params.fileName === '..' ||
+    path.basename(params.fileName) !== params.fileName ||
+    !isDraftStagedPathInOwner(destPath, resolvedOwner)
+  ) {
+    throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+  }
   const existingChatStat = fs.lstatSync(chatAttachmentsDir, { bigint: true, throwIfNoEntry: false });
   if (existingChatStat && !existingChatStat.isDirectory()) {
     throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
@@ -485,29 +495,89 @@ export async function copyDraftStagedFile(params: {
   ) {
     throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
   }
-  const destPath = path.join(draftsDir, params.fileName);
-  let fileIdentity: FileSystemIdentity | undefined;
+  const pinRoot = params.profileRoot ? path.resolve(params.profileRoot) : resolvedOwner;
+  let draftsPin: ReturnType<typeof pinDirectory>;
   try {
-    await fsPromises.copyFile(params.sourceFile, destPath, fs.constants.COPYFILE_EXCL);
-    const ownerStatAfter = fs.lstatSync(resolvedOwner, { bigint: true, throwIfNoEntry: false });
-    const chatStatAfter = fs.lstatSync(chatAttachmentsDir, { bigint: true, throwIfNoEntry: false });
-    const draftsStatAfter = fs.lstatSync(draftsDir, { bigint: true, throwIfNoEntry: false });
-    const destStatAfter = fs.lstatSync(destPath, { bigint: true, throwIfNoEntry: false });
-    if (
-      !ownerStatAfter?.isDirectory() ||
-      !sameStatDeviceInode(ownerStatAfter, ownerStat) ||
-      !chatStatAfter?.isDirectory() ||
-      !sameStatDeviceInode(chatStatAfter, chatStat) ||
-      !draftsStatAfter?.isDirectory() ||
-      !sameStatDeviceInode(draftsStatAfter, draftsStatBefore) ||
-      !destStatAfter?.isFile() ||
-      !destStatAfter.ino
-    ) {
+    draftsPin = pinDirectory(pinRoot, draftsDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'PRECONDITION_FAILED') {
       throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
     }
-    fileIdentity = { dev: destStatAfter.dev, ino: destStatAfter.ino };
+    throw error;
+  }
+  let pinOpen = true;
+  const closePin = () => {
+    if (!pinOpen) return;
+    pinOpen = false;
+    draftsPin.close();
+  };
+  const pinnedDestPath = path.join(draftsPin.path, params.fileName);
+  const isDestinationCurrent = (expectedFile: FileSystemIdentity): boolean => {
+    const pinnedDestStat = fs.lstatSync(pinnedDestPath, { bigint: true, throwIfNoEntry: false });
+    const ownerStatNow = fs.lstatSync(resolvedOwner, { bigint: true, throwIfNoEntry: false });
+    const chatStatNow = fs.lstatSync(chatAttachmentsDir, { bigint: true, throwIfNoEntry: false });
+    const draftsStatNow = fs.lstatSync(draftsDir, { bigint: true, throwIfNoEntry: false });
+    const destStatNow = fs.lstatSync(destPath, { bigint: true, throwIfNoEntry: false });
+    return Boolean(
+      ownerStatNow?.isDirectory() &&
+        sameStatDeviceInode(ownerStatNow, ownerStat) &&
+        chatStatNow?.isDirectory() &&
+        sameStatDeviceInode(chatStatNow, chatStat) &&
+        draftsStatNow?.isDirectory() &&
+        sameStatDeviceInode(draftsStatNow, draftsStatBefore) &&
+        pinnedDestStat?.isFile() &&
+        sameStatDeviceInode(pinnedDestStat, expectedFile) &&
+        destStatNow?.isFile() &&
+        sameStatDeviceInode(destStatNow, expectedFile),
+    );
+  };
+  let fileIdentity: FileSystemIdentity | undefined;
+  let sourceHandle: fsPromises.FileHandle | null = null;
+  let destHandle: fsPromises.FileHandle | null = null;
+  try {
+    if (!sameStatDeviceInode(draftsPin.stat, draftsStatBefore)) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    const openFlags =
+      fs.constants.O_CREAT |
+      fs.constants.O_EXCL |
+      fs.constants.O_WRONLY |
+      (fs.constants.O_NOFOLLOW ?? 0);
+    sourceHandle = await fsPromises.open(params.sourceFile, fs.constants.O_RDONLY);
+    destHandle = await fsPromises.open(pinnedDestPath, openFlags, 0o600);
+    const createdStat = fs.fstatSync(destHandle.fd, { bigint: true });
+    if (!createdStat.isFile() || !createdStat.ino) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    fileIdentity = { dev: createdStat.dev, ino: createdStat.ino };
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await sourceHandle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      let offset = 0;
+      while (offset < bytesRead) {
+        const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset);
+        if (bytesWritten === 0) {
+          throw new Error('Failed to write staged draft attachment');
+        }
+        offset += bytesWritten;
+      }
+    }
+    if (process.platform !== 'win32') {
+      await destHandle.chmod(0o600).catch(() => undefined);
+    }
     params.assertScopeCurrent();
-    await fsPromises.chmod(destPath, 0o600).catch(() => undefined);
+    if (!isDestinationCurrent(fileIdentity)) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    const handleToClose = destHandle;
+    destHandle = null;
+    await handleToClose.close();
+    const sourceToClose = sourceHandle;
+    sourceHandle = null;
+    await sourceToClose.close();
+    closePin();
     return {
       stagedPath: destPath,
       stagedIdentity: {
@@ -516,18 +586,39 @@ export async function copyDraftStagedFile(params: {
       },
     };
   } catch (err) {
+    if (destHandle) {
+      await destHandle.close().catch(() => undefined);
+      destHandle = null;
+    }
+    if (sourceHandle) {
+      await sourceHandle.close().catch(() => undefined);
+      sourceHandle = null;
+    }
     if (fileIdentity) {
       try {
-        cleanupDraftStagedFile(destPath, resolvedOwner, {
-          ...(params.profileRoot ? { profileRoot: params.profileRoot } : {}),
-          expectedOwnerDirectory: { dev: ownerStat.dev, ino: ownerStat.ino },
-          expectedDraftsDirectory: { dev: draftsStatBefore.dev, ino: draftsStatBefore.ino },
-          expectedStagedFile: fileIdentity,
+        const pinnedTargetStat = fs.lstatSync(pinnedDestPath, {
+          bigint: true,
+          throwIfNoEntry: false,
         });
+        if (
+          pinnedTargetStat?.isFile() &&
+          sameStatDeviceInode(pinnedTargetStat, fileIdentity)
+        ) {
+          fs.unlinkSync(pinnedDestPath);
+        }
       } catch {
       }
     }
+    closePin();
     throw err;
+  } finally {
+    if (destHandle) {
+      await destHandle.close().catch(() => undefined);
+    }
+    if (sourceHandle) {
+      await sourceHandle.close().catch(() => undefined);
+    }
+    closePin();
   }
 }
 
