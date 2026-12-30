@@ -1016,7 +1016,7 @@ it('continues showing remote ACP work after auto-compaction when the chat stream
     ...session('Remote compaction'),
     id: 'remote-acp-compaction',
     source: 'desktop',
-    agentKind: 'acp',
+    agentKind: 'acp' as Session['agentKind'],
     deviceLinkDeviceId: deviceId,
   };
   installSessionViewApi(undefined, row);
@@ -1032,6 +1032,7 @@ it('continues showing remote ACP work after auto-compaction when the chat stream
     act(() => applyRemoteSessionActivity(deviceId, { ...activity, phase: 'running', workingPhase: 'thinking' }));
     expect(statusText()).toBeUndefined();
     act(() => makerChatStore.__applyStreamEventForTest(row.id, {
+      sessionId: row.id,
       type: 'compact_boundary',
       data: { boundaryId: 'remote-acp-compact', trigger: 'auto', preTokens: 180000, postTokens: 35000 },
     }));

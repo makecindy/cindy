@@ -2859,7 +2859,7 @@ function CCAgentSessionContent({
     if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
     return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
-  const compactedRemoteTurn = !agentStatus.isRunning && session?.agentKind === 'acp'
+  const compactedRemoteTurn = !agentStatus.isRunning && isPluginEngineKind(session?.agentKind)
     && remoteConn === 'connected' && remoteSessionActivity?.phase === 'running'
     && !pendingPermission && !pendingAskUser
     && messages.findLast((message) =>
