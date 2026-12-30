@@ -28,10 +28,16 @@ const REASON_BY_CODE = new Map<string, SharedImageFailureReason>([
 ]);
 
 const REASON_BY_MESSAGE = new Map<string, SharedImageFailureReason>([
-  ['SHARED_IMAGE_UNAVAILABLE', 'source-unavailable'],
   ['No subscription account is available', 'source-unavailable'],
   ['OpenAI image account is unavailable', 'source-unavailable'],
   ['SHARED_IMAGE_INVALID', 'invalid-result'],
+  ['Codex 返回中没有图片,请重试或改用 OpenAI Platform API key', 'invalid-result'],
+  ['图片通道返回为空', 'invalid-result'],
+  ['图片通道返回的数据不是有效图片,本次生成已取消', 'invalid-result'],
+]);
+
+const LOCAL_SOURCE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED', 'SUBSCRIPTION_ACCOUNT_SIGNING_IN',
 ]);
 
 const REFUSED_BEFORE_DISPATCH: ReadonlySet<SharedImageFailureReason> = new Set([
@@ -52,12 +58,19 @@ export class SharedImageFailure extends Error {
 function reasonOf(error: unknown): SharedImageFailureReason {
   if (!(error instanceof Error)) return 'unknown';
   if (error.name === 'TimeoutError') return 'timeout';
+  if (error.name === 'AbortError' && error.cause instanceof Error && error.cause.name === 'TimeoutError') return 'timeout';
   if (/^Codex 图像请求失败\(HTTP \d{3}\)/.test(error.message)) return 'upstream-rejected';
   const { code } = remoteAgentErrorInfo(error);
   if (code === 'MODEL_SELECTION_UNAVAILABLE') {
     return error.message.includes('"belowReserve"') ? 'below-reserve' : 'source-unavailable';
   }
   return REASON_BY_CODE.get(code) ?? REASON_BY_MESSAGE.get(error.message) ?? 'unknown';
+}
+
+function localReasonOf(error: unknown): SharedImageFailureReason {
+  if (error instanceof Error && (error.message === 'SHARED_IMAGE_UNAVAILABLE'
+    || LOCAL_SOURCE_UNAVAILABLE_CODES.has(remoteAgentErrorInfo(error).code))) return 'source-unavailable';
+  return reasonOf(error);
 }
 
 export function sharedImageFailure(error: unknown, notSent = false): SharedImageFailure {
@@ -68,7 +81,7 @@ export async function runLocalSharedImage<T>(generate: () => Promise<T>): Promis
   try {
     return await generate();
   } catch (error) {
-    const reason = reasonOf(error);
+    const reason = localReasonOf(error);
     throw new SharedImageFailure(reason, REFUSED_BEFORE_DISPATCH.has(reason));
   }
 }

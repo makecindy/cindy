@@ -607,4 +607,5 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - `maker:remote-agent:v1` 的 `shared-image` 读取结果为 `state: 'failed'` 时追加可选字段 `reason` 和 `notSent: true`，不新增通道、能力位或中转帧。`reason` 只取 `apps/desktop/src/main/cindy-media/sharedImageFailure.ts` 的固定清单，不带原始错误、账号、路径或提示词；接收端遇到清单外的值按 `unknown` 处理。
 - 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
+- `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
 - 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。

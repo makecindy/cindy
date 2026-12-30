@@ -261,6 +261,7 @@ describe('shared image authorization and relay', () => {
     ['a reported uncertain failure', { state: 'failed', reason: 'timeout' }, { state: 'failed', reason: 'timeout' }],
     ['an older computer without a reason', { state: 'failed' }, { state: 'failed', reason: 'unknown' }],
     ['unlisted text', { state: 'failed', reason: 'user@example.com', notSent: 'yes' }, { state: 'failed', reason: 'unknown' }],
+    ['a malformed reply', { state: 'complete' }, { state: 'failed', reason: 'unknown' }],
   ])('relays %s from the chosen group computer without adding certainty', async (_name, memberReply, expected) => {
     const log = { info: vi.fn(), warn: vi.fn() };
     const invoke = vi.fn(async ([request]) => {
@@ -282,6 +283,36 @@ describe('shared image authorization and relay', () => {
       expect(await host.handle(GUEST, read)).toEqual(expected);
       expect(JSON.stringify(log.warn.mock.calls)).not.toContain('example.com');
     } finally {
+      await host.dispose();
+    }
+  });
+
+  it('reports a timeout while waiting for the chosen group computer', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024,
+        maxPayloadBytes: 8192, sharedImageGeneration: true, sharedBuiltinOpenAiImage: true };
+      return request.action === 'start' ? { accepted: true } : { state: 'pending' };
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'member', sameAccount: true, memberKey: 'member', agentDeviceId: 'remote', providerId: 'openai' }),
+      connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: {
+      generateSharedImage: vi.fn(async () => image), groupRelay, sharedImageMemberAllowed: () => true, log,
+    } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ action: 'read' })]));
+      await new Promise(resolve => setImmediate(resolve));
+      deadline.abort(new DOMException('timed out', 'TimeoutError'));
+      await vi.waitFor(() => expect(log.warn).toHaveBeenCalledTimes(1));
+      expect(await host.handle(GUEST, read)).toEqual({ state: 'failed', reason: 'timeout' });
+    } finally {
+      timeout.mockRestore();
       await host.dispose();
     }
   });

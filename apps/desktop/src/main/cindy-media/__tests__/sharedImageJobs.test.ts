@@ -119,6 +119,10 @@ describe('shared image failure reasons', () => {
     ['[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}', 'below-reserve'],
     ['No subscription account is available', 'source-unavailable'],
     ['[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit', 'busy'],
+    ['SHARED_IMAGE_UNAVAILABLE', 'source-unavailable'],
+    ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected', 'source-unavailable'],
+    ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login', 'source-unavailable'],
+    ['[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in', 'source-unavailable'],
   ])('reports an account refusal as not sent: %s', async (message, reason) => {
     const test = setup({ acquire: async () => { throw new Error(message); } });
     try {
@@ -134,6 +138,8 @@ describe('shared image failure reasons', () => {
     ['an upstream error', async () => new Response('user@example.com /Users/me "belowReserve" private prompt', { status: 500 }), 'upstream-rejected'],
     ['a lost connection', async () => { throw new Error('socket closed for user@example.com'); }, 'unknown'],
     ['a timeout', async () => { throw new DOMException('timed out', 'TimeoutError'); }, 'timeout'],
+    ['a response without an image', async () => Response.json({ data: [] }), 'invalid-result'],
+    ['a response that is not an image', async () => Response.json({ data: [{ b64_json: 'bm90IGFuIGltYWdl' }] }), 'invalid-result'],
   ] as const)('never claims a dispatched request was not sent after %s', async (_name, fetch, reason) => {
     const test = setup({ fetch });
     try {
@@ -144,6 +150,11 @@ describe('shared image failure reasons', () => {
     } finally {
       test.jobs.dispose();
     }
+  });
+
+  it('reports an empty decoded result as invalid without claiming it was not sent', async () => {
+    await expect(runLocalSharedImage(async () => decodeImageResponse({ data: [] })))
+      .rejects.toMatchObject({ reason: 'invalid-result', notSent: false });
   });
 
   it('keeps the outcome uncertain when access is revoked while the request is in flight', async () => {
