@@ -1905,7 +1905,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       config: McpServerConfig;
       fingerprint: string;
     };
-    let appliedHostMcpServers = new Map<string, AppliedClaudeMcpEntry>();
+    type ClaudeMcpEntries = Map<string, AppliedClaudeMcpEntry>;
+    let appliedHostMcp: { query: Query; entries: ClaudeMcpEntries } | undefined;
     const closeSdkMcpConfig = (config: McpServerConfig | undefined): void => {
       const sdkConfig = config as { type?: unknown; instance?: { close?: () => Promise<void> | void } } | undefined;
       if (sdkConfig?.type !== 'sdk' || typeof sdkConfig.instance?.close !== 'function') return;
@@ -1914,11 +1915,16 @@ export class ClaudeCodeAgent extends BaseAgent {
       } catch {
       }
     };
-    const closeAllAppliedHostMcpServers = (): void => {
-      for (const entry of appliedHostMcpServers.values()) {
-        closeSdkMcpConfig(entry.config);
+    const closeUnusedMcpServers = (entries: ClaudeMcpEntries, retained?: ClaudeMcpEntries): void => {
+      const retainedConfigs = new Set(Array.from(retained?.values() ?? [], entry => entry.config));
+      for (const entry of entries.values()) {
+        if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
       }
-      appliedHostMcpServers.clear();
+    };
+    const closeAllAppliedHostMcpServers = (): void => {
+      const previous = appliedHostMcp;
+      appliedHostMcp = undefined;
+      if (previous) closeUnusedMcpServers(previous.entries);
     };
     const providerIdentityTokens = new WeakMap<McpProvider, number>();
     let nextProviderIdentityToken = 1;
@@ -1960,13 +1966,14 @@ export class ClaudeCodeAgent extends BaseAgent {
       };
       return context;
     };
-    const computeClaudeMcpEntries = (
+    const populateClaudeMcpEntries = (
+      next: ClaudeMcpEntries,
+      previousEntries: ClaudeMcpEntries | undefined,
       liveBuiltinPolicy: boolean,
       skipNames?: ReadonlySet<string>,
-    ): Map<string, AppliedClaudeMcpEntry> => {
+    ): void => {
       const providers = mcpProviders;
-      const next = new Map<string, AppliedClaudeMcpEntry>();
-      if (providers.length === 0) return next;
+      if (providers.length === 0) return;
       const context = buildMcpProviderContext(liveBuiltinPolicy);
       for (const provider of providers) {
         if (provider.name === 'cindy_memory' && (!makerMemoryEnabled || opts.remoteHostId)) continue;
@@ -1979,7 +1986,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           continue;
         }
-        const previous = appliedHostMcpServers.get(provider.name);
+        const previous = previousEntries?.get(provider.name);
         const explicitFingerprint = provider.getConfigFingerprint?.(context)
           ?? (provider.compactWhenClaudeToolSearchDisabled
             ? `sdk:${provider.name}:${providerIdentity(provider)}:${context.claudeToolSearch === 'false' ? 'hybrid' : 'full'}`
@@ -2022,19 +2029,16 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         next.set(provider.name, { provider, config: typedConfig, fingerprint });
       }
-      return next;
     };
-    const buildMcpServers = (): Record<string, McpServerConfig> | undefined => {
+    const buildMcpServers = (nextEntries: ClaudeMcpEntries): Record<string, McpServerConfig> | undefined => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client && (!hosted || client.hostToolsOnly)) {
-        appliedHostMcpServers = new Map();
         hostMcpServerNames = new Set([client.mcpName ?? 'client']);
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { [client.mcpName ?? 'client']: { type: 'http', url: client.url, headers: { Authorization: `Bearer ${client.token}` } } };
       }
       if (hosted) {
-        appliedHostMcpServers = new Map();
         const headers = { Authorization: `Bearer ${hosted.tunnelToken}` };
         const out: Record<string, McpServerConfig> = Object.create(null);
         for (const name of [DEVICE_HOSTED_EXEC_MCP_SERVER, ...hosted.mcpServers]) {
@@ -2046,8 +2050,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { ...out };
       }
-      const nextEntries = computeClaudeMcpEntries(false);
-      appliedHostMcpServers = nextEntries;
+      populateClaudeMcpEntries(nextEntries, opts.remoteHostId ? appliedHostMcp?.entries : undefined, false);
       if (nextEntries.size === 0) {
         hostMcpServerNames = new Set();
         registeredMcpServerNames = hostMcpServerNames;
@@ -3694,12 +3697,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
     };
 
-    const buildQuery = async (extra?: {
+    type QueryBuildOptions = {
       resumeSessionAt?: string;
       forkSession?: boolean;
       permissionMode?: SdkPermissionMode;
       fresh?: boolean;
-    }): Promise<Query> => {
+    };
+    const createQuery = async (mcpEntries: ClaudeMcpEntries, extra?: QueryBuildOptions): Promise<Query> => {
       if (nativeCliAuth) {
         const override = await findWorkspaceSettingsOverride(opts.workingDir);
         if (override) throw new Error(workspaceSettingsOverrideMessage(override));
@@ -3728,7 +3732,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       const requestedHostSkips = duplicateMcpChoices.skipHostServers;
       const mcpServers = imQuery ? {
-        ...buildMcpServers(),
+        ...buildMcpServers(mcpEntries),
         cindy_project: claudeSdk.createSdkMcpServer({
           name: 'cindy_project',
           tools: [
@@ -3776,7 +3780,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
             })],
         }),
-      } : buildMcpServers();
+      } : buildMcpServers(mcpEntries);
       let resumeSdkSid = durableSdkSessionId ?? configuredResumeSessionId;
       let modelUsageCumulativeStartsAtZero = !resumeSdkSid;
 
@@ -4498,7 +4502,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           systemPrompt: (() => {
             const userPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt;
             const compactOrca = !reviewMode && localToolSearch() === 'false'
-              && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
+              && mcpEntries.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
             const compactOrcaLead = compactOrca && vo.orcaRole === 'lead';
             const compactOrcaWorker = compactOrca && vo.orcaRole === 'worker';
             const compactOrcaOrdinary = compactOrca && !vo.orcaRole && !isolatedBotProfile(opts.botRuntimeProfile)
@@ -4765,7 +4769,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               .filter(([name]) => !requestedHostSkips.includes(name)));
             const result = await query.setMcpServers(selectedServers);
             const removed = new Set(result.removed);
-            for (const removedName of removed) appliedHostMcpServers.delete(removedName);
+            for (const removedName of removed) mcpEntries.delete(removedName);
             hostMcpServerNames = new Set([...hostMcpServerNames].filter(name => !removed.has(name)));
             registeredMcpServerNames = new Set([...registeredMcpServerNames].filter(name => !removed.has(name)));
             nonHarnessMcpServerNames = new Set([...nonHarnessMcpServerNames].filter(name => !removed.has(name)));
@@ -4777,6 +4781,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         releaseMcpSelection();
       }
       return query;
+    };
+
+    const buildQuery = async (extra?: QueryBuildOptions): Promise<Query> => {
+      if (!opts.remoteHostId || !this.deps.remoteCcQueryFactory) closeAllAppliedHostMcpServers();
+      const entries: ClaudeMcpEntries = new Map();
+      try {
+        const query = await createQuery(entries, extra);
+        if (!closed) appliedHostMcp = { query, entries };
+        return query;
+      } finally {
+        if (appliedHostMcp?.entries !== entries) closeUnusedMcpServers(entries, appliedHostMcp?.entries);
+      }
     };
 
     function teardownDeadHandle(logLabel: string): void {
@@ -4793,6 +4809,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       clearPendingBashContinuations();
       terminalBackgroundTaskIds.clear();
       closed = true;
+      closeAllAppliedHostMcpServers();
       try { dismissAllPending('session_closed', 'deny'); } catch (e) {
         log.warn(`${logLabel}: dismissAllPending threw`, { error: String(e) });
       }
@@ -7713,6 +7730,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (typeof currentQ.setMcpServers !== 'function') {
           return { status: 'requires-recycle' };
         }
+        const mounted = appliedHostMcp;
+        const isCurrent = () => !closed && currentQ === q && mounted === appliedHostMcp
+          && !rewindTransitionQueries.has(currentQ) && !canceledBridgeQueries.has(currentQ);
+        if (mounted?.query !== currentQ || !isCurrent()) return { status: 'unchanged' };
         let nextDuplicateChoices = duplicateMcpChoices;
         if (!isolatedBotProfile(opts.botRuntimeProfile) && this.deps.resolveLocalMcpDuplicateChoices) {
           try {
@@ -7729,7 +7750,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn('MCP duplicate preferences unavailable during hot-mount sync; preserving previous selection');
           }
         }
-        if (syncOpts?.signal?.aborted) return { status: 'unchanged' };
+        if (syncOpts?.signal?.aborted || !isCurrent()) return { status: 'unchanged' };
         let skipNames: Set<string> | undefined;
         const requestedSkips = nextDuplicateChoices.skipHostServers;
         const nativeNames = nextDuplicateChoices.nativeServersToKeep;
@@ -7743,10 +7764,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn('MCP native status check unavailable during hot-mount sync; keeping host servers');
           }
         }
-        if (syncOpts?.signal?.aborted || closed || currentQ !== q) return { status: 'unchanged' };
-        const nextEntries = computeClaudeMcpEntries(true, skipNames);
+        if (syncOpts?.signal?.aborted || !isCurrent()) return { status: 'unchanged' };
+        const previousEntries = mounted.entries;
+        const nextEntries: ClaudeMcpEntries = new Map();
+        populateClaudeMcpEntries(nextEntries, previousEntries, true, skipNames);
         const prevFingerprints = new Map(
-          [...appliedHostMcpServers.entries()].map(([name, entry]) => [name, entry.fingerprint]),
+          [...previousEntries.entries()].map(([name, entry]) => [name, entry.fingerprint]),
         );
         const nextFingerprints = new Map(
           [...nextEntries.entries()].map(([name, entry]) => [name, entry.fingerprint]),
@@ -7760,8 +7783,13 @@ export class ClaudeCodeAgent extends BaseAgent {
         for (const [name, entry] of nextEntries) {
           nextServers[name] = entry.config;
         }
-        const syncResult = await currentQ.setMcpServers({ ...nextServers });
-        if (closed || currentQ !== q) return { status: 'unchanged' };
+        let syncResult;
+        try {
+          syncResult = await currentQ.setMcpServers({ ...nextServers });
+        } finally {
+          if (!isCurrent()) closeUnusedMcpServers(nextEntries, previousEntries);
+        }
+        if (!isCurrent()) return { status: 'unchanged' };
         const errorEntries = syncResult?.errors && typeof syncResult.errors === 'object'
           ? Object.entries(syncResult.errors).filter(
               ([, message]) => typeof message === 'string' && message.length > 0,
@@ -7775,7 +7803,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const appliedNextEntries = new Map(nextEntries);
         for (const failedName of failedNames) {
-          const previous = appliedHostMcpServers.get(failedName);
+          const previous = previousEntries.get(failedName);
           if (previous) {
             appliedNextEntries.set(failedName, previous);
           } else {
@@ -7784,12 +7812,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         duplicateMcpChoices = nextDuplicateChoices;
         const previousHostNames = hostMcpServerNames;
-        const retainedConfigs = new Set<McpServerConfig>();
-        for (const entry of appliedNextEntries.values()) retainedConfigs.add(entry.config);
-        for (const entry of appliedHostMcpServers.values()) {
-          if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
-        }
-        appliedHostMcpServers = appliedNextEntries;
+        closeUnusedMcpServers(previousEntries, appliedNextEntries);
+        mounted.entries = appliedNextEntries;
         hostMcpServerNames = new Set(appliedNextEntries.keys());
         if (!nextEntries.has('cindy_helper')) {
           reportedClaudeHelperState = undefined;

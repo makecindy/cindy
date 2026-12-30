@@ -407,6 +407,9 @@
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "anotherComputer": "komputer lain"
+    },
+    "headerChip": {
+      "waiting": "Akan pindah ke {{name}}"
     }
   },
   "taskMigration": {
@@ -12316,6 +12319,9 @@
         "keepCurrent": "Pertahankan visibilitas saat ini",
         "requireOne": "Pilih setidaknya satu departemen atau anggota",
         "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+        "payloadTooLarge": "Daftar visibilitas melebihi 512 KiB. Hapus beberapa entri dan coba lagi.",
+        "previousPage": "Halaman sebelumnya",
+        "nextPage": "Halaman berikutnya",
         "notFound": "Tidak ditemukan",
         "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
         "unresolvedLabel": "Nama yang tidak cocok",
@@ -13198,6 +13204,9 @@
           "line": "Terus terputus",
           "title": "Koneksi terus terputus",
           "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Pendaftaran Agent-Net tidak dapat diverifikasi"
         },
         "relay-down": {
           "state": "Komputer ini, hanya langsung",
@@ -24048,6 +24057,17 @@
     "max": "Maksimum",
     "ultra": "Ultra",
     "persistent": "Persisten"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respons cepat dengan penalaran ringan",
+      "medium": "Kecepatan dan kedalaman penalaran seimbang",
+      "high": "Penalaran lebih dalam untuk tugas sulit",
+      "xhigh": "Penalaran lanjutan untuk masalah kompleks",
+      "max": "Penalaran terdalam satu Agent; tidak memecah Subagent secara otomatis",
+      "ultra": "Memecah Subagent paralel secara otomatis untuk tugas kompleks bertahap",
+      "persistent": "Kerja otonom jangka panjang; tidak memecah Subagent secara otomatis"
+    }
   },
   "scheduler": {
     "piModelSelection": {
