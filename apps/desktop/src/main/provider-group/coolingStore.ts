@@ -5,7 +5,8 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
-import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupPersistedCooling } from './cooling.js';
+import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling,
+  type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 
 interface CoolingFile {
   cooling: ProviderGroupPersistedCooling;
@@ -73,6 +74,7 @@ export function mergeCooling(
   current: ProviderGroupPersistedCooling,
   next: ProviderGroupPersistedCooling,
   now = Date.now(),
+  recovered?: ProviderGroupCoolingRecovery,
 ): ProviderGroupPersistedCooling {
   const merged: ProviderGroupPersistedCooling = {};
   for (const providerId of new Set([...Object.keys(current), ...Object.keys(next)])) {
@@ -83,6 +85,8 @@ export function mergeCooling(
       const incoming = b[memberKey];
       const migrated = typeof a[memberKey] === 'number' && typeof incoming === 'object' && incoming[''] !== undefined;
       const scopes = migrated ? {} : currentCooling(a[memberKey], now);
+      if (recovered?.providerId === providerId && recovered.memberKey === memberKey
+        && scopes[recovered.scope] === recovered.until) delete scopes[recovered.scope];
       for (const [scope, until] of Object.entries(currentCooling(b[memberKey], now))) {
         scopes[scope] = Math.max(scopes[scope] ?? 0, until);
       }
@@ -95,8 +99,10 @@ export function mergeCooling(
 
 export const writeProviderGroupCooling = hostOwnedGroupWrite(
   isDesktopProviderGroupHostOwned,
-  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> =>
-    runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
+  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void, recovered?: ProviderGroupCoolingRecovery): Promise<void> =>
+    runDesktopProviderWork(() => store.updateAtomic((current) => normalize({
+      cooling: mergeCooling(current.value.cooling, cooling, Date.now(), recovered),
+    }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
       if (assertWritable) throw error;
       log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
     }),

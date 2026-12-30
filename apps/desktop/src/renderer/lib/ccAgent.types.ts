@@ -374,7 +374,7 @@ export interface Message {
   content: unknown;
   toolUseId: string | null;
   agentMeta: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: AgentKind | 'acp' | null;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   createdAt: string;

@@ -106,6 +106,131 @@ test('the task reads its own plugins page by page and every reply is rechecked a
   assert.equal(f.cancels(), 0);
 });
 
+test('review replies use the task permission and never bypass a denial or a changed review', async t => {
+  const f = await catalog(t);
+  const endpoint = `/api/plugins/${PLUGIN}/reviews/feedback`;
+  const id = 'review-1';
+  const revision = '89d37db6-56b0-40b3-84d7-d05c6868384a';
+  const ref = [PLUGIN, id, revision].join('.');
+  const original = {
+    pluginId: PLUGIN, kind: 'review', id, revision, name: 'Example Plugin', text: 'Two topics?', version: '1.0.0', stars: 4,
+    thread: { revision, items: [] as Array<Record<string, unknown>> },
+  };
+  const rows = [original];
+  const writePayloads: Array<{ messageId?: string }> = [];
+  f.backend.replies.set(`GET ${endpoint}`, (url: URL) => url.searchParams.get('ids') === id ? rows : []);
+  f.backend.replies.set(`PUT ${endpoint}`, (_url: URL, body: Buffer) => {
+    writePayloads.push(JSON.parse(body.toString('utf8')));
+    return { applied: true };
+  });
+  const writes = () => f.backend.hits.filter(hit => hit.method === 'PUT' && hit.path === endpoint).length;
+  const author = f.session('author');
+  const text = 'Try subscribing to both.';
+  assert.equal((await author.reply(ref, text)).errorCode, 'MUTATION_CANCELLED');
+  assert.equal(f.confirmations[0].input.text, text);
+  assert.equal(f.confirmations[0].input.review, original.text);
+  assert.equal(f.confirmations[0].input.plugin_name, 'Example Plugin');
+  assert.equal(f.confirmations[0].input.role, 'author');
+  assert.ok(f.confirmations[0].title?.includes('Example Plugin'));
+  assert.equal(writes(), 0);
+  f.decisions.push('allow');
+  assert.deepEqual(await author.reply(ref, text), { ok: true, result: { status: 'pending' } });
+  assert.equal(writes(), 1);
+  const firstMessageId = writePayloads[0]?.messageId;
+  assert.match(firstMessageId ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const full = f.session('full', 'bypassPermissions');
+  assert.equal((await full.reply(ref, text)).ok, true);
+  assert.equal(writePayloads[1]?.messageId, firstMessageId);
+  const automatic = f.session('auto', 'auto');
+  automatic.live.reviewAction = async () => ({ verdict: 'allow' });
+  assert.equal((await automatic.reply(ref, text)).ok, true);
+  assert.equal(writePayloads[2]?.messageId, firstMessageId);
+  automatic.live.reviewAction = async () => ({ verdict: 'block' });
+  assert.equal((await automatic.reply(ref, text)).errorCode, 'PERMISSION_DENIED');
+  assert.equal(writes(), 3);
+  assert.equal((await full.reply(ref + '.' + revision, text)).ok, false);
+  assert.equal((await full.reply(ref, '  ')).ok, false);
+  rows[0] = { ...original, kind: 'public' };
+  assert.equal((await full.reply(ref, text)).ok, false);
+  rows[0] = { ...original, revision: '00000000-0000-0000-0000-000000000000' };
+  assert.equal((await author.reply(ref, text)).ok, false);
+  const msgId = '22222222-2222-4222-8222-222222222222';
+  const pendingId = '33333333-3333-4333-8333-333333333333';
+  rows[0] = {
+    ...original, kind: 'reply',
+    thread: {
+      revision,
+      items: [
+        { id: msgId, cursor: '1', role: 'author', status: 'approved', text: 'Try v1.1', time: T0 },
+        { id: pendingId, cursor: '2', role: 'reviewer', status: 'pending', text: 'Draft follow-up', time: T0 },
+      ],
+    },
+  };
+  assert.equal((await full.reply(ref, text)).errorCode, 'CONTRIBUTION_REVISION_STALE');
+  automatic.live.reviewAction = async () => ({ verdict: 'ask' });
+  f.decisions.push('allow');
+  assert.equal((await automatic.reply(`${PLUGIN}.${id}.${msgId}`, 'Still broken on v1.1')).ok, true);
+  assert.equal(f.confirmations.at(-1)?.input.role, 'reviewer');
+  assert.equal(writes(), 4);
+  assert.notEqual(writePayloads[3]?.messageId, firstMessageId);
+  rows[0] = original;
+  f.decisions.push('allow');
+  f.onConfirm(() => { author.live.allowed = false; });
+  assert.equal((await author.reply(ref, text)).ok, false);
+  assert.equal(writes(), 4);
+  f.onConfirm(() => {});
+});
+
+test('agents and companions can monitor reviews, inspect threads, and clear unread markers', async t => {
+  const f = await catalog(t);
+  const id = 'review-1';
+  const revision = '89d37db6-56b0-40b3-84d7-d05c6868384a';
+  const msgId = '22222222-2222-4222-8222-222222222222';
+  const summary = { average: 4, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 0 } };
+  const row = {
+    anonymous: false, id, stars: 4, text: 'Needs dark mode', version: '1.0.0',
+    createdAt: T0, updatedAt: T0, author: { label: 'Alice', avatarUrl: null },
+  };
+  const thread = {
+    revision,
+    items: [{ id: msgId, cursor: '1', role: 'author', status: 'approved', text: 'Added in v1.1', time: T0 }],
+  };
+  f.backend.replies.set('GET /api/plugins/review-feedback', (url: URL) =>
+    url.searchParams.get('watch') === 'stamp-1'
+      ? null
+      : [{ pluginId: PLUGIN, id, revision, kind: 'review', name: 'Example Plugin', stamp: 'stamp-1' }]);
+  f.backend.replies.set(`GET /api/plugins/${PLUGIN}/reviews`, (url: URL) => {
+    assert.equal(url.searchParams.get('unreplied'), 'true');
+    assert.equal(url.searchParams.get('sort'), 'activity');
+    assert.equal(url.searchParams.get('limit'), '5');
+    return { items: [row], nextCursor: null, summary, textCount: 1, unrepliedCount: 1 };
+  });
+  f.backend.replies.set(`GET /api/plugins/${PLUGIN}/reviews/feedback`, () => [{
+    pluginId: PLUGIN, id, revision, kind: 'review', name: 'Example Plugin',
+    text: row.text, stars: 4, version: '1.0.0', updatedAt: T0, thread,
+  }]);
+  f.backend.replies.set(`PUT /api/plugins/${PLUGIN}/reviews/feedback`, { applied: true });
+  const agent = f.session('monitor');
+  const first = await agent.readReviews({ action: 'inbox' });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.unchanged, false);
+  assert.equal(first.result.watch, 'stamp-1');
+  assert.equal(first.result.items[0].plugin_id, PLUGIN);
+  const unchanged = await agent.readReviews({ action: 'inbox', watch: 'stamp-1' });
+  assert.deepEqual(unchanged, { ok: true, result: { unchanged: true, watch: 'stamp-1', items: [] } });
+  const list = await agent.readReviews({ action: 'list', pluginId: PLUGIN, unreplied: true, sort: 'activity', limit: 5 });
+  assert.equal(list.ok, true);
+  assert.equal(list.result.unreplied_count, 1);
+  assert.equal(list.result.items[0].can_reply_as, 'author');
+  assert.equal(list.result.items[0].reply_ref, `${PLUGIN}.${id}.${msgId}`);
+  const detail = await agent.readReviews({ action: 'thread', pluginId: PLUGIN, reviewId: id, recent: true });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.result.found, true);
+  assert.equal(detail.result.reply_ref, `${PLUGIN}.${id}.${msgId}`);
+  const cleared = await agent.markReviewRead(PLUGIN, 'review');
+  assert.deepEqual(cleared, { ok: true, result: { read: true } });
+});
+
 test('cancelling a review needs an explicit approval, rechecks the confirmed version and is not sent twice', async t => {
   const f = await catalog(t);
   const author = f.session('author');

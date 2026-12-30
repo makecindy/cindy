@@ -11,7 +11,7 @@ import {
   type LinkAcceptPayload,
 } from '@cindy/device-link';
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
-import { DeviceLinkProvider, routeFrame, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider, routeFrame, subscribeRemoteBotChanges, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import {
   __testing as prStoreTesting,
   homeSessionPrCacheKey,
@@ -354,4 +354,19 @@ it('routes same-account PR status and refs pushes and rejects scoped or mismatch
   } finally {
     prStoreTesting.reset();
   }
+});
+
+it('announces a task renamed on its computer and stays quiet for other task changes', () => {
+  const changed = vi.fn();
+  const unsubscribe = subscribeRemoteBotChanges(changed);
+  const patched = (patch: Record<string, unknown>) => routeFrame({
+    kind: 'push', src: 'host', dst: 'controller',
+    payload: { channel: 'local-db:sessions:patched', payload: { sessionId: 'topic', patch } },
+  } as Envelope, { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' });
+  patched({ pinnedAt: null });
+  expect(changed).not.toHaveBeenCalled();
+  patched({ title: 'Travel budget' });
+  expect(changed).toHaveBeenCalledExactlyOnceWith('host', 'local-db:sessions:patched',
+    { sessionId: 'topic', patch: { title: 'Travel budget' } });
+  unsubscribe();
 });

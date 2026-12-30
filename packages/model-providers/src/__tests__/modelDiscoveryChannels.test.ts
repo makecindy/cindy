@@ -447,6 +447,74 @@ describe('shared provider discovery', () => {
     }
   });
 
+  it('parses vLLM max_model_len (number or integer string) directly without detectProvider and projects without 500000 fallback', () => {
+    for (const raw of [32_768, '32768', ' 32768 '] as const) {
+      const parsed = parseModelsListResponse({
+        data: [{ id: 'self-hosted-qwen', root: '/models/qwen', owned_by: 'vllm', max_model_len: raw }],
+      })!;
+      expect(parsed[0]).toMatchObject({
+        id: 'self-hosted-qwen',
+        contextWindow: 32_768,
+        discoveredMetadata: { contextWindow: 32_768 },
+      });
+      const models = mergeDiscoveredRuntimeModels([], parsed);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: {
+          pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+          'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(32_768);
+      expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(32_768);
+    }
+  });
+
+  it('ignores invalid max_model_len values including boolean, zero, negative, decimals, and non-numeric strings', () => {
+    for (const bad of [true, false, 0, -1, 32_768.5, '32768.5', '32k', 'abc', '', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      const [model] = parseModelsListResponse({
+        data: [{ id: 'vllm-bad-len', owned_by: 'vllm', max_model_len: bad }],
+      })!;
+      expect(model.contextWindow).toBeUndefined();
+      expect(model.discoveredMetadata?.contextWindow).toBeUndefined();
+      const models = mergeDiscoveredRuntimeModels([], [model]);
+      const provider = buildUserProvider({
+        id: 'custom-vllm',
+        name: 'Custom vLLM',
+        runtimes: { pi: { baseUrl: 'http://127.0.0.1:8000/v1', models } },
+      });
+      expect(provider.models.pi?.[0]?.contextWindow).toBe(500_000);
+    }
+  });
+
+  it.each([
+    { fields: { context_length: 131_072 }, expected: 131_072 },
+    { fields: { context_window: 65_536 }, expected: 65_536 },
+    { fields: { model_info: { max_input_tokens: 8_192 } }, expected: 8_192 },
+    { fields: { contextWindow: 8_192 }, expected: 8_192 },
+    { fields: { limit: { context: 8_192 } }, expected: 8_192 },
+  ])('preserves all existing context fields ahead of max_model_len fallback: %j', ({ fields, expected }) => {
+    const parsed = parseModelsListResponse({
+      data: [{ id: 'vllm-priority-model', owned_by: 'vllm', ...fields, max_model_len: 131_072 }],
+    })!;
+    expect(parsed[0]).toMatchObject({
+      contextWindow: expected,
+      discoveredMetadata: { contextWindow: expected },
+    });
+    const models = mergeDiscoveredRuntimeModels([], parsed);
+    const provider = buildUserProvider({
+      id: 'custom-vllm',
+      name: 'Custom vLLM',
+      runtimes: {
+        pi: { baseUrl: 'http://127.0.0.1:8000/v1', models },
+        'claude-code': { baseUrl: 'http://127.0.0.1:8000/v1', models },
+      },
+    });
+    expect(provider.models.pi?.[0]?.contextWindow).toBe(expected);
+    expect(provider.models['claude-code']?.[0]?.contextWindow).toBe(expected);
+  });
+
   it.each([
     { service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
     { additional_speed_tiers: ['fast', 'ultrafast'] },
