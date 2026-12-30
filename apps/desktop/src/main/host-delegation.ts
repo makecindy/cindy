@@ -762,8 +762,7 @@ export function registerHostDelegatedSync(input: {
   let installed = false;
   let hasValue = false;
   let current: unknown = input.fallback;
-  let pending: Promise<void> | undefined;
-  let generation = 0;
+  let snapshot: Promise<void> | undefined;
 
   const ensureListener = () => {
     if (installed) return;
@@ -775,29 +774,30 @@ export function registerHostDelegatedSync(input: {
   };
 
   const refresh = (): Promise<void> => {
-    const token = ++generation;
-    pending = input.client.request(input.path).then((response) => {
-      if (token !== generation) return;
+    const request = input.client.request(input.path).then((response) => {
+      if (request !== snapshot) return;
       current = input.map ? input.map(response) : response;
       hasValue = true;
       ensureListener();
     });
-    return pending;
+    snapshot = request;
+    return request;
   };
 
   const readCurrent = async () => {
-    const token = generation;
+    const request = snapshot ?? refresh();
     try {
-      await pending;
-      return token === generation && hasValue ? current : input.fallback;
+      await request;
     } catch {
-      return input.fallback;
+      if (request === snapshot) snapshot = undefined;
+      throw createIpcError('CONNECTION_FAILED', 'Host snapshot unavailable');
     }
+    if (request !== snapshot) throw createIpcError('PRECONDITION_FAILED', 'Host snapshot changed');
+    return current;
   };
 
   const clear = () => {
-    generation += 1;
-    pending = undefined;
+    snapshot = undefined;
     hasValue = false;
     current = input.fallback;
   };

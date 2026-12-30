@@ -213,6 +213,24 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(screen.getByText('#9')).toBeTruthy();
     });
 
+    it('hides links until the retried Host batch confirms eligibility and keeps newer card pushes', async () => {
+      const api = host(true);
+      render(link('one'));
+      await screen.findByText('#7');
+      vi.useFakeTimers();
+      try {
+        api.listCardsBySession.mockRejectedValueOnce(new Error('CONNECTION_FAILED'));
+        await act(async () => { api.recover(); });
+        api.push('<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Review</a>');
+        expect(screen.queryByRole('button')).toBeNull();
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(screen.getByText('#8')).toBeTruthy();
+        expect(api.listCardsBySession).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('retries a failed initial batch only once and skips unmounted rows', async () => {
       vi.useFakeTimers();
       try {

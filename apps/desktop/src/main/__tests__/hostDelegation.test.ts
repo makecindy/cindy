@@ -1203,7 +1203,11 @@ it('uses the refreshed plugin roster for trusted task review batches without re-
   await roster.refresh();
   await expect(roster.readCurrent()).resolves.toEqual([['review', 'Reviews']]);
   await expect(roster.refresh()).rejects.toThrow('offline');
-  await expect(roster.readCurrent()).resolves.toBeUndefined();
+  request.mockResolvedValueOnce([['review', 'Reviews']]);
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const recovered = await Promise.all([dispatchLocalInvoke(channel, query), dispatchLocalInvoke(channel, query)]);
+  expect(recovered).toEqual(Array(2).fill({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [['review', 'Reviews']] }));
+  expect(request).toHaveBeenCalledTimes(5);
   const changed = dispatchLocalInvoke(channel, query);
   ownerGeneration++;
   await expect(changed).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
@@ -1266,12 +1270,15 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
 
   const staleRefresh = handle.refresh();
+  const staleRead = handle.readCurrent();
   handle.clear();
   expect(readSync()).toEqual({ ghosts: [] });
 
   await handle.refresh();
   resolveA([{ id: 'stale-ghost-a' }]);
   await staleRefresh;
+  await expect(staleRead).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(handle.readCurrent()).resolves.toEqual({ ghosts: [{ id: 'ghost-b' }] });
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
 
   const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
