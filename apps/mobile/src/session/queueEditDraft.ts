@@ -214,9 +214,10 @@ function sessionInvalidatedByCatalog(
   if (!remoteSessionStore.hasLoadedDeviceSessions?.(canonicalDeviceId)) return false;
   const pages = remoteSessionStore.getDeviceTaskPages?.(canonicalDeviceId)
     ?? remoteSessionStore.getDeviceTaskPages?.(entry.deviceId);
-  if (pages?.filter === 'archived') return false;
-  if (pages?.legacy) return false;
-  if (pages?.cursors.some((cursor) => cursor.status !== 'archived')) return false;
+  if (!pages) return false;
+  if (pages.filter === 'archived') return false;
+  if (pages.legacy) return false;
+  if (pages.cursors.some((cursor) => cursor.status !== 'archived')) return false;
   return true;
 }
 
@@ -244,7 +245,8 @@ function ensureStoreListeners(): void {
       { releaseLock: true, discardAttachments: true },
     );
   });
-  remoteSessionStore.subscribeSessionCatalog?.(() => {
+  remoteSessionStore.subscribe?.(() => {
+    if (owners.size === 0) return;
     discardMatching(
       (entry) => sessionInvalidatedByCatalog(entry),
       { releaseLock: true, discardAttachments: true },

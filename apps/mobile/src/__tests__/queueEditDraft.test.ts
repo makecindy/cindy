@@ -460,7 +460,13 @@ describe('queue edit drafts across task screens', () => {
       lockOwner: lock2,
     })).toBe(true);
 
-    remoteSessionStore.setDeviceSessions('device-cat-2', 'Mac', [], { status: 'active', subscription: 2 });
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-2',
+      'Mac',
+      [],
+      { status: 'active', subscription: 2 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
     await vi.waitFor(() => {
       expect(lockCalls2).toEqual([['q-cat-2', true], ['q-cat-2', false]]);
     });
@@ -581,5 +587,76 @@ describe('queue edit drafts across task screens', () => {
     await vi.waitFor(() => {
       expect(archivedLockCalls).toEqual([['q-cat-legacy-archived', true], ['q-cat-legacy-archived', false]]);
     });
+  });
+
+  it('preserves suspended edits across preliminary setDeviceSessions without pages and invalidates only after complete pages confirm removal', async () => {
+    setMobileAuthOwner('user-preliminary');
+    const owner = getMobileAuthOwner();
+    const session = {
+      id: 'task-cat-preliminary',
+      title: 'task-cat-preliminary',
+      status: 'active',
+      model: 'claude-sonnet',
+      workingDir: '/repo',
+    } as RemoteSession;
+    const item = buildQueuedTextMessage(session, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-preliminary');
+    const lockCalls: Array<[string, boolean]> = [];
+    const discarded: string[][] = [];
+    const lockOwner = acquireQueueEditLock(null, item.clientId, (id, locked) => { lockCalls.push([id, locked]); });
+    await lockOwner.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-preliminary', 'Mac', [session]);
+    const projection: InputProjection = {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [item],
+      queueEditLocks: [item.clientId],
+    };
+    const scope = createQueueEditDraftScope(owner, 'device-cat-preliminary', session.id);
+    expect(scope.begin(item).suspend({
+      document: textComposerDocument('edited during preliminary publish'),
+      attachments: [image('temp-preliminary')],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(item),
+      lockOwner,
+      projection,
+      discardTransientAttachments: (_editing, files) => { discarded.push(files.map((file) => file.id)); },
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-preliminary',
+      'Mac',
+      [],
+      { status: 'active', subscription: 6 },
+    );
+    await Promise.resolve();
+    expect(lockCalls).toEqual([['q-cat-preliminary', true]]);
+    expect(discarded).toEqual([]);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-preliminary',
+      'Mac',
+      [],
+      { status: 'active', subscription: 6 },
+      { filter: 'active', cursors: [], legacy: false },
+    );
+    await vi.waitFor(() => {
+      expect(lockCalls).toEqual([['q-cat-preliminary', true], ['q-cat-preliminary', false]]);
+    });
+    expect(discarded).toEqual([['temp-preliminary']]);
+
+    const rows = buildPendingSendItems({
+      queue: [item],
+      settling: [],
+      outbox: [],
+      editingClientId: null,
+      hiddenClientIds: new Set(),
+      sendingClientIds: new Set(),
+      steeringClientIds: new Set(),
+      presentationByClientId: new Map([[item.clientId, buildQueueRowPresentation({
+        item, projection, originalIndex: 0, queueLength: 1,
+      })]]),
+    });
+    expect(scope.take(projection, rows)).toBeUndefined();
   });
 });
