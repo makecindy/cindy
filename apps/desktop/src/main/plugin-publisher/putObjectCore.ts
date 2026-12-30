@@ -51,7 +51,17 @@ export interface PutLocalFileOptions {
   resolveDispatcher?: (url: string, opts: { signal?: AbortSignal }) => Promise<Dispatcher | undefined>;
 }
 
-function classifyNetworkFailure(error: unknown): PluginPublisherPutDisposition {
+function classifyNetworkFailure(error: unknown, body: Readable): PluginPublisherPutDisposition {
+  if (body.readableDidRead) return 'commit_same_upload';
+  if (error instanceof Error && 'code' in error) {
+    if (
+      error.code === 'ECONNREFUSED' ||
+      error.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+      (error.code === 'ETIMEDOUT' && 'syscall' in error && error.syscall === 'connect')
+    ) {
+      return 'retry_same_url';
+    }
+  }
   const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
   if (/ENOTFOUND|EAI_AGAIN|CERT_|ERR_TLS|UNABLE_TO_VERIFY|ERR_INVALID_URL|TypeError/i.test(text)) {
     return 'retry_same_url';
@@ -88,11 +98,7 @@ async function putLocalFileWith(
 
   throwIfAborted(false);
 
-  const stream = handle.createReadStream({
-    autoClose: false,
-    start: 0,
-    highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
-  });
+  let stream: Readable | undefined;
   const counting = new Transform({
     highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
     transform(chunk: Buffer, _enc, cb) {
@@ -102,8 +108,6 @@ async function putLocalFileWith(
       cb(null, chunk);
     },
   });
-  stream.on('error', (err) => counting.destroy(err));
-  const body = stream.pipe(counting);
 
   const abortController = new AbortController();
   const onOuterAbort = (): void => abortController.abort();
@@ -122,6 +126,14 @@ async function putLocalFileWith(
       signal: abortController.signal,
     });
     throwIfAborted(false);
+    abortController.signal.throwIfAborted();
+    stream = handle.createReadStream({
+      autoClose: false,
+      start: 0,
+      highWaterMark: PLUGIN_PUBLISHER_PUT_HIGH_WATER_MARK,
+    });
+    stream.on('error', (err) => counting.destroy(err));
+    const body = stream.pipe(counting);
     const requestImpl =
       options.requestImpl ??
       ((url, init) =>
@@ -185,13 +197,13 @@ async function putLocalFileWith(
     }
     throw new PluginPublisherPutError(
       error instanceof Error ? error.message : String(error),
-      classifyNetworkFailure(error),
+      stream ? classifyNetworkFailure(error, counting) : 'retry_same_url',
     );
   } finally {
     settled = true;
     clearInterval(stallTimer);
     options.signal?.removeEventListener('abort', onOuterAbort);
-    stream.destroy();
+    stream?.unpipe(counting);
     counting.destroy();
   }
 }

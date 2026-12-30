@@ -282,7 +282,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
       (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
   const enterpriseMedia = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
     enterprise: hostEnterpriseMedia,
     captureWriter: () => captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0),

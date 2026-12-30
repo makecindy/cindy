@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { getSingleIndexReplacementRoot } from '@/lib/streamingArrayLineage';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
+import { isSendToSessionCall } from '@cindy/maker-shared/task-dispatch-outcome';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -55,14 +56,7 @@ export interface BotStartedTask {
   orcaWorkerId?: string;
 }
 
-function isSendToSession(message: ChatMessage): boolean {
-  const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
-}
+const isSendToSession = (message: ChatMessage): boolean => isSendToSessionCall(message.toolName ?? '', message.toolInput);
 
 function readToolResult(value: unknown): Record<string, unknown> | null {
   if (typeof value === 'string') {
@@ -351,6 +345,19 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
       <span aria-hidden>·</span>
       {dot ? <AttentionDot tone={dot} /> : null}
       <span>{t(STATUS_LABEL[status])}</span>
+    </span>
+  );
+}
+
+export function LinkedTaskAttention({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
+  const { t } = useTranslation();
+  const status = useLinkedTaskStatus(sessionId, hostSessionId);
+  const dot = status ? STATUS_DOT[status] : undefined;
+  if (!status || !dot) return null;
+  return (
+    <span className="inline-flex items-center">
+      <AttentionDot tone={dot} />
+      <span className="sr-only">{t(STATUS_LABEL[status])}</span>
     </span>
   );
 }
