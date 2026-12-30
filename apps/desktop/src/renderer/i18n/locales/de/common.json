@@ -1,4 +1,41 @@
 {
+  "deviceShare": {
+    "title": "Gerätefreigabe",
+    "refresh": "Aktualisieren",
+    "join": "Gerät beitreten",
+    "invite": "Mitglied einladen",
+    "linux": "Linux (bubblewrap / bwrap + Python 3) - Befehle laufen offline im gewählten Verzeichnis. Downloads sind nicht möglich.",
+    "trust": "Lesezugriff ist auf den gewählten Ordner beschränkt. Nutze die beiden anderen Modi nur mit Personen, denen du völlig vertraust. Gäste können mit deinem Systemkonto Befehle ausführen und Dateien außerhalb des Ordners lesen und schreiben. Sie bestätigen ihre Aktionen selbst.",
+    "directories": "Arbeitsordner (erster als Standard)",
+    "remove": "Entfernen",
+    "add": "Ordner hinzufügen",
+    "permissions": "Maximale Rechte",
+    "plan": "Nur lesen",
+    "ask": "Gast bestätigt Schreibzugriffe und Befehle",
+    "bypassPermissions": "Vollzugriff",
+    "tree": "Git-Worktree",
+    "optional": "Optional",
+    "required": "Erforderlich",
+    "disabled": "Aus",
+    "cancel": "Abbrechen",
+    "generate": "Einladung erstellen",
+    "oneUse": "Sende diesen einmaligen Link nur an die eingeladene Person.",
+    "close": "Schließen",
+    "copy": "Link kopieren",
+    "invitation": "Einladungslink",
+    "accept": "Einladung annehmen",
+    "unavailable": "Verbindung fehlgeschlagen. Prüfe Einladung, Berechtigung und Gerätestatus und aktualisiere die Ansicht.",
+    "pending": "Einladung ausstehend",
+    "runningCount": " · Laufende Aufgaben {{total}}",
+    "edit": "Bearbeiten",
+    "revoke": "Zugriff entziehen",
+    "received": "Mit mir geteilt",
+    "revokeHint": "Die Einladung wird ungültig und laufende Aufgaben werden gestoppt.",
+    "joinHint": "Tritt nur einem vertrauenswürdigen Gerät bei. Der entfernte Computer verarbeitet Aufgabeninhalte und Dateien.",
+    "directory": "Arbeitsordner",
+    "modelHint": "Dateiinhalte und Befehlsausgaben werden an dein Modell gesendet. Aufgaben pausieren, wenn dein Anbieter offline ist.",
+    "send": "Senden"
+  },
   "unattendedService": {
     "title": "Unbeaufsichtigter Start",
     "hint": "Nach einem Neustart schon vor der Desktop-Anmeldung von anderen Geräten aus arbeiten.",
@@ -40,8 +77,13 @@
     "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
     "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
     "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
+    "KEYCHAIN_UNREADABLE": "Cindy konnte deine Anmeldung auf diesem Mac nicht lesen und wurde deshalb nicht geöffnet. Anmeldung und Daten sind unverändert. Entsperre den Mac und öffne Cindy erneut. Fragt macOS, ob Cindy den Schlüsselbund verwenden darf, wähle „Erlauben“. Erscheint die Meldung wieder, sende den Code unten an den Support.",
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
-    "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support."
+    "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
+    "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
+    "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
+    "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",
+    "WINDOW_DATA_COPY_CANCEL": "Beenden"
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
@@ -407,6 +449,9 @@
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
       "anotherComputer": "einem anderen Computer"
+    },
+    "headerChip": {
+      "waiting": "Verschiebt nach {{name}}"
     }
   },
   "taskMigration": {
@@ -696,6 +741,8 @@
       "loadFailed": "Die Freigabedetails konnten nicht geladen werden. Versuche es gleich erneut.",
       "gateRemoteControl": "Dieser Computer erlaubt keine Fernsteuerung. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
       "gateInvocation": "„Remote-Nutzung erlauben“ ist für diesen Anbieter deaktiviert. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
+      "unavailable": "Dieser Anbieter kann derzeit weder remote genutzt noch geteilt werden. Falls er nicht verbunden oder deaktiviert ist, behebe das zuerst in den Details.",
+      "unavailableReceived": "Dieser Anbieter wurde von einer anderen Person mit dir geteilt. Sie verwaltet die Freigabeeinstellungen.",
       "pending": {
         "title": "Ausstehend",
         "applying": "hat Zugriff angefragt",
@@ -3069,6 +3116,9 @@
       "sessionDoneLabel": "Systembenachrichtigungen",
       "sessionDoneHint": "Benachrichtigen, wenn eine Aufgabe abgeschlossen wird, ein Fehler auftritt oder eine Antwort erforderlich ist. Reguläre Aufgaben senden nur Benachrichtigungen, wenn das Fenster im Hintergrund ist. Wenn Agent Notch oder die Dynamic Island aktiviert ist, übernehmen diese die Hinweise; ist nur die Dynamic Island aktiv, kommen Fehler weiterhin als Systembenachrichtigung.",
       "sessionDoneAria": "Systembenachrichtigungen für Aufgaben umschalten",
+      "strongReminderLabel": "Deutliche Hinweise",
+      "strongReminderHint": "Wenn eine Aufgabe abgeschlossen wird, ein Fehler auftritt oder eine Antwort erforderlich ist, blinken ihre Zeile in der Aufgabenliste und der Rahmen der Unterhaltung kurz und bleiben hervorgehoben, bis du sie ansiehst. Praktisch bei mehreren geteilten Bereichen oder Fenstern.",
+      "strongReminderAria": "Deutliche Hinweise umschalten",
       "feishuLabel": "Eine Direktnachricht über Feishu / Lark senden, wenn eine Aufgabe abgeschlossen wird oder eine Antwort erforderlich ist",
       "feishuHint": "Sendet eine private Nachricht über den verknüpften Feishu- oder Lark-Bot; nur, wenn das Fenster nicht fokussiert ist.",
       "feishuDisabledHint": "Richte zuerst den Bot unter „Feishu / Lark Bot“ ein und sende ihm eine Direktnachricht, um die Verknüpfung abzuschließen.",
@@ -11692,7 +11742,7 @@
         "revertDefault": "Standardspeicherort wiederherstellen",
         "unbind": "Benutzerdefinierten Speicherort vergessen",
         "relocateConfirmTitle": "Bibliothek verschieben?",
-        "relocateConfirmDescription": "Alle Arbeitsdaten werden an den neuen Speicherort kopiert und einzeln überprüft. Der alte Ordner bleibt 14 Tage lang erhalten, damit du die Änderung rückgängig machen kannst. Bei großen Bibliotheken kann dies einige Minuten dauern. Verwende das Plugin während des Verschiebens möglichst nicht.",
+        "relocateConfirmDescription": "Alle Arbeitsdaten werden an den neuen Speicherort kopiert und einzeln überprüft. Der alte Ordner wird umbenannt und behalten und nicht automatisch gelöscht; du kannst ihn selbst löschen, sobald du geprüft hast, dass der neue Speicherort einwandfrei funktioniert. Bei großen Bibliotheken kann dies einige Minuten dauern. Verwende das Plugin während des Verschiebens möglichst nicht.",
         "relocateConfirmText": "Verschieben starten",
         "relocateDone": "Bibliothek verschoben",
         "relocateFailed": "Verschieben fehlgeschlagen",
@@ -11708,7 +11758,7 @@
         "deleteData": "Gespeicherte Daten löschen…",
         "deleteBusy": "Wird gelöscht…",
         "deleteConfirmTitle": "Alle Arbeitsdaten dieses Plugins löschen?",
-        "deleteConfirmDescription": "Dies ist unabhängig von der Deinstallation des Plugins. Gelöschte Daten werden in einen Papierkorbordner verschoben, 30 Tage aufbewahrt und anschließend endgültig gelöscht. Eine Deinstallation oder Neuinstallation des Plugins hat keinen Einfluss auf diese Daten.",
+        "deleteConfirmDescription": "Dies ist unabhängig von der Deinstallation des Plugins. Gelöschte Daten werden in einen Papierkorbordner verschoben und nicht automatisch gelöscht. Eine Deinstallation oder Neuinstallation des Plugins hat keinen Einfluss auf diese Daten.",
         "deleteConfirmText": "Daten löschen",
         "deleteDone": "Arbeitsdaten in den Papierkorb verschoben",
         "deleteFailed": "Löschen fehlgeschlagen",
@@ -11728,7 +11778,7 @@
         "legacyReattach": "Frühere Arbeitsdaten wieder einbinden",
         "legacyReattachBusy": "Wird wieder eingebunden…",
         "legacyReattachConfirmTitle": "Frühere Arbeitsdaten wieder einbinden?",
-        "legacyReattachConfirmDescription": "Das Plugin verwendet stattdessen die früheren Arbeitsdaten. Seine aktuellen Arbeitsdaten werden in den Papierkorb verschoben, 30 Tage aufbewahrt und anschließend endgültig gelöscht.",
+        "legacyReattachConfirmDescription": "Das Plugin verwendet stattdessen die früheren Arbeitsdaten. Seine aktuellen Arbeitsdaten werden in den Papierkorb verschoben und nicht automatisch gelöscht.",
         "legacyReattachConfirmText": "Wieder einbinden",
         "legacyReattachDone": "Frühere Arbeitsdaten wieder eingebunden",
         "legacyReattachFailed": "Erneutes Einbinden fehlgeschlagen",
@@ -12333,6 +12383,9 @@
         "keepCurrent": "Aktuelle Sichtbarkeit beibehalten",
         "requireOne": "Wähle mindestens eine Abteilung oder ein Mitglied",
         "tooMany": "{{kind}}: höchstens {{max}}, {{count}} ausgewählt. Entferne zuerst einige.",
+        "payloadTooLarge": "Die Sichtbarkeitsliste ist größer als 512 KiB. Entferne einige Einträge und versuche es erneut.",
+        "previousPage": "Vorherige Seite",
+        "nextPage": "Nächste Seite",
         "notFound": "Nicht gefunden",
         "ambiguous": "Mehrere Personen haben diesen Namen. Wähle in der Auswahl.",
         "unresolvedLabel": "Nicht zugeordnete Namen",
@@ -12405,6 +12458,7 @@
         "server": "Serverfehler. Später erneut versuchen.",
         "network": "Verbindung fehlgeschlagen. Netzwerk und URL prüfen."
       },
+      "headersUnreadable": "Gespeicherte Header können auf diesem Gerät nicht gelesen werden. Bearbeite den Eintrag, um Header neu einzugeben, oder lösche diesen Server.",
       "editAria": "Bearbeiten",
       "deleteAria": "Löschen",
       "addCustom": {
@@ -12430,6 +12484,7 @@
         "tokenSaved": "Gespeichert",
         "tokenHelp": "Zur Authentifizierung: Claude sendet es als Authorization: Bearer-Header; Codex unterstützt nur Bearer-Authentifizierung.",
         "headers": "Header (optional)",
+        "headersUnreadableHelp": "Gespeicherte Header können auf diesem Gerät nicht gelesen werden. Gib neue Header ein und speichere, um sie zu ersetzen, oder lasse die Felder leer, um die vorhandenen verschlüsselten Daten zu behalten.",
         "headerNamePlaceholder": "Header-Name",
         "headerValuePlaceholder": "Wert",
         "addHeader": "Header hinzufügen",
@@ -13223,6 +13278,9 @@
           "line": "Bricht immer wieder ab",
           "title": "Die Verbindung bricht immer wieder ab",
           "body": "Prüfe zuerst dein Netzwerk. Bleibt es so, starte Cindy neu."
+        },
+        "enrollment-untrusted": {
+          "line": "Die Agent-Net-Registrierung konnte nicht verifiziert werden"
         },
         "relay-down": {
           "state": "Dieser Computer, nur direkt",
@@ -15358,6 +15416,49 @@
   "bots": {
     "rosterLoadFailed": "Freunde konnten nicht geladen werden",
     "rosterReload": "Freunde neu laden",
+    "decisions": {
+      "waiting_one": "{{count}} wartet auf deine Entscheidung",
+      "waiting_other": "{{count}} warten auf deine Entscheidung",
+      "allDone": "Alles entschieden",
+      "mainChat": "Hauptchat",
+      "thisComputer": "diesem Computer",
+      "runsOn": "Wird auf {{device}} ausgeführt",
+      "recommended": "Empfohlen",
+      "condition": "Bedingung hinzufügen (optional)",
+      "reply": "Antwort eingeben",
+      "send": "Senden",
+      "deny": "Nicht erlauben",
+      "allowOnce": "Einmal erlauben",
+      "visual": "Zum Auswählen musst du die Bilder sehen.",
+      "failed_one": "{{count}} fehlgeschlagen",
+      "failed_other": "{{count}} fehlgeschlagen",
+      "openTask": "Aufgabe öffnen",
+      "openMain": "Hauptchat öffnen",
+      "recovered": "Läuft wieder oder schon erledigt",
+      "problem": {
+        "interrupted": "Mittendrin abgebrochen.",
+        "attention": "Hier wirst du gebraucht.",
+        "blocked": "Es hängt fest und braucht dich.",
+        "config": "Die Einrichtung ist unvollständig.",
+        "signIn": "Das Modellkonto ist abgemeldet oder hat keinen Zugriff.",
+        "quota": "Das Modellkontingent ist aufgebraucht."
+      },
+      "openTopic": "Thema öffnen",
+      "openToChoose": "Bilder ansehen und wählen",
+      "offline": "Dieser Computer ist offline. Erledige das nach dem erneuten Verbinden.",
+      "elsewhere": "An anderer Stelle erledigt",
+      "ended": "Bereits beendet, deine Antwort wurde nicht verwendet",
+      "allowed": "Einmal erlaubt",
+      "denied": "Nicht erlaubt",
+      "answered": "Beantwortet: {{answer}}",
+      "unconfirmed": "Zustellung noch nicht bestätigt. Sieh das Ergebnis im Thema nach.",
+      "retry": "Nicht zugestellt. Du kannst es erneut versuchen.",
+      "open": {
+        "complex": "Das muss im ursprünglichen Thema erledigt werden.",
+        "long": "Der Inhalt ist lang. Lies ihn vor der Entscheidung vollständig im Thema.",
+        "unavailable": "Der Inhalt kann gerade nicht geladen werden. Sieh im Thema nach."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Benötigt deine Bestätigung",
       "error": "Erfordert Aufmerksamkeit",
@@ -19628,6 +19729,15 @@
       "progressCheckout": "Checkout wird ausgeführt",
       "progressRefreshingIndex": "Index wird aktualisiert"
     },
+    "repositoryTrust": {
+      "title": "Diesem Git-Repository vertrauen?",
+      "description": "Dieser Ordner liegt in einem Git-Repository, das einem anderen Systemkonto gehört. Das kommt bei Ordnern, die ein Administrator erstellt hat, sowie auf externen Laufwerken und Netzlaufwerken häufig vor.",
+      "effect": "Einstellungen in einem vertrauenswürdigen Repository können Programme auf diesem Computer ausführen. Deine Auswahl wird in den globalen Git-Einstellungen gespeichert, sodass auch Terminals und andere Tools diesem Repository vertrauen. Vertraue ihm nur, wenn du weißt, woher es stammt.",
+      "declineHint": "Auch ohne Vertrauen kannst du es als normalen Ordner verwenden, nur ohne Git-Funktionen.",
+      "confirm": "Repository vertrauen",
+      "decline": "Nicht vertrauen",
+      "failed": "Deine Auswahl konnte nicht gespeichert werden. Der Ordner wird als normaler Ordner geöffnet."
+    },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",
       "detectFailed": "Umgebungserkennung fehlgeschlagen; Worktree derzeit nicht verfügbar",
@@ -19863,6 +19973,7 @@
       "credentialSwitchDeferred": "Modellanbieter gewechselt — wird nach Abschluss der aktuellen Aufgabe wirksam.",
       "effortRuntimeDirty": "Die Denkintensität wird noch aktualisiert. Warte kurz und sende dann erneut.",
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
+      "clearNotDelivered": "Die Unterhaltung wurde nicht geleert. Führe /clear erneut aus.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
       "credentialSwitchKeptSettings": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen.",
@@ -20824,6 +20935,7 @@
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
       "piRetryContextUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte nicht bestätigen, dass genügend Kontextplatz für den erneuten Versuch der unvollständigen Antwort vorhanden ist. Komprimiere die aktuelle Aufgabe oder fahre in einer neuen Aufgabe fort.",
+      "piRetryContextCompactionNoop": "Deine Nachricht wurde nicht gesendet. Pi hat keinen Verlauf gefunden, den es komprimieren kann, um Platz zu schaffen. Fahre in einer neuen Aufgabe fort.",
       "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
       "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
@@ -21240,6 +21352,7 @@
       "openModelFailed": "Modell konnte nicht geöffnet werden",
       "modelLoading": "3D-Modell wird geladen…",
       "modelLoadFailed": "3D-Modell konnte nicht geladen werden",
+      "modelRemoteOnly": "3D-Modelle lassen sich derzeit nur auf dem Computer der Aufgabe drehen.",
       "videoCopied": "Video kopiert",
       "copyVideo": "Video kopieren",
       "revealVideo": "Video im Ordner anzeigen",
@@ -21249,6 +21362,11 @@
       "audioDescriptionCopied": "Beschreibung kopiert",
       "revealAudio": "Audio im Ordner anzeigen",
       "audioUnavailable": "Audio nicht verfügbar",
+      "audioLoading": "Audio wird geladen. Zum Abbrechen klicken",
+      "audioSlow": "Das Netzwerk ist langsam. Wird weiter geladen…",
+      "audioUnreachable": "Der Computer der Aufgabe ist nicht erreichbar. Versuche es erneut, sobald er online ist.",
+      "audioMissing": "Diese Audiodatei ist auf dem Computer der Aufgabe nicht mehr vorhanden.",
+      "audioLoadFailed": "Audio konnte nicht geladen werden.",
       "audioUntitled": "Ohne Titel",
       "soundEffectUntitled": "Soundeffekt ohne Titel",
       "revealSoundEffect": "Soundeffekt im Ordner anzeigen"
@@ -22956,6 +23074,8 @@
         "needsAttention": "Wartet auf deine Eingabe",
         "done": "Abgeschlossen — zum Anzeigen klicken",
         "error": "Fehlgeschlagen — zum Anzeigen klicken",
+        "needsAttentionShort": "Antwort nötig",
+        "errorShort": "Fehler",
         "autoContinuePending": "Wartet auf automatische Fortsetzung"
       },
       "scheduleBinding": {
@@ -24124,6 +24244,17 @@
     "max": "Maximal",
     "ultra": "Ultra",
     "persistent": "Dauerhaft"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Schnelle Antworten mit leichter Argumentation",
+      "medium": "Ausgewogene Geschwindigkeit und Tiefe",
+      "high": "Tiefere Argumentation für anspruchsvollere Aufgaben",
+      "xhigh": "Erweiterte Argumentation für komplexe Probleme",
+      "max": "Tiefste Einzel-Agent-Argumentation; startet keine Subagents automatisch",
+      "ultra": "Startet automatisch parallele Subagents für komplexe mehrstufige Aufgaben",
+      "persistent": "Langlaufende autonome Arbeit; startet keine Subagents automatisch"
+    }
   },
   "scheduler": {
     "piModelSelection": {
@@ -26650,7 +26781,7 @@
       "title": {
         "permissionDenied": "Kein Zugriff auf das Worktree-Verzeichnis",
         "gitCryptLocked": "git-crypt-Repository ist nicht entsperrt",
-        "dubiousOwnership": "Fragwürdige Eigentumsverhältnisse beim Git-Repository",
+        "dubiousOwnership": "Dieses Git-Repository gehört einem anderen Systemkonto",
         "lfsError": "git-lfs-Synchronisierung fehlgeschlagen",
         "notAGitRepo": "Das aktuelle Verzeichnis ist kein Git-Repository",
         "gitNotInstalled": "git nicht erkannt",
@@ -26659,7 +26790,7 @@
       "hint": {
         "permissionDenied": "Prüfe die Verzeichnisberechtigungen oder wähle ein anderes Arbeitsverzeichnis und versuche es erneut.",
         "gitCryptLocked": "Führe `git-crypt unlock` in einem Terminal aus und versuche es erneut.",
-        "dubiousOwnership": "Auch das automatische Hinzufügen von safe.directory ist fehlgeschlagen. Prüfe deine globale Git-Konfiguration manuell.",
+        "dubiousOwnership": "Öffne Cindy auf dem Computer, auf dem das Repository liegt, wähle den Ordner erneut aus und bestätige, dass du ihm vertraust.",
         "lfsError": "Stelle sicher, dass git-lfs installiert ist und das Remote-Repository erreichen kann, oder führe `git lfs pull` aus.",
         "notAGitRepo": "Wechsle als Arbeitsverzeichnis zum Stammverzeichnis eines Git-Repositorys.",
         "gitNotInstalled": "Installiere git und stelle sicher, dass es im System-PATH enthalten ist.",

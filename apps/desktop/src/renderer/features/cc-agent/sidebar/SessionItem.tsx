@@ -51,7 +51,7 @@ import { toast } from '@/lib/toast';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
-import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
+import { buildSessionInfoPieces, PluginTaskPrLink, SessionInfoMeta } from './SessionInfoMeta';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useSessionUnmerged } from './useSessionUnmerged';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
@@ -114,6 +114,8 @@ import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { AutomationSessionButton } from './AutomationSessionButton';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
+import { useReminderViewed } from '@/lib/sessionReminderSeen';
+import { useSessionRowHighlight } from './useSessionRowHighlight';
 import {
   finishSessionDrag,
   isSplitGroupDragSource,
@@ -543,6 +545,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   );
   const showRightStatus = rightStatusKind !== 'time';
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
+  useReminderViewed(session, rightStatusKind, isActive);
+  const highlightProps = useSessionRowHighlight(
+    sessionRowKey(session),
+    rightStatusKind,
+    isActive || isSelected,
+    [session],
+  );
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
@@ -1098,7 +1107,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         openMenuAt({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
-        'group relative flex h-8 w-full items-center rounded-full',
+        'session-row-tint group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
         showInlineProjectIcon && infoPrRef
@@ -1120,6 +1129,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       aria-current={isActive ? 'page' : undefined}
       aria-pressed={isSelected || undefined}
       {...themeDecorRowProps(isActive)}
+      {...highlightProps}
     >
       <span className="flex w-4 shrink-0 items-center justify-center empty:hidden">
         <SessionStatusIcon
@@ -1250,6 +1260,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
 
       {!isEditing && (
         <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
+          {wantsPrInfo && !infoPrRef && !remoteDeviceId && !showRightStatus && !archivePending && ordinalBadgeLabel == null && (
+            <PluginTaskPrLink
+              sessionId={session.id}
+              isActive={isActive}
+              className="mr-1"
+              separator={infoPieces.length ? 'text' : undefined}
+            />
+          )}
           <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end">
             <div
               className={cn(
@@ -1274,7 +1292,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   {t('cindyMake.code.phases.' + cindyMakePreparing)}
                 </span>
               ) : showRightStatus ? (
-                <SidebarRightStatusIndicator kind={rightStatusKind} isActive={isActive} />
+                <SidebarRightStatusIndicator kind={rightStatusKind} isActive={isActive} showLabel />
               ) : (
                 <SessionInfoMeta
                   pieces={infoPieces}

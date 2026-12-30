@@ -407,6 +407,219 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it.each([
+    'pi get_tree failed: RPC response exceeded 16 MiB and was discarded.',
+    'pi fork target unavailable (drop=3, userMessages=2)',
+  ])('retries the same mobile child after a pre-write Pi fork failure (%s)', async (message) => {
+    await withForkReceiptDb(async db => {
+      const childId = randomUUID();
+      forkSdkSessionMock.mockRejectedValueOnce(new Error(message));
+      await expect(createSideChat('src-session', childId)).rejects.toThrow(message);
+      expect(db.select().from(sessions).where(eq(sessions.id, childId)).all()).toHaveLength(0);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(forkSdkSessionMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it.each(['pi', 'codex'] as const)(
+    'counts each queued turn batch once when computing tailTurnsToDrop for %s forks',
+    async (agentKind) => {
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          {
+            id: 'b1-m3',
+            clientId: 'b1-m3',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 3"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 202,
+          },
+          { id: 'b1-reply', clientId: 'b1-reply', sessionId: 'src-session', role: 'assistant', content: '"r1"', createdAt: 205 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 1 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 1 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          { id: 'b1-reply', clientId: 'b1-reply', sessionId: 'src-session', role: 'assistant', content: '"r1"', createdAt: 205 },
+          {
+            id: 'b2-head',
+            clientId: 'b2-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 300,
+          },
+          {
+            id: 'b2-m2',
+            clientId: 'b2-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 301,
+          },
+          {
+            id: 'b2-m3',
+            clientId: 'b2-m3',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"batch 2 item 3"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b2-head' }),
+            createdAt: 302,
+          },
+          { id: 'b2-reply', clientId: 'b2-reply', sessionId: 'src-session', role: 'assistant', content: '"r2"', createdAt: 305 },
+          { id: 'plain-3', clientId: 'plain-3', sessionId: 'src-session', role: 'user', content: '"single turn"', createdAt: 400 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 3 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions).set({ agentKind }).where(eq(sessions.id, 'src-session')).run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          { id: 'plain-1', clientId: 'plain-1', sessionId: 'src-session', role: 'user', content: '"turn 2"', createdAt: 200 },
+          { id: 'plain-2', clientId: 'plain-2', sessionId: 'src-session', role: 'user', content: '"turn 3"', createdAt: 300 },
+          { id: 'plain-3', clientId: 'plain-3', sessionId: 'src-session', role: 'user', content: '"turn 4"', createdAt: 400 },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ tailTurnsToDrop: 3 }),
+        );
+      });
+
+      forkSdkSessionMock.mockClear();
+
+      await withForkReceiptDb(async db => {
+        db.update(sessions)
+          .set({ agentKind: 'cc', sdkSessionId: 'cc-current' })
+          .where(eq(sessions.id, 'src-session'))
+          .run();
+        db.delete(messages).where(eq(messages.id, 'next')).run();
+        db.insert(messages).values([
+          {
+            id: 'b1-head',
+            clientId: 'b1-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"source batch 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 200,
+          },
+          {
+            id: 'b1-m2',
+            clientId: 'b1-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"source batch 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'b1-head' }),
+            createdAt: 201,
+          },
+          {
+            id: 'switch-1',
+            clientId: 'switch-1',
+            sessionId: 'src-session',
+            role: 'agent_switch',
+            content: JSON.stringify({
+              fromAgentKind: agentKind,
+              toAgentKind: 'cc',
+              fromSdkSessionId: 'native-source',
+              fromModel: 'source-model',
+              fromProviderId: 'source-provider',
+            }),
+            createdAt: 250,
+          },
+          {
+            id: 'cc-b-head',
+            clientId: 'cc-b-head',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"other engine batch 1"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'cc-b-head' }),
+            createdAt: 300,
+          },
+          {
+            id: 'cc-b-m2',
+            clientId: 'cc-b-m2',
+            sessionId: 'src-session',
+            role: 'user',
+            content: '"other engine batch 2"',
+            agentMeta: JSON.stringify({ queuedBatchHeadClientId: 'cc-b-head' }),
+            createdAt: 301,
+          },
+        ]).run();
+
+        await forkSessionAtMessage('src-session', 'a');
+
+        expect(forkSdkSessionMock).toHaveBeenCalledWith(
+          agentKind,
+          expect.objectContaining({ sourceSdkSessionId: 'native-source', tailTurnsToDrop: 1 }),
+        );
+      });
+    },
+  );
+
   it('keeps a child reserved when a native clone may already exist', async () => {
     await withForkReceiptDb(async () => {
       const childId = randomUUID();

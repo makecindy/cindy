@@ -2597,3 +2597,21 @@ it('retains the cause of a default Bedrock HTTP/2 stream TLS failure', async () 
   } finally { sdk.mockRestore(); }
   expect([created.hasSubscribers, failed.hasSubscribers]).toEqual(previous);
 });
+
+it('rejects saved probe resolution when custom provider headers are unreadable', async () => {
+  const broken = buildUserProvider({
+    id: 'broken-probe-headers',
+    name: 'Broken Probe Headers',
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://broken.example.invalid/v1',
+        wireProtocol: 'anthropic-messages',
+        headersState: 'unknown',
+        models: [{ id: 'claude-test', name: 'Claude Test' }],
+      },
+    },
+  });
+  setCustomProviders([broken]);
+  setDiagnosticsKeyReader(() => 'invalid-readable-key');
+  await expect(resolveSavedProbeSpec(broken.id, 'claude-code')).rejects.toThrow(/unreadable custom headers/);
+});
