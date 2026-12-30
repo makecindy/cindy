@@ -46,8 +46,8 @@ function buildGraph(t, ownerId, extra = {}) {
     userDataDir: profile,
     harnessRoot: fixtureHarnessRoot(profile),
     gateway: null,
-    binaryPath: path.join(profile, 'claude'),
-    codexBinaryPath: path.join(profile, 'codex'),
+    binaryPath: () => path.join(profile, 'claude'),
+    codexBinaryPath: () => path.join(profile, 'codex'),
     piBinaryPath: path.join(profile, 'pi'),
     mcpRuntime: mcp,
     mcpProviders: [],
@@ -388,7 +388,8 @@ test('once the engines are chosen, an invalid Pi selection is not reported ready
   assert.equal(binaries.isPiSelectionInvalid(), false);
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: true });
   assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
-  assert.deepEqual(await binaries.resolve(), { 'claude-code': claude, codex: null, pi: null });
+  assert.deepEqual(await binaries.resolve(), { 'claude-code': true, codex: false, pi: null });
+  assert.equal(binaries.launchPath('claude-code'), claude);
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: false });
   assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: false });
   assert.deepEqual(unavailable, [['pi', 'pi_selection_invalid']]);
@@ -451,8 +452,9 @@ test('readStatus re-reads against the latest selection when resolve finishes mid
   readdirMock.mock.restore();
   assert.deepEqual(await pendingRead, { 'claude-code': true, codex: false, pi: false });
 
-  const claudePath = binaries.selectedPath('claude-code');
+  const claudePath = binaries.launchPath('claude-code');
   assert.ok(claudePath);
+  assert.equal(binaries.selectedPath('claude-code'), null);
   const origAccess = fs.promises.access;
   let accessPaused = false;
   let markAccessPaused;
@@ -506,7 +508,9 @@ test('Host resolves managed-engine-root.json for claude-code/codex while keeping
   syncStat.mock.restore();
 
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: true, pi: true });
-  assert.deepEqual(await binaries.resolve(), { 'claude-code': customClaude, codex: customCodex, pi: profilePi });
+  assert.deepEqual(await binaries.resolve(), { 'claude-code': true, codex: true, pi: profilePi });
+  assert.equal(binaries.launchPath('claude-code'), customClaude);
+  assert.equal(binaries.launchPath('codex'), customCodex);
 
   fs.rmSync(path.join(customRoot, '.cindy-managed-engines'));
   assert.deepEqual(binaries.status(), { 'claude-code': false, codex: false, pi: true });
@@ -524,7 +528,9 @@ test('Host resolves managed-engine-root.json for claude-code/codex while keeping
     harnessRoot: () => bundledRoot,
     onUnavailable: () => {},
   });
-  assert.deepEqual(await mixed.resolve(), { 'claude-code': bundledClaude, codex: customCodex, pi: profilePi });
+  assert.deepEqual(await mixed.resolve(), { 'claude-code': true, codex: true, pi: profilePi });
+  assert.equal(mixed.launchPath('claude-code'), bundledClaude);
+  assert.equal(mixed.launchPath('codex'), customCodex);
   fs.rmSync(path.join(customRoot, '.cindy-managed-engines'));
   assert.deepEqual(mixed.status(), { 'claude-code': true, codex: false, pi: true });
   assert.deepEqual(await mixed.readStatus(), { 'claude-code': true, codex: false, pi: true });
@@ -538,19 +544,20 @@ test('Host resolves managed-engine-root.json for claude-code/codex while keeping
   });
   assert.deepEqual(broken.status(), { 'claude-code': false, codex: false, pi: true });
   assert.deepEqual(await broken.readStatus(), { 'claude-code': false, codex: false, pi: true });
-  assert.deepEqual(await broken.resolve(), { 'claude-code': null, codex: null, pi: profilePi });
+  assert.deepEqual(await broken.resolve(), { 'claude-code': false, codex: false, pi: profilePi });
 
   fs.mkdirSync(path.join(customRoot, '.cindy-managed-engines'));
-  assert.deepEqual(await broken.resolve(), { 'claude-code': null, codex: null, pi: profilePi });
+  assert.deepEqual(await broken.resolve(), { 'claude-code': false, codex: false, pi: profilePi });
   fs.rmdirSync(path.join(customRoot, '.cindy-managed-engines'));
 
   fs.writeFileSync(path.join(customRoot, '.cindy-managed-engines'), '');
   fs.writeFileSync(path.join(customRoot, 'agent-runtime'), 'not-a-directory');
-  assert.deepEqual(await broken.resolve(), { 'claude-code': null, codex: null, pi: profilePi });
+  assert.deepEqual(await broken.resolve(), { 'claude-code': false, codex: false, pi: profilePi });
   fs.rmSync(path.join(customRoot, 'agent-runtime'));
 
   fs.writeFileSync(path.join(profile, 'managed-engine-root.json'), '{invalid-json');
-  assert.deepEqual(await broken.resolve(), { 'claude-code': profileClaude, codex: null, pi: profilePi });
+  assert.deepEqual(await broken.resolve(), { 'claude-code': true, codex: false, pi: profilePi });
+  assert.equal(broken.launchPath('claude-code'), profileClaude);
 });
 
 test('Host honors Windows local-claude-code.json and local-codex.json and fails closed on invalid or changed binary', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -590,7 +597,7 @@ test('Host honors Windows local-claude-code.json and local-codex.json and fails 
   });
   assert.deepEqual(winBinaries.status(), { 'claude-code': true, codex: true, pi: false });
   assert.deepEqual(await winBinaries.readStatus(), { 'claude-code': true, codex: true, pi: false });
-  assert.deepEqual(await winBinaries.resolve(), { 'claude-code': winClaude, codex: winCodex, pi: null });
+  assert.deepEqual(await winBinaries.resolve(), { 'claude-code': true, codex: true, pi: null });
   assert.equal(winBinaries.launchPath('claude-code'), winClaude);
   assert.equal(winBinaries.launchPath('codex'), winCodex);
 

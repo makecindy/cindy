@@ -1494,7 +1494,7 @@ const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
-let activeCodexBinaryPath: string | null = null;
+let activeCodexAvailable = false;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
@@ -1791,8 +1791,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
   ownerCredentials = credentials;
-  const harnessBinaryPaths = await harnessBinaries.resolve();
-  warnIfNoAgentBinaries(harnessBinaryPaths);
+  const harnessBinaryAvailability = await harnessBinaries.resolve();
+  warnIfNoAgentBinaries(harnessBinaryAvailability);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     readByokDisplayProviders: async onUnavailable => { refreshByokOwner(); return byokProjection?.getDisplayProviders(onUnavailable) ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1801,7 +1801,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     getCodexBinary: () => tryLaunchHarnessPath('codex'),
     getClaudeBinary: () => tryLaunchHarnessPath('claude-code'),
-    getPiBinary: () => harnessBinaryPaths.pi,
+    getPiBinary: () => harnessBinaryAvailability.pi,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -2650,9 +2650,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
-  const claudeBinary = harnessBinaryPaths['claude-code'];
-  const codexBinary = harnessBinaryPaths.codex;
-  const piBinary = harnessBinaryPaths.pi;
+  const hasClaudeBinary = harnessBinaryAvailability['claude-code'];
+  const hasCodexBinary = harnessBinaryAvailability.codex;
+  const piBinary = harnessBinaryAvailability.pi;
   {
     const gateway = modelAccess!.gateway;
     let memoryReview: ReturnType<ReturnType<typeof createHostAgentGraph>['autoReview']['memoryReview']> | undefined;
@@ -2668,9 +2668,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
       diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
-    if (codexBinary) {
-      activeCodexBinaryPath = codexBinary;
-      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+    if (hasCodexBinary) {
+      activeCodexAvailable = true;
+      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: () => harnessBinaries.launchPath('codex'),
       sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -2678,7 +2678,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
     }
-    if (claudeBinary || piBinary) {
+    if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
         fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
@@ -2808,10 +2808,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         store: credentials,
         ownerId,
       }),
-      binaryPath: claudeBinary,
-      codexBinaryPath: codexBinary ?? undefined,
+      binaryPath: hasClaudeBinary ? () => harnessBinaries.launchPath('claude-code') : null,
+      codexBinaryPath: hasCodexBinary ? () => harnessBinaries.launchPath('codex') : undefined,
       piBinaryPath: piBinary ?? undefined,
-      resolveBinaryPath: kind => harnessBinaries.launchPath(kind),
       piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
       gateway,
@@ -2848,9 +2847,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     runtime.agentLane = currentGateway() ? 'gateway-key' : 'claude-subscription';
     inputQueue.startIdleRelease();
   }
-  if (claudeBinary) {
+  if (hasClaudeBinary) {
     const ownerSession = activeOwnerScopeKey();
-    const done = readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
+    const done = readClaudeSubscriptionState({ binary: () => tryLaunchHarnessPath('claude-code'), env: { PATH: process.env.PATH } })
       .then((state) => { if (activeOwnerScopeKey() === ownerSession) claudeState = state; })
       .catch((error: unknown) => {
         if (activeOwnerScopeKey() === ownerSession) claudeState = { error: error instanceof Error ? error.message : String(error) };
@@ -4941,7 +4940,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
-    getCodexBinaryPath: () => (activeCodexBinaryPath ? tryLaunchHarnessPath('codex') : null),
+    getCodexBinaryPath: () => (activeCodexAvailable ? tryLaunchHarnessPath('codex') : null),
     readAgentMemoryStatus: createHostMemoryStatusReader({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),
@@ -5887,7 +5886,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
-    activeCodexBinaryPath = null;
+    activeCodexAvailable = false;
     claudeProxy = null;
     providerConfig = null;
     ownerCredentials = null;

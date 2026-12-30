@@ -134,9 +134,15 @@ export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string)
   return path.join(harnessRoot, layout.dir, platformKey, layout.file);
 }
 
+export type ResolvedHostHarnessBinaries = {
+  'claude-code': boolean;
+  codex: boolean;
+  pi: string | null;
+};
+
 export interface HostHarnessBinaries {
-  resolve(): Promise<Record<AgentBinaryKind, string | null>>;
-  selectedPath(kind: AgentBinaryKind): string | null;
+  resolve(): Promise<ResolvedHostHarnessBinaries>;
+  selectedPath(kind: 'pi'): string | null;
   launchPath(kind: 'claude-code' | 'codex'): string;
   status(): Record<AgentBinaryKind, boolean>;
   readStatus(): Promise<Record<AgentBinaryKind, boolean>>;
@@ -181,7 +187,7 @@ export function createHostHarnessBinaries(ports: {
     return true;
   };
   return {
-    selectedPath: kind => chosen?.[kind].binaryPath ?? null,
+    selectedPath: kind => (kind === 'pi' ? chosen?.pi.binaryPath ?? null : null),
     launchPath(kind) {
       const entry = chosen?.[kind];
       const binary = entry?.binaryPath ?? null;
@@ -220,7 +226,11 @@ export function createHostHarnessBinaries(ports: {
       }));
       chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, ResolvedHarnessBinary>;
       pendingUnchosenStatus = null;
-      return Object.fromEntries(entries.map(([kind, binary]) => [kind, binary.binaryPath])) as Record<AgentBinaryKind, string | null>;
+      return {
+        'claude-code': chosen['claude-code'].binaryPath !== null,
+        codex: chosen.codex.binaryPath !== null,
+        pi: chosen.pi.binaryPath,
+      };
     },
     isPiSelectionInvalid: () => chosen?.pi.error === 'pi_selection_invalid',
     status() {

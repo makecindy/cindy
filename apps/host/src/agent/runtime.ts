@@ -156,10 +156,9 @@ export interface HostAgentGraphOptions {
   storage: MakerDeps['storage'];
   gateway?: HostGateway | null;
   resolveProviderRoute?: HostProviderRouteResolver;
-  binaryPath?: string | null;
-  codexBinaryPath?: string;
+  binaryPath?: (() => string) | null;
+  codexBinaryPath?: () => string;
   piBinaryPath?: string;
-  resolveBinaryPath?: (kind: 'claude-code' | 'codex') => string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
   companion?: ReturnType<typeof createHostCompanionStart>;
@@ -747,7 +746,14 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const claudeModelResolvers = createClaudeModelResolvers({
     getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId,
   });
-  const codexBinaryPath = options.codexBinaryPath;
+  const resolveClaudeBinaryPath = options.binaryPath ?? null;
+  const resolveCodexBinaryPath = options.codexBinaryPath ?? null;
+  const tryResolveCodexBinaryPath = resolveCodexBinaryPath
+    ? () => {
+        try { return resolveCodexBinaryPath(); }
+        catch { return undefined; }
+      }
+    : undefined;
   const harnessRoot = options.harnessRoot ?? hostRuntimeLayout().harnessRoot;
   const memoryOwner = getActiveAppSession().dataOwnerId;
   const memoryRoot = memoryOwner && ownerScopedPath(options.userDataDir, memoryOwner);
@@ -764,15 +770,15 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     readMemorySettings,
     userDataPath: () => options.userDataDir,
     ripgrepCandidates: key => [path.join(harnessRoot, 'ripgrep-bin', key)],
-    codexBinaryPath: () => codexBinaryPath,
+    codexBinaryPath: () => tryResolveCodexBinaryPath?.(),
     ...(options.subagentRouteMembers ? { subagentRouteMembers: options.subagentRouteMembers } : {}),
   });
   const hostEndpoint = (() => options.gateway?.endpoint || undefined) as () => string;
   const claudeProxy = options.claudeProxy;
   const engineEndpoint = claudeProxy ? () => claudeProxy.endpoint() : hostEndpoint;
-  const codexModelResolvers = codexBinaryPath ? createCodexModelResolvers({
+  const codexModelResolvers = resolveCodexBinaryPath ? createCodexModelResolvers({
     getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId,
-    getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: () => codexBinaryPath,
+    getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: resolveCodexBinaryPath,
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: () => config.piGoogleAiUltra?.projectCatalog(getActiveCatalog()) ?? getActiveCatalog(), resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
@@ -803,7 +809,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const claudeAuth = createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
     options.isProfileHeld);
-  const claudeAgent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
+  const claudeAgent = resolveClaudeBinaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
@@ -813,7 +819,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
       { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
     get binaryPath() {
-      return options.resolveBinaryPath ? options.resolveBinaryPath('claude-code') : options.binaryPath!;
+      return resolveClaudeBinaryPath();
     },
     logger: LOGGER,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
@@ -861,7 +867,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCodexSubagentIdentity: undefined, armCodexHttpRecovery: undefined, registerCodexChildThreadForParent: undefined,
     registerCodexReviewerRouteContext: undefined,
   } satisfies { [K in keyof AgentDeps]?: undefined };
-  const codex = codexBinaryPath && codexModelResolvers
+  const codex = resolveCodexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
         codexReconnectSleepGate: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
@@ -888,7 +894,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         getGhostRosterPrompt: options.getGhostRosterPrompt,
         runtimeConfig: Object.assign(runtimeConfigs.buildCodexRuntimeConfig(), { readNativeMemoryEnabled: nativeMemory('codex') }),
         get binaryPath() {
-          return options.resolveBinaryPath ? options.resolveBinaryPath('codex') : codexBinaryPath;
+          return resolveCodexBinaryPath();
         },
         logger: LOGGER,
         registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
@@ -920,12 +926,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
             throw new Error('CODEX_HOST_TOOL_CATALOG_UNAVAILABLE');
           }
           const codexHome = path.join(options.userDataDir, 'codex-home');
-          const native = await readNativeCodexCatalog(codexBinaryPath, codexHome);
+          const binaryPath = resolveCodexBinaryPath();
+          const native = await readNativeCodexCatalog(binaryPath, codexHome);
           const model = findCodexCatalogModel(native, modelId) ?? nativeCodexFallbackModel(modelId);
           const base = { ...native, models: [{ ...model, slug: modelId, apply_patch_tool_type: null, supports_search_tool: false }] };
           const baseCatalog = contextWindow === null ? base : patchCodexModelMaxContextWindow(base, modelId, contextWindow);
           const result = await prepareCodexGuestModelCatalog({
-            binaryPath: codexBinaryPath, codexHome, outputCodexHome: path.join(memoryRoot, 'local-agent'), modelIds: [modelId], baseCatalog,
+            binaryPath, codexHome, outputCodexHome: path.join(memoryRoot, 'local-agent'), modelIds: [modelId], baseCatalog,
           });
           if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('CODEX_HOST_TOOL_CATALOG_UNAVAILABLE');
           return result.catalogPath;
@@ -1095,7 +1102,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ...(options.providerGroupDevices && options.readProviderGroupBinding
       ? { isGroupAssigned: (sessionId: string) => isHostGroupAssigned(options.readProviderGroupBinding?.(sessionId)) } : {}),
     rgPath: runtimeConfigs.getRipgrepBinaryPath,
-    codexPath: codexBinaryPath,
+    codexPath: tryResolveCodexBinaryPath,
     mcpProviders,
     prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     makerMemory: options.makerMemory,
@@ -1107,7 +1114,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     deviceStarter,
     readProviderGroupBinding: options.readProviderGroupBinding,
     rgPath: runtimeConfigs.getRipgrepBinaryPath,
-    codexPath: codexBinaryPath,
+    codexPath: tryResolveCodexBinaryPath,
     mcpProviders,
     prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     ...(options.makerMemory ? { makerMemory: () => options.makerMemory } : {}),
