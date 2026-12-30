@@ -38,6 +38,7 @@ async function callSearch(
     getImages?: Parameters<typeof createGroupHistoryMcpServer>[0]['getImages'];
     readImage?: Parameters<typeof createGroupHistoryMcpServer>[0]['readImage'];
     compressInlineImage?: Parameters<typeof createGroupHistoryMcpServer>[0]['compressInlineImage'];
+    captureScopeGuard?: Parameters<typeof createGroupHistoryMcpServer>[0]['captureScopeGuard'];
   } = {},
 ) {
   const release = scope
@@ -75,7 +76,8 @@ async function callSearch(
     }),
     search,
     getImages: options.getImages,
-    readImage: options.readImage,
+    readImage: options.readImage ?? (async () => { throw new Error('unexpected image read'); }),
+    captureScopeGuard: options.captureScopeGuard,
     compressInlineImage: options.compressInlineImage,
   });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();

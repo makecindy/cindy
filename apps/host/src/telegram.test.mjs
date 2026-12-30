@@ -732,7 +732,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await until(telegramGroupReply, readTestLog);
   assert.match(telegramGroupReply(), /Telegram history proof/);
   assert.match(telegramGroupReply(), /cindy_telegram_bot/);
-  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history/);
+  assert.match(telegramGroupReply(), /cindy_group_history/);
 
   conflict = true;
   await until(async () => (await cli(['list'])).status.kind === 'conflict');
@@ -834,7 +834,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const groupCompletion = await finish('official-hook-group-turn');
     assert.equal(groupCompletion.payload.status, 'ok', JSON.stringify(groupCompletion));
     assert.match(groupCompletion.payload.finalText, /Official Telegram history proof/);
-    assert.doesNotMatch(groupCompletion.payload.finalText, /cindy_group_history/);
+    assert.match(groupCompletion.payload.finalText, /cindy_group_history/);
 
     assert.equal((await officialCli('offline')).status, 'disabled');
     assert.equal(isBound(row.id, row), false);
@@ -934,7 +934,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       value.includes('Fixture reply for') && value.includes('Lark group turn'));
     await until(larkGroupReply, readTestLog);
     assert.match(larkGroupReply(), /Lark history proof/);
-    assert.doesNotMatch(larkGroupReply(), /cindy_group_history|cindy_feishu_bot/);
+    assert.match(larkGroupReply(), /cindy_feishu_bot/);
 
     await shutdownRuntime();
     const connections = feishuConnected;
@@ -1089,7 +1089,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(discordInputs.length, 2);
     assert.match(discordInputs[1], /Discord history proof.*fixture-history\.png/);
     assert.match(discordInputs[1], /cindy_discord/);
-    assert.doesNotMatch(discordInputs[1], /cindy_group_history|Discord blocked channel/);
+    assert.match(discordInputs[1], /cindy_group_history/);
+    assert.doesNotMatch(discordInputs[1], /Discord blocked channel/);
     const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
     assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
       platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,
