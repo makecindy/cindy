@@ -407,6 +407,15 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 决策列表追加 `execution_mode` 和 `capabilities`。旧宿主缺字段时控制端按纯文本模拟处理。新控制端仅在选中远端已声明支持原生决策的模型时给 `start` 追加 `executionMode: 'native'`。宿主重新核对实际路由类型，组中转只选择支持原生决策的成员。缺该字段时仍使用旧请求的题数和体积上限。
 - 原生请求最多 400 题，题目 JSON 上限继续为 65536 字符，`state` 上限为 768 KiB。控制端按现有权限读取并缩放图片，宿主只接受内嵌 PNG 或 JPEG 并重新校验。成功的原生结果可追加 `nativeUsage`，老客户端忽略此字段，既有 `usage` 仍用于主机和共享预算归因。
 
+## 远程辅助模型（`maker:remote-agent:v1` 的 `utility-text`）
+
+- 沿用 `maker:remote-agent:v1` 通道与版本，不新增 channel 或 relay frame，自建中转原样透传。
+- 执行端在 `caps` 追加可选字段 `utilityText: true`，表示支持 `{ op: 'utility-text', action: 'list' | 'start' | 'read' | 'release' }`。旧端缺位时，控制端不列出它的模型，也不发出提示词；已保存的选择按不可用处理，继续尝试下一个辅助模型。
+- `start` 携带 `providerId`、`agentKind`、`model`、`prompt`，可选 `systemPrompt`、`responseInstructions`、`maxTokens`、`timeoutMs`、`reasoningEffort`、`disableReasoning`。`prompt` 上限 200000 字符，两段指令各 32768 字符，`timeoutMs` 上限 60 秒。结果一次返回，不做流式。
+- 执行端每次都按自己当前的可见模型、停用设置与凭证重新核对，不信任控制端给出的模型。授权、成员预算、供应商组转发、作业隔离与用量归因和 `decisions` 共用同一套实现。共享访客看不到执行端内部的供应商名称；Cindy AI 不经此通道提供。
+- 失败只回传原因代码、HTTP 状态和是否额度耗尽，不回传上游原文。
+- 目前由 Desktop 提供和使用，Node Host 不声明 `utilityText`。
+
 ## Worktree 仓库声明式稀疏检出配置
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。

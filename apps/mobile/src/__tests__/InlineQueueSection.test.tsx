@@ -29,7 +29,8 @@ vi.mock('@/session/NoticeExplainSheet', () => ({
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number }) => opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number; host?: string; supplier?: string }) =>
+    opts?.host ? key + ' ' + opts.host + ' / ' + opts.supplier : opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -242,6 +243,32 @@ describe('model-window refusal recovery', () => {
       expect(clear).toHaveBeenCalledOnce();
       expect(resume).toHaveBeenCalledOnce();
       expect(change).toHaveBeenCalledOnce();
+    });
+
+    it('shows the online task and model computer versions only while they differ', async () => {
+      const hostDeviceId = 'windows';
+      const agentDeviceId = 'linux';
+      const devices = [
+        { deviceId: 'other', online: true, appVersion: '0.1.200' },
+        { deviceId: agentDeviceId, online: true, appVersion: '0.1.198' },
+        { deviceId: hostDeviceId, online: true, appVersion: '0.1.192' },
+      ];
+      const props = { projection: named, hostDeviceId, agentDeviceId, getPresenceSnapshots: () => devices,
+        currentModel: 'claude-opus-5-5', pendingModel: 'claude-opus-5-6' };
+      await show(props);
+      expect(host.textContent).toContain(key);
+      expect(host.textContent).toContain('message.queue.remoteModelVersions 0.1.192 / 0.1.198');
+      expect(host.textContent).not.toContain('0.1.200');
+      await show({ ...props, projection: windowRefusal });
+      expect(host.textContent).toContain('message.queue.remoteModelVersions 0.1.192 / 0.1.198');
+      await show({ ...props, pendingModel: 'replacement' });
+      expect(host.textContent).not.toContain('remoteModelVersions');
+      for (const appVersion of ['0.1.192', 'v0.1.192', '', '0.1.198 private']) {
+        devices[1]!.appVersion = appVersion;
+        await show(props);
+        expect(host.textContent).not.toContain('remoteModelVersions');
+        expect(host.textContent).toContain(key);
+      }
     });
 
     it('keeps the model pair and picker for a nested catalog target', async () => {

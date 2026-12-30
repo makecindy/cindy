@@ -180,6 +180,27 @@ describe('RsbWebviewArtifacts', () => {
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
   });
 
+  it('allows another backend on the shared session to capture without cancelling its download', async () => {
+    const harness = artifactHarness();
+    const idle = createArtifacts();
+    const active = createArtifacts();
+    try {
+      await idle.capture(harness.wc, { sessionId: 'idle' }, async () => undefined);
+      const event = { preventDefault: vi.fn() };
+      const item = downloadItem('completed');
+      const result = await active.capture(harness.wc, { sessionId: 'active' }, async () => {
+        harness.emitDownload(item, event);
+        item.finish();
+      });
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(result.downloads).toHaveLength(1);
+      expect(item.setSavePath).toHaveBeenCalledTimes(1);
+    } finally {
+      await idle.dispose();
+      await active.dispose();
+    }
+  });
+
   it('captures a download that starts after the action returns', async () => {
     const harness = artifactHarness();
     const item = downloadItem('completed');

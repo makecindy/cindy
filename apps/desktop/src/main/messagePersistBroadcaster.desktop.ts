@@ -79,6 +79,7 @@ export const {
   markAssistantTurnFailed,
   isSuccessfulCodexDoneEventData,
   markAutoResumeOutcome,
+  markTurnTriggersSilenced,
   enqueueDurableWrite,
   drainPersistQueue,
   getHistoryToolName,

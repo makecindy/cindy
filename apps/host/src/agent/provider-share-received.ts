@@ -1,6 +1,7 @@
 import {
   ProviderShareScopeChangedError,
   createProviderShareApi,
+  type ProviderShareInvitation,
   type ProviderShareLinkPreview,
   type ProviderShareListing,
   type ProviderShareOwned,
@@ -52,6 +53,7 @@ export interface HostReceivedSharesDeps {
   guestEvents?: {
     settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
     catalogChanged?(agentDeviceId: string): void;
+    invitationsChanged?(invitations: readonly ProviderShareInvitation[]): void;
   };
   crossRegion?: ProviderShareGuestCrossRegion;
 }
@@ -215,6 +217,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
   return {
     start: (options?: { userDataDir?: string }) => guest.startProviderShareGuest({
       changed: () => {},
+      invitationsChanged: invitations => deps.guestEvents?.invitationsChanged?.(invitations),
       settled: (state, preview) => deps.guestEvents?.settled(state, preview),
       catalogChanged: deviceId => deps.guestEvents?.catalogChanged?.(deviceId),
     }, options),

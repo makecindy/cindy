@@ -27,6 +27,7 @@ function fakeRegistry(rows: TabRecord[], wcMap: Map<string, WebContents>): FakeR
   const pinHistory: Array<{ op: 'pin' | 'unpin'; tabId: string }> = [];
   const activePinLeases = new Set<symbol>();
   const reg = {
+    onReport: vi.fn(() => vi.fn()),
     listAll: () => rows.slice(),
     listBySession: (sid: string) => rows.filter((r) => r.sessionId === sid),
     getWebContentsByTabId: (tabId: string) => wcMap.get(tabId) ?? null,
@@ -107,6 +108,55 @@ beforeEach(() => {
 
 afterEach(() => {
   dispatchTabOpSpy.mockReset();
+});
+
+describe('RsbWebviewBackend waits for a pinned guest to resume', () => {
+  it.each(['confirmed', 'timed out', 'replaced', 'released'] as const)(
+    'starts navigation only after a live guest is confirmed (%s)',
+    async (outcome) => {
+      const owner = fakeWc();
+      const guest = Object.assign(fakeWc(), { id: 42, hostWebContents: owner });
+      const guests = new Map<string, WebContents>([['t1', guest]]);
+      const registry = fakeRegistry([{ sessionId: 's1', tabId: 't1', webContentsId: 42 }], guests);
+      const confirmation = Promise.withResolvers<RsbBrowserBridgeTabOpResult>();
+      const requestSent = Promise.withResolvers<void>();
+      dispatchTabOpSpy.mockImplementationOnce(() => {
+        requestSent.resolve();
+        return confirmation.promise;
+      });
+      const log = logger();
+      const backend = new RsbWebviewBackend({
+        registry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: log },
+        logger: log,
+      });
+      try {
+        const call = backend.call({ action: 'navigate', targetId: 't1', url: 'https://example.com/game' });
+        await requestSent.promise;
+        expect(dispatchTabOpSpy).toHaveBeenCalledWith(
+          { op: 'confirm-pin', tabId: 't1', webContentsId: 42 },
+          expect.anything(),
+          expect.any(Function),
+          { ensureHost: false, targetWebContents: owner },
+        );
+        expect(registry.isPinned('t1')).toBe(true);
+        expect(guest.loadURLMock).not.toHaveBeenCalled();
+
+        if (outcome === 'replaced') guests.set('t1', fakeWc());
+        if (outcome === 'released') backend.clearSessionMarks('s1');
+        if (outcome === 'timed out') confirmation.reject(new Error('pin confirmation timed out'));
+        else confirmation.resolve({ reqId: 'confirm-1', ok: true });
+
+        const shouldNavigate = outcome === 'confirmed';
+        await expect(call).resolves.toMatchObject({ ok: shouldNavigate });
+        expect(guest.loadURLMock).toHaveBeenCalledTimes(shouldNavigate ? 1 : 0);
+        expect(registry.isPinned('t1')).toBe(false);
+      } finally {
+        await backend.dispose();
+      }
+    },
+  );
 });
 
 describe('RsbWebviewBackend — bundled recipe sessions', () => {
@@ -2693,6 +2743,40 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.each(['before', 'after'])('guards tabs registered %s backend startup without a prior capture', async (when) => {
+    const session = new EventEmitter();
+    const wc = fakeWc();
+    Object.assign(wc, { id: 101, once: vi.fn(), removeListener: vi.fn(), session });
+    const registry = new TabRegistry({ lookupWebContents: (id) => id === wc.id ? wc : null, logger: logger() });
+    const record = { sessionId: 's1', tabId: 't1', webContentsId: wc.id };
+    if (when === 'before') registry.report(record);
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      artifactRoot: () => os.tmpdir(),
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+    const download = (target: WebContents) => {
+      const event = { preventDefault: vi.fn() };
+      session.emit('will-download', event, {}, target);
+      return event.preventDefault;
+    };
+    try {
+      if (when === 'after') registry.report(record);
+      expect(download(wc)).toHaveBeenCalledTimes(1);
+      registry.report(record);
+      expect(session.listenerCount('will-download')).toBe(1);
+      expect(download(Object.assign(fakeWc(), { id: 202, session }))).not.toHaveBeenCalled();
+      registry.release(record.tabId);
+      expect(download(wc)).not.toHaveBeenCalled();
+    } finally {
+      await backend.dispose();
+    }
+    registry.report(record);
+    expect(session.listenerCount('will-download')).toBe(0);
   });
 
   it('cancels an uncaptured download only on a tab registered to the agent session (#24615)', async () => {

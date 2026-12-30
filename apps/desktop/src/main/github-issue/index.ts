@@ -65,10 +65,12 @@ export async function submitGithubIssueForSession(
   }
   const githubUserSubmitterDeps: GithubUserIssueSubmitterDeps = buildGithubUserSubmitterDeps({ pinInstallation: true });
   const submitScope = activeOwnerScopeKey();
+  const interaction = bridge.captureInteraction(req.sessionId);
   return submitGithubIssueWithConfirm(
     {
       confirm: (sessionId, draft, env, submissionChoices, suggestedPublicName) =>
-        bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName, () => activeOwnerScopeKey() === submitScope),
+        bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName,
+          () => activeOwnerScopeKey() === submitScope, interaction),
       resolveSubmissionChoices: (workdir) =>
         resolveGithubIssueSubmissionChoices(githubUserSubmitterDeps, workdir),
       postIssue: (submissionIdentity, bodyFactory) => {

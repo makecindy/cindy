@@ -1,5 +1,14 @@
+export interface ChatHistoryReaction {
+  emoji: string;
+  count: number;
+  me: boolean;
+}
+export interface ChatHistorySnapshotReaction extends ChatHistoryReaction {
+  message_id: string;
+}
 export interface ChatHistoryMessage {
   id: string; seq: string; revision?: number; deleted?: boolean; threadRootId?: string | null; origin?: string; replyCount?: number;
+  reactions?: ChatHistoryReaction[];
 }
 export interface ChatHistoryRead {
   thread_key: string; read_seq: string; following?: boolean; muted?: boolean; marked_unread?: boolean;
@@ -8,6 +17,7 @@ export interface ChatHistoryRead {
 export interface ChatHistorySnapshot {
   room: { id: string; kind?: string }; cursor: string; messages: ChatHistoryMessage[]; reads?: ChatHistoryRead[];
   members?: Array<{ id: string; state: string }>;
+  reactions?: ChatHistorySnapshotReaction[];
   historicalMutationCursor?: string;
   historicalTailCursor?: string;
   deletedRootIds?: string[];
@@ -51,6 +61,26 @@ export const DEFAULT_CHAT_HISTORY_MAX_PAGES = 20;
 const ROOM_LOST = ['FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER', 'CONVERSATION_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'];
 const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
   ? error.code : error instanceof Error ? error.message : '';
+
+function hydrateSnapshotReactions<S extends ChatHistorySnapshot>(snapshot: S): S {
+  if (!Array.isArray(snapshot.reactions) || !Array.isArray(snapshot.messages)) return snapshot;
+  const byMessage = new Map<string, ChatHistoryReaction[]>();
+  for (const row of snapshot.reactions) {
+    if (!row || typeof row.message_id !== 'string' || typeof row.emoji !== 'string'
+      || typeof row.count !== 'number' || !Number.isFinite(row.count) || row.count <= 0) continue;
+    const entry: ChatHistoryReaction = { emoji: row.emoji, count: row.count, me: Boolean(row.me) };
+    const existing = byMessage.get(row.message_id);
+    if (existing) existing.push(entry);
+    else byMessage.set(row.message_id, [entry]);
+  }
+  return {
+    ...snapshot,
+    messages: snapshot.messages.map(message => ({
+      ...message,
+      reactions: byMessage.get(message.id) ?? [],
+    })),
+  };
+}
 
 export function createChatHistory(input: {
   api: Api; store: ChatHistoryStore; current: () => boolean; newGeneration: () => string;
@@ -214,6 +244,25 @@ export function createChatHistory(input: {
         const ordered = [...ids].sort((a, b) => seq(a)! < seq(b)! ? -1 : seq(a)! > seq(b)! ? 1 : 0);
         if (ordered.some((id, index) => id !== ids[index])) { state.pages[key] = ordered; needsSave = true; }
       }
+      if (Array.isArray(state.snapshot.reactions) && Array.isArray(state.snapshot.messages)) {
+        const hydrated = hydrateSnapshotReactions(state.snapshot);
+        let backfilled = false;
+        for (const message of hydrated.messages) {
+          const existing = state.messages[message.id];
+          if (existing && existing.reactions === undefined && message.reactions !== undefined) {
+            state.messages[message.id] = { ...existing, reactions: message.reactions };
+            markUpserted(room, message.id);
+            backfilled = true;
+          }
+        }
+        if (backfilled) {
+          state.snapshot = {
+            ...state.snapshot,
+            messages: state.snapshot.messages.map(m => state.messages[m.id] ?? m),
+          };
+          needsSave = true;
+        }
+      }
       if (Object.keys(state.pages).length > maxPages) needsSave = true;
       if (needsSave) await save(room, state);
     }
@@ -254,8 +303,9 @@ export function createChatHistory(input: {
     dirty.delete(room);
     const invalidation = metadataDirty.get(room);
     const epoch = connection;
-    const snapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
-    if (!isCursor(snapshot.cursor) || snapshot.room.id !== room || !Array.isArray(snapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+    const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+    if (!isCursor(rawSnapshot.cursor) || rawSnapshot.room.id !== room || !Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+    const snapshot = hydrateSnapshotReactions(rawSnapshot);
     const state: ChatHistoryState = { generation: input.newGeneration(), snapshot, cursor: snapshot.cursor, messages: {}, pages: {}, mainPageVersion: MAIN_PAGE_VERSION, staleAggregates: [], metadataDirty: false };
     for (const message of snapshot.messages) state.messages[message.id] = message;
     markFullReplace(room);
@@ -293,9 +343,9 @@ export function createChatHistory(input: {
         assertCurrent();
         return false;
       }
-      if (fresh.room.id !== state.snapshot.room.id || !isCursor(fresh.cursor) || BigInt(fresh.cursor) < BigInt(batch.cursor)
+      if (fresh.room.id !== state.snapshot.room.id || !isCursor(fresh.cursor) || !Array.isArray(fresh.messages) || BigInt(fresh.cursor) < BigInt(batch.cursor)
         || JSON.stringify(fresh.members?.find(member => member.id === input.readerId)) !== JSON.stringify(reader)) return false;
-      if (fresh.cursor === batch.cursor) joinedSnapshot = fresh;
+      if (fresh.cursor === batch.cursor) joinedSnapshot = hydrateSnapshotReactions(fresh);
     }
     if (!state.stalePages?.length && !state.staleLookups?.length) state.staleAggregates ??= [];
     for (const change of batch.changes) {
@@ -465,7 +515,9 @@ export function createChatHistory(input: {
         if (moved || !input.coalesceWrites) await save(room, state);
         if (!batch.hasMore) {
           if (state.metadataDirty) {
-            const snapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+            const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+            if (!Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+            const snapshot = hydrateSnapshotReactions(rawSnapshot);
             for (const message of snapshot.messages) merge(room, state, message);
             state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
             state.metadataDirty = false;

@@ -14,6 +14,9 @@ import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { createWorkerDatabase } from '../../worker/runtime.js';
 
 import { memberFenceVersion, memberWriter } from '../../../device-link/memberWriteFence.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../current.js';
+import { cancelPendingAsyncAskUserByRequestId } from '../../staleAsyncAskUserReconcile.js';
+import { writeMessageContentRow } from '../../messageMutations.js';
 import { createDbClient } from '../DbClient.js';
 
 describe('DbClient', () => {
@@ -280,4 +283,84 @@ it.each([1, 128])('does not execute queued/posted writes after corruption (capac
     await transport.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('async question restart', () => {
+  it.each(['missing', 'live', 'committed', 'answered', 'rewound', 'switched', 'disposed', 'reinstalled'])('reconciles only the cancelled request after %s', async scenario => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'async-restart-'));
+    const dbPath = path.join(dir, 'owner.db');
+    const drizzleDir = path.join(dir, 'migrations');
+    fs.mkdirSync(drizzleDir);
+    const db = new Database(dbPath);
+    const client = await createDbClient({ dbPath, drizzleDir, useInlineWorker: true, userId: 'owner' });
+    const other = await createDbClient({ useInlineWorker: true, userId: 'other' });
+    setCurrentDbClient(client, 'owner');
+    const post = Worker.prototype.postMessage;
+    const spy = vi.spyOn(Worker.prototype, 'postMessage');
+    try {
+      await client.query('SELECT 1');
+      const schemaSql = `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
+        content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER)`;
+      db.exec(schemaSql);
+      db.exec(`CREATE TABLE edits(id TEXT);
+        CREATE TRIGGER record_edit AFTER UPDATE ON messages BEGIN INSERT INTO edits VALUES (NEW.id); END`);
+      await other.exec(schemaSql);
+      if (scenario === 'reinstalled') {
+        const view = client.drizzleWithPreSend!;
+        client.drizzleWithPreSend = check => view(() => {
+          setCurrentDbClient(other, 'other');
+          setCurrentDbClient(client, 'owner');
+          check();
+        });
+      }
+      const insert = "INSERT INTO messages (id,client_id,session_id,role,content) VALUES (?,?,?,'ask_user',?)";
+      for (const id of ['A', 'B', 'C', 'D']) {
+        const content = JSON.stringify({ requestId: id === 'D' ? 'A' : id, delivery: id === 'C' ? 'blocking' : 'async', status: 'pending' });
+        db.prepare(insert).run(id, id, id === 'D' ? 's2' : 's1', content);
+        if (id === 'A') await other.exec(insert, [id, id, 's1', content]);
+      }
+      let sent = 0;
+      let closing: Promise<void> | undefined;
+      spy.mockImplementation(function (this: Worker, msg, transfer) {
+        if (/^update "messages"/i.test(msg.args?.sql) && ++sent === 1) {
+          if (scenario === 'committed') db.prepare(msg.args.sql).all(...msg.args.params);
+          if (scenario === 'answered') db.exec(`UPDATE messages SET content=json_set(content,'$.status','answered','$.answers.q','yes') WHERE id='A'`);
+          if (scenario === 'rewound') db.exec("UPDATE messages SET rewind_at=1 WHERE id='A'");
+          this.once('exit', () => {
+            if (scenario === 'switched') setCurrentDbClient(other, 'other');
+            if (scenario === 'disposed') closing = client.dispose();
+          });
+          void this.terminate();
+          return;
+        }
+        post.call(this, msg, transfer);
+      });
+      const write = scenario === 'live'
+        ? writeMessageContentRow(client, 's1', 'A', { requestId: 'A', delivery: 'async', status: 'cancelled', withdrawalReason: 'done' },
+          { text: '', acceptedAt: 123 })
+        : cancelPendingAsyncAskUserByRequestId(client, 's1', 'A', 123);
+      const stopped = scenario === 'switched' || scenario === 'disposed' || scenario === 'reinstalled';
+      if (stopped) await expect(write).rejects.toThrow();
+      else await write;
+      await closing;
+      expect(sent).toBe(stopped ? 1 : 2);
+      expect(db.prepare('SELECT id FROM edits').pluck().all()).toEqual(stopped ? [] : ['A']);
+      const read = (id: string) => JSON.parse(db.prepare('SELECT content FROM messages WHERE id=?').pluck().get(id) as string);
+      expect(read('A').status).toBe(stopped || scenario === 'rewound' ? 'pending' : scenario === 'answered' ? 'answered' : 'cancelled');
+      if (scenario === 'answered') expect(read('A').answers.q).toBe('yes');
+      if (scenario === 'live') expect(read('A').withdrawalReason).toBe('done');
+      expect(['B', 'C', 'D'].map(id => read(id).status)).toEqual(['pending', 'pending', 'pending']);
+      expect(await other.queryOne("SELECT json_extract(content,'$.status') AS status FROM messages")).toEqual({ status: 'pending' });
+      if (!stopped) {
+        await client.exec("UPDATE messages SET content=json_set(content,'$.status','answered') WHERE id IN ('B','C')");
+        expect(['B', 'C'].map(id => read(id).status)).toEqual(['answered', 'answered']);
+      }
+    } finally {
+      spy.mockRestore();
+      clearCurrentDbClient();
+      await Promise.all([client.dispose(), other.dispose()]);
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

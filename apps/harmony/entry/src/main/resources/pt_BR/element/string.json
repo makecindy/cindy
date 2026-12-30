@@ -3296,6 +3296,10 @@
       "value": "Parar compartilhamento"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "Ao abrir outra tarefa, você perderá o rascunho e os anexos. Continuar?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "Você não terá mais acesso a esta tarefa compartilhada. Sair agora?"
     },
