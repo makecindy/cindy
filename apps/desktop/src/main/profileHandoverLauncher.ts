@@ -370,7 +370,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         }
         const stored = saved ?? ports.load(source);
         requireMatch(stored);
-        const checkpoint = Object.freeze({ ...stored });
+        let checkpoint: Readonly<Checkpoint> = Object.freeze({ ...stored });
         requireMatch(targetScope && checkpoint.binding === binding() && typeof checkpoint.started === 'boolean' &&
           (platform !== 'linux' ? typeof checkpoint.fingerprint === 'string' && hash.test(checkpoint.fingerprint)
             : checkpoint.fingerprint === null));
@@ -387,24 +387,42 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           ports.hostState(plan) === 'absent'
         ) {
           stage = 'witness';
-          verify(true);
-          const result = await bounded(signal => ports.preflight(plan, signal));
-          requireMatch(result.code === 'WRITER_RESTART_REQUIRED' && result.receipt === checkpoint.id && hash.test(result.fingerprint));
+          verify(false);
+          const existingWitness = ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
+          const alreadyUpgraded = existingWitness !== null &&
+            isWindowsBootIdentityV2(existingWitness.boot) &&
+            existingWitness.machine === machine &&
+            existingWitness.scope === profileWitnessScope(source, 'win32') &&
+            hash.test(existingWitness.fingerprint) &&
+            (existingWitness.clean ?? null) === null;
+          let nextWitnessBoot: string;
+          let nextFingerprint: string;
+          if (alreadyUpgraded) {
+            nextWitnessBoot = existingWitness.boot;
+            nextFingerprint = existingWitness.fingerprint;
+          } else {
+            verify(true);
+            const result = await bounded(signal => ports.preflight(plan, signal));
+            requireMatch(result.code === 'WRITER_RESTART_REQUIRED' && result.receipt === checkpoint.id && hash.test(result.fingerprint));
+            nextWitnessBoot = boot;
+            nextFingerprint = result.fingerprint;
+          }
           const upgraded: Checkpoint = {
             ...checkpoint,
-            witnessBoot: boot,
-            fingerprint: result.fingerprint,
+            witnessBoot: nextWitnessBoot,
+            fingerprint: nextFingerprint,
             started: false,
           };
           const reverify = () => {
-            const row = receipt(ports, plan, result.fingerprint, boot);
+            guard();
+            const row = receipt(ports, plan, nextFingerprint, nextWitnessBoot);
             requireMatch(row.id === checkpoint.id && row.owner === checkpoint.owner && row.generation === checkpoint.generation && row.boot === checkpoint.boot);
           };
           reverify();
           stage = 'checkpoint';
           await publish(upgraded);
           reverify();
-          return { stage: 'awaiting_system_reboot' };
+          checkpoint = Object.freeze(upgraded);
         }
         if (boot === (checkpoint.witnessBoot ?? checkpoint.boot)) {
           requireMatch(!checkpoint.started && ports.hostState(plan) === 'absent');

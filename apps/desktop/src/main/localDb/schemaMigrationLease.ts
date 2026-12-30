@@ -202,12 +202,17 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
   const record = readRecord(filePath);
   if (record.state === 'missing') return null;
   if (record.state !== 'readable') return 'lock-unreadable';
-  const observationPath = sidecarPath(filePath, '.recovery-observation');
+  const legacyObservationPath = sidecarPath(filePath, '.recovery-observation');
+  const v2ObservationPath = sidecarPath(filePath, '.recovery-observation.v2');
+  let observationPath = legacyObservationPath;
   if (record.owner) {
     if (isProcessAlive(record.owner.pid)) return 'writer-active';
   } else {
     const boot = await readSchemaMigrationBootIdentity();
     if (!boot) return 'lock-corrupt';
+    if (isWindowsBootIdentityV2(boot)) {
+      observationPath = v2ObservationPath;
+    }
     let previous: { boot?: string; fingerprint?: string } | null = null;
     try {
       const bytes = readBoundedFileNoFollowSync(observationPath, 4096);
@@ -263,7 +268,11 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
       return 'recovery-busy';
     }
     try {
-      fs.unlinkSync(observationPath);
+      fs.unlinkSync(legacyObservationPath);
+    } catch {
+    }
+    try {
+      fs.unlinkSync(v2ObservationPath);
     } catch {
     }
     return null;
