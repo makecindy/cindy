@@ -1344,6 +1344,7 @@ interface ElectronAPI {
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
+  hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -4638,6 +4639,7 @@ interface ElectronAPI {
     mimeType: string;
     suggestedName?: string;
   }) => Promise<{ url: string; filename: string }>;
+  readImagePreviewSize: (params: { url: string }) => Promise<{ width: number; height: number }>;
   /** Read a cached image as base64 (renderer-side fallback path). */
   readCachedImageAsBase64: (params: {
     url: string;
@@ -5408,6 +5410,7 @@ interface ElectronAPI {
   worktreeDetectCwd: (req: {
     cwd: string;
   }) => Promise<import('@/lib/worktree.types').DetectCwdResp>;
+  worktreeRepositoryTrust?: (req: import('../shared/repositoryTrust').RepositoryTrustRequest) => Promise<import('../shared/repositoryTrust').RepositoryTrustReply>;
   worktreeGetForSession: (
     sessionId: string,
   ) => Promise<import('@/lib/worktree.types').WorktreeMeta | null>;

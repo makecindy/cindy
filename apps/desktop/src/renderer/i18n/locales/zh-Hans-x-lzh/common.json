@@ -19555,6 +19555,15 @@
       "progressCheckout": "方检出文件",
       "progressRefreshingIndex": "方更新索引"
     },
+    "repositoryTrust": {
+      "title": "信此 git 仓库乎？",
+      "description": "此文件夹所在之 git 仓库，属他系统账号。凡管理员所建，或存于移动硬盘、网络盘者，常有此事。",
+      "effect": "既信之，仓库中之配置可于此电脑运行程序。此择将书于 git 全域设置，终端与他工具亦皆信之。来历明者，方可信。",
+      "declineHint": "不信，亦可作寻常文件夹用，惟无 git 之能。",
+      "confirm": "信此仓库",
+      "decline": "不信",
+      "failed": "未能存汝之择，将作寻常文件夹开之。"
+    },
     "worktree": {
       "detecting": "方察环境…",
       "gitMissing": "未察得 git，请先安装",
@@ -19790,6 +19799,7 @@
       "credentialSwitchDeferred": "模型来源已切换，将于今之差事毕后生效。",
       "effortRuntimeDirty": "思之深浅尚在更新，稍候再遣",
       "steerNotSent": "未遣，暂不能插话，草稿已留",
+      "clearNotDelivered": "未曾清空，请重行之。",
       "credentialSwitchApplied": "模型所出已易，即行生效。",
       "credentialSwitchFailed": "模型来源切换未成，请重择。",
       "credentialSwitchKeptSettings": "此次更易未成，任务仍循旧设。",
@@ -21182,6 +21192,7 @@
       "openModelFailed": "模型未能开",
       "modelLoading": "方载 3D 模型…",
       "modelLoadFailed": "3D 模型加载未成",
+      "modelRemoteOnly": "3D 模型今唯可于差事所在之机旋观。",
       "videoCopied": "影已录",
       "copyVideo": "录此影",
       "revealVideo": "开影所在目录",
@@ -21191,6 +21202,11 @@
       "audioDescriptionCopied": "述已录",
       "revealAudio": "开声所在目录",
       "audioUnavailable": "声不可用",
+      "audioLoading": "方载其声，点之可止",
+      "audioSlow": "网路迟缓，犹在载入…",
+      "audioUnreachable": "差事所在之机未通，待其上线再试。",
+      "audioMissing": "差事所在之机已无此声卷。",
+      "audioLoadFailed": "声载入未成。",
       "audioUntitled": "无题",
       "soundEffectUntitled": "无题音效",
       "revealSoundEffect": "开音效所在目录"
@@ -26533,7 +26549,7 @@
       "title": {
         "permissionDenied": "无权入 worktree 目录",
         "gitCryptLocked": "git-crypt 仓库尚未解锁",
-        "dubiousOwnership": "git 仓库之归属可疑",
+        "dubiousOwnership": "此 git 仓库属他系统账号",
         "lfsError": "git-lfs 同步未成",
         "notAGitRepo": "今之目录非 git 仓库",
         "gitNotInstalled": "未察得 git",
@@ -26542,7 +26558,7 @@
       "hint": {
         "permissionDenied": "请察目录权柄，或易工作目录再试。",
         "gitCryptLocked": "请于终端行 `git-crypt unlock`，再试之。",
-        "dubiousOwnership": "已试自增 safe.directory 而仍未成，请手察 git 全域配置。",
+        "dubiousOwnership": "请于仓库所在之电脑开 Cindy，复择此文件夹而确认信之。",
         "lfsError": "请确认 git-lfs 已装且能达远程，或行 `git lfs pull`。",
         "notAGitRepo": "请将工作目录移至某 git 仓库之根目录。",
         "gitNotInstalled": "请装 git，并确保其在系统 PATH 之中。",

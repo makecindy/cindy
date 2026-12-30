@@ -2,7 +2,9 @@ import { legacySessionWorktreeSize, readSessionWorktreeSize } from './sessionWor
 import { readSessionUnmergedStatus, UNMERGED_REQUEST_BUDGET_MS } from './sessionUnmergedCore.js';
 import { controlWorktreeDependencies, readWorktreeDependencyStatus } from './dependencyPrepCore.js';
 import { parseWorktreeDependencyControl, WORKTREE_DEPENDENCY_CHANNELS } from '../../shared/worktreeDependencies.js';
-import { checkoutAdvice } from './checkoutAdviceCore.js';
+import { checkoutAdvice, detectCwdReply } from './checkoutAdviceCore.js';
+import { GitExecError } from './gitExec.js';
+import { resolveRepositoryTrust } from './repositoryTrustCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
@@ -365,9 +367,31 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {
     try {
-      return checkoutAdvice(await WorktreeManager.detectCwd(req.cwd));
+      const detected = isDeviceLinkInvoke()
+        ? await WorktreeManager.detectCwd(req.cwd, { repairSafeDirectory: false })
+        : await WorktreeManager.detectCwd(req.cwd);
+      return detectCwdReply(checkoutAdvice(detected));
     } catch {
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
+    }
+  });
+
+  ipcMain.handle('worktree:repository-trust', async (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:repository-trust is local only');
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const cwd = requireString(body.cwd, 'cwd');
+    const confirmed = body.confirmedRepository === undefined
+      ? undefined
+      : requireString(body.confirmedRepository, 'confirmedRepository');
+    if (!path.isAbsolute(cwd) || cwd.length > 32768 || cwd.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid directory');
+    }
+    try {
+      return await resolveRepositoryTrust(cwd, confirmed);
+    } catch (error) {
+      log.warn('repository trust could not be saved', { exitCode: error instanceof GitExecError ? error.exitCode : null });
+      throwIpcError('INTERNAL', 'Repository trust could not be saved');
     }
   });
 
