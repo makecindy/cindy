@@ -101,6 +101,25 @@ describe('useClaudeSessionOwnerRecovery', () => {
     expect(mocks.fork).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['in a task started there', { source: 'desktop' }, [], 'computer-b'],
+    ['after the task moved there', { source: 'shared' }, ['arrival', 'unsent'], 'computer-b'],
+    ['before the task moved there', { source: 'shared' }, ['unsent', 'arrival'], undefined],
+    ['in an imported task', { source: 'shared' }, [], undefined],
+  ] as const)('knows where the attachments of a message sent %s are', async (_when, origin, order, expected) => {
+    const rows: Record<string, ChatMessage> = {
+      unsent: { clientId: 'unsent', role: 'user', content: 'next step', files: [{ name: 'notes.txt', path: '/work/notes.txt' }] } as ChatMessage,
+      arrival: { clientId: 'task-move:task:in', role: 'assistant', content: '', systemCardType: 'task-move' } as ChatMessage,
+    };
+    const { result } = setup({
+      taskDeviceId: 'computer-b', session: { ...session, ...origin } as Session,
+      messages: [messages[0]!, ...(order.length ? order : ['unsent']).map((key) => rows[key]!)],
+    });
+    await waitFor(() => expect(result.current.switchBack).not.toBeNull());
+    const [file] = mocks.forkOptions.mock.lastCall![0].draftAttachments;
+    expect(file.sourceDeviceId).toBe(expected);
+  });
+
   it('forgets the computer found for an earlier location', async () => {
     const { result, rerender, props } = setup();
     await waitFor(() => expect(result.current.switchBack).not.toBeNull());

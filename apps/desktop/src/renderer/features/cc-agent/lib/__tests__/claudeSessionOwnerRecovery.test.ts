@@ -258,7 +258,7 @@ describe('buildClaudeUnsentDraft', () => {
     const { attachments } = buildClaudeUnsentDraft([
       chat('u1', 'user', 'sent', { files }),
       chat('u2', 'user', 'held back', { files, blockedByGhost: { ghostId: 'plugin' } as never }),
-    ], 'computer-b');
+    ], () => 'computer-b');
     expect(attachments.map((file) => file.sourceDeviceId)).toEqual(['computer-b', undefined]);
   });
 

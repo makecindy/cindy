@@ -80,7 +80,10 @@ export function isRemoteMaterializationValid(
 }
 
 export function isAvailableOnTarget(file: AttachedFile, targetRemoteDeviceId?: string | null): boolean {
-  if (isRemoteMaterializationValid(file, targetRemoteDeviceId)) return true;
+  return isRemoteMaterializationValid(file, targetRemoteDeviceId) || isOriginalOnTarget(file, targetRemoteDeviceId);
+}
+
+function isOriginalOnTarget(file: AttachedFile, targetRemoteDeviceId?: string | null): boolean {
   return Boolean(targetRemoteDeviceId) && file.sourceDeviceId === targetRemoteDeviceId &&
     (file.annotated === true || !file.annotationStrokes?.length);
 }
@@ -122,7 +125,7 @@ export function serializeAttachedFiles(
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
     const deviceId = file.category === 'image' ? imageTargetRemoteDeviceId : targetRemoteDeviceId;
-    const materializedOnTarget = isAvailableOnTarget(file, deviceId);
+    const materializedOnTarget = isRemoteMaterializationValid(file, deviceId);
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
@@ -137,7 +140,9 @@ export function serializeAttachedFiles(
       mimeType: file.mimeType,
       originalName: file.originalName ?? file.name,
       ...(effectiveUrl ? { url: effectiveUrl } : {}),
-      ...(materializedOnTarget ? { remoteMaterializedOnTarget: true } : {}),
+      ...(materializedOnTarget
+        ? { remoteMaterializedOnTarget: true }
+        : isOriginalOnTarget(file, deviceId) ? { remoteOriginalIfMissing: true } : {}),
       ...(file.cacheUrlShared && effectiveUrl === file.url ? { cacheUrlShared: true } : {}),
       ...(file.stagedPathShared && effectivePath === file.path ? { stagedPathShared: true } : {}),
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),

@@ -6,6 +6,7 @@ import type { SessionModelPick } from '@/components/new-chat/ChatInput';
 import type { Session } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { createLogger } from '@/lib/logger';
+import { isAfterTaskMove, messageFileDeviceId } from '@/lib/rewindDraftAttachments';
 import { toast } from '@/lib/toast';
 import {
   buildClaudeUnsentDraft,
@@ -85,8 +86,9 @@ export function useClaudeSessionOwnerRecovery({
     [active, copySupported, messages],
   );
   const draft = useMemo(
-    () => buildClaudeUnsentDraft(unsentTurn?.unsent ?? [], taskDeviceId ?? undefined),
-    [unsentTurn, taskDeviceId],
+    () => buildClaudeUnsentDraft(unsentTurn?.unsent ?? [], ({ clientId }) =>
+      messageFileDeviceId(taskDeviceId, session, !!session && isAfterTaskMove(messages, session.id, clientId))),
+    [unsentTurn, taskDeviceId, session, messages],
   );
   const confirmation = useMemo(() => ({
     title: t('chat.errorBanner.claudeSessionOwnerCopyConfirmTitle'),

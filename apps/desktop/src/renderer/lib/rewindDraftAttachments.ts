@@ -6,6 +6,7 @@ import {
   type AttachedFile,
 } from '@/lib/fileTypes';
 import type { FileRef, ImageRef } from '@/lib/imageRef';
+import type { Session } from '@/lib/ccAgent.types';
 import { toEditableAnnotatedAttachment } from '@/lib/annotationRestore';
 
 export type RewindDraftImage =
@@ -66,6 +67,25 @@ function fileAttachmentFromRef(file: FileRef): AttachedFile | null {
     mimeType: getMimeType(ext, category),
     stagedPathShared: true,
   };
+}
+
+export function isAfterTaskMove(
+  messages: readonly { clientId: string }[],
+  sessionId: string,
+  clientId: string,
+): boolean {
+  const arrival = messages.findIndex((message) => message.clientId === `task-move:${sessionId}:in`);
+  return arrival >= 0 && messages.findIndex((message) => message.clientId === clientId) > arrival;
+}
+
+export function messageFileDeviceId(
+  deviceId: string | null | undefined,
+  session: Partial<Pick<Session, 'source' | 'parentSessionId' | 'forkedAtMessageId'>> | null | undefined,
+  afterTaskMove: boolean,
+): string | undefined {
+  if (!deviceId || !session?.source) return undefined;
+  const startedThere = session.source !== 'shared' && !session.parentSessionId && !session.forkedAtMessageId;
+  return startedThere || afterTaskMove ? deviceId : undefined;
 }
 
 export function buildRewindDraftAttachments(input: {

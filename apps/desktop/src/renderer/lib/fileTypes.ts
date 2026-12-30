@@ -87,6 +87,7 @@ export interface SerializedAttachedFile {
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
   remoteMaterializedOnTarget?: boolean;
+  remoteOriginalIfMissing?: boolean;
 }
 
 export interface MentionedResource {

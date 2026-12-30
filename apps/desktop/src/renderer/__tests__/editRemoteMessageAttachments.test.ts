@@ -1,4 +1,6 @@
 import { promises as fsp } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -8,8 +10,8 @@ const HOST_IMAGE = `cindy-media://blobs/${'c'.repeat(64)}.png`;
 
 vi.mock('../../main/device-link/mediaTransfer.desktop', () => ({
   uploadLocalFile: vi.fn(async (file: string) => {
-    await fsp.stat(file);
-    throw new Error('expected the file to be missing here');
+    const { size } = await fsp.stat(file);
+    return { key: 'uploads/from-this-computer.pdf', contentType: 'application/pdf', size, sha256: 'a'.repeat(64) };
   }),
   uploadBuffer: vi.fn(), removeRemote: vi.fn(async () => {}), mimeOf: () => 'application/pdf',
 }));
@@ -44,6 +46,15 @@ describe('editing a sent message of a task on another computer', () => {
   let sequence = 0;
   let sent: Array<{ files?: Array<Record<string, unknown>>; persistedContent?: string }>;
   let diagnostics: Array<{ code?: string; meta?: Record<string, unknown> }>;
+  let history: (sessionId: string) => Array<Record<string, unknown>>;
+
+  const sentMessage = (createdAt: number) => ({
+    id: 'row', clientId: 'message', role: 'user', content: 'read this', createdAt: new Date(createdAt).toISOString(),
+  });
+  const arrival = (taskId: string, createdAt: number) => ({
+    id: `arrival-${taskId}`, clientId: `task-move:${taskId}:in`, role: 'assistant', content: '',
+    agentMeta: { taskMove: { direction: 'in', from: 'A', to: 'B' } }, createdAt: new Date(createdAt).toISOString(),
+  });
 
   const projection = (sessionId: string) => ({
     sessionId, pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
@@ -51,6 +62,7 @@ describe('editing a sent message of a task on another computer', () => {
   });
 
   beforeEach(() => {
+    history = () => [sentMessage(1)];
     sent = [];
     diagnostics = [];
     setStructuredDiagnosticRecorder((input) => { diagnostics.push(input as typeof diagnostics[number]); });
@@ -78,7 +90,7 @@ describe('editing a sent message of a task on another computer', () => {
             }
             if (channel === 'maker:input:get-projection') return projection(sessionId);
             if (channel === 'local-db:messages:list') {
-              return [{ id: 'row', clientId: 'message', role: 'user', content: 'read this', createdAt: 1 }];
+              return history(sessionId);
             }
             if (channel === 'local-db:messages:view') throw new Error('[CHANNEL_NOT_ALLOWED] unsupported');
             return null;
@@ -98,12 +110,17 @@ describe('editing a sent message of a task on another computer', () => {
     dataOwnerTesting.reset();
   });
 
-  async function edit(message: Pick<Parameters<typeof commitEditAndResend>[0], 'files' | 'images'>) {
+  async function edit(
+    message: Pick<Parameters<typeof commitEditAndResend>[0], 'files' | 'images'>,
+    task: Partial<Session> = { source: 'desktop' },
+  ) {
     const sessionId = `edit-task-${sequence++}`;
     remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [{ id: sessionId } as Session]);
     makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(history(sessionId).length));
     vi.mocked(sessionService.rewindCommit).mockResolvedValue({
-      id: sessionId, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: 'C:\\work',
+      id: sessionId, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: 'C:\\work', ...task,
     } as Session);
     await commitEditAndResend({ sessionId, clientId: 'message', text: 'read this again', fallbackWorkingDir: 'C:\\work', ...message });
     await vi.waitFor(() => expect(sent.length + diagnostics.length).toBeGreaterThan(0));
@@ -126,6 +143,68 @@ describe('editing a sent message of a task on another computer', () => {
     expect(JSON.parse(sent[0]!.persistedContent!)).toMatchObject({ images: [{ url: HOST_IMAGE }] });
   });
 
+  it('keeps where the file came from out of everything the other computer receives', async () => {
+    await edit({ files: [{ name: 'report.pdf', path: HOST_FILE }] });
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toMatch(/sourceDeviceId|remoteMaterializedOnTarget|remoteOriginalIfMissing/);
+  });
+
+  describe('when the task was moved here from this computer', () => {
+    let directory: string;
+    let original: string;
+    const uploaded = expect.stringMatching(/^xdt-oss-attach:/);
+
+    beforeEach(async () => {
+      directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-moved-task-'));
+      original = path.join(directory, 'report.pdf');
+      await fsp.writeFile(original, 'the original');
+    });
+    afterEach(() => fsp.rm(directory, { recursive: true, force: true }));
+
+    it.each([
+      ['before the move', (id: string) => [arrival(id, 20), sentMessage(10)], { source: 'shared' }],
+      ['before the move, by a clock ahead of the other computer', (id: string) => [sentMessage(30), arrival(id, 20)], { source: 'shared' }],
+      ['before an import that left no record of itself', () => [sentMessage(10)], { source: 'shared' }],
+      ['before an earlier move of the same task', () => [sentMessage(30), arrival('an-earlier-task', 20)], { source: 'shared' }],
+      ['in a task this one was forked from', () => [sentMessage(10)], { source: 'desktop', parentSessionId: 'moved-task' }],
+      ['in a deleted task this one was forked from', () => [sentMessage(10)], { source: 'desktop', forkedAtMessageId: 'reply' }],
+      ['in a task of unknown origin', () => [sentMessage(10)], {}],
+      ['before all of the data here was restored on the other computer', () => [sentMessage(10)], { source: 'desktop' }],
+    ] as Array<[string, typeof history, Partial<Session>]>)('uploads the original kept here for a message sent %s', async (_when, rows, task) => {
+      history = rows;
+      await edit({ files: [{ name: 'report.pdf', path: original }] }, task);
+      expect(diagnostics).toEqual([]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.files).toMatchObject([{ name: 'report.pdf', path: uploaded }]);
+      expect(JSON.stringify(sent)).not.toMatch(/sourceDeviceId|remoteMaterializedOnTarget|remoteOriginalIfMissing/);
+    });
+
+    it('does not turn to the other computer when the original of an earlier message is gone', async () => {
+      history = (id) => [arrival(id, 20), sentMessage(10)];
+      await fsp.rm(original);
+      await edit({ files: [{ name: 'report.pdf', path: original }] }, { source: 'shared' });
+      expect(diagnostics).toHaveLength(1);
+      expect(sent).toEqual([]);
+    });
+
+    it('does not turn to the other computer when the original here cannot be checked', async () => {
+      const blocked = Object.assign(new Error('no access'), { code: 'EACCES' });
+      const stat = vi.spyOn(fsp, 'stat').mockRejectedValue(blocked);
+      await edit({ files: [{ name: 'report.pdf', path: original }] }).finally(() => stat.mockRestore());
+      expect(diagnostics).toHaveLength(1);
+      expect(sent).toEqual([]);
+    });
+
+    it('sends the file the other computer has for a message sent after the move', async () => {
+      history = (id) => [sentMessage(30), arrival(id, 20)];
+      await edit({ files: [{ name: 'report.pdf', path: HOST_FILE }] }, { source: 'shared' });
+      expect(diagnostics).toEqual([]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.files).toMatchObject([{ name: 'report.pdf', path: HOST_FILE }]);
+      expect(JSON.stringify(sent)).not.toMatch(/sourceDeviceId|remoteMaterializedOnTarget|remoteOriginalIfMissing/);
+    });
+  });
+
   describe('attachments put back into the input box', () => {
     const restored = () => buildRewindDraftAttachments({
       files: [{ name: 'report.pdf', path: HOST_FILE }],
@@ -133,14 +212,14 @@ describe('editing a sent message of a task on another computer', () => {
       deviceId: 'computer-b',
     });
     const onTarget = (files: ReturnType<typeof restored>, device: string | null) =>
-      serializeAttachedFiles(files, device)!.map((file) => file.remoteMaterializedOnTarget === true);
+      serializeAttachedFiles(files, device)!.map((file) => file.remoteOriginalIfMissing === true);
 
     it('stay when the other computer reports a draft without them', () => {
       const files = restored();
       expect(mergeIncomingAttachments(files, [], 'computer-b').map((file) => file.id)).toEqual(files.map((file) => file.id));
     });
 
-    it('are only treated as present on the computer that holds them', () => {
+    it('may only be taken from the computer that holds them', () => {
       expect(onTarget(restored(), 'computer-b')).toEqual([true, true]);
       expect(onTarget(restored(), 'computer-c')).toEqual([false, false]);
       expect(onTarget(restored(), null)).toEqual([false, false]);

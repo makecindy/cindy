@@ -8,7 +8,7 @@ vi.mock('@/lib/makerTransport', () => ({
   listMessagesFor: vi.fn(async () => []),
 }));
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { sendMessage: vi.fn(), dropMessagesFromClientId: vi.fn() },
+  makerChatStore: { sendMessage: vi.fn(), dropMessagesFromClientId: vi.fn(), getSnapshot: () => ({ messages: [] }) },
 }));
 vi.mock('@/lib/sessionsBus', () => ({
   emitPatch: vi.fn(),

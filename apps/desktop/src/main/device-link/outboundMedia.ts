@@ -316,6 +316,19 @@ function attachmentSizeHint(src: AttachmentSource): number | undefined {
   return Math.floor((src.base64.length * 3) / 4);
 }
 
+async function isMissingOnThisComputer(src: AttachmentSource): Promise<boolean> {
+  const ref = sourceRefKey(src);
+  try {
+    const file = ref.startsWith('xdt-image://')
+      ? imageCacheStore.resolveSafe(ref).absPath
+      : ref.startsWith('cindy-media://') ? cindyMediaBlobStore.resolveSafe(ref).absPath : ref;
+    await fsp.stat(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+  }
+}
+
 async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
   const ref = sourceRefKey(src);
   if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
@@ -590,6 +603,12 @@ function rewritePersistedContent(json: string, refMap: Map<string, string>): str
   return changed ? JSON.stringify(parsed) : json;
 }
 
+function withoutFileSource(file: unknown): unknown {
+  if (!file || typeof file !== 'object') return file;
+  const { sourceDeviceId: _device, ...rest } = file as Record<string, unknown>;
+  return rest;
+}
+
 async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new Set()): Promise<unknown> {
   if (!item || typeof item !== 'object') return item;
   let it = item as { files?: unknown; persistedContent?: unknown; chatMessage?: unknown };
@@ -599,6 +618,11 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
     it = { ...it, chatMessage: preview };
     item = it;
   }
+  const retryFiles = (it.chatMessage as { retryFiles?: unknown } | null | undefined)?.retryFiles;
+  if (Array.isArray(retryFiles)) {
+    it = { ...it, chatMessage: { ...(it.chatMessage as object), retryFiles: retryFiles.map(withoutFileSource) } };
+    item = it;
+  }
   if (!Array.isArray(it.files) || it.files.length === 0) return item;
 
   const refMap = new Map<string, string>();
@@ -606,11 +630,17 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
   const uploadEntries: Array<{ index: number; src: AttachmentSource; raw: object }> = [];
 
   for (let i = 0; i < it.files.length; i++) {
-    const f = it.files[i];
+    let f = it.files[i];
+    let originalOnTarget = false;
+    if (f && typeof f === 'object' && 'remoteOriginalIfMissing' in f) {
+      const { remoteOriginalIfMissing, ...file } = f as Record<string, unknown>;
+      originalOnTarget = remoteOriginalIfMissing === true && await isMissingOnThisComputer(file);
+      f = file;
+    }
     if (
       f &&
       typeof f === 'object' &&
-      (f as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true
+      (originalOnTarget || (f as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true)
     ) {
       const cleaned = { ...(f as Record<string, unknown>) };
       delete cleaned.remoteMaterializedOnTarget;

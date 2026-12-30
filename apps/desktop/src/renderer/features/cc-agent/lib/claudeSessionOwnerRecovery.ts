@@ -128,14 +128,18 @@ function unsentMessageDocument(message: ChatMessage): JSONContent | null {
   }, text);
 }
 
-export function buildClaudeUnsentDraft(unsent: readonly ChatMessage[], deviceId?: string): {
+export function buildClaudeUnsentDraft(
+  unsent: readonly ChatMessage[],
+  deviceIdOf?: (message: ChatMessage) => string | undefined,
+): {
   document: JSONContent | null;
   attachments: AttachedFile[];
 } {
   const content = unsent.flatMap((message) => unsentMessageDocument(message)?.content ?? []);
   return {
     document: content.length > 0 ? { type: 'doc', content } : null,
-    attachments: unsent.flatMap(({ images, files, blockedByGhost }) =>
-      buildRewindDraftAttachments({ images, files, deviceId: blockedByGhost ? undefined : deviceId })),
+    attachments: unsent.flatMap((message) => buildRewindDraftAttachments({
+      images: message.images, files: message.files, deviceId: message.blockedByGhost ? undefined : deviceIdOf?.(message),
+    })),
   };
 }

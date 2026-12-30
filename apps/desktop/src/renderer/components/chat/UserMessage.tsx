@@ -65,6 +65,8 @@ import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
   buildRewindDraftAttachments,
+  isAfterTaskMove,
+  messageFileDeviceId,
   startRewindSourceProbe,
   type RewindSourceProbe,
 } from '@/lib/rewindDraftAttachments';
@@ -988,9 +990,11 @@ export function UserMessage({
 
   const [rewindOpen, setRewindOpen] = useState(false);
   const rewindSourceProbeRef = useRef<RewindSourceProbe<UserImageItem> | null>(null);
+  const afterTaskMoveRef = useRef(false);
 
   const handleRewind = useCallback(() => {
     if (!sessionId || !messageClientId) return;
+    afterTaskMoveRef.current = isAfterTaskMove(makerChatStore.getSnapshot(sessionId).messages, sessionId, messageClientId);
     rewindSourceProbeRef.current = images ? startRewindSourceProbe(images) : null;
     setRewindOpen(true);
   }, [sessionId, messageClientId, images]);
@@ -1003,7 +1007,8 @@ export function UserMessage({
       rewindSourceProbeRef.current = null;
       const draftImages = probe && probe.images === images ? probe.imagesForDraft() : images;
       const draftAttachments = buildRewindDraftAttachments({
-        images: draftImages, files, deviceId: getStickySessionDeviceId(sessionId),
+        images: draftImages, files,
+        deviceId: messageFileDeviceId(getStickySessionDeviceId(sessionId), session, afterTaskMoveRef.current),
       });
       if (draftText || draftAttachments.length > 0) {
         clearComposerVoiceDictation(sessionId);

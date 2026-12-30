@@ -26,6 +26,8 @@ import {
   buildRewindDraftAttachments,
   dropMissingAnnotationSources,
   hasRestorableAnnotationSources,
+  isAfterTaskMove,
+  messageFileDeviceId,
   type RewindDraftImage,
 } from '@/lib/rewindDraftAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -232,12 +234,9 @@ export async function commitEditAndResend(
     opts.images && hasRestorableAnnotationSources(opts.images)
       ? await dropMissingAnnotationSources(opts.images)
       : opts.images;
-  const attachments = buildRewindDraftAttachments({
-    images,
-    files: opts.files,
-    deviceId: getStickySessionDeviceId(opts.sessionId),
-  });
-  if (!opts.text.trim() && attachments.length === 0) {
+  const refs = { images, files: opts.files };
+  const afterTaskMove = isAfterTaskMove(makerChatStore.getSnapshot(opts.sessionId).messages, opts.sessionId, opts.clientId);
+  if (!opts.text.trim() && buildRewindDraftAttachments(refs).length === 0) {
     throw new Error('edit-last-message: refusing to resend empty message');
   }
 
@@ -261,6 +260,9 @@ export async function commitEditAndResend(
     opts.allowFileRestore === false
       ? await deps.rewindCommit(opts.sessionId, opts.clientId, { allowFileRestore: false })
       : await deps.rewindCommit(opts.sessionId, opts.clientId);
+  const attachments = buildRewindDraftAttachments({
+    ...refs, deviceId: messageFileDeviceId(getStickySessionDeviceId(opts.sessionId), session, afterTaskMove),
+  });
 
   deps.emitPatch(opts.sessionId, {
     sdkSessionId: session.sdkSessionId,
