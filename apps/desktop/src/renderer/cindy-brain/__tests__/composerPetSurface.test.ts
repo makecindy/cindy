@@ -265,6 +265,33 @@ it('ends typing exactly once on blur and when switching to a confirmation card',
   disconnect();
 });
 
+it('clears active interaction after the group field detaches while the pet remains mounted', () => {
+  const { pet, surface, send, pointer, captured, disconnect } = fixture({ requireAnchor: true });
+  const field = document.createElement('div');
+  field.getBoundingClientRect = () => new DOMRect(180, 420, 400, 80);
+  pet.closest('[data-pet-bounds]')!.append(field);
+  surface.anchor(field);
+  surface.typing(220);
+  pointer('down', 290, 390);
+  pointer('move', 310, 370);
+  vi.advanceTimersByTime(20);
+  pointer('move', 320, 360);
+
+  field.remove();
+  send.mockClear();
+  surface.typing(230);
+  pointer('move', 330, 350);
+  surface.anchor(null);
+  vi.advanceTimersByTime(2000);
+  expect(captured.size).toBe(0);
+  expect(send.mock.calls.map(([event]) => event.kind)).toEqual(['typingend', 'cancel', 'land', 'leave']);
+
+  pet.closest('[data-pet-bounds]')!.append(field);
+  surface.anchor(field);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', lift: 0 }));
+  disconnect();
+});
+
 it('cancels active interaction, resets activity quietly and refreshes status on scope switch', () => {
   const { strip, surface, send, pointer, captured, disconnect } = fixture();
   surface.activity('running');

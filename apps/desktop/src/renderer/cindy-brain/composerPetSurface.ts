@@ -85,9 +85,14 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         if (motion.reduced() && moving) land();
         layout();
       });
-      const live = () => visible && anchor?.isConnected && !signal.aborted && shown.shown() && element.isConnected && isDataOwnerGenerationCurrent(owner);
+      const canSend = () => visible && !signal.aborted && shown.shown() && element.isConnected && isDataOwnerGenerationCurrent(owner);
+      const live = () => anchor?.isConnected && canSend();
       const emit = (kind: string, data?: Record<string, unknown>) => {
         if (live()) send({ kind, ...data });
+      };
+      // The field can detach before reset, while the retained pet still needs to end its interaction.
+      const emitCleanup = (kind: 'typingend' | 'cancel' | 'land' | 'leave', data?: { left: number }) => {
+        if (canSend()) send({ kind, ...data });
       };
       const move = (x: number, y: number) => {
         const airborne = moving || press?.dragging;
@@ -143,13 +148,13 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         requested = undefined;
         moving = false;
         move(left, 0);
-        emit('land', { left });
+        emitCleanup('land', { left });
       };
       const endTyping = () => {
         if (typingTimer === undefined) return;
         window.clearTimeout(typingTimer);
         typingTimer = undefined;
-        emit('typingend');
+        emitCleanup('typingend');
       };
       const clearPointer = () => {
         cancelAnimationFrame(frame);
@@ -158,15 +163,15 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       };
       const reset = () => {
         options.onMenu?.(null);
-        if (press && hit.hasPointerCapture(press.id)) hit.releasePointerCapture(press.id);
-        const airborne = press || moving;
+        const previousPress = press;
         press = undefined;
+        if (previousPress && hit.hasPointerCapture(previousPress.id)) hit.releasePointerCapture(previousPress.id);
         clearPointer();
         requested = undefined;
         lastTap = undefined;
         endTyping();
-        if (airborne) { emit('cancel'); land(); }
-        emit('leave');
+        if (previousPress || moving) { emitCleanup('cancel'); land(); }
+        if (anchor) emitCleanup('leave');
       };
       const point = (e: MouseEvent) => {
         const box = element.getBoundingClientRect();
