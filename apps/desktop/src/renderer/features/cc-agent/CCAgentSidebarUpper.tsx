@@ -255,6 +255,7 @@ import {
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
+import { isUnlandedCreationPreview } from './sidebar/SessionTaskMenu';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -287,6 +288,7 @@ import {
 } from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import { RailDeviceMenu } from './sidebar/RailDeviceMenu';
+import { RailSharedTasksButton } from './sidebar/RailSharedTasksButton';
 import {
   panelHasBlockingOverlay,
   panelHasInteractivePopper,
@@ -995,6 +997,7 @@ export function CCAgentSidebarUpper() {
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
               sessions={visibleSessionsWithRemote}
+              localSessions={sessionsHook.sessions}
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
@@ -2579,6 +2582,16 @@ function ExpandedView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [hasSidebarSelection, handleClearSelection]);
 
+  const openSessionInNewWindowFromSidebar = useStableCallback(
+    (id: string, target?: Session) => {
+      if (target && (isRemoteSessionWriteBlocked(target) || isUnlandedCreationPreview(target))) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return;
+      }
+      void openTargetInNewWindow(id, target?.deviceLinkDeviceId ?? undefined);
+    },
+  );
+
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
       const action = resolveSidebarSessionClickAction({
@@ -2596,11 +2609,7 @@ function ExpandedView({
       const target = modifiers?.session ?? sessionsByIdRef.current.get(id);
       const targetDeviceId = target?.deviceLinkDeviceId ?? undefined;
       if (action.kind === 'open-new-window') {
-        if (target && isRemoteSessionWriteBlocked(target)) {
-          toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-          return;
-        }
-        void openTargetInNewWindow(id, targetDeviceId);
+        openSessionInNewWindowFromSidebar(id, target);
         return;
       }
       if (action.clearSelection) {
@@ -2919,6 +2928,10 @@ function ExpandedView({
   const handleRename = useStableCallback(
     async (sessionId: string, editedTitle: string, sessionOverride?: Session) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return false;
+      }
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return false;
@@ -2956,6 +2969,10 @@ function ExpandedView({
   const handleTogglePin = useStableCallback(
     async (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return false;
+      }
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return false;
@@ -3120,7 +3137,6 @@ function ExpandedView({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });
@@ -3164,6 +3180,10 @@ function ExpandedView({
       advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (action !== 'delete' && session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return;
+      }
       const offlineDeviceId = session?.deviceLinkDeviceId;
       const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
         ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
@@ -3603,6 +3623,14 @@ function ExpandedView({
     setSelectedSessionIds, setSelectionAnchorSessionId,
   });
 
+  const handleBulkArchiveClick = useStableCallback(async () => {
+    if (selectedSessions.some((session) => isUnlandedCreationPreview(session))) {
+      toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+      return;
+    }
+    await handleBulkArchive();
+  });
+
   const archiveSessionGroup = useSessionGroupArchive({
     sessions,
     runningSessionIds,
@@ -3828,7 +3856,7 @@ function ExpandedView({
               >
                 <button
                   type="button"
-                  onClick={() => void handleBulkArchive()}
+                  onClick={() => void handleBulkArchiveClick()}
                   disabled={bulkArchiveDisabled}
                   aria-label={bulkArchiveLabel}
                   aria-hidden={bulkArchiveDisabled ? true : undefined}
@@ -4267,6 +4295,7 @@ interface CollapsedProps {
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
   sessions: Session[];
+  localSessions: readonly Session[];
   activeSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
   viewedSessionDeviceId: string | undefined;
@@ -4286,6 +4315,7 @@ function CollapsedView({
   pluginSources,
   hiddenProjectKeys,
   sessions,
+  localSessions,
   activeSessionId,
   viewedSessionSource,
   viewedSessionDeviceId,
@@ -4419,6 +4449,13 @@ function CollapsedView({
         onClick={() => navigateToView('bots')}
       />
       <RailDeviceMenu isCollapsed={isCollapsed} />
+      <RailSharedTasksButton
+        localSessions={localSessions}
+        runningSessionIds={runningSessionIds}
+        notifications={notifications}
+        attentionKinds={attentionKinds}
+        urgentSessionIds={urgentSet}
+      />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
@@ -4774,7 +4811,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
+  if ((panelState.openSection !== 'projects' && panelState.openSection !== 'dialogues') || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

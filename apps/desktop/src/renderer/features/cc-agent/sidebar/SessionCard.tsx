@@ -3,7 +3,7 @@ import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { SessionSnoozeAction, useSessionSnooze, type SnoozeAction } from './SessionSnoozeAction';
-import { SessionTaskMenu } from './SessionTaskMenu';
+import { SessionTaskMenu, isUnlandedCreationPreview } from './SessionTaskMenu';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getSessionArchivedActivityAt,
@@ -320,6 +320,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     />
   );
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => isUnlandedCreationPreview(session),
+  );
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
   const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
@@ -375,10 +379,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
       : undefined;
   const canQuickArchive =
-    !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
+    !navigationOnly && !isArchived && !isEmpty && !previewOnly && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
-    inboxActionsEnabled && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
-  const canUnarchive = !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
+    inboxActionsEnabled && !isArchived && !isEmpty && !previewOnly && (!remoteWritesBlocked || canOfflineInboxQueue);
+  const canUnarchive = !isArchivedOrcaWorkerSession(session) && !previewOnly && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCardUnarchiveAction = isArchived && canUnarchive;
   const showCardCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const bodyPreview = resolveSessionCardBody({
@@ -552,7 +556,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       committedRef.current = true;
       const trimmed = raw.trim();
       setIsEditing(false);
-      if (remoteWritesBlocked) {
+      if (remoteWritesBlocked || previewOnly) {
         if (trimmed && trimmed !== displayTitle) {
           toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         }
@@ -562,7 +566,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         onRename(session.id, trimmed);
       }
     },
-    [displayTitle, remoteWritesBlocked, session.id, onRename, t],
+    [displayTitle, previewOnly, remoteWritesBlocked, session.id, onRename, t],
   );
 
   const handleClick = useCallback(
@@ -603,7 +607,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       if (isEditing || navigationOnly || e.shiftKey || isSidebarNewWindowActivation(e)) return;
       e.stopPropagation();
       e.preventDefault();
-      if (remoteWritesBlocked) {
+      if (remoteWritesBlocked || previewOnly) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
@@ -611,7 +615,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       committedRef.current = false;
       setIsEditing(true);
     },
-    [displayTitle, isEditing, navigationOnly, remoteWritesBlocked, t],
+    [displayTitle, isEditing, navigationOnly, previewOnly, remoteWritesBlocked, t],
   );
 
   useScrollActiveRowIntoView(cardRef, isActive, { navigationOnly, inboxMode });
@@ -637,21 +641,25 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   }, [isEditing]);
 
   const handleRenameSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     setEditValue(displayTitle);
     committedRef.current = false;
     setIsEditing(true);
-  }, [displayTitle, remoteWritesBlocked, t]);
+  }, [displayTitle, previewOnly, remoteWritesBlocked, t]);
   const handleArchiveSelect = useCallback(() => {
+    if (previewOnly) {
+      toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+      return;
+    }
     if (remoteWritesBlocked && !canQueueOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'archive');
-  }, [canQueueOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
+  }, [canQueueOfflineArchive, previewOnly, remoteWritesBlocked, session.id, onAction, t]);
   const handleUnarchiveSelect = useCallback(() => {
     if (!canUnarchive) return;
     if (remoteWritesBlocked && !pendingOfflineArchive) {
@@ -669,12 +677,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     else onAction(session.id, 'delete');
   }, [remoteWritesBlocked, session, onAction, t]);
   const handlePinSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onTogglePin(session.id, isPinned);
-  }, [remoteWritesBlocked, session.id, isPinned, onTogglePin, t]);
+  }, [previewOnly, remoteWritesBlocked, session.id, isPinned, onTogglePin, t]);
   const handleMoveToProjectSelect = useCallback(
     (workingDir: string) => {
       onMoveSession?.(session.id, { kind: 'project', workingDir });
@@ -691,12 +699,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     onMoveSession?.(session.id, { kind: 'dialogue' });
   }, [onMoveSession, session.id]);
   const handleOpenInNewWindowSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked || previewOnly) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     void window.electronAPI.maker.openSessionInNewWindow(session.id, session.deviceLinkDeviceId);
-  }, [remoteWritesBlocked, session.deviceLinkDeviceId, session.id, t]);
+  }, [previewOnly, remoteWritesBlocked, session.deviceLinkDeviceId, session.id, t]);
 
   const handleExportShareSelect = useCallback(() => {
     setShareExportOpen(true);
@@ -1098,7 +1106,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 isArchived={isArchived}
                 canQuickArchive={canQuickArchive}
                 canInboxComplete={canInboxComplete}
-                canSnoozeOverride={canOfflineInboxQueue}
+                canSnoozeOverride={canOfflineInboxQueue && !previewOnly}
                 archivePending={archivePending}
                 setArchivePending={beginArchivePending}
                 confirmPillRef={confirmPillRef}
@@ -1440,7 +1448,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         </DropdownMenu>
       )}
 
-      {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
+      {tagEditorOpen && !previewOnly && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 
       {shareExportOpen && (
         <SessionShareExportDialog

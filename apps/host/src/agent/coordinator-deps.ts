@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -98,7 +98,7 @@ export interface HostCoordinatorQueueDeps {
     remoteHostId?: string | null; status?: string | null }): boolean;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
-  interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
+  interactions?: { pending(sessionId: string): unknown[] | undefined; hasPendingBlocking?(sessionId: string): boolean } | null;
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
   hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
@@ -305,7 +305,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     getSdkSessionId: async id => (await deps.readSession(id)).sdkSessionId || undefined,
     hasAssistantProgressAfter: deps.hasAssistantProgressAfter,
     getRecoveryContextSnapshot: deps.getRecoveryContextSnapshot,
-    hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+    hasPendingInteraction: id => deps.interactions?.hasPendingBlocking
+      ? deps.interactions.hasPendingBlocking(id)
+      : (deps.interactions?.pending(id)?.length ?? 0) > 0,
     hasPendingCredentialSwitch: deps.hasPendingCredentialSwitch,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
     createUserMessage: ctx.autoResume.createUserMessage,
@@ -490,7 +492,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'turn' }).catch(() => undefined);
       }
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
@@ -505,7 +507,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'steer' }).catch(() => undefined);
       }
     },
@@ -515,7 +517,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onPeerDeliveryUncertain: async (id, item) => {
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub
           .markPeerMessageUncertain({
             sessionId: id,

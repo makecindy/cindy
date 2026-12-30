@@ -505,12 +505,12 @@ export function mergeDiscoveredModelMetadata(
   source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
 ): ModelMetadata {
   const merged = mergeModelMetadata(previous, incoming);
-  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
-    if (source.openRouterTextOnly) delete merged.mode;
-    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
-        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
-      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
-    }
+  if (source.openRouterTextOnly && incoming.mode === undefined) {
+    merged.mode = 'chat';
+  } else if (previous?.mode === 'image_generation' && incoming.mode === undefined &&
+      source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+      incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+    merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
   }
   return merged;
 }

@@ -2,7 +2,7 @@ import { NativeErrorNotice } from "@/components/NativeErrorNotice.ios";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { QuotaLeftPie } from "./QuotaLeftPie";
-import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
+import { codexEffortDescription, quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
 import {
   Button,
   Capsule,
@@ -1942,6 +1942,15 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 )}
               </Picker>
             ) : null}
+            {(() => {
+              const codexDesc = codexEffortDescription(
+                t,
+                config.agent,
+                options.row.entry.capabilities[config.agent]?.efforts ?? [],
+                config.effort,
+              );
+              return codexDesc ? sectionNote(codexDesc, `${p.testID}.effortDescription`) : null;
+            })()}
             {options.fastCapable &&
             options.row.entry.capabilities[config.agent]
               ?.supportsUltrafastMode ? (

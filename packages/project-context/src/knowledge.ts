@@ -36,14 +36,21 @@ export function readKnowledgeFile(filePath: string): KnowledgeFile {
 export function writeFileAtomically(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  let existingMode: number | undefined;
+  try {
+    existingMode = fs.statSync(filePath).mode & 0o7777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const tmpPath = path.join(dir, `.pctx-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
   let created = false;
   let renamed = false;
   try {
-    const fd = fs.openSync(tmpPath, 'wx');
+    const fd = fs.openSync(tmpPath, 'wx', existingMode === undefined ? 0o666 : 0o600);
     created = true;
     try {
       fs.writeFileSync(fd, content, 'utf8');
+      if (existingMode !== undefined) fs.fchmodSync(fd, existingMode);
     } finally {
       fs.closeSync(fd);
     }

@@ -17,6 +17,7 @@ import { createTaskArchiveEngine } from './engine.js';
 import { createTaskArchiveScheduler } from './scheduler.js';
 import {
   ARCHIVE_CANDIDATE_SELECT,
+  IDLE_ARCHIVE_CANDIDATE_SELECT,
   safeArchiveSkipReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
@@ -216,12 +217,12 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   },
   list: (afterId) =>
     getDbClient().query<ArchiveCandidateRow>(
-      `${ARCHIVE_CANDIDATE_SELECT}
+      `${IDLE_ARCHIVE_CANDIDATE_SELECT}
     WHERE s.status = 'active' AND s.id > ? ORDER BY s.id LIMIT 128`,
       [afterId],
     ),
   read: (id) =>
-    getDbClient().queryOne<ArchiveCandidateRow>(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
+    getDbClient().queryOne<ArchiveCandidateRow>(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
   protection: () => (runtime && platform ? platform.protection() : unavailable),
   busy: isTaskBusyForArchive,
   waiting: (id) => runtime?.waiting(id) ?? false,
