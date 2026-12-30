@@ -1,4 +1,16 @@
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { classifyMediaUploadErrorCode } from '@cindy/maker-shared/diagnostic-events';
+
+export function attachmentSendFailureCode(error: unknown) {
+  try {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    const safeCode = code === 'ENOSPC' || code === 'EDQUOT' ? 'INSUFFICIENT_STORAGE'
+      : code === 'EACCES' || code === 'EPERM' ? 'FORBIDDEN' : undefined;
+    return classifyMediaUploadErrorCode({ code: safeCode });
+  } catch {
+    return 'UPLOAD_FAILED';
+  }
+}
 
 const FAILURE_KEYS: ReadonlyArray<readonly [marker: string, key: string]> = [
   ['ATTACHMENT_HANDOFF_BUSY', 'composer.upload.preparing'],

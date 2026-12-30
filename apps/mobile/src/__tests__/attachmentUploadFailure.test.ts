@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { attachmentFailureDiagnostic, attachmentFailureMessage, attachmentUploadFailureKey } from "@/session/attachmentUploadFailure";
+import { attachmentFailureDiagnostic, attachmentFailureMessage, attachmentSendFailureCode, attachmentUploadFailureKey } from "@/session/attachmentUploadFailure";
+
+describe("attachment send diagnostic", () => {
+  it.each([
+    ["ENOSPC", "UPLOAD_STORAGE_REJECTED"],
+    ["EDQUOT", "UPLOAD_STORAGE_REJECTED"],
+    ["EACCES", "UPLOAD_UNAUTHORIZED"],
+    ["EPERM", "UPLOAD_UNAUTHORIZED"],
+    ["unexpected", "UPLOAD_FAILED"],
+  ])("classifies structured code %s", (code, expected) => {
+    expect(attachmentSendFailureCode({ code, message: "private data" })).toBe(expected);
+  });
+
+  it("does not infer a reason from a message or a failing property", () => {
+    expect(attachmentSendFailureCode(new Error("ENOSPC EACCES private data"))).toBe("UPLOAD_FAILED");
+    expect(attachmentSendFailureCode({ get code() { throw new Error("private data"); } })).toBe("UPLOAD_FAILED");
+    expect(attachmentSendFailureCode(null)).toBe("UPLOAD_FAILED");
+  });
+});
 
 describe("attachment upload failure copy", () => {
   it.each([

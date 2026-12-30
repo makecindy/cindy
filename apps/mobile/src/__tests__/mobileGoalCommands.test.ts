@@ -7,7 +7,7 @@ import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-t
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { buildPeerAttachmentRef } from '@cindy/device-link';
-import { attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
+import { attachmentPreparationFailureMessage, attachmentSendFailureCode } from '@/session/attachmentUploadFailure';
 import { durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes, removeOutboxFiles, retainOutboxFile } from '@/session/durableOutboxFiles';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
@@ -387,13 +387,13 @@ describe('existing task attachment send boundary', () => {
     Object.assign(h.bindings, {
       pendingUploads: [{ localId: 'upload' }], getPendingUploadCount: () => 1,
       beginOutboxAttachmentHandoff: async () => { throw new Error(code); },
-      setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage,
+      setAttachmentError, mobileDebugLog, attachmentPreparationFailureMessage, attachmentSendFailureCode,
     });
     await h.run();
     expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
     expect(setAttachmentError).toHaveBeenCalledExactlyOnceWith('composer.upload.preparing');
     expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
-      client: 'ordinary-message'.slice(-8), phase: 'attachment-prepare',
+      client: 'ordinary-message'.slice(-8), phase: 'attachment-prepare', reason: 'UPLOAD_FAILED',
     });
   });
 
@@ -407,7 +407,11 @@ describe('existing task attachment send boundary', () => {
     ['pending', 'attachment-prepare', 'composer.upload.prepareFailed'],
     ['late', 'attachment-prepare', 'composer.upload.prepareFailed'],
     ['ready', 'outbox-save', 'session.outbox.saveFailed'],
-  ] as const)('keeps the %s attachment and reports a safe %s failure before retry', async (state, phase, message) => {
+    ['ready', 'attachment-retain', 'composer.upload.copyFailed', 'ENOSPC', 'UPLOAD_STORAGE_REJECTED'],
+    ['ready', 'attachment-retain', 'composer.upload.copyFailed', 'EACCES', 'UPLOAD_UNAUTHORIZED'],
+    ['ready', 'outbox-save', 'session.outbox.saveFailed', 'ENOSPC', 'UPLOAD_STORAGE_REJECTED'],
+    ['ready', 'outbox-save', 'session.outbox.saveFailed', 'EACCES', 'UPLOAD_UNAUTHORIZED'],
+  ] as const)('keeps the %s attachment and reports a safe %s failure before retry', async (state, phase, message, code = undefined, reason = undefined) => {
     const h = existingHarness();
     const ready = state === 'ready';
     const size = (ready ? 313 : 450) * 1024;
@@ -434,11 +438,11 @@ describe('existing task attachment send boundary', () => {
       hasPastePlaceholders: () => awaitingPaste,
       waitForPastePlaceholdersSettled: async () => { awaitingPaste = false; },
       beginOutboxAttachmentHandoff: async () => ({ prepare, release }),
-      formatRemoteError, mobileDebugLog, mobileDurableOutbox: store, setAttachmentError, attachmentPreparationFailureMessage,
+      formatRemoteError, mobileDebugLog, mobileDurableOutbox: store, setAttachmentError, attachmentPreparationFailureMessage, attachmentSendFailureCode,
       retainOutboxFile, removeOutboxFiles, durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes,
     });
     attachmentFs.getInfoAsync.mockResolvedValue({ exists: true, size });
-    const failure = new Error('Cannot write ' + source.uri);
+    const failure = Object.assign(new Error('Cannot write ' + source.uri), code ? { code } : {});
     if (phase === 'outbox-save') storage.setItem.mockRejectedValueOnce(failure);
     if (phase === 'attachment-retain') attachmentFs.copyAsync.mockRejectedValueOnce(failure);
     if (phase === 'attachment-prepare') prepare.mockRejectedValueOnce(
@@ -452,7 +456,7 @@ describe('existing task attachment send boundary', () => {
     expect.soft(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
     expect.soft(setAttachmentError).toHaveBeenLastCalledWith(message);
     expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
-      client: 'ordinary-message'.slice(-8), phase,
+      client: 'ordinary-message'.slice(-8), phase, reason: reason ?? 'UPLOAD_FAILED',
     });
     sourceAvailable = true;
     await h.run();

@@ -809,7 +809,7 @@ import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type Compo
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
-import { attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
+import { attachmentPreparationFailureMessage, attachmentSendFailureCode } from '@/session/attachmentUploadFailure';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
 import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
@@ -8561,7 +8561,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (attachmentPhase) {
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           mobileDebugLog('warn', 'device-link', 'send attempt failed', {
-            client: outboxClientId!.slice(-8), phase: attachmentPhase,
+            client: outboxClientId!.slice(-8), phase: attachmentPhase, reason: attachmentSendFailureCode(err),
           });
           setAttachmentError(attachmentPhase === 'attachment-retain' ? t('composer.upload.copyFailed')
             : attachmentPhase === 'outbox-save' ? t('session.outbox.saveFailed')
