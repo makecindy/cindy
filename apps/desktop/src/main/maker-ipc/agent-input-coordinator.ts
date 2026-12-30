@@ -1784,8 +1784,9 @@ export class AgentInputCoordinator {
     if (this.getActiveInputClientIds(sessionId).includes(clientId)
       || state.pendingQueue.some(matches)
       || state.steeringQueueClientIds.includes(clientId)) return true;
-    const recovery = this.liveRecoveryInput(state, sessionId, clientId);
-    return !!recovery && matches(recovery);
+    const recovery = state.recovery;
+    return recovery?.kind === 'active-turn' && matches(recovery.item)
+      && this.isRecoveryPending(state, sessionId, clientId);
   }
 
   ownQuestionInput(sessionId: string, clientId: string) {
@@ -1800,21 +1801,21 @@ export class AgentInputCoordinator {
     const owns = (id: string) => id === clientId;
     const active = this.getAcceptedInputProvenance(sessionId);
     if (active && queuedInputBelongsTo(active, owns)) return active;
-    const recovery = this.liveRecoveryInput(state, sessionId, clientId);
-    if (recovery && queuedInputBelongsTo(recovery, owns) && !this.isDispatchBoundaryBusy(sessionId, state)) {
+    const recovery = state.recovery;
+    if (recovery?.kind === 'active-turn' && queuedInputBelongsTo(recovery.item, owns)
+      && this.isRecoveryPending(state, sessionId, clientId) && !this.isDispatchBoundaryBusy(sessionId, state)) {
       return { clientId };
     }
     throw Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
   }
 
-  private liveRecoveryInput(state: SessionInputState, sessionId: string, clientId: string) {
+  private isRecoveryPending(state: SessionInputState, sessionId: string, clientId: string): boolean {
     const recovery = state.recovery;
-    return recovery?.kind === 'active-turn'
-      && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
-        || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
-        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null)
-        || (isAnsweredAsyncQuestionClientId(clientId) && this.leaseTerminalFailureRecovery(sessionId) === recovery))
-      ? recovery.item : null;
+    if (!recovery) return false;
+    return state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
+      || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
+      || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null)
+      || (isAnsweredAsyncQuestionClientId(clientId) && this.leaseTerminalFailureRecovery(sessionId) === recovery);
   }
 
   accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {
