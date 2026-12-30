@@ -335,6 +335,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function classifyAuthDiagnosticReason(diagnostic: string): string {
+  if (/app_session_terminated|Your session has ended/i.test(diagnostic)) {
+    return 'app_session_terminated';
+  }
+  if (/token_invalidated|authentication token has been invalidated/i.test(diagnostic)) {
+    return 'token_invalidated';
+  }
+  if (
+    /token_revoked|authentication token has been revoked|refresh token (?:was|has been) revoked/i.test(
+      diagnostic,
+    )
+  ) {
+    return 'token_revoked';
+  }
+  if (/refresh token (?:was|has been) already used|refresh_token.*already used/i.test(diagnostic)) {
+    return 'refresh_token_reused';
+  }
+
+  return 'token_invalidated';
+}
+
 export function detectAuthInvalidationReason(
   error: JsonRpcErrorObject,
   method?: string,
@@ -374,24 +395,39 @@ export function detectAuthInvalidationReason(
     typeof nestedError?.code === 'string' ? nestedError.code : '',
   ].join('\n');
 
-  if (/app_session_terminated|Your session has ended/i.test(diagnostic)) {
-    return 'app_session_terminated';
-  }
-  if (/token_invalidated|authentication token has been invalidated/i.test(diagnostic)) {
-    return 'token_invalidated';
-  }
-  if (
-    /token_revoked|authentication token has been revoked|refresh token (?:was|has been) revoked/i.test(
-      diagnostic,
-    )
-  ) {
-    return 'token_revoked';
-  }
-  if (/refresh token was already used|refresh_token.*already used/i.test(diagnostic)) {
-    return 'refresh_token_reused';
-  }
+  return classifyAuthDiagnosticReason(diagnostic);
+}
 
-  return 'token_invalidated';
+const NOTIFICATION_UNAUTHORIZED_INVALIDATION_RE =
+  /token_revoked|token_invalidated|authentication token has been (?:revoked|invalidated)|refresh token (?:was|has been) (?:revoked|already used)|refresh_token.*already used|app_session_terminated|Your session has ended/i;
+
+export function detectNotificationAuthInvalidationReason(
+  method: string,
+  params: unknown,
+): string | null {
+  if (!isRecord(params)) return null;
+  let err: unknown = null;
+  if (method === 'error') {
+    err = params.error;
+  } else if (method === 'turn/completed') {
+    const turn = isRecord(params.turn) ? params.turn : null;
+    if (turn?.status !== 'failed') return null;
+    err = turn.error;
+  } else {
+    return null;
+  }
+  if (!isRecord(err)) return null;
+  const diagnostic = [
+    typeof err.message === 'string' ? err.message : '',
+    typeof err.additionalDetails === 'string' ? err.additionalDetails : '',
+  ].filter(Boolean).join('\n');
+  if (!diagnostic) return null;
+  const isRefreshFailure = /Your access token could not be refreshed/i.test(diagnostic);
+  const isUnauthorizedInvalidation =
+    err.codexErrorInfo === 'unauthorized' &&
+    NOTIFICATION_UNAUTHORIZED_INVALIDATION_RE.test(diagnostic);
+  if (!isRefreshFailure && !isUnauthorizedInvalidation) return null;
+  return classifyAuthDiagnosticReason(diagnostic);
 }
 
 export interface AppServerClientOptions {
@@ -450,6 +486,7 @@ export class AppServerClient {
   private initialized = false;
   private closed = false;
   private closePromise: Promise<void> | null = null;
+  private notificationCredentialGeneration: string | null | undefined = undefined;
 
   constructor(opts: AppServerClientOptions) {
     if (typeof opts.createTransport !== 'function') {
@@ -474,6 +511,7 @@ export class AppServerClient {
       throw new Error('AppServerClient: cannot start after close()');
     }
     this.started = true;
+    this.notificationCredentialGeneration = this.readCredentialGeneration();
     const transport: Transport & Partial<BoundedLineReader> = this.createTransport();
     this.transport = transport;
     if (transport.readBoundedLines) {
@@ -572,14 +610,9 @@ export class AppServerClient {
     } catch (error) {
       return Promise.reject(error);
     }
-    let credentialGeneration: string | null | undefined;
-    try {
-      credentialGeneration = this.captureCredentialGeneration?.();
-    } catch (error) {
-      credentialGeneration = null;
-      this.logger.warn('credential generation capture failed', {
-        message: error instanceof Error ? error.message : String(error),
-      });
+    const credentialGeneration = this.readCredentialGeneration();
+    if (method === Method.TurnStart) {
+      this.notificationCredentialGeneration = credentialGeneration;
     }
     const timeoutMs = opts?.timeoutMs;
     if (
@@ -830,26 +863,47 @@ export class AppServerClient {
     }
   }
 
-  private notifyAuthInvalidated(
-    error: JsonRpcErrorObject,
-    method?: string,
-    credentialGeneration?: string | null,
-  ): void {
-    const authInvalidationReason = detectAuthInvalidationReason(error, method);
-    if (this.authInvalidatedFired || !this.onAuthInvalidated || !authInvalidationReason) return;
+  private readCredentialGeneration(): string | null | undefined {
+    if (!this.captureCredentialGeneration) return undefined;
+    try {
+      return this.captureCredentialGeneration();
+    } catch (error) {
+      this.logger.warn('credential generation capture failed', {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  private fireAuthInvalidated(reason: string, credentialGeneration?: string | null): void {
+    if (this.authInvalidatedFired || !this.onAuthInvalidated) return;
     this.authInvalidatedFired = true;
     try {
       if (credentialGeneration === undefined) {
-        this.onAuthInvalidated(authInvalidationReason);
+        this.onAuthInvalidated(reason);
       } else {
-        this.onAuthInvalidated(authInvalidationReason, { credentialGeneration });
+        this.onAuthInvalidated(reason, { credentialGeneration });
       }
     } catch (e) {
       this.logger.warn('onAuthInvalidated handler threw', { message: (e as Error).message });
     }
   }
 
+  private notifyAuthInvalidated(
+    error: JsonRpcErrorObject,
+    method?: string,
+    credentialGeneration?: string | null,
+  ): void {
+    const authInvalidationReason = detectAuthInvalidationReason(error, method);
+    if (!authInvalidationReason) return;
+    this.fireAuthInvalidated(authInvalidationReason, credentialGeneration);
+  }
+
   private async dispatchNotification(method: string, params: unknown): Promise<void> {
+    const notificationAuthReason = detectNotificationAuthInvalidationReason(method, params);
+    if (notificationAuthReason) {
+      this.fireAuthInvalidated(notificationAuthReason, this.notificationCredentialGeneration);
+    }
     const handler = this.notificationHandlers.get(method);
     if (!handler) {
       this.logger.debug('unhandled notification', { method });

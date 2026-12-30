@@ -6,6 +6,7 @@ import {
   codexThreadStartupRejection,
   classifyStderrLine,
   detectAuthInvalidationReason,
+  detectNotificationAuthInvalidationReason,
   type OversizedNotification,
 } from './client.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -463,6 +464,154 @@ describe('AppServerClient auth invalidation', () => {
     });
 
     expect(onAuthInvalidated).not.toHaveBeenCalled();
+  });
+
+  it('detects refresh-token reuse in structured error and failed turn/completed notifications', () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    expect(
+      detectNotificationAuthInvalidationReason('error', { error: { message: refreshMessage } }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('turn/completed', {
+        threadId: 't1',
+        turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } },
+      }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'token_revoked', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('token_revoked');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'Your session has ended', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('app_session_terminated');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'authentication token has been invalidated', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('token_invalidated');
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'refresh token has been already used', codexErrorInfo: 'unauthorized' },
+      }),
+    ).toBe('refresh_token_reused');
+    expect(
+      detectNotificationAuthInvalidationReason('turn/completed', {
+        threadId: 't1',
+        turn: { id: 'turn-1', status: 'completed', error: { message: refreshMessage } },
+      }),
+    ).toBeNull();
+    expect(
+      detectNotificationAuthInvalidationReason('item/completed', {
+        item: { message: refreshMessage },
+      }),
+    ).toBeNull();
+    expect(
+      detectNotificationAuthInvalidationReason('error', {
+        error: { message: 'token_revoked', codexErrorInfo: 'other' },
+      }),
+    ).toBeNull();
+
+    const transport = new FakeTransport();
+    const onAuthInvalidated = vi.fn();
+    const onErrorNotification = vi.fn();
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => 'gen-1',
+    });
+    client.onNotification('error', onErrorNotification);
+    client.start();
+
+    transport.emitStderr(refreshMessage);
+    expect(onAuthInvalidated).not.toHaveBeenCalled();
+
+    transport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    transport.emitLine({
+      method: 'turn/completed',
+      params: { threadId: 't1', turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } } },
+    });
+
+    expect(onAuthInvalidated).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    expect(onErrorNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('attributes notification auth invalidation to the generation captured at start or turn/start', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+
+    let generation = 'gen-1';
+    const staleTransport = new FakeTransport();
+    const staleInvalidated = vi.fn();
+    const staleClient = new AppServerClient({
+      createTransport: () => staleTransport,
+      logger,
+      onAuthInvalidated: staleInvalidated,
+      captureCredentialGeneration: () => generation,
+    });
+    staleClient.start();
+    generation = 'gen-2';
+    staleTransport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    expect(staleInvalidated).toHaveBeenCalledTimes(1);
+    expect(staleInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-1' });
+    await staleClient.close();
+
+    generation = 'gen-1';
+    const turnTransport = new FakeTransport();
+    const turnInvalidated = vi.fn();
+    const turnClient = new AppServerClient({
+      createTransport: () => turnTransport,
+      logger,
+      onAuthInvalidated: turnInvalidated,
+      captureCredentialGeneration: () => generation,
+    });
+    turnClient.start();
+    generation = 'gen-2';
+    const turnStart = turnClient.request('turn/start', { threadId: 't1', input: [] });
+    const sent = JSON.parse(turnTransport.lines[0]!) as { id: number };
+    generation = 'gen-3';
+    turnTransport.emitLine({ id: sent.id, result: {} });
+    await turnStart;
+    turnTransport.emitLine({
+      method: 'turn/completed',
+      params: { threadId: 't1', turn: { id: 'turn-1', status: 'failed', error: { message: refreshMessage } } },
+    });
+    expect(turnInvalidated).toHaveBeenCalledTimes(1);
+    expect(turnInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: 'gen-2' });
+    await turnClient.close();
+  });
+
+  it('does not drop error notifications when captureCredentialGeneration throws', async () => {
+    const refreshMessage =
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+    const transport = new FakeTransport();
+    const onAuthInvalidated = vi.fn();
+    const onErrorNotification = vi.fn();
+    const warn = vi.fn();
+    const recording = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger: recording,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => {
+        throw new Error('disk unreadable');
+      },
+    });
+    client.onNotification('error', onErrorNotification);
+    expect(() => client.start()).not.toThrow();
+    expect(() => {
+      transport.emitLine({ method: 'error', params: { error: { message: refreshMessage } } });
+    }).not.toThrow();
+    expect(onErrorNotification).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledTimes(1);
+    expect(onAuthInvalidated).toHaveBeenCalledWith('refresh_token_reused', { credentialGeneration: null });
+    expect(warn).toHaveBeenCalledWith('credential generation capture failed', { message: 'disk unreadable' });
+    await client.close();
   });
 });
 
