@@ -83,6 +83,10 @@ function markdownLinkLabelRanges(input: string): Array<[number, number]> {
         let depth = 0;
         let closeParen = i + 2;
         for (; closeParen < input.length; closeParen += 1) {
+          if (input[closeParen] === '\\') {
+            closeParen += 1;
+            continue;
+          }
           if (input[closeParen] === '(') depth += 1;
           else if (input[closeParen] === ')') {
             if (depth === 0) break;

@@ -558,6 +558,18 @@ describe('full-width bot group mentions', () => {
     expect(resolve(fenced).botIds).toEqual(['xiaoman']);
   });
 
+  it('handles escaped parentheses in destinations', () => {
+    for (const text of [
+      '[＠小满](https://example.com/a\\(b)',
+      '[＠小满](https://example.com/a\\)b)',
+      '[＠小满](https://example.com/a(b)c)',
+    ]) {
+      expect(resolve(text), text).toEqual({ all: false, botIds: [] });
+      expect(botGroupMentionRanges(text, '小满'), text).toEqual([]);
+    }
+    expect(resolve('[@小满](https://example.com/a\\(b)')).toEqual({ all: false, botIds: ['xiaoman'] });
+  });
+
   it('ignores full-width markers in link labels when splitting relay steps', () => {
     expect(splitBotGroupRelaySteps('@小满 检查 [＠小满 的会](cindy://session/s1)，然后 @阿布 实现', input)).toEqual([
       { botId: 'xiaoman', task: '检查 [＠小满 的会](cindy://session/s1)' },
@@ -568,6 +580,30 @@ describe('full-width bot group mentions', () => {
       { botId: 'abu', task: '实现' },
     ]);
     expect(splitBotGroupRelaySteps('@小满 检查 [@小满 的会](cindy://session/s1)，然后 @阿布 实现', input)).toBeNull();
+  });
+
+  it('keeps nested-bracket scanning linear as text length doubles', () => {
+    const build = (pairs: number) => `${'['.repeat(pairs)}＠小满${']'.repeat(pairs)} [a](b)`;
+    const half = build(1950);
+    const full = build(3900);
+    expect(full.length).toBe(7810);
+    const info = { members, allLabels: [] };
+    const measure = (text: string) => {
+      resolveBotGroupMentions(text, info);
+      let best = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 9; sample += 1) {
+        const startedAt = performance.now();
+        for (let i = 0; i < 100; i += 1) resolveBotGroupMentions(text, info);
+        best = Math.min(best, performance.now() - startedAt);
+      }
+      return best;
+    };
+    measure(half);
+    measure(full);
+    expect(resolveBotGroupMentions(full, info)).toEqual({ all: false, botIds: ['xiaoman'] });
+    const halfTime = measure(half);
+    const fullTime = measure(full);
+    expect(fullTime).toBeLessThanOrEqual(halfTime * 3);
   });
 
   it('parses long text with many link labels and tracked mentions without rescanning per mention', () => {

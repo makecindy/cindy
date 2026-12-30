@@ -10,11 +10,13 @@ export interface BotGroupSelectionQuote {
 }
 
 function silenceMentions(text: string): string {
-  return text.replace(new RegExp(`@${INVISIBLE_GUARD}?`, 'g'), `@${INVISIBLE_GUARD}`);
+  return text.replace(new RegExp(`([@＠])${INVISIBLE_GUARD}?`, 'g'), `$1${INVISIBLE_GUARD}`);
 }
 
 function plainText(text: string): string {
-  return text.replaceAll(`@${INVISIBLE_GUARD}`, '@');
+  return text
+    .replaceAll(`@${INVISIBLE_GUARD}`, '@')
+    .replaceAll(`＠${INVISIBLE_GUARD}`, '＠');
 }
 
 export function clipBotGroupSelection(raw: string): string {
