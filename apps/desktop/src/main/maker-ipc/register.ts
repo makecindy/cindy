@@ -1879,14 +1879,20 @@ import {
   setAccountUsageProviderReader,
 } from '../maker-host/provider-account-usage.js';
 import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-host/provider-model-fetch.js';
+import { createProviderModelFetch } from '../maker-host/providerModelFetchCore.js';
+import { createGenericOAuthService } from '../maker-host/generic-oauth.js';
+import { probeGlmFlash } from '../voice-conversation/glmFlashProbe.js';
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
   beginProviderRouteMutation,
+  getProviderRouteCredentialRevision,
+  isProviderRouteMutationInProgress,
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
 import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
+import { createCustomProviderModelAutoRefresh } from '../maker-host/custom-provider-model-auto-refresh.js';
 import {
   configureProviderModelAutoRefresh,
   refreshProviderModelsManually,
@@ -1921,6 +1927,7 @@ import {
   updateCustomProviderIfUnchanged,
 } from '../maker-host/custom-provider-store.js';
 import {
+  readCustomProviderHeaders,
   readCustomProviderHeadersForMutation,
   readCustomProviderKey,
   readCustomProviderKeyForMutation,
@@ -10106,6 +10113,42 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!codexAccountState(providerId).authenticated) return false;
       return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
     },
+    refreshCustomProvider: createCustomProviderModelAutoRefresh({
+      getCustomProvider,
+      updateCustomProviderIfUnchanged: (id, expected, next, options) =>
+        updateCustomProviderIfUnchanged(id, expected, next, undefined, options),
+      fetchProviderModels,
+      createFetchProviderModels: (assertCurrent) => {
+        const guardedFetch: typeof fetch = (url, init) =>
+          outboundFetch(url, { ...init, redirect: 'error' }, () => assertCurrent());
+        const oauth = createGenericOAuthService({ fetchImpl: guardedFetch });
+        return createProviderModelFetch({ ...oauth, outboundFetch: guardedFetch }).fetchProviderModels;
+      },
+      readCustomProviderKey,
+      readCustomProviderHeaders,
+      probeGlmFlash,
+      getProviderRouteCredentialRevision,
+      isProviderRouteMutationInProgress,
+      codexCustomProviderConfigSignature,
+      listBusyLocalCodexSessionIds: () =>
+        maker
+          .listActiveSessions()
+          .filter(
+            (session) =>
+              session.agentKind === 'codex' &&
+              !session.remoteHostId &&
+              isLocalSessionBusy(session, isSessionInTurn),
+          )
+          .map((session) => session.id),
+      prepareCodexCustomProviderHostChange: prepareCodexForCustomProviderHostChange,
+      finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
+      cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
+      refreshCatalog: async () => {
+        await refreshCustomProvidersIntoCatalog();
+        broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+      },
+      log,
+    }),
     refreshProvider: (providerId, observe) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,

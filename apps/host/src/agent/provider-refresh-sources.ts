@@ -77,6 +77,7 @@ export function createHostModelRefreshSources(
         assertStandaloneCurrent,
         listProviders: options => source.refresh.listProviders(options),
         refreshProvider: id => source.refresh.refreshProvider(id),
+        refreshCustomProvider: source.refresh.refreshCustomProvider?.bind(source.refresh),
         refreshCatalog: source.refresh.refreshCatalog?.bind(source.refresh),
         refreshStandaloneCodex: source.claimStandaloneCodex && source.prepareCodexRediscovery && (async (id, assertRefreshCurrent) => {
           const signal = source.claimStandaloneCodex!(id);
