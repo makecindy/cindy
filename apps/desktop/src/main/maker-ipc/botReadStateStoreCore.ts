@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { getSystemErrorMap } from 'node:util';
+import { createLogger } from '../logger.js';
 
 export type BotReadStateMap = Record<string, number>;
 
@@ -16,13 +18,43 @@ const KEY_PATTERN = /^(?:group:|thread:)?[A-Za-z0-9_.-]{1,160}$/;
 const LEGACY_GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
 const FILE = 'bot-read-state.json';
 const MAX_PRUNE_IDS = 5000;
+const MAX_PENDING_TOPIC_SEEDS_PER_OWNER = MAX_TOPIC_READ_STATE_ENTRIES;
+const log = createLogger('bot-read-state');
+let lastSeedFailure: string | undefined;
+
+function seedFailureCode(error: unknown): string {
+  const errno = (error as NodeJS.ErrnoException | null)?.errno;
+  return (typeof errno === 'number' && getSystemErrorMap().get(errno)?.[0])
+    || (error as NodeJS.ErrnoException | null)?.code || 'UNKNOWN';
+}
+
+function recordSeedFailure(error: unknown): void {
+  const code = seedFailureCode(error);
+  if (lastSeedFailure !== code) log.warn('topic read position initialization failed', { code });
+  lastSeedFailure = code;
+}
+
+function recordSeedRecovery(): void {
+  if (lastSeedFailure) log.info('topic read position initialization recovered');
+  lastSeedFailure = undefined;
+}
+
+export function seedTopicReadPositions(positions: BotReadStateMap, persist: (positions: BotReadStateMap) => void): void {
+  if (!Object.keys(positions).length) return;
+  try {
+    persist(positions);
+    recordSeedRecovery();
+  } catch (error) {
+    recordSeedFailure(error);
+  }
+}
 
 export function isBotReadStateKey(key: unknown): key is string {
   return typeof key === 'string' && KEY_PATTERN.test(key);
 }
 
 function validAt(at: unknown): at is number {
-  return typeof at === 'number' && Number.isFinite(at) && at > 0;
+  return typeof at === 'number' && Number.isFinite(at) && at >= 1;
 }
 
 function validBotReadStateEntries(value: unknown): Array<[string, number]> {
@@ -62,6 +94,23 @@ function mergeBotReadPositions(
     changed.push(key);
   }
   return { next: changed.length ? next : current, changed };
+}
+
+type TopicSeedSource = 'automatic' | 'renderer';
+type TopicSeeds = Map<string, { at: number; source: TopicSeedSource }>;
+const pendingTopicSeedsByDir = new Map<string, TopicSeeds>();
+
+function mergeTopicSeeds(current: BotReadStateMap, acknowledged: BotReadStateMap, seeds?: TopicSeeds): BotReadStateMap {
+  if (!seeds?.size) return current;
+  const next = { ...current };
+  for (const [key, { at, source }] of seeds) {
+    if (source === 'automatic' && next[key] !== undefined) continue;
+    const position = Math.max(at, acknowledged[key] ?? 0);
+    if (next[key] === position) continue;
+    delete next[key];
+    next[key] = position;
+  }
+  return next;
 }
 
 export function applyBotReadPositions(
@@ -146,7 +195,12 @@ function writeDocument(dir: string, document: BotReadStateShape): void {
 
 export function readBotReadStateSnapshotAt(dir: string) {
   const { positions, acknowledgedPositions } = readDocumentForDisplay(dir);
-  return { positions, acknowledgedPositions: acknowledgedPositions ?? positions };
+  const acknowledged = acknowledgedPositions ?? positions;
+  const pending = pendingTopicSeedsByDir.get(path.resolve(dir));
+  return {
+    positions: pending ? normalizeBotReadState(mergeTopicSeeds(positions, acknowledged, pending)) : positions,
+    acknowledgedPositions: acknowledged,
+  };
 }
 
 export function loadBotReadStateAt(dir: string): BotReadStateMap {
@@ -181,21 +235,11 @@ function commitIfChanged(
 }
 
 export function markBotReadPositionsAt(dir: string, positions: unknown): string[] {
-  const before = readDocumentStrict(dir);
-  const acksBefore = before.acknowledgedPositions ?? before.positions;
-  const marked = mergeBotReadPositions(before.positions, positions, 'mark');
-  const acks = mergeBotReadPositions(acksBefore, positions, 'mark');
-  return commitIfChanged(
-    dir, before.positions, acksBefore,
-    normalizeBotReadState(marked.next), normalizeBotReadState(acks.next),
-  );
+  return commitReadStateReport(dir, { mark: positions }, 'automatic');
 }
 
 export function seedBotReadPositionsAt(dir: string, positions: unknown): string[] {
-  const before = readDocumentStrict(dir);
-  const acksBefore = before.acknowledgedPositions ?? before.positions;
-  const seeded = mergeBotReadPositions(before.positions, positions, 'seed');
-  return commitIfChanged(dir, before.positions, acksBefore, normalizeBotReadState(seeded.next), acksBefore);
+  return commitReadStateReport(dir, { seed: positions }, 'automatic');
 }
 
 export function pruneBotReadStateAt(
@@ -219,17 +263,57 @@ function idList(value: unknown): string[] | undefined {
 
 export function applyBotReadStateUpdateAt(dir: string, raw: unknown): string[] {
   const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return commitReadStateReport(dir, body, 'renderer');
+}
+
+function commitReadStateReport(dir: string, body: Record<string, unknown>, source: TopicSeedSource): string[] {
+  const ownerDir = path.resolve(dir);
+  const pending = pendingTopicSeedsByDir.get(ownerDir);
+  const topics: TopicSeeds = new Map(pending);
+  const ordinary = new Map<string, number>();
+  for (const [key, at] of validBotReadStateEntries(body.seed)) {
+    if (!key.startsWith(TOPIC_KEY_PREFIX)) {
+      ordinary.set(key, at);
+      continue;
+    }
+    if (source === 'automatic' && topics.has(key)) continue;
+    topics.delete(key);
+    topics.set(key, { at, source });
+  }
+  try {
+    const changed = writeReadStateReport(ownerDir, body, topics, ordinary);
+    if (topics.size) {
+      pendingTopicSeedsByDir.delete(ownerDir);
+      recordSeedRecovery();
+    }
+    return changed;
+  } catch (error) {
+    for (const [key] of validBotReadStateEntries(body.mark)) {
+      const retained = pending?.get(key);
+      if (retained) topics.set(key, retained);
+      else topics.delete(key);
+    }
+    if (topics.size) {
+      pendingTopicSeedsByDir.set(ownerDir, topics.size > MAX_PENDING_TOPIC_SEEDS_PER_OWNER
+        ? new Map([...topics].slice(-MAX_PENDING_TOPIC_SEEDS_PER_OWNER)) : topics);
+      recordSeedFailure(error);
+    }
+    throw error;
+  }
+}
+
+function writeReadStateReport(
+  dir: string, body: Record<string, unknown>, topics: TopicSeeds, ordinary: Map<string, number>,
+): string[] {
   const before = readDocumentStrict(dir);
   const acksBefore = before.acknowledgedPositions ?? before.positions;
-  let positions = before.positions;
+  let positions = mergeTopicSeeds(before.positions, acksBefore, topics);
   let acknowledgedPositions = acksBefore;
   if (body.mark !== undefined) {
     positions = mergeBotReadPositions(positions, body.mark, 'mark').next;
     acknowledgedPositions = mergeBotReadPositions(acknowledgedPositions, body.mark, 'mark').next;
   }
-  if (body.seed !== undefined) {
-    positions = mergeBotReadPositions(positions, body.seed, 'seed').next;
-  }
+  if (ordinary.size) positions = mergeBotReadPositions(positions, Object.fromEntries(ordinary), 'seed').next;
   const prune = body.prune && typeof body.prune === 'object' ? body.prune as Record<string, unknown> : null;
   if (prune) {
     const botIds = idList(prune.botIds);
@@ -252,34 +336,34 @@ export function applyBotReadStateUpdateAt(dir: string, raw: unknown): string[] {
 export function createBotReadStateLedger(getDir: () => string) {
   const listeners = new Set<(changedKeys: readonly string[]) => void>();
   const notify = (changed: string[]) => {
-    for (const listener of listeners) {
-      try { listener(changed); } catch { }
+    if (changed.length) {
+      for (const listener of listeners) {
+        try { listener(changed); } catch { }
+      }
     }
+    return changed;
+  };
+  const dir = () => path.resolve(getDir());
+  const load = (): BotReadStateMap => {
+    const ownerDir = dir();
+    if (pendingTopicSeedsByDir.has(ownerDir)) {
+      try {
+        notify(commitReadStateReport(ownerDir, {}, 'automatic'));
+      } catch (error) {
+        recordSeedFailure(error);
+      }
+    }
+    return loadBotReadStateAt(ownerDir);
   };
   return {
-    load: () => loadBotReadStateAt(getDir()),
-    loadAcknowledged: () => loadAcknowledgedBotReadStateAt(getDir()),
-    readPosition: (key: string): number | null => loadBotReadStateAt(getDir())[key] ?? null,
-    mark: (positions: unknown): string[] => {
-      const changed = markBotReadPositionsAt(getDir(), positions);
-      if (changed.length) notify(changed);
-      return changed;
-    },
-    seed: (positions: unknown): string[] => {
-      const changed = seedBotReadPositionsAt(getDir(), positions);
-      if (changed.length) notify(changed);
-      return changed;
-    },
-    prune: (alive: { botIds?: readonly string[]; groupIds?: readonly string[] }): string[] => {
-      const changed = pruneBotReadStateAt(getDir(), alive);
-      if (changed.length) notify(changed);
-      return changed;
-    },
-    update: (raw: unknown): string[] => {
-      const changed = applyBotReadStateUpdateAt(getDir(), raw);
-      if (changed.length) notify(changed);
-      return changed;
-    },
+    load,
+    loadAcknowledged: () => loadAcknowledgedBotReadStateAt(dir()),
+    readPosition: (key: string): number | null => load()[key] ?? null,
+    readAcknowledgedPosition: (key: string): number | null => loadAcknowledgedBotReadStateAt(dir())[key] ?? null,
+    mark: (positions: unknown) => notify(markBotReadPositionsAt(dir(), positions)),
+    seed: (positions: unknown) => notify(seedBotReadPositionsAt(dir(), positions)),
+    prune: (alive: { botIds?: readonly string[]; groupIds?: readonly string[] }) => notify(pruneBotReadStateAt(dir(), alive)),
+    update: (raw: unknown) => notify(applyBotReadStateUpdateAt(dir(), raw)),
     onChanged: (listener: (changedKeys: readonly string[]) => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

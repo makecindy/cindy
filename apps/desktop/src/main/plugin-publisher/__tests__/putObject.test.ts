@@ -1,11 +1,11 @@
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { PluginPublisherPutError, putLocalFile } from '../putObject.js';
+import { putLocalFile } from '../putObject.js';
 
 const tempDirs: string[] = [];
 
@@ -29,6 +29,57 @@ const headers = {
 };
 
 describe('putLocalFile', () => {
+  it.each(['failure', 'cancel'])('does not queue a file during dispatcher %s', async (scenario) => {
+    const { handle, sizeBytes } = await openTemp();
+    const controller = new AbortController();
+    const requestImpl = vi.fn();
+    const onBytes = vi.fn();
+    const createStream = vi.spyOn(handle, 'createReadStream');
+    try {
+      await expect(putLocalFile(handle, {
+        putUrl: 'https://bucket.example.test/object', headers, sizeBytes, requestImpl, onBytes,
+        signal: controller.signal,
+        resolveDispatcher: async () => {
+          if (scenario === 'cancel') controller.abort();
+          throw new Error('dispatcher unavailable');
+        },
+      })).rejects.toMatchObject({
+        disposition: scenario === 'cancel' ? 'cancelled_incomplete' : 'retry_same_url',
+      });
+      expect(createStream).not.toHaveBeenCalled();
+      expect(onBytes).not.toHaveBeenCalled();
+      expect(requestImpl).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['ECONNREFUSED', undefined, false, 'retry_same_url'],
+    ['UND_ERR_CONNECT_TIMEOUT', undefined, false, 'retry_same_url'],
+    ['ETIMEDOUT', 'connect', false, 'retry_same_url'],
+    ['ETIMEDOUT', undefined, false, 'commit_same_upload'],
+    ['UND_ERR_HEADERS_TIMEOUT', undefined, true, 'commit_same_upload'],
+    ['ECONNREFUSED', undefined, true, 'commit_same_upload'],
+  ] as const)('classifies %s (%s, body read: %s) with the whole file queued', async (code, syscall, read, disposition) => {
+    const { handle, sizeBytes } = await openTemp();
+    const onBytes = vi.fn();
+    try {
+      await expect(putLocalFile(handle, {
+        putUrl: 'https://bucket.example.test/object', headers, sizeBytes, onBytes,
+        resolveDispatcher: async () => undefined,
+        requestImpl: async (_url, { body }) => {
+          await once(body, 'readable');
+          if (read) body.read();
+          throw Object.assign(new Error('transport failure'), { code, syscall });
+        },
+      })).rejects.toMatchObject({ disposition });
+      expect(onBytes).toHaveBeenLastCalledWith(sizeBytes);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('sets Content-Length and rejects 3xx', async () => {
     const { handle, sizeBytes } = await openTemp();
     const requestImpl = vi.fn(async (_url: string, init: { headers?: Record<string, string> }) => {
@@ -127,7 +178,7 @@ describe('putLocalFile', () => {
           },
           resolveDispatcher: async () => undefined,
         }),
-      ).rejects.toMatchObject({ disposition: 'commit_same_upload' });
+      ).rejects.toMatchObject({ disposition: 'commit_same_upload', diagnosticCode: 'UPLOAD_TIMEOUT' });
     } finally {
       await handle.close();
     }

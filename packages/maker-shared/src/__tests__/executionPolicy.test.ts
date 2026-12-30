@@ -3,6 +3,7 @@ import {
   ExecutionPolicyIntegrityError,
   adaptAutoReviewToExecutionSubject,
   adaptCloudGroupToExecutionSubject,
+  adaptDeviceShareToExecutionSubject,
   adaptImBotToExecutionSubject,
   adaptImHookToExecutionSubject,
   adaptPeerInboxToExecutionSubject,
@@ -11,6 +12,7 @@ import {
   adaptSharedTaskToExecutionSubject,
   assertSealedExecutionSubject,
   createBotLanePermissionEvaluator,
+  deriveExecutionActor,
   effectiveBotLanePermissionModeFromPolicy,
   evaluateAutoReviewPolicy,
   evaluateCapabilityPolicy,
@@ -218,6 +220,24 @@ describe('Self Zone equality across all outlets and permission modes', () => {
         isReceiptReply: true,
       }),
     ).toEqual({ verdict: 'allow-receipt-route' });
+  });
+});
+
+describe('External Zone Golden Compatibility Matrix for shared devices', () => {
+  it.each([
+    ['plan', 'plan', 'deny'], ['plan', 'ask', 'deny'], ['plan', 'bypassPermissions', 'deny'],
+    ['ask', 'plan', 'deny'], ['ask', 'ask', 'ask'], ['ask', 'bypassPermissions', 'ask'],
+    ['bypassPermissions', 'plan', 'deny'], ['bypassPermissions', 'ask', 'deny'],
+    ['bypassPermissions', 'bypassPermissions', 'allow'],
+  ] as const)('limits %s to the grant %s', (mode, maximum, expected) => {
+    const subject = adaptDeviceShareToExecutionSubject({ mode, maximum });
+    expect(subject).toMatchObject({
+      zone: 'external', surface: 'device-share-guest',
+      policy: { tier: expected === 'allow' ? 'trusted' : expected === 'ask' ? 'ask-guest' : 'read-only' },
+    });
+    for (const capability of ALL_CAPABILITIES) {
+      expect(evaluateCapabilityPolicy(subject, capability).verdict).toBe(capability === 'workspaceWrite' ? expected : 'deny');
+    }
   });
 });
 
@@ -734,5 +754,55 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
         effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey),
       );
     }
+  });
+
+  it('derives structured execution actors from sealed subjects with fail-closed external classification', () => {
+    const ownerOutlets: readonly SelfZoneOutlet[] = [
+      'desktop',
+      'mobile',
+      'remote-control',
+      'im-owner',
+      'im-hook',
+      'plugin-im-owner',
+      'companion',
+      'cloud-group-owner',
+    ];
+    for (const outlet of ownerOutlets) {
+      const subject = resolveHostExecutionSubject({ accountScopeActive: true, outlet });
+      expect(deriveExecutionActor(subject)).toEqual({ version: 1, kind: 'owner', surface: outlet });
+    }
+
+    const automationOutlets: readonly SelfZoneOutlet[] = [
+      'scheduler',
+      'session-handoff',
+      'plugin-task',
+    ];
+    for (const outlet of automationOutlets) {
+      const subject = resolveHostExecutionSubject({ accountScopeActive: true, outlet });
+      expect(deriveExecutionActor(subject)).toEqual({ version: 1, kind: 'automation', surface: outlet });
+    }
+
+    expect(deriveExecutionActor(adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true }))).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'shared-task',
+    });
+    expect(deriveExecutionActor(adaptPeerInboxToExecutionSubject())).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'peer-inbox',
+    });
+    expect(deriveExecutionActor(adaptProviderShareToExecutionSubject({ isGuest: true }))).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+    expect(deriveExecutionActor(resolveHostExecutionSubject({ accountScopeActive: false, outlet: 'desktop' }))).toEqual({
+      version: 1,
+      kind: 'unknown',
+      surface: 'im-bot',
+    });
+    expect(() => deriveExecutionActor({ zone: 'self', outlet: 'desktop' } as unknown as ExecutionSubject))
+      .toThrow(ExecutionPolicyIntegrityError);
   });
 });

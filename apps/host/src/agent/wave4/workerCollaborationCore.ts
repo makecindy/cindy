@@ -545,6 +545,10 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
     createWorker,
     taskManagement,
     checkTaskArchive: (force = true) => ensureTaskArchive().check(force),
+    readArchiveProtection() {
+      if (retired || !ports.taskArchive) return null;
+      return ensureTaskArchive().readArchiveProtection();
+    },
     retireDocument(documentId: string) {
       archiveRuntime?.retire(documentId);
     },

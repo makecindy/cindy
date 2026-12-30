@@ -19,6 +19,7 @@ vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: currentDbClientMocks.getCurrentDbClientSnapshot,
 }));
 
+import { configureUserDataDir } from '../../userDataPath';
 import { discoverTranscriptSources, localSkillUsageCompletedAt, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
 
 const codexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b1';
@@ -375,6 +376,19 @@ describe('discoverTranscriptSources', () => {
     const secondSubagent = sources.find((source) => source.rawFilePath === claudeSecondSubagentFile);
     expect(firstSubagent?.sdkSessionId).not.toBe(secondSubagent?.sdkSessionId);
     expect(firstSubagent?.sessionId).not.toBe(secondSubagent?.sessionId);
+  });
+
+  it('reads the profile in use, not the default folder of the edition, when no folder is given', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const profile = path.join(homeDir, '.config', 'CindyHost', 'global');
+    const rollout = path.join('codex-home', 'sessions', '2026', '06', '19', `rollout-2026-06-19T01-00-00-${desktopCodexThreadId}.jsonl`);
+    const current = await writeJsonl(path.join(profile, rollout));
+    for (const edition of ['Cindy', 'CindyGlobal', 'CindyDev']) await writeJsonl(path.join(homeDir, '.config', edition, rollout));
+    configureUserDataDir(profile);
+
+    const sources = await discoverTranscriptSources({ homeDir, platform: 'linux', env: {}, nowMs });
+    expect(sources.map((source) => source.rawFilePath)).toEqual([current]);
   });
 
   it('returns discovered transcript sources by recency', async () => {
@@ -865,6 +879,50 @@ describe('discoverTranscriptSources', () => {
       expect(readCallCount).toBeGreaterThan(0);
       expect(row.count).toBe(1);
       expect(activeVersion).toBe('5');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves skill usage from JSONL lines containing U+2028/U+2029, CRLF, malformed lines, and long unterminated tail lines', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    const transcriptFile = path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-unicode-sep.jsonl');
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    const makeLine = (name: string, body: string) => codexLine({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: codexSkillInjection(name, path.join(root, 'skills', name), skillDocument(name, body)) }],
+      },
+    });
+    const content = [
+      makeLine('line-sep-skill', 'before\u2028after'),
+      makeLine('para-sep-skill', 'before\u2029after') + '\r',
+      '{malformed-json',
+      makeLine('long-tail-skill', 'x'.repeat(70_000) + '\u2028tail'),
+    ].join('\n');
+    await writeFile(transcriptFile, content, 'utf-8');
+    const time = new Date(nowMs);
+    await utimes(transcriptFile, time, time);
+    const db = createUsageDb();
+
+    try {
+      await refreshLocalSkillUsageAnalytics(db, {
+        homeDir,
+        appDataDir: path.join(root, 'roaming'),
+        userDataDir: path.join(root, 'userData'),
+        platform: 'win32',
+        env: { CODEX_HOME: codexHome },
+        nowMs,
+      });
+
+      const names = db.prepare(`
+        SELECT skill_name FROM skill_usage_exposures ORDER BY skill_name
+      `).pluck().all();
+      expect(names).toEqual(['line-sep-skill', 'long-tail-skill', 'para-sep-skill']);
     } finally {
       db.close();
     }

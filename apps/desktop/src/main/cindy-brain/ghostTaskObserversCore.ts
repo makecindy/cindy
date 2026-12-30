@@ -1,7 +1,11 @@
 import type { AgentDeps } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
-import { isPrPublishFallbackTurnOrigin, TurnPrPublishTracker } from './prPublishFallback.js';
+import {
+  isPrPublishFallbackTurnOrigin,
+  trackPendingPrPublishFallback,
+  TurnPrPublishTracker,
+} from './prPublishFallback.js';
 import type { createRuntimePluginHost } from './runtimePluginHostCore.js';
 import {
   GhostActivityTracker, GhostTapPendingQueue, GhostTurnOriginTracker, GhostTurnTranslator, isIndependentChildUsageReceipt,
@@ -133,7 +137,7 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     }
     state = 'resolving';
     attempts += 1;
-    void ports.isEligible(sessionId).then((info) => {
+    const resolution = ports.isEligible(sessionId).then((info) => {
       if (disposed) return;
       if (info.outcome === 'retry') {
         state = 'unknown';
@@ -164,6 +168,10 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
       for (const event of replay) publish(...event);
       for (const ev of replayPr) dispatchPrPublishEvent(ev);
     });
+    if (ports.onUnhandledPrs) {
+      trackPendingPrPublishFallback(sessionId, resolution);
+    }
+    void resolution;
   };
 
   return {

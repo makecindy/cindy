@@ -2,6 +2,7 @@ import {
   LIVE_TASK_PRIORITY,
   liveTaskPriorityRank,
 } from '@cindy/maker-shared/live-task-priority';
+import { pendingSessionInterruptionKind } from '@cindy/maker-shared/session-activity';
 import {
   inboxAttentionSignals,
   type OfflineInboxSignalIndex,
@@ -131,7 +132,7 @@ function homePrioritySignals(
 ): { waiting: boolean; unread: boolean } {
   const live = inboxAttentionSignals(item.liveActivity, item.pendingInteractionCount);
   return {
-    waiting: live.waiting || offline?.waiting === true,
+    waiting: live.waiting || offline?.waiting === true || pendingSessionInterruptionKind(item.session) === 'awaiting-answer',
     unread: live.unread || offline?.unread === true || (item.scheduleInfo?.unreadCount ?? 0) > 0,
   };
 }

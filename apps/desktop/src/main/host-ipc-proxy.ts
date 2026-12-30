@@ -185,10 +185,12 @@ const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:resume-members',
 ];
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -202,6 +204,11 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-get',
   'maker:hook-control:shared-prefs-set',
 ];
+
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -452,6 +459,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
+  function reconnectExpiredStream(target: ModelPageConnection) {
+    if (!target.signal.aborted && deps.modelConnection?.() === target) {
+      deps.reconnectModelStream?.();
+    }
+  }
   function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
@@ -464,6 +476,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (stream && old.validUntil !== undefined && Date.now() >= old.validUntil) {
+        reconnectExpiredStream(stream);
+        throw createIpcError('CONNECTION_CANCELLED', 'Window authorization expired');
+      }
       if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
@@ -517,10 +533,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           void renew(true);
         } : undefined;
       };
+      const expireConnectedLease = () => {
+        stopRenewal(false);
+        if (stream && isSameScope()) reconnectExpiredStream(stream);
+      };
       const isRetryableStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
       const scheduleRetry = (allowResumeOnExpiry: boolean) => {
         const remaining = validUntil - Date.now();
         if (remaining <= 1_000) {
+          if (remaining <= 0 && !allowResumeOnExpiry) {
+            expireConnectedLease();
+            return;
+          }
           stopRenewal(allowResumeOnExpiry);
           return;
         }
@@ -544,7 +568,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           currentBinding(lease);
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
-            stopRenewal(false);
+            expireConnectedLease();
             return;
           }
           sentRenew = true;
@@ -556,7 +580,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           if (result.status === 200) {
             validUntil = lease.validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
-              stopRenewal(false);
+              expireConnectedLease();
               return;
             }
             lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
@@ -564,6 +588,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }
           if (isRetryableStatus(result.status)) {
             scheduleRetry(true);
+            return;
+          }
+          if (result.status === 403) {
+            expireConnectedLease();
             return;
           }
           stopRenewal(false);
@@ -856,8 +884,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
       const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
@@ -882,11 +910,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
+    if (entry.channel === 'maker:mcp:custom:list') {
+      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -926,6 +958,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>

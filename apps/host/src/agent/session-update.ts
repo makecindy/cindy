@@ -9,6 +9,7 @@ import { inboxHandledWhere, validateInboxHandledPatch } from '../../../desktop/s
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
+import { legacyTitleRepeatsInput, type RemoteTitle } from '../../../desktop/src/main/localDb/remoteTitleCore.ts';
 import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
@@ -42,6 +43,12 @@ function logDeleteCleanupFailure(sessionId: string, error: unknown): void {
   log.warn('committed task deletion cleanup failed', { sessionId, code });
 }
 
+export interface SessionUpdateOptions {
+  deleteTarget?: 'side-chat' | 'task';
+  markHandledSilent?: boolean;
+  remoteTitle?: RemoteTitle;
+}
+
 const UPDATABLE_FIELDS = new Set(['title', 'status', 'pinnedAt', 'notificationsMuted', 'model', 'providerId', 'contextWindowBudget',
   'workingDir', 'workspaceKind', 'snoozedUntil', 'inboxHandled']);
 const DEDICATED_ENTRIES: Record<string, string> = {
@@ -72,7 +79,7 @@ export function createHostSessionUpdate(deps: {
   };
 }) {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
-    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean }, onWriteDispatched?: () => void) => {
+    assertOwnerCurrent: () => void, options?: SessionUpdateOptions, onWriteDispatched?: () => void) => {
     const db = dbClient.drizzle;
     if (patch.status === 'archived' || patch.status === 'deleted') {
       await assertGenericSessionLifecycleAllowed(db, sessionId);
@@ -159,6 +166,9 @@ export function createHostSessionUpdate(deps: {
       moveGuard: undefined,
       dbClient, setObj,
     }));
+    const remoteTitle = typeof patch.title === 'string' ? options?.remoteTitle : undefined;
+    const titleRepeatsInput = remoteTitle !== undefined
+      && (remoteTitle.repeatsInput ?? await legacyTitleRepeatsInput(dbClient, sessionId, String(patch.title)));
     const update: Record<string, unknown> = { ...(isSettingsOnly || terminal ? {} : { updatedAt: Date.now() }), ...setObj };
     if (typeof patch.title === 'string') {
       update.title = patch.title;
@@ -234,7 +244,8 @@ export function createHostSessionUpdate(deps: {
           ...(patch.status === 'active' ? { lastTurnInboxPolicy: result.lastTurnInboxPolicy } : {}),
         } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
-    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
+    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status,
+      ...(titleRepeatsInput && { titleRepeatsInput }) });
     if (patch.pinnedAt !== undefined && row.pinnedAt !== null) {
       try { deps.onPinned(sessionId); }
       catch (error) { console.warn('[sessions] pinned summary trigger failed', { sessionId, error: error instanceof Error ? error.message : String(error) }); }
@@ -250,7 +261,7 @@ export function createHostSessionUpdate(deps: {
     }
     return { ...result, ...(routeChange ? { runtimeSelection } : {}) };
   };
-  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean },
+  return async (sessionId: string, patch: Record<string, unknown>, options?: SessionUpdateOptions,
     assertWriteAllowed?: () => void, onWriteDispatched?: () => void) => {
     if (options?.deleteTarget !== undefined && ((options.deleteTarget !== 'side-chat' && options.deleteTarget !== 'task') || patch.status !== 'deleted')) {
       throwIpcError('INVALID_PARAMS', 'deleteTarget requires status deleted');

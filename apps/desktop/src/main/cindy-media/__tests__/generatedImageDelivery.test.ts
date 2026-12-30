@@ -280,6 +280,46 @@ describe('native image delivery', () => {
     },
   );
 
+  it('delivers a pool-backed image through its ephemeral pool peer without owner authorization', async () => {
+    raw.exec("UPDATE sessions SET agent_device_id = 'share:shared'");
+    const resourceId = 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c';
+    const target = providerShareHostPeer(resourceId, 'pool-host');
+    const transported = await prepareTransport(
+      'remote:pool-task',
+      event({ data: png.toString('base64') }),
+    );
+    const authorizeSharedTaskHistory = vi.fn(async (_sessionId: string, ownerRoute: string) => {
+      expect(ownerRoute).toBe('share:shared');
+      return target;
+    });
+    const invoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
+      const request = args[0] as Parameters<typeof handleGeneratedImageArtifacts>[1];
+      expect(device).toBe(target);
+      return {
+        ok: true,
+        result:
+          request.op === 'images'
+            ? await handleGeneratedImageArtifacts('pool-task', request)
+            : { imageRecovery: true },
+      };
+    });
+    const delivery = createGeneratedImageDelivery({
+      invoke,
+      publish: vi.fn(),
+      authorizeSharedTaskHistory,
+      liveSharedTaskTarget: () => target,
+      logicalShareId: (shareId) => (shareId === resourceId ? 'shared' : shareId),
+    });
+    await delivery.deliver('task', transported);
+    expect(authorizeSharedTaskHistory).toHaveBeenCalledWith('task', 'share:shared');
+    expect(await captureGeneratedImageStorage().journal.read('task:task', id)).toMatchObject({
+      agentDeviceId: target,
+      state: 'stored',
+      sourceReleased: true,
+    });
+    expect(invoke.mock.calls.every(([device]) => device === target)).toBe(true);
+  });
+
   it.each([true, false])(
     'keeps the direct image source across an O outage and restart (inline=%s)',
     async (inline) => {

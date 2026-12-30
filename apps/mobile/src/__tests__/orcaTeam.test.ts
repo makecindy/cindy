@@ -28,6 +28,7 @@ import {
 import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { defaultOrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
 beforeAll(async () => {
@@ -413,6 +414,143 @@ describe('mobile Orca collaboration mutations', () => {
       .toContain('暂时无法确认是否成功');
   });
 
+  it('probes and confirms or marks unconfirmed when Worker creation disconnects mid-flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const disconnectError = () => new DeviceLinkError('NOT_CONNECTED', 'client stopped');
+      const createLanded = vi.fn(async () => { throw disconnectError(); });
+      const listLanded = vi.fn()
+        .mockRejectedValueOnce(disconnectError())
+        .mockResolvedValueOnce([
+          { id: 'w-0', sessionId: 'other-session', role: 'reviewer', label: 'other' },
+          { id: 'w-1', sessionId: 'worker-bg', role: 'Reviewer', label: 'reviewer' },
+        ]);
+      const landed = fakeMaker({
+        orca: { createWorker: createLanded, listWorkers: listLanded },
+      });
+      const landedPending = createOrcaWorker(landed, 'lead-1', form, []);
+      const landedAssertion = expect(landedPending).resolves.toEqual({ workerSessionId: 'worker-bg' });
+      await vi.runAllTimersAsync();
+      await landedAssertion;
+      expect(createLanded).toHaveBeenCalledTimes(1);
+      expect(listLanded).toHaveBeenCalledTimes(2);
+
+      const normal = fakeMaker({});
+      await expect(createOrcaWorker(normal, 'lead-1', form, [])).resolves.toEqual({ workerSessionId: 'worker-2' });
+      expect(normal.orca.listWorkers).not.toHaveBeenCalled();
+
+      const createUnconfirmed = vi.fn(async () => { throw disconnectError(); });
+      const listUnconfirmed = vi.fn(async () => { throw disconnectError(); });
+      const unconfirmed = fakeMaker({
+        orca: { createWorker: createUnconfirmed, listWorkers: listUnconfirmed },
+      });
+      const unconfirmedPending = createOrcaWorker(unconfirmed, 'lead-1', form, []);
+      const unconfirmedError = unconfirmedPending.then(() => null, (err: unknown) => err);
+      await vi.runAllTimersAsync();
+      const caught = await unconfirmedError;
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain('ORCA_CREATE_UNCONFIRMED');
+      expect(createUnconfirmed).toHaveBeenCalledTimes(1);
+      expect(describeOrcaError(caught, 'session.collab.errors.createFailed'))
+        .toBe(i18n.t('session.collab.errors.ORCA_CREATE_UNCONFIRMED'));
+
+      await i18n.changeLanguage('en');
+      expect(describeOrcaError(caught, 'session.collab.errors.createFailed'))
+        .toBe(i18n.t('session.collab.errors.ORCA_CREATE_UNCONFIRMED'));
+      await i18n.changeLanguage('zh-CN');
+
+      const rejected = fakeMaker({
+        orca: { createWorker: vi.fn(async () => { throw new Error('[WORKER_LIMIT_HARD_EXCEEDED] full'); }) },
+      });
+      await expect(createOrcaWorker(rejected, 'lead-1', form, [])).rejects.toThrow('WORKER_LIMIT_HARD_EXCEEDED');
+      expect(rejected.orca.listWorkers).not.toHaveBeenCalled();
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes and confirms or marks unconfirmed when team enable disconnects mid-flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const disconnectError = () => new DeviceLinkError('NOT_CONNECTED', 'client stopped');
+      const enableLanded = vi.fn(async () => { throw disconnectError(); });
+      const listLanded = vi.fn()
+        .mockRejectedValueOnce(disconnectError())
+        .mockResolvedValueOnce([{ id: 'w-1', sessionId: 'worker-team-bg' }]);
+      const landed = fakeMaker({
+        orca: { enable: enableLanded, listWorkers: listLanded },
+      });
+      const landedPending = enableOrcaTeam(landed, 'lead-1', buildOrcaEnableOptions(form));
+      const landedAssertion = expect(landedPending).resolves.toEqual({ workerSessionId: 'worker-team-bg' });
+      await vi.runAllTimersAsync();
+      await landedAssertion;
+      expect(enableLanded).toHaveBeenCalledTimes(1);
+      expect(listLanded).toHaveBeenCalledTimes(2);
+
+      const normal = fakeMaker({});
+      await expect(enableOrcaTeam(normal, 'lead-1', buildOrcaEnableOptions(form))).resolves.toEqual({ workerSessionId: 'worker-1' });
+      expect(normal.orca.listWorkers).not.toHaveBeenCalled();
+
+      const enableUnconfirmed = vi.fn(async () => { throw disconnectError(); });
+      const listUnconfirmed = vi.fn(async () => { throw disconnectError(); });
+      const unconfirmed = fakeMaker({
+        orca: { enable: enableUnconfirmed, listWorkers: listUnconfirmed },
+      });
+      const unconfirmedPending = enableOrcaTeam(unconfirmed, 'lead-1', buildOrcaEnableOptions(form));
+      const unconfirmedError = unconfirmedPending.then(() => null, (err: unknown) => err);
+      await vi.runAllTimersAsync();
+      const caught = await unconfirmedError;
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain('ORCA_ACTION_UNCONFIRMED');
+      expect(isAutoRecoveringRemoteError(caught)).toBe(true);
+      expect(enableUnconfirmed).toHaveBeenCalledTimes(1);
+      expect(describeOrcaError(caught, 'session.collab.errors.startFailed'))
+        .toBe(i18n.t('session.collab.errors.ORCA_ACTION_UNCONFIRMED'));
+
+      await i18n.changeLanguage('en');
+      expect(describeOrcaError(caught, 'session.collab.errors.startFailed'))
+        .toBe(i18n.t('session.collab.errors.ORCA_ACTION_UNCONFIRMED'));
+      await i18n.changeLanguage('zh-CN');
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips reconciliation and fails directly for definitely unsent Worker create and team enable requests', async () => {
+    const unsentErrors = [
+      () => Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'session closed before write'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
+    ];
+
+    for (const makeError of unsentErrors) {
+      const expected = makeError();
+      const createList = vi.fn(async () => [{ id: 'w-desktop', sessionId: 'worker-unrelated', role: 'Reviewer', label: 'reviewer' }]);
+      const createMaker = fakeMaker({
+        orca: {
+          createWorker: vi.fn(async () => { throw expected; }),
+          listWorkers: createList,
+        },
+      });
+      await expect(createOrcaWorker(createMaker, 'lead-1', form, [])).rejects.toBe(expected);
+      expect(createList).not.toHaveBeenCalled();
+
+      const enableExpected = makeError();
+      const enableList = vi.fn(async () => [{ id: 'w-desktop', sessionId: 'worker-unrelated', role: 'Reviewer', label: 'reviewer' }]);
+      const enableMaker = fakeMaker({
+        orca: {
+          enable: vi.fn(async () => { throw enableExpected; }),
+          listWorkers: enableList,
+        },
+      });
+      await expect(enableOrcaTeam(enableMaker, 'lead-1', buildOrcaEnableOptions(form))).rejects.toBe(enableExpected);
+      expect(enableList).not.toHaveBeenCalled();
+    }
+  });
+
   it('describes known Orca errors in the interface language', () => {
     expect(describeOrcaError(new Error('[WORKER_LIMIT_HARD_EXCEEDED] full'), 'session.collab.errors.createFailed'))
       .toBe('已达 Worker 硬上限，请先归档现有 Worker。');
@@ -643,6 +781,10 @@ describe('mobile Orca collaboration mutations', () => {
       new DeviceLinkError('BACKPRESSURE', 'buffer full'),
       new DeviceLinkError('DEVICE_UNRESPONSIVE' as DeviceLinkErrorCode, 'device unresponsive'),
       Object.assign(new DeviceLinkError('INTERNAL', 'dropped while in-flight'), { inFlight: true }),
+      Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: true }),
+      Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
+      Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
+      Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
     ]) {
       expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
     }

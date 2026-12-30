@@ -195,6 +195,8 @@
   "mailAttaching": "첨부 파일 추가 중…",
   "mailAttachFailed": "첨부 파일을 추가하지 못했습니다. 연결을 확인한 후 다시 시도해 주세요.",
   "mailAttachTooLarge": "메일 첨부 파일 하나의 크기는 16 MB 이하여야 합니다.",
+  "mailBodyTooLong": "본문이 길이 제한을 초과했습니다. 내용을 줄인 뒤 전송하세요.",
+  "mailBodyInvalidCharacter": "본문에 지원되지 않는 제어 문자가 포함되어 있습니다. 제거한 뒤 전송하세요.",
   "mailRemoveAttachment": "{{name}} 제거",
   "management": {
     "checkResult": "결과 확인",

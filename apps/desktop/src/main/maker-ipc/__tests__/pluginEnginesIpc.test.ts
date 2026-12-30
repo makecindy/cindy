@@ -837,6 +837,7 @@ describe('plugin engines with accounts', () => {
     await usage({}, KEY);
     expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
       reportWorkerFailure: false,
+      onWorkerFailure: expect.any(Function),
     });
     readUsageSpy.mockRestore();
   });

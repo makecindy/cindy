@@ -20,6 +20,7 @@ import type {
   AgentInputCreateOpts,
   AgentInputQueuedMessage,
   AgentInputSerializedFile,
+  OrcaPeerDelivery,
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
@@ -38,6 +39,7 @@ import type {
   PeerDeliveryReceiptState,
 } from './agent-input-coordinator.js';
 import { isOrcaPeerCollabEnabled } from './orcaPeerCollabMode.js';
+import { formatOrcaPeerAgentText, rebuildQueuedOrcaPeerMessage } from './orcaTurnAttribution.js';
 import { runAcceptedCallback, runAcceptedRollback } from './acceptedCallbackRunner.js';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from './agentHandoff.js';
 
@@ -76,17 +78,29 @@ export interface DispatchOrcaInterAgentMessageParams {
   rawContent: string;
   source: OrcaInterAgentMessageSource;
   senderLabel: string;
+  senderSessionId?: string;
   workerId?: string;
   reportClientId?: string;
   initialTaskClientId?: string;
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
-  followUpEvent?: { agentText: string };
+  followUpEvent?: { agentText: string; preserveTools?: true };
   verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
   peerDelivery?: true;
+  peerDeliveryMeta?: Omit<
+    OrcaPeerDelivery,
+    | 'peerRole'
+    | 'steerState'
+    | 'deliveryState'
+    | 'reclaimedUnconsumedSteer'
+    | 'reclaimedSteerUuid'
+    | 'steerMessageUuid'
+    | 'steerSessionInstanceId'
+    | 'steerTurnGeneration'
+  >;
   silent?: boolean;
   imagePaths?: string[];
   reportSummary?: string;
@@ -166,6 +180,7 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  orcaPeerDelivery?: OrcaPeerDelivery;
   userMessage?: UserMessage;
 }
 
@@ -189,6 +204,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     rollback: () => void | Promise<void>;
   } | undefined;
   onDirectInputDispatched?: (sessionId: string, interruptedAckAt: number) => void | Promise<void>;
+  onDirectSendSettled?: (sessionId: string) => void;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
@@ -365,19 +381,31 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
     const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
     const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
+    const peerDeliveryPayload = (): OrcaPeerDelivery => ({
+      ...(params.peerDeliveryMeta ?? {}),
+      peerRole: 'peer',
+    });
     const buildAgentMessageText = async (): Promise<string> => params.followUpEvent
       ? params.followUpEvent.agentText
       : params.hostContinuation
         ? params.rawContent
-        : formatOrcaAgentText({
-            source: params.source,
-            rawContent: params.rawContent,
-            reportId: clientId,
-            workerId: params.workerId,
-            workerRole: await resolveRole(),
-            summary: reportSummary,
-            outcome: reportOutcome,
-          });
+        : params.peerDelivery === true
+          ? formatOrcaPeerAgentText({
+              clientId,
+              senderLabel: (await resolveRole()) ?? params.senderLabel,
+              rawContent: params.rawContent,
+              workerId: params.workerId,
+              peer: peerDeliveryPayload(),
+            })
+          : formatOrcaAgentText({
+              source: params.source,
+              rawContent: params.rawContent,
+              reportId: clientId,
+              workerId: params.workerId,
+              workerRole: await resolveRole(),
+              summary: reportSummary,
+              outcome: reportOutcome,
+            });
     const persistedContent = params.hostContinuation
       ? params.rawContent
       : formatOrcaCommunicationMessage(params.source, params.rawContent);
@@ -448,7 +476,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let acceptedDidRun = false;
     const runAccepted = async (liveDirect = false): Promise<void> => {
       acceptedDidRun = true;
-      const toWorker = params.source === 'lead';
+      const toWorker = params.source === 'lead' || params.peerDelivery === true;
       const recovery = toWorker || (liveDirect && deps.directWorkerRecovery?.rememberDirectLeadReport)
         ? deps.directWorkerRecovery : undefined;
       const runtime = recovery && deps.getLiveSession(params.targetSessionId);
@@ -468,6 +496,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           clientId, agentMessageText, persistedContent,
           origin, createOpts, files: imageFiles,
         });
+        if (params.peerDelivery === true) {
+          item.orcaPeerDelivery = peerDeliveryPayload();
+        }
         revokeDirectReceipt = toWorker
           ? recovery.rememberDirectWorkerInput(runtime, generation, item, signal)
           : recovery.rememberDirectLeadReport?.(runtime, generation, item, signal);
@@ -564,17 +595,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           ...dispatchReceipt,
         };
       }
-      if (receiptState === 'removed' || receiptState === 'read-error') {
+      if (receiptState === 'merged' || receiptState === 'removed' || receiptState === 'read-error') {
         return failureResult({
           ...createHostSendFailure(
             'SEND_FAILED',
-            receiptState === 'removed'
-              ? 'Peer message was already removed'
-              : 'Peer delivery receipt check unavailable',
+            receiptState === 'merged'
+              ? 'Peer message was already merged into another queued message'
+              : receiptState === 'removed'
+                ? 'Peer message was already removed'
+                : 'Peer delivery receipt check unavailable',
           ),
           source: params.meta.source,
           context: params.meta.context,
-        }, receiptState === 'removed');
+        }, receiptState !== 'read-error');
       }
       return null;
     };
@@ -603,9 +636,11 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       });
       if (params.followUpEvent) {
         queued.durableDelivery = true;
-        queued.toolsDisabled = true;
+        if (params.followUpEvent.preserveTools !== true) {
+          queued.toolsDisabled = true;
+        }
       } else if (peerCollabActive) {
-        queued.orcaPeerDelivery = { peerRole: 'peer' };
+        queued.orcaPeerDelivery = peerDeliveryPayload();
       } else if (params.source === 'worker' && params.workerId) {
         queued.orcaReportDelivery = { workerId: params.workerId };
         queued.durableDelivery = true;
@@ -643,6 +678,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           peerCollabActive &&
           error instanceof Error &&
           (error.message === 'Peer message was already removed'
+            || error.message === 'Peer message was already merged into another queued message'
             || error.message === 'Peer delivery receipt check unavailable'
             || error.message === 'Durable input was cancelled')
         ) {
@@ -703,7 +739,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             ...(imageFiles.length ? { files: imageFiles } : {}),
           });
           if (peerCollabActive) {
-            item.orcaPeerDelivery = { peerRole: 'peer' };
+            item.orcaPeerDelivery = peerDeliveryPayload();
           } else if (params.source === 'worker' && params.workerId) {
             item.orcaReportDelivery = { workerId: params.workerId };
             item.durableDelivery = true;
@@ -823,6 +859,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
+          ...(params.peerDelivery === true ? { orcaPeerDelivery: peerDeliveryPayload() } : {}),
           ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {
@@ -1157,8 +1194,9 @@ async function resolveOrcaWorkerRole<TSessionMeta>(
 
 async function resolveOrcaSenderSessionId<TSessionMeta>(
   deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
-  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId'>,
+  params: Pick<DispatchOrcaInterAgentMessageParams, 'source' | 'workerId' | 'senderSessionId'>,
 ): Promise<string | undefined> {
+  if (params.senderSessionId?.trim()) return params.senderSessionId.trim();
   if (!params.workerId || !deps.resolveWorkerSessionLink) return undefined;
   try {
     const link = await deps.resolveWorkerSessionLink(params.workerId);
@@ -1218,29 +1256,33 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
-      const sendResult = await session.send(outgoingMessage, {
-        planMode: false,
-        throwOnStartFailure: true,
-        [AUTO_REVIEW_SOURCE_CONTENT]: '',
-        [AUTO_REVIEW_USER_INTENT]: humanIntent,
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
-        onAccepted: async () => {
-          await deps.createDbMessage(session.id, {
-            clientId,
-            role: 'user',
-            content: dbContent,
-            agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
-          });
-          await deps.beginDirectTurnChangeSet(session.id, clientId);
-          turnChangeSetStarted = true;
-          await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
-        },
-      });
-      rejected = !sendResult.accepted;
-      if (sendResult.accepted) rosterNote?.accept();
-      if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
-      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
-      return sendResult;
+      try {
+        const sendResult = await session.send(outgoingMessage, {
+          planMode: false,
+          throwOnStartFailure: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          [AUTO_REVIEW_USER_INTENT]: humanIntent,
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          onAccepted: async () => {
+            await deps.createDbMessage(session.id, {
+              clientId,
+              role: 'user',
+              content: dbContent,
+              agentMeta: { ...(origin ? { origin } : {}), autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' },
+            });
+            await deps.beginDirectTurnChangeSet(session.id, clientId);
+            turnChangeSetStarted = true;
+            await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
+          },
+        });
+        rejected = !sendResult.accepted;
+        if (sendResult.accepted) rosterNote?.accept();
+        if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
+        if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
+        return sendResult;
+      } finally {
+        deps.onDirectSendSettled?.(session.id);
+      }
     },
     { source, context },
   );
@@ -1313,6 +1355,8 @@ function withoutReportSummary<T extends { reportSummary?: string }>(origin: T): 
   const { reportSummary: _summary, ...rest } = origin;
   return rest;
 }
+
+export { formatOrcaPeerAgentText, rebuildQueuedOrcaPeerMessage };
 
 export function formatOrcaAgentText(params: {
   source: OrcaInterAgentMessageSource;

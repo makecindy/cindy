@@ -52,3 +52,12 @@ export async function observeExplicitAbort(session: LiveSession, record: StopDia
     pending = false;
   }
 }
+
+export async function confirmSessionStop(
+  session: Pick<Session, 'wasStopRejected'>,
+  abort: () => Promise<void>,
+): Promise<void> {
+  await abort();
+  if (session.wasStopRejected()) throw new Error('Stop request was rejected');
+  await new Promise<void>(resolve => setImmediate(resolve));
+}

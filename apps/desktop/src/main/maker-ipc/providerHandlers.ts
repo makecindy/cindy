@@ -40,7 +40,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
 import {
@@ -51,7 +51,7 @@ import {
 } from '../../shared/customProviderUpdate.js';
 import { notifyManagedOllamaRemoved } from '../local-model-runtime/ipc.js';
 import { stopManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
-import { isIpcError } from '../../shared/ipc-errors.js';
+import { isIpcError, isModelContextLimitPressureCode } from '../../shared/ipc-errors.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
@@ -1202,6 +1202,9 @@ export function registerProviderHandlers(
     const provider = providers.find((item) => item.id === value.providerId);
     if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
     if (provider.subscriptionPoolAlias) throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+    if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+      throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
+    }
     assertProviderMutationOwner(ownerAtIngress, 'active account changed before persisting remote provider access');
     try {
       await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);
@@ -1607,6 +1610,12 @@ export function registerProviderHandlers(
     return modelSettingsSetCompaction(input, pctInput, ownerInput);
   });
 
+  const rethrowContextLimitPressure = (error: unknown, owner: ReturnType<typeof captureProviderOwnerSession>) => {
+    if (!isIpcError(error) || !isModelContextLimitPressureCode(error.code)) return;
+    assertProviderMutationOwner(owner);
+    throwIpcError(error.code, 'Model settings refresh requires context window confirmation');
+  };
+
   const modelSettingsSetContext = async (targetInput: unknown, limitInput: unknown, ownerInput: unknown) => {
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(targetInput);
@@ -1632,6 +1641,7 @@ export function registerProviderHandlers(
           try {
             await write(targets, limit);
           } catch (err) {
+            rethrowContextLimitPressure(err, ownerAtIngress);
             log.warn('model context limit persist failed', {
               providerId: target.providerId,
               agent: target.agent,
@@ -1665,6 +1675,7 @@ export function registerProviderHandlers(
           try {
             await write(targets, null);
           } catch (err) {
+            rethrowContextLimitPressure(err, ownerAtIngress);
             log.warn('model context limit reset failed', {
               providerId: target.providerId,
               agent: target.agent,
