@@ -2886,7 +2886,7 @@ it('preserves pending editor input when the removed project references are clear
   }
 });
 
-it.each(['accepted', 'rejected', 'edited'] as const)('submits only the original side chat question once: %s', async outcome => {
+it.each(['accepted', 'rejected', 'edited', 'composing', 'composed'] as const)('submits only the original side chat question once: %s', async outcome => {
   const key = 'side-draft-' + outcome;
   const text = '/clear this example';
   const file = { id: 'shot', name: 'shot.png', path: 'clipboard://shot', ext: '.png',
@@ -2897,14 +2897,22 @@ it.each(['accepted', 'rejected', 'edited'] as const)('submits only the original 
   const input = { ...props, sessionId: 'side-child', draftKey: key, onSend, initialSubmit,
     initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const,
     attachmentState: { ...attachments, hasAttachments: true, attachments: [file] } };
-  const view = render(<ChatInput {...input} disabled />);
+  const view = render(<ChatInput {...input} initialSubmit={outcome === 'composed' ? undefined : initialSubmit} disabled />);
   try {
     await waitFor(() => expect(h.editor?.getText()).toBe(text));
     expect(onSend).not.toHaveBeenCalled();
+    if (outcome === 'composing' || outcome === 'composed') fireEvent.compositionStart(h.editor!.view.dom);
+    if (outcome === 'composed') fireEvent.compositionEnd(h.editor!.view.dom);
     if (outcome === 'edited') act(() => { h.editor!.commands.setContent('<p>new text</p>'); });
     view.rerender(<ChatInput {...input} />);
     await waitFor(() => expect(initialSubmit.take).toHaveBeenCalled());
-    if (outcome === 'edited') {
+    if (outcome === 'composing' || outcome === 'composed') {
+      expect(onSend).not.toHaveBeenCalled();
+      if (outcome === 'composing') fireEvent.compositionEnd(h.editor!.view.dom);
+      view.rerender(<ChatInput {...input} />);
+      expect(h.editor!.getText()).toBe(text);
+      expect(onSend).not.toHaveBeenCalled();
+    } else if (outcome === 'edited') {
       expect(onSend).not.toHaveBeenCalled();
       expect(h.editor!.getText()).toBe('new text');
     } else {
@@ -2922,6 +2930,32 @@ it.each(['accepted', 'rejected', 'edited'] as const)('submits only the original 
     }
   } finally {
     view.unmount();
+    clearDraft(key);
+  }
+});
+
+it('honors explicit selection of the same command in a restored literal draft', async () => {
+  const key = 'side-command-selection';
+  const onSend = vi.fn().mockResolvedValue(true);
+  roster.commands = [{ kind: 'agent-builtin', name: 'compact', description: '' }];
+  saveComposerDraft(key, { text: plainTextToTiptapDoc('/compact'), attachments: [], literalText: true });
+  const view = render(<ChatInput {...companionProps()} sessionId={key} onSend={onSend} />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toBe('/compact'));
+    const editor = h.editor!;
+    editor.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { editor.commands.setTextSelection(editor.state.doc.content.size - 1); });
+    await waitFor(() => expect(roster.paletteCommands.some(cmd => cmd.name === 'compact')).toBe(true));
+    expect(getComposerDraft(key)?.literalText).toBe(true);
+    fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+    expect(editor.getText()).toBe('/compact ');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe('/compact');
+    expect(onSend.mock.calls[0][6]).not.toHaveProperty('literalText');
+  } finally {
+    view.unmount();
+    roster.commands = null;
     clearDraft(key);
   }
 });

@@ -1413,6 +1413,7 @@ export function ChatInput({
   const isRestoringRef = useRef(false);
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
+  const cancelledInitialSubmitKeyRef = useRef<string | undefined>(undefined);
   const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
@@ -2196,6 +2197,7 @@ export function ChatInput({
         compositionstart: () => {
           const previous = imeCompositionTokenRef.current;
           const localKey = storageKeyForDraftRef.current;
+          cancelledInitialSubmitKeyRef.current = localKey;
           if (previous && previous.localKey !== localKey) {
             setComposerDraftImeComposing(false, previous.localKey, 'cancelled', undefined, previous.token);
           }
@@ -5156,12 +5158,22 @@ export function ChatInput({
         }).run();
         return;
       }
+      const onCommandInserted = () => {
+        const key = storageKeyForDraftRef.current;
+        if (!key) return;
+        cancelledInitialSubmitKeyRef.current = key;
+        const draft = getComposerDraft(key);
+        if (draft?.literalText) {
+          saveComposerDraft(key, { ...draft, text: editor.getJSON(), literalText: false }, { silent: true });
+        }
+      };
       if (cmd.name.startsWith('plugin-completion:')) {
         const choice = pluginSlashChoices.find(choice => choice.command === cmd);
         if (!choice || !canInsertPluginCompletion(from, trigger.query, pluginCompletionKey)) return;
-        editor.chain().focus().command(({ tr }) => {
+        const inserted = editor.chain().focus().command(({ tr }) => {
           tr.insertText(choice.item.insertText, from, editor.state.selection.from); return true;
         }).run();
+        if (inserted) onCommandInserted();
         setSuppressedSlashAt(from);
         return;
       }
@@ -5213,6 +5225,7 @@ export function ChatInput({
           return true;
         })
         .run();
+      if (applied) onCommandInserted();
       if (applied && planModeCommandConsumed) {
         planModeEntry?.onToggle(!planModeEntry.enabled);
       }
@@ -9109,6 +9122,7 @@ export function ChatInput({
     const files = latestAttachmentsRef.current;
     if (files.length < initialSubmit.attachmentIds.length) return;
     if (!initialSubmit.take()) return;
+    if (cancelledInitialSubmitKeyRef.current === storageKey || editor.view.composing) return;
     if (serializeEditorContent(editor).text.trim() !== initialSubmit.text || browserCommentsRef.current.length ||
         files.length !== initialSubmit.attachmentIds.length ||
         files.some((file, index) => file.id !== initialSubmit.attachmentIds[index])) return;
