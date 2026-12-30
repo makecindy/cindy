@@ -16,8 +16,10 @@ import {
   parseAuthSessionRecord,
   passportVaultKey,
   serializeAuthSessionRecord,
+  storedAccountMetadataFromMembership,
 } from '@cindy/auth-client';
 import {
+  enterLegacyWriter,
   WRITER_ADMISSION_LEDGER_FILE,
   WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
@@ -139,12 +141,15 @@ async function startFakeAuthAndDeviceLinkServer(t: TestContext) {
       if (url.pathname === '/api/auth/providers') {
         return sendJson(200, { region: REALM, attribution: 'email', email: true, phone: false, social: [] });
       }
-      if (url.pathname === '/api/auth/discover') {
+      if (url.pathname === '/api/auth/discovery') {
         return sendJson(200, { methods: [{ type: 'email_code' }] });
       }
-      if (url.pathname === '/api/auth/verify-code') {
+      if (url.pathname === '/api/auth/email/request-code') {
+        return sendJson(200, { status: 'sent' });
+      }
+      if (url.pathname === '/api/auth/email/verify-code') {
         const deviceId = String(body.deviceId ?? '');
-        const identifier = String(body.identifier ?? '');
+        const identifier = String(body.email ?? '');
         verifyCodeLog.push({ deviceId, identifier });
         const ownerId = identifier.includes('owner-b') ? OWNER_B : OWNER_A;
         const pair = mintPair({
@@ -178,17 +183,20 @@ async function startFakeAuthAndDeviceLinkServer(t: TestContext) {
         if (!record) {
           return sendJson(401, { error: { code: 'UNAUTHORIZED', message: 'Invalid token' } });
         }
+        const membership = {
+          id: record.ownerId,
+          passportId: record.passportId,
+          kind: 'personal' as const,
+          role: 'owner' as const,
+          displayName: record.displayName,
+          email: record.email,
+          orgId: null,
+          orgName: null,
+        };
         return sendJson(200, {
           passportId: record.passportId,
-          membership: {
-            id: record.ownerId,
-            kind: 'personal',
-            role: 'owner',
-            displayName: record.displayName,
-            email: record.email,
-            orgId: null,
-            orgName: null,
-          },
+          membership,
+          identities: [membership],
         });
       }
       if (url.pathname === '/api/device-link/devices') {
@@ -219,7 +227,7 @@ async function startFakeAuthAndDeviceLinkServer(t: TestContext) {
           const msg = JSON.parse(String(raw)) as { kind?: string };
           if (msg.kind === 'hello') {
             deviceLinkRegistrations.push({ deviceId: record.deviceId, ownerId: record.ownerId });
-            ws.send(JSON.stringify({ v: 1, kind: 'hello-ack', payload: { deviceId: record.deviceId, peers: [] } }));
+            ws.send(JSON.stringify({ v: 1, kind: 'hello-ack', payload: { deviceId: record.deviceId, serverProtocolVersion: 1, capabilities: [] } }));
           }
         } catch {}
       });
@@ -261,6 +269,7 @@ function buildAdoptedHostArgs(): string[] {
 }
 
 async function waitForHealth(
+  profileDir: string,
   baseUrl: string,
   predicate: (body: Record<string, unknown>) => boolean,
   timeoutMs = 30_000,
@@ -269,13 +278,16 @@ async function waitForHealth(
   let last: Record<string, unknown> = {};
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${baseUrl}/health`);
+      const token = fs.readFileSync(path.join(profileDir, 'host-api-token'), 'utf8').trim();
+      const res = await fetch(`${baseUrl}/health`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         last = await res.json() as Record<string, unknown>;
         if (predicate(last)) return last;
       }
     } catch {}
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
   throw new Error(`Timed out waiting for Host /health predicate; last=${JSON.stringify(last)}`);
 }
@@ -284,7 +296,7 @@ async function waitForCondition(check: () => boolean, description: string, timeo
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (check()) return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
   assert.fail(`Timed out waiting for ${description}`);
 }
@@ -295,7 +307,8 @@ function prepareRealHostEnv(profileDir: string, fakeServerUrl: string, adoptedMo
   const endpointsDir = baseEnv.CINDY_HOST_ENDPOINT_DIR!;
   const manifest = JSON.stringify({
     authApiBaseUrl: 'https://fixture.invalid',
-    deviceLinkApiBaseUrl: fakeServerUrl,
+    modelAccessApiBaseUrl: 'https://fixture.invalid',
+    deviceLinkApiBaseUrl: 'https://fixture.invalid',
   });
   fs.writeFileSync(path.join(endpointsDir, 'endpoint.json'), manifest, { mode: 0o600 });
   fs.writeFileSync(path.join(endpointsDir, 'endpoint.global.json'), manifest, { mode: 0o600 });
@@ -328,27 +341,33 @@ async function spawnUnadoptedHost(
     await requestHostStop(profileDir).catch(() => child.kill('SIGTERM'));
     await Promise.race([
       exited,
+      // real-wait: SIGKILL fallback timeout if real Host child ignores SIGTERM during teardown
       new Promise<void>((resolve) => setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 10_000)),
     ]);
   };
   t.after(stop);
 
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 120_000;
+  let lastStatus: unknown = null;
   while (Date.now() < deadline) {
     assert.equal(child.exitCode, null, `Unadopted Host exited early:\n${output}`);
     const ep = readHostEndpoint(profileDir);
     if (ep && ep.pid === child.pid) {
       const status = await readHostProcessStatus(profileDir);
+      lastStatus = status;
+      if (status.running === true && 'runtime' in status && status.runtime?.state === 'error') {
+        assert.fail(`Unadopted Host entered error state: ${JSON.stringify(status)}\n${output}`);
+      }
       if (status.running === true && 'runtime' in status && status.runtime?.state === 'ready') {
         return { baseUrl: ep.baseUrl, stop };
       }
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
-  assert.fail(`Timed out waiting for unadopted Host ready:\n${output}`);
+  assert.fail(`Timed out waiting for unadopted Host ready; lastStatus=${JSON.stringify(lastStatus)}\n${output}`);
 }
 
-test('adopted Host preserves Desktop device-identity.json across handover, re-login, account switch, and rollback while unadopted Host refuses', { timeout: 180_000 }, async (context) => {
+test('adopted Host preserves Desktop device-identity.json across handover, re-login, account switch, and rollback while unadopted Host refuses', { timeout: 300_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-adopted-device-real-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -372,45 +391,32 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
   const vault = emptyAuthAccountVault();
   const keyA = accountVaultKey(REALM, OWNER_A);
   const keyB = accountVaultKey(REALM, OWNER_B);
+  const metaA = storedAccountMetadataFromMembership(pairA.membership, pairA.membership.passportId);
+  const metaB = storedAccountMetadataFromMembership(pairB.membership, pairB.membership.passportId);
   vault.activeAccountKey = keyA;
   vault.passports[passportVaultKey(REALM, pairA.membership.passportId)] = {
     passportId: pairA.membership.passportId,
     realm: REALM,
     accountRefreshToken: 'passport-refresh-a',
-    memberships: [{
-      membershipId: OWNER_A,
-      passportId: pairA.membership.passportId,
-      kind: 'personal',
-      role: 'owner',
-      displayName: 'Owner A',
-      email: 'owner-a@example.invalid',
-      orgId: null,
-      orgName: null,
-      avatarUrl: null,
-    }],
-    updatedAt: Date.now(),
+    memberships: [metaA],
+  };
+  vault.passports[passportVaultKey(REALM, pairB.membership.passportId)] = {
+    passportId: pairB.membership.passportId,
+    realm: REALM,
+    accountRefreshToken: 'passport-refresh-b',
+    memberships: [metaB],
   };
   vault.resources[keyA] = {
     realm: REALM,
     refreshToken: pairA.refreshToken,
-    metadata: vault.passports[passportVaultKey(REALM, pairA.membership.passportId)]!.memberships[0]!,
-    updatedAt: Date.now(),
+    metadata: metaA,
+    lastUsedAt: Date.now(),
   };
   vault.resources[keyB] = {
     realm: REALM,
     refreshToken: pairB.refreshToken,
-    metadata: {
-      membershipId: OWNER_B,
-      passportId: pairB.membership.passportId,
-      kind: 'personal',
-      role: 'owner',
-      displayName: 'Owner B',
-      email: 'owner-b@example.invalid',
-      orgId: null,
-      orgName: null,
-      avatarUrl: null,
-    },
-    updatedAt: Date.now(),
+    metadata: metaB,
+    lastUsedAt: Date.now(),
   };
   writeAuthAccountVaultToStore(diskStore, vault);
 
@@ -426,6 +432,11 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
     opened.db.close();
   }
   fs.writeFileSync(path.join(profileDir, 'app-session.json'), JSON.stringify({ activeMode: 'cloud' }), { mode: 0o600 });
+  fs.writeFileSync(
+    path.join(profileDir, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, remoteDesktopEnabled: false, keepAwake: false, revokedControllers: [], disabledControlDeviceIds: [], lastKnownDeviceNames: {} }),
+    { mode: 0o600 },
+  );
 
   const oauthScopeFile = ownerScopedPath(
     profileDir,
@@ -440,8 +451,14 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
 
   const unadoptedEnv = prepareRealHostEnv(profileDir, fakeServer.baseUrl, 'unadopted');
   const unadopted = await spawnUnadoptedHost(t, profileDir, unadoptedEnv);
-  const unadoptedHealth = await waitForHealth(unadopted.baseUrl, (h) => h.status === 'ready');
-  assert.equal(unadoptedHealth.identityReady, false, JSON.stringify(unadoptedHealth));
+  const unadoptedHealth = await waitForHealth(
+    profileDir,
+    unadopted.baseUrl,
+    (h) => (h.runtime as { state?: string } | undefined)?.state === 'ready'
+      && (h.remote as { issue?: string } | undefined)?.issue === 'host-login-required',
+  );
+  assert.equal((unadoptedHealth.remote as { status?: string } | undefined)?.status, 'stopped', JSON.stringify(unadoptedHealth));
+  assert.equal((unadoptedHealth.remote as { issue?: string } | undefined)?.issue, 'host-login-required', JSON.stringify(unadoptedHealth));
   assert.equal(fakeServer.deviceLinkRegistrations.length, 0);
   await unadopted.stop();
 
@@ -463,13 +480,22 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
   t.after(() => supervisor.dispose());
 
   const host = await supervisor.startInitialHost();
-  const adoptedHealth = await waitForHealth(host.baseUrl, (h) => h.status === 'ready' && h.identityReady === true);
-  assert.equal(adoptedHealth.identityReady, true, JSON.stringify(adoptedHealth));
+  const adoptedHealth = await waitForHealth(
+    profileDir,
+    host.baseUrl,
+    (h) => (h.runtime as { state?: string } | undefined)?.state === 'ready',
+  );
+  assert.equal((adoptedHealth.account as { authenticated?: boolean } | undefined)?.authenticated, true, JSON.stringify(adoptedHealth));
   await waitForCondition(
     () => fakeServer.deviceLinkRegistrations.some((r) => r.ownerId === OWNER_A && r.deviceId === desktopDeviceId),
     'initial Device-Link registration with desktopDeviceId',
   );
   assert.equal(fs.existsSync(path.join(profileDir, 'host-device.json')), false);
+  assert.throws(
+    () => enterLegacyWriter(profileDir),
+    /WRITER_STILL_RUNNING|HOST_PROFILE_ADOPTED/,
+    'Desktop legacy writer must be blocked while adopted Host owns the profile',
+  );
 
   const apiToken = fs.readFileSync(path.join(profileDir, 'host-api-token'), 'utf8').trim();
   const nativePost = async (pathname: string, body: unknown) => {
@@ -511,6 +537,12 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
 
   await supervisor.dispose();
 
+  assert.throws(
+    () => enterLegacyWriter(profileDir),
+    /HOST_PROFILE_ADOPTED/,
+    'Desktop legacy writer remains fenced until formal rollback clears adoption state',
+  );
+
   fs.rmSync(path.join(profileDir, WRITER_ADMISSION_LEDGER_FILE), { force: true });
   fs.rmSync(path.join(profileDir, WRITER_ADMISSION_MARKER_FILE), { force: true });
   for (const name of fs.readdirSync(profileDir)) {
@@ -518,6 +550,8 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
       fs.rmSync(path.join(profileDir, name), { force: true });
     }
   }
+  const rolledBackDesktopWriter = enterLegacyWriter(profileDir);
+  rolledBackDesktopWriter.release();
 
   const rolledBackSession = parseAuthSessionRecord(diskStore.read(AUTH_SESSION_KEY));
   assert.ok(rolledBackSession, 'Desktop parseAuthSessionRecord must accept Host-written session');
@@ -547,8 +581,14 @@ test('adopted Host preserves Desktop device-identity.json across handover, re-lo
     profileDir,
     prepareRealHostEnv(profileDir, fakeServer.baseUrl, 'unadopted'),
   );
-  const postRollbackHealth = await waitForHealth(postRollbackUnadopted.baseUrl, (h) => h.status === 'ready');
-  assert.equal(postRollbackHealth.identityReady, false, JSON.stringify(postRollbackHealth));
+  const postRollbackHealth = await waitForHealth(
+    profileDir,
+    postRollbackUnadopted.baseUrl,
+    (h) => (h.runtime as { state?: string } | undefined)?.state === 'ready'
+      && (h.remote as { issue?: string } | undefined)?.issue === 'host-login-required',
+  );
+  assert.equal((postRollbackHealth.remote as { status?: string } | undefined)?.status, 'stopped', JSON.stringify(postRollbackHealth));
+  assert.equal((postRollbackHealth.remote as { issue?: string } | undefined)?.issue, 'host-login-required', JSON.stringify(postRollbackHealth));
   assert.equal(fakeServer.deviceLinkRegistrations.length, regsBeforePostRollbackUnadopted);
   await postRollbackUnadopted.stop();
 });

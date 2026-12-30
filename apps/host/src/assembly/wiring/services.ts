@@ -137,6 +137,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
+  readonly resolveFallbackDeviceId?: () => string;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -479,7 +480,6 @@ type BatchAccount = NonNullable<BatchOnePorts['account']>;
 type BatchModels = NonNullable<BatchOnePorts['models']>;
 type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market']>, 'inputQueue'> & {
   readonly currentDeviceId: string | null;
-  readonly resolveFallbackDeviceId?: () => string;
   readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
   readonly companionProfilePorts?: {
     readonly readEffectiveBotModelChain: BotProfileUpdateCorePorts['readEffectiveBotModelChain'];

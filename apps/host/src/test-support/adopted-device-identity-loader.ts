@@ -11,6 +11,7 @@ const nativeCodecModule = new URL('../credentials/native-codec.mjs', import.meta
 const linuxKeyringModule = new URL('../credentials/linux-keyring.mjs', import.meta.url).href;
 const oscryptModule = new URL('../credentials/oscrypt.mjs', import.meta.url).href;
 const authFetchModule = new URL('../auth-fetch.mjs', import.meta.url).href;
+const deviceLinkModule = new URL('../device-link.ts', import.meta.url).href;
 const cutoverModule = new URL('../agent/production-cutover.ts', import.meta.url).href;
 const handoverAdmissionModule = new URL('../agent/handover-admission.ts', import.meta.url).href;
 
@@ -18,6 +19,7 @@ const virtualCodec = 'cindy:adopted-identity-codec';
 const virtualKeyring = 'cindy:adopted-identity-keyring';
 const virtualOscrypt = 'cindy:adopted-identity-oscrypt';
 const virtualAuthFetch = 'cindy:adopted-identity-auth-fetch';
+const virtualWs = 'cindy:adopted-identity-ws';
 const virtualCutover = 'cindy:adopted-identity-cutover';
 
 export function resolve(
@@ -25,6 +27,9 @@ export function resolve(
   context: nodeModule.ResolveHookContext,
   next: Parameters<nodeModule.ResolveHookSync>[2],
 ): ReturnType<nodeModule.ResolveHookSync> {
+  if (specifier === 'ws' && context.parentURL && context.parentURL.replace(/\.(?:js|mjs|ts)$/, '') === deviceLinkModule.replace(/\.ts$/, '')) {
+    return { url: virtualWs, shortCircuit: true };
+  }
   if (context.parentURL && specifier.startsWith('.')) {
     const requested = new URL(specifier, context.parentURL).href;
     const withoutExt = requested.replace(/\.(?:js|mjs|ts)$/, '');
@@ -114,6 +119,40 @@ export function load(
       `,
     };
   }
+  if (url === virtualWs) {
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        import { createRequire } from 'node:module';
+        const RealWebSocket = createRequire(${JSON.stringify(deviceLinkModule)})('ws');
+        export default class FixtureWebSocket extends RealWebSocket {
+          constructor(address, protocols, options) {
+            const raw = String(address);
+            const targetBase = process.env.CINDY_TEST_FAKE_SERVER_URL;
+            const rewritten = targetBase && raw.startsWith('wss://fixture.invalid')
+              ? targetBase.replace(/^http:/, 'ws:') + raw.slice('wss://fixture.invalid'.length)
+              : address;
+            if (typeof protocols === 'object' && protocols !== null && !Array.isArray(protocols) && options === undefined) {
+              const cleaned = { ...protocols };
+              if (rewritten !== address) {
+                delete cleaned.agent;
+                delete cleaned.lookup;
+              }
+              super(rewritten, cleaned);
+            } else {
+              const cleaned = options && typeof options === 'object' ? { ...options } : options;
+              if (rewritten !== address && cleaned && typeof cleaned === 'object') {
+                delete cleaned.agent;
+                delete cleaned.lookup;
+              }
+              super(rewritten, protocols, cleaned);
+            }
+          }
+        }
+      `,
+    };
+  }
   if (url === virtualCutover) {
     return {
       format: 'module',
@@ -148,6 +187,7 @@ export function load(
           });
           return {
             admission: occupancy.admission,
+            runtimeAdmission: occupancy.admission ?? occupancy.attachedAdmission,
             signal: undefined,
             clientRegistry(directory) { return directory; },
             async listen() { return () => {}; },
