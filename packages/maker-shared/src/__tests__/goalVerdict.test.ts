@@ -73,7 +73,15 @@ describe('stripStrictGoalVerdictBlock', () => {
     ['goal_setup only as a value', '{"column":"goal_setup","enabled":false}'],
     ['verdict words inside the reason of an invalid status', '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}'],
     ['valid verdict text inside an ordinary value', '{"note":"\\"goal_setup\\":true"}'],
+    ['an escaped quote inside a property name ending with goal_status', '{"not_\\"goal_status":"complete"}'],
+    ['an escaped quote inside a property name ending with goal_setup', '{"not_\\"goal_setup":true}'],
+    ['a triple-backslash escaped quote before goal_status', '{"not_\\\\\\"goal_status":"complete"}'],
+    ['non-JSON trailing brace text containing a raw verdict substring', '{"goal_setup":true_ish}'],
   ];
+
+  it.each(invalidPayloads)('preserves %s alone', (_name, payload) => {
+    expect(stripStrictGoalVerdictBlock(payload)).toBe(payload);
+  });
 
   it.each(invalidPayloads)('preserves %s with preceding prose', (_name, payload) => {
     const content = `Visible answer.\n${payload}`;
@@ -96,6 +104,22 @@ describe('stripStrictGoalVerdictBlock', () => {
     expect(stripStrictGoalVerdictBlock(`Visible answer.\n\n\`\`\`json\n${payload}\n\`\`\``)).toBe('Visible answer.');
   });
 
+  const malformedVerdictPayloads: Array<[string, string]> = [
+    ['unescaped quotes inside reason', '{"goal_status":"complete","reason":"已完成"登录"功能"}'],
+    ['raw newline and tab inside reason', '{"goal_status":"complete","reason":"line1\nline2\tok"}'],
+    ['a trailing comma', '{"goal_status":"complete","reason":"ok",}'],
+    ['an invalid backslash escape inside reason', String.raw`{"goal_status":"complete","reason":"C:\dir"}`],
+    ['malformed goal_setup with unescaped quotes and trailing comma', '{"goal_setup":true,"note":"已完成"设置"步骤",}'],
+  ];
+
+  it.each(malformedVerdictPayloads)('still strips a bare verdict block with %s', (_name, payload) => {
+    expect(stripStrictGoalVerdictBlock(`Hi.\n${payload}`)).toBe('Hi.');
+  });
+
+  it.each(malformedVerdictPayloads)('still strips a fenced verdict block with %s', (_name, payload) => {
+    expect(stripStrictGoalVerdictBlock(`Hi.\n\n\`\`\`json\n${payload}\n\`\`\``)).toBe('Hi.');
+  });
+
   it('strips jsonc fences, whitespace and newlines around colons, reordered keys and backticks in reason', () => {
     expect(
       stripStrictGoalVerdictBlock('Done.\n\n```jsonc\n{"goal_status"\n:\n"complete","reason":"ok"}\n```'),
@@ -108,6 +132,12 @@ describe('stripStrictGoalVerdictBlock', () => {
     ).toBe('Done.');
     expect(
       stripStrictGoalVerdictBlock('Done.\n\n```json\n{"goal_setup": true, "ready": true}\n```'),
+    ).toBe('Done.');
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n{"note":"trail\\\\","goal_status":"complete"}'),
+    ).toBe('Done.');
+    expect(
+      stripStrictGoalVerdictBlock('Done.\n{"note":"trail\\\\","goal_setup":true}'),
     ).toBe('Done.');
   });
 

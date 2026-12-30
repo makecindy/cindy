@@ -1,5 +1,5 @@
 const FENCE_OPEN_SUFFIX = /```(?:json|jsonc)?$/i;
-const STRICT_GOAL_VERDICT_KEY = /"goal_status"\s*:\s*"(?:complete|continue|blocked|waiting)"|"goal_setup"\s*:\s*true/;
+const STRICT_GOAL_VERDICT_KEY = /(?:^|[^\\])(?:"goal_status"\s*:\s*"(?:complete|continue|blocked|waiting)"|"goal_setup"\s*:\s*true\b)/;
 
 function hasGoalVerdictKey(inner: string): boolean {
   const lower = inner.toLowerCase();

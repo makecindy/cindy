@@ -185,6 +185,9 @@ describe('sessionMessageDisplayText', () => {
       '{"goal_setup":"ready"}',
       'Payload:\n{"goal_status":"draft","count":2}',
       '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}',
+      '{"not_\\"goal_status":"complete"}',
+      '{"not_\\"goal_setup":true}',
+      '{"goal_setup":true_ish}',
     ];
     for (const content of preserved) {
       for (const format of ['display', 'markdown'] as const) {
@@ -201,6 +204,18 @@ describe('sessionMessageDisplayText', () => {
       const content = `Done.\n{\"goal_status\":\"${status}\",\"reason\":\"ok\"}`;
       expect(sessionMessageDisplayText(message({ role: 'assistant', content }))).toBe('Done.');
       expect(sessionMessageDisplayText(message({ role: 'assistant', content }), 'markdown')).toBe('Done.');
+    }
+    const malformedVerdicts = [
+      '{"goal_status":"complete","reason":"已完成"登录"功能"}',
+      '{"goal_status":"complete","reason":"line1\nline2\tok"}',
+      '{"goal_status":"complete","reason":"ok",}',
+      String.raw`{"goal_status":"complete","reason":"C:\dir"}`,
+    ];
+    for (const payload of malformedVerdicts) {
+      for (const content of [`Hi.\n${payload}`, `Hi.\n\n\`\`\`json\n${payload}\n\`\`\``]) {
+        expect(sessionMessageDisplayText(message({ role: 'assistant', content }))).toBe('Hi.');
+        expect(sessionMessageDisplayText(message({ role: 'assistant', content }), 'markdown')).toBe('Hi.');
+      }
     }
     const backticks = 'Done.\n\n```json\n{"goal_status":"complete","reason":"Use ``` fences."}\n```';
     expect(sessionMessageDisplayText(message({ role: 'assistant', content: backticks }))).toBe('Done.');
