@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -22,6 +23,7 @@ import {
 import { createLogger } from '../logger.js';
 import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
 import {
@@ -140,6 +142,8 @@ type DataChangedPayload = {
 export class VoiceInputDataStore {
   private state: StoredVoiceInputData | null = null;
   private stateOwnerId: string | null = null;
+  private hadReadFailure = false;
+  private lastLoggedFailureKind: 'read-error' | 'corrupt-json' | 'corrupt-root' | null = null;
   private readonly shortcutListeners = new Set<() => void>();
 
   subscribeShortcut(listener: () => void): () => void {
@@ -153,6 +157,11 @@ export class VoiceInputDataStore {
 
   getSettings(): VoiceInputSettings {
     return this.getSnapshot().settings;
+  }
+
+  isDataAvailable(): boolean {
+    this.load();
+    return this.state !== null;
   }
 
   getLoadedShortcut(): VoiceInputSettings['shortcut'] {
@@ -171,9 +180,9 @@ export class VoiceInputDataStore {
   }
 
   getHistoryForRefinement(): VoiceInputHistoryEntry[] {
-    const current = this.load();
+    const current = this.load(false);
     const compacted = compactVoiceInputHistoryIfNeeded(current.history);
-    if (compacted !== current.history) {
+    if (this.state !== null && compacted !== current.history) {
       this.replaceState({
         ...current,
         history: compacted,
@@ -192,13 +201,13 @@ export class VoiceInputDataStore {
   observeShortcut(listener: (shortcut: VoiceInputSettings['shortcut']) => void): () => void {
     const refreshOwner = () => listener(this.load().settings.shortcut);
     refreshOwner();
-    const unsubscribeSettings = this.onSettingsUpdated((_before, after) => listener(after.shortcut));
+    const unsubscribeShortcut = this.subscribeShortcut(refreshOwner);
     const unsubscribeOwner = onAppSessionStable(refreshOwner);
-    return () => { unsubscribeSettings(); unsubscribeOwner(); };
+    return () => { unsubscribeShortcut(); unsubscribeOwner(); };
   }
 
   updateSettings(patch: unknown): VoiceInputSettings {
-    const current = this.load();
+    const current = this.load(true);
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     const normalizationOptions = getVoiceInputNormalizationOptions();
     const nextSettings = normalizeVoiceInputSettings({
@@ -246,7 +255,7 @@ export class VoiceInputDataStore {
   importManualDictionaryEntries(
     entries: Array<string | { text: string; aliases?: string[] }>,
   ): VoiceInputSettings {
-    const existingEntries = this.load().settings.dictionaryEntries;
+    const existingEntries = this.load(true).settings.dictionaryEntries;
     const existingKeys = new Set(existingEntries.map((entry) => dictionaryTermKey(entry.text)));
     let remainingBudget = Math.max(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES - existingEntries.length);
     const normalizedItems: Array<{ text: string; aliases: string[] }> = [];
@@ -374,7 +383,7 @@ export class VoiceInputDataStore {
     settings: VoiceInputSettings;
     newAutomaticEntries: Array<Pick<VoiceInputDictionaryEntry, 'id' | 'text'>>;
   } {
-    const current = this.load();
+    const current = this.load(true);
     if (!current.settings.refinementEnabled || !current.settings.autoDictionaryEnabled) {
       return { settings: cloneSettings(current.settings), newAutomaticEntries: [] };
     }
@@ -413,6 +422,7 @@ export class VoiceInputDataStore {
   }
 
   mergeRemoteDictionaryState(remote: unknown): boolean {
+    this.assertDataFileReadableForWrite();
     const rollbackPoint = voiceDictionarySyncStore.snapshotForRollback();
     try {
       const materialized = voiceDictionarySyncStore.mergeRemote(remote);
@@ -433,6 +443,7 @@ export class VoiceInputDataStore {
         new Error('dictionary sync state was written by a newer client; upgrade to edit the dictionary'),
       );
     }
+    this.assertDataFileReadableForWrite();
     const rollbackPoint = voiceDictionarySyncStore.snapshotForRollback();
     try {
       const materialized = voiceDictionarySyncStore.mutate(apply);
@@ -445,7 +456,7 @@ export class VoiceInputDataStore {
   }
 
   private commitMaterializedDictionary(materialized: MaterializedDictionary): VoiceInputSettings {
-    const current = this.load();
+    const current = this.load(true);
     const nextSettings = normalizeVoiceInputSettings(
       { ...current.settings, ...projectMaterializedDictionary(materialized) },
       process.platform,
@@ -461,7 +472,7 @@ export class VoiceInputDataStore {
   recordHistory(text: string): string | null {
     const normalizedText = text.trim();
     if (!normalizedText) return null;
-    const current = this.load();
+    const current = this.load(true);
     const duplicate = current.history.find((entry) => entry.text === normalizedText);
     if (duplicate) return duplicate.id;
     const entry = createVoiceInputHistoryEntry(normalizedText);
@@ -477,7 +488,7 @@ export class VoiceInputDataStore {
   updateHistoryEntry(id: string, text: string, rawText?: string): void {
     const normalizedText = text.trim();
     if (!id || !normalizedText) return;
-    const current = this.load();
+    const current = this.load(true);
     const entry = current.history.find((candidate) => candidate.id === id);
     if (!entry) return;
     const normalizedRaw = typeof rawText === 'string' && rawText.trim()
@@ -500,7 +511,7 @@ export class VoiceInputDataStore {
   }
 
   deleteHistoryEntry(id: string): void {
-    const current = this.load();
+    const current = this.load(true);
     const history = current.history.filter((entry) => entry.id !== id);
     if (history.length === current.history.length) return;
     this.replaceState({
@@ -510,7 +521,7 @@ export class VoiceInputDataStore {
   }
 
   migrateLegacyRendererStorage(payload: LegacyRendererDataPayload | undefined): VoiceInputDataSnapshot {
-    const current = this.load();
+    const current = this.load(true);
     if (current.legacyRendererStorageMigrated) return this.getSnapshot();
     let settings = current.settings;
     let history = current.history;
@@ -622,63 +633,199 @@ export class VoiceInputDataStore {
     }
   }
 
-  private load(): StoredVoiceInputData {
-    const ownerId = getActiveAppSession().dataOwnerId;
-    if (this.state && this.stateOwnerId !== ownerId) this.state = null;
-    this.stateOwnerId = ownerId;
-    if (this.state) return this.state;
-    const filePath = getDataFilePath();
-    const normalizationOptions = getVoiceInputNormalizationOptions();
+  private warnReadFailureOnce(
+    kind: 'read-error' | 'corrupt-json' | 'corrupt-root',
+    message: string,
+    meta?: Record<string, unknown>,
+  ): void {
+    if (this.lastLoggedFailureKind === kind) return;
+    this.lastLoggedFailureKind = kind;
+    if (meta) {
+      log.warn(message, meta);
+    } else {
+      log.warn(message);
+    }
+  }
+
+  private findMatchingCorruptBackup(filePath: string, corruptBytes: Buffer): string | null {
+    const dir = path.dirname(filePath);
+    const prefix = `${path.basename(filePath)}.corrupt-`;
     try {
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      const parsed = JSON.parse(raw) as unknown;
-      const snapshot = normalizeVoiceInputDataSnapshot(
-        parsed,
-        process.platform,
-        normalizationOptions,
-      );
-      const stampedOnDisk = isRecord(parsed) && parsed.dictionarySyncInitialized === true;
-      const x11ShortcutMigratedOnDisk =
-        isRecord(parsed) && parsed.linuxX11DefaultShortcutMigrated === true;
-      const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
-        snapshot.settings,
-        x11ShortcutMigratedOnDisk,
-        process.platform,
-        normalizationOptions,
-      );
-      this.state = {
-        version: 1,
-        legacyRendererStorageMigrated: isRecord(parsed) && parsed.legacyRendererStorageMigrated === true,
-        dictionarySyncInitialized: stampedOnDisk,
-        ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
-        ...snapshot,
-        settings: shortcutMigration.settings,
-      };
-      const hydrated = this.hydrateDictionaryFromSyncState(this.state);
-      this.state = hydrated;
-      const needsSyncStampSave = Boolean(hydrated.dictionarySyncInitialized && !stampedOnDisk);
-      const needsX11ShortcutStampSave = Boolean(
-        hydrated.linuxX11DefaultShortcutMigrated && !x11ShortcutMigratedOnDisk,
-      );
-      if (needsSyncStampSave || needsX11ShortcutStampSave) {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith(prefix) || name.endsWith('.tmp') || name.endsWith('.bak')) continue;
+        const candidate = path.join(dir, name);
         try {
-          this.save(hydrated);
-        } catch (saveError) {
-          if (needsSyncStampSave) throw saveError;
-          log.warn('linux x11 default shortcut migration persist failed, keeping in-memory state', {
-            error: saveError instanceof Error ? saveError.message : String(saveError),
-          });
+          if (fs.readFileSync(candidate).equals(corruptBytes)) return candidate;
+        } catch {
+          continue;
         }
       }
-      return this.state;
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private notifyRecoveredFromReadFailure(state: StoredVoiceInputData): void {
+    this.hadReadFailure = false;
+    this.shortcutListeners.forEach((listener) => listener());
+    broadcastVoiceInputDataChanged({
+      settings: state.settings,
+      history: state.history,
+    });
+    if (state.settings.dictionarySyncEnabled) notifyDictionaryChanged({ immediate: true });
+  }
+
+  private recoverCorruptFileForWrite(
+    filePath: string,
+    normalizationOptions: VoiceInputNormalizationOptions | undefined,
+  ): StoredVoiceInputData {
+    const bakPath = `${filePath}.bak`;
+    const primaryExists = fs.existsSync(filePath);
+    const bakExists = fs.existsSync(bakPath);
+    if (!primaryExists && !bakExists) {
+      throw new VoiceInputDataStoreWriteError(
+        new Error('corrupt voice input data file missing before backup'),
+      );
+    }
+    const sourcePath = primaryExists ? filePath : bakPath;
+    let aside: string;
+    try {
+      const corruptBytes = fs.readFileSync(sourcePath);
+      const existingBackup = this.findMatchingCorruptBackup(filePath, corruptBytes);
+      if (existingBackup) {
+        aside = existingBackup;
+      } else {
+        const baseAside = `${filePath}.corrupt-${Date.now()}`;
+        aside = fs.existsSync(baseAside)
+          ? `${baseAside}-${crypto.randomUUID().slice(0, 8)}`
+          : baseAside;
+        const tmpAside = `${aside}.tmp`;
+        try {
+          fs.writeFileSync(tmpAside, corruptBytes, { flush: true });
+          fs.renameSync(tmpAside, aside);
+        } catch (copyError) {
+          try {
+            fs.rmSync(tmpAside, { force: true });
+          } catch (cleanupError) {
+            log.warn('voice input corrupt backup temp file cleanup failed', {
+              code: (cleanupError as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+            });
+          }
+          throw copyError;
+        }
+      }
     } catch (error) {
-      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
-      if (!missing) {
-        log.warn('voice input data read failed, using defaults', {
-          error: error instanceof Error ? error.message : String(error),
+      log.warn('voice input corrupt file backup failed, refusing to overwrite', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
+      throw new VoiceInputDataStoreWriteError(error);
+    }
+    const rebuilt = this.projectDictionaryWithoutReconcile({
+      version: 1,
+      settings: createConservativeFallbackSettings(normalizationOptions),
+      history: [],
+    });
+    this.save(rebuilt);
+    if (bakExists) {
+      try {
+        if (primaryExists) {
+          const asideBak = `${aside}.bak`;
+          if (!fs.existsSync(asideBak)) {
+            fs.renameSync(bakPath, asideBak);
+          } else {
+            fs.rmSync(bakPath, { force: true });
+          }
+        } else {
+          fs.rmSync(bakPath, { force: true });
+        }
+      } catch (bakError) {
+        log.warn('voice input corrupt .bak cleanup failed after rebuild', {
+          code: (bakError as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
         });
       }
-      this.state = {
+    }
+    log.warn('voice input data file was corrupt; backed up and rebuilt', {
+      backupFile: path.basename(aside),
+    });
+    this.state = rebuilt;
+    this.lastLoggedFailureKind = null;
+    this.hadReadFailure = true;
+    return this.state;
+  }
+
+  private syncOwnerCacheState(): void {
+    const ownerId = getActiveAppSession().dataOwnerId;
+    if (this.stateOwnerId !== ownerId) {
+      this.state = null;
+      this.hadReadFailure = false;
+      this.lastLoggedFailureKind = null;
+    }
+    this.stateOwnerId = ownerId;
+  }
+
+  private assertDataFileReadableForWrite(): void {
+    this.syncOwnerCacheState();
+    if (this.state) return;
+    const filePath = getDataFilePath();
+    let raw: string | null;
+    try {
+      raw = readAtomicFileSync(filePath, { repair: false });
+    } catch (error) {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('read-error', 'voice input data read failed, refusing to overwrite', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
+      throw new VoiceInputDataStoreWriteError(error);
+    }
+    if (raw === null) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('corrupt-json', 'voice input data file is corrupt (invalid JSON)');
+      this.recoverCorruptFileForWrite(filePath, getVoiceInputNormalizationOptions());
+      return;
+    }
+    if (!isSettingsRecord(parsed)) {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('corrupt-root', 'voice input data file is corrupt (root must be an object)');
+      this.recoverCorruptFileForWrite(filePath, getVoiceInputNormalizationOptions());
+    }
+  }
+
+  private load(forWrite = false): StoredVoiceInputData {
+    this.syncOwnerCacheState();
+    if (this.state) {
+      if (!forWrite && this.hadReadFailure) {
+        this.notifyRecoveredFromReadFailure(this.state);
+      }
+      return this.state;
+    }
+    const filePath = getDataFilePath();
+    const normalizationOptions = getVoiceInputNormalizationOptions();
+    const conservativeFallback = (): StoredVoiceInputData =>
+      this.projectDictionaryWithoutReconcile({
+        version: 1,
+        settings: createConservativeFallbackSettings(normalizationOptions),
+        history: [],
+      });
+
+    let raw: string | null;
+    try {
+      raw = readAtomicFileSync(filePath, { repair: false });
+    } catch (error) {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('read-error', 'voice input data read failed, refusing to overwrite', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
+      if (forWrite) throw new VoiceInputDataStoreWriteError(error);
+      return conservativeFallback();
+    }
+
+    if (raw === null) {
+      const initial: StoredVoiceInputData = {
         version: 1,
         settings: getDefaultVoiceInputSettings(
           process.platform,
@@ -688,10 +835,82 @@ export class VoiceInputDataStore {
         history: [],
       };
       this.state = this.hasSyncedDictionary()
-        ? this.projectDictionaryWithoutReconcile(this.state)
-        : this.hydrateDictionaryFromSyncState(this.state);
+        ? this.projectDictionaryWithoutReconcile(initial)
+        : this.hydrateDictionaryFromSyncState(initial);
+      this.lastLoggedFailureKind = null;
+      if (this.hadReadFailure && !forWrite) {
+        this.notifyRecoveredFromReadFailure(this.state);
+      }
       return this.state;
     }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('corrupt-json', 'voice input data file is corrupt (invalid JSON)');
+      if (forWrite) {
+        return this.recoverCorruptFileForWrite(filePath, normalizationOptions);
+      }
+      return conservativeFallback();
+    }
+
+    if (!isSettingsRecord(parsed)) {
+      this.hadReadFailure = true;
+      this.warnReadFailureOnce('corrupt-root', 'voice input data file is corrupt (root must be an object)');
+      if (forWrite) {
+        return this.recoverCorruptFileForWrite(filePath, normalizationOptions);
+      }
+      return conservativeFallback();
+    }
+
+    const snapshot = normalizeVoiceInputDataSnapshot(
+      parsed,
+      process.platform,
+      normalizationOptions,
+    );
+    const stampedOnDisk = parsed.dictionarySyncInitialized === true;
+    const x11ShortcutMigratedOnDisk = parsed.linuxX11DefaultShortcutMigrated === true;
+    const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
+      snapshot.settings,
+      x11ShortcutMigratedOnDisk,
+      process.platform,
+      normalizationOptions,
+    );
+    const loaded: StoredVoiceInputData = {
+      version: 1,
+      legacyRendererStorageMigrated: parsed.legacyRendererStorageMigrated === true,
+      dictionarySyncInitialized: stampedOnDisk,
+      ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
+      ...snapshot,
+      settings: shortcutMigration.settings,
+    };
+    const hydrated = this.hydrateDictionaryFromSyncState(loaded);
+    this.state = hydrated;
+    this.lastLoggedFailureKind = null;
+    const needsSyncStampSave = Boolean(hydrated.dictionarySyncInitialized && !stampedOnDisk);
+    const needsX11ShortcutStampSave = Boolean(
+      hydrated.linuxX11DefaultShortcutMigrated && !x11ShortcutMigratedOnDisk,
+    );
+    if (needsSyncStampSave || needsX11ShortcutStampSave) {
+      try {
+        this.save(hydrated);
+      } catch (saveError) {
+        log.warn(
+          needsSyncStampSave
+            ? 'voice input dictionary sync stamp persist failed, keeping loaded state'
+            : 'linux x11 default shortcut migration persist failed, keeping in-memory state',
+          {
+            error: saveError instanceof Error ? saveError.message : String(saveError),
+          },
+        );
+      }
+    }
+    if (this.hadReadFailure && !forWrite) {
+      this.notifyRecoveredFromReadFailure(this.state);
+    }
+    return this.state;
   }
 
   private hydrateDictionaryFromSyncState(state: StoredVoiceInputData): StoredVoiceInputData {
@@ -758,13 +977,21 @@ export class VoiceInputDataStore {
       history: compactVoiceInputHistoryIfNeeded(normalizeVoiceInputHistory(next.history)),
     };
     this.save(normalizedState);
+    const recoveredFromReadFailure = this.hadReadFailure;
     const shortcutChanged = JSON.stringify(this.state?.settings.shortcut) !== JSON.stringify(normalizedState.settings.shortcut);
     this.state = normalizedState;
-    if (shortcutChanged) this.shortcutListeners.forEach((listener) => listener());
+    this.hadReadFailure = false;
+    this.lastLoggedFailureKind = null;
+    if (shortcutChanged || recoveredFromReadFailure) {
+      this.shortcutListeners.forEach((listener) => listener());
+    }
     broadcastVoiceInputDataChanged({
       settings: normalizedState.settings,
       history: normalizedState.history,
     });
+    if (recoveredFromReadFailure && normalizedState.settings.dictionarySyncEnabled) {
+      notifyDictionaryChanged({ immediate: true });
+    }
   }
 
   private save(state: StoredVoiceInputData): void {
@@ -1072,6 +1299,20 @@ function voiceInputDataStoreIpcErrorResult(error: unknown): VoiceInputSyncErrorR
     return { ok: false, code: 'INTERNAL', message: error.message };
   }
   throw error;
+}
+
+function createConservativeFallbackSettings(
+  normalizationOptions: VoiceInputNormalizationOptions | undefined,
+): VoiceInputSettings {
+  return {
+    ...getDefaultVoiceInputSettings(process.platform, undefined, normalizationOptions),
+    refinementEnabled: false,
+    autoDictionaryEnabled: false,
+    dictionarySyncEnabled: false,
+    dictionarySyncEnabledOverride: false,
+    offlineAsrEnabled: true,
+    offlineAsrAlwaysLocal: true,
+  };
 }
 
 function getDataFilePath(): string {

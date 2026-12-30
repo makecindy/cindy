@@ -11,12 +11,14 @@ vi.mock('../../logger.js', () => ({
 }));
 
 const syncEnabled = { value: true };
+const dataAvailable = { value: true };
 const mergeRemoteDictionaryState = vi.fn<(remote: unknown) => boolean>(() => true);
 const importManualDictionaryEntries = vi.fn();
 const editDictionaryEntry = vi.fn();
 const deleteDictionaryEntries = vi.fn();
 vi.mock('../VoiceInputDataStore.js', () => ({
   voiceInputDataStore: {
+    isDataAvailable: () => dataAvailable.value,
     getSettings: () => ({
       dictionarySyncEnabled: syncEnabled.value,
       dictionaryEntries: materialized.entries,
@@ -75,6 +77,7 @@ const onlineMobiles: string[] = [];
 
 beforeEach(() => {
   syncEnabled.value = true;
+  dataAvailable.value = true;
   sendState.mockClear();
   sendMobileSnapshot.mockClear();
   mergeRemoteDictionaryState.mockClear();
@@ -181,6 +184,16 @@ describe('出站', () => {
       'phone-1',
       expect.objectContaining({ ok: true, entries: [] }),
     );
+  });
+
+  it('本机语音数据读不出时不给手机推空词典，主动拉取也返回失败', () => {
+    dataAvailable.value = false;
+    syncEnabled.value = false;
+    onlineMobiles.push('phone-a');
+    handleMobilePeerOnline('phone-a');
+    broadcastDictionaryNow();
+    expect(sendMobileSnapshot).not.toHaveBeenCalled();
+    expect(() => buildMobileDictionarySnapshot()).toThrow(/unavailable/);
   });
 
   it('立即广播会同时刷新所有在线手机', () => {
