@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
@@ -55,7 +56,6 @@ import {
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
-import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -104,7 +104,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
-import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -112,9 +112,9 @@ import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
-import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, messagesAreOrdered, orderMessages, messageFitsOrderedList, tailOrderKeepsListOrdered } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
-import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
+import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
 import {
   projectSessionWithOfflineInboxIntent,
@@ -162,6 +162,17 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+
+function noteModelEffortSnapshot(
+  incoming: RemoteSession,
+  local: RemoteSession,
+  pendingFields: readonly string[],
+): void {
+  if (!pendingFields.includes('model') || pendingFields.includes('effort')) return;
+  if (incoming.effort !== local.effort || (incoming.model === local.model && typeof incoming.effort === 'string')) {
+    sessionMetaWriteGuard.advanceSnapshotFences(incoming.id, ['modelEffortSnapshot']);
+  }
+}
 
 export function resolveSessionWriteDevices(
   sessionId: string,
@@ -737,6 +748,7 @@ function interactionsByRequestId(list: readonly PendingInteraction[]): Map<strin
   return byId;
 }
 const inputProjections = new Map<string, InputProjection>();
+const inputProjectionSubs = new Map<string, Set<(projection: InputProjection) => void>>();
 const pendingTitlePreview = new Map<string, string>();
 const inputProjectionAuthorityEpochs = new Map<string, number>();
 let nextInputProjectionAuthorityEpoch = 0;
@@ -857,7 +869,7 @@ function oldestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let oldest: string | undefined;
   for (const item of list) {
     if (!item.createdAt) continue;
-    if (oldest === undefined || item.createdAt.localeCompare(oldest) < 0) oldest = item.createdAt;
+    if (oldest === undefined || compareCreatedAt(item.createdAt, oldest) < 0) oldest = item.createdAt;
   }
   return oldest;
 }
@@ -866,7 +878,7 @@ function newestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let newest: string | undefined;
   for (const item of list) {
     if (!item.createdAt) continue;
-    if (newest === undefined || item.createdAt.localeCompare(newest) > 0) newest = item.createdAt;
+    if (newest === undefined || compareCreatedAt(item.createdAt, newest) > 0) newest = item.createdAt;
   }
   return newest;
 }
@@ -1119,6 +1131,7 @@ const messageListBudgetStatsCache = new WeakMap<
 const sessionLastAccessOrder = new Map<string, number>();
 let nextSessionAccessOrder = 0;
 const sessionsOpenedInDetail = new Set<string>();
+const orderedMessageLists = new WeakSet<readonly RemoteMessage[]>();
 const messageStructureTokens = new WeakMap<readonly RemoteMessage[], object>();
 const messageStructureChangedIndexes = new WeakMap<
   readonly RemoteMessage[],
@@ -1974,6 +1987,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'lastActivityAt',
   'activeTurnStartedAt',
   'interruptedTurnStartedAt',
+  'interruptedAwaitingAnswerAt',
   'lastTurnEndedAt',
   'clearedAt',
   'sdkSessionId',
@@ -2193,7 +2207,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-function publishHomeList(): void {
+const publishHomeList = timedStallWork('store_notify', function (): void {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2204,7 +2218,7 @@ function publishHomeList(): void {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-}
+});
 
 function publishHomeListSoon(): void {
   homeListPublishTimer ??= setTimeout(publishHomeList,
@@ -2220,7 +2234,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-function emitNow(): void {
+const emitNow = timedStallWork('store_notify', function (): void {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2321,7 +2335,7 @@ function emitNow(): void {
     }
   }
   for (const sub of previewCallbacks) sub();
-}
+});
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -2476,6 +2490,11 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
   } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
     incoming.value = Math.max(known.value, incoming.value ?? 0);
   }
+  if (next.sessionId === sessionId && next.restoredQuestionClientIds === undefined && previous?.restoredQuestionClientIds
+    && (!known || !incoming || known.deviceId === incoming.deviceId)) {
+    next.restoredQuestionClientIds = previous.restoredQuestionClientIds;
+    if (previous.restoredQuestionBatch) next.restoredQuestionBatch = previous.restoredQuestionBatch;
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {
@@ -2493,6 +2512,7 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
     return false;
   }
   inputProjections.set(sessionId, next);
+  for (const sub of inputProjectionSubs.get(sessionId) ?? []) sub(next);
   if (next.pendingQueue.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
   emit();
   return true;
@@ -2813,8 +2833,45 @@ function preserveSessionRuntimeFields(
   return next;
 }
 
+function isOrderedMessageList(list: readonly RemoteMessage[]): boolean {
+  if (orderedMessageLists.has(list)) return true;
+  if (!messagesAreOrdered(list)) return false;
+  orderedMessageLists.add(list);
+  return true;
+}
+
+type MessageWriteOrder = 'sort' | 'keep' | 'keep-confirmed';
+
+function messageAppendOrder(base: readonly RemoteMessage[], message: RemoteMessage): MessageWriteOrder {
+  if (message.role === 'tool_use' || message.role === 'tool_result') {
+    return isOrderedMessageList(base) && messageFitsOrderedList(base, base.length, message) ? 'keep-confirmed' : 'sort';
+  }
+  if (base.length === 0) return 'keep';
+  const tailOrder = compareMessageOrder(base[base.length - 1], message);
+  if (tailOrder > 0) return 'sort';
+  return orderedMessageLists.has(base) && tailOrderKeepsListOrdered(tailOrder, message) ? 'keep-confirmed' : 'keep';
+}
+
+function messageReplacementOrder(
+  base: readonly RemoteMessage[],
+  index: number,
+  replacement: RemoteMessage,
+  preserveOrder: boolean,
+): MessageWriteOrder {
+  const replaced = base[index];
+  if (preserveOrder) {
+    return orderedMessageLists.has(base)
+      && replaced.createdAt === replacement.createdAt
+      && replaced.rowid === replacement.rowid ? 'keep-confirmed' : 'keep';
+  }
+  return replaced.role === 'assistant'
+    && replacement.role === 'assistant'
+    && isOrderedMessageList(base)
+    && messageFitsOrderedList(base, index, replacement) ? 'keep-confirmed' : 'sort';
+}
+
 function normalizeMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
-  return projectLargeSettledToolInputs([...list].sort(compareMessageOrder));
+  return projectLargeSettledToolInputs(orderMessages(list));
 }
 
 function messageKey(message: RemoteMessage): string {
@@ -3618,11 +3675,11 @@ function upsertMessage(
   }
   if (index < 0) {
     const base = clearOptimisticAsyncAnswerForReply(existing, message) ?? existing;
-    const canAppendFast = message.role !== 'tool_result'
-      && message.role !== 'tool_use'
-      && (base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0);
-    const committed = canAppendFast ? [...base, message] : normalizeMessages([...base, message]);
-    if (canAppendFast && base.length > 0) {
+    const order = messageAppendOrder(base, message);
+    const appended = order === 'sort' ? null : appendWithSettledToolInputs(base, message);
+    const committed = appended?.messages ?? normalizeMessages([...base, message]);
+    if (order === 'keep-confirmed') orderedMessageLists.add(committed);
+    if (appended && !appended.projected && base.length > 0) {
       inheritMessageListBudgetStatsOnAppend(base, committed, message);
     }
     messages.set(sessionId, committed);
@@ -3664,9 +3721,12 @@ function upsertMessage(
   const base = clearOptimisticAsyncAnswerForReply(existing, replacement) ?? existing;
   const next = base.slice();
   next[index] = replacement;
-  const committed = options.preserveOrderOnReplace ? next : normalizeMessages(next);
+  const order = messageReplacementOrder(base, index, replacement, options.preserveOrderOnReplace === true);
+  const keepsOrder = order !== 'sort';
+  const committed = keepsOrder ? next : normalizeMessages(next);
+  if (order === 'keep-confirmed') orderedMessageLists.add(committed);
   if (options.preserveStructureOnReplace) inheritMessageStructure(existing, committed, index);
-  if (options.preserveOrderOnReplace) {
+  if (keepsOrder) {
     inheritMessageIdentityIndex(existing, committed, index);
     inheritMessageListBudgetStats(existing, committed, index);
   }
@@ -4629,6 +4689,7 @@ export const remoteSessionStore = {
       if (pendingFields.length === 0) return [s];
       const local = existing?.sessions.find((row) => row.id === s.id);
       if (!local) return [];
+      noteModelEffortSnapshot(s, local, pendingFields);
       const overlay: Record<string, unknown> = {};
       for (const field of pendingFields) {
         const localValue = (local as unknown as Record<string, unknown>)[field];
@@ -4789,6 +4850,7 @@ export const remoteSessionStore = {
       if (!existing) {
         if (pendingFields.includes('status')) return;
       } else {
+        if (!preserveFields.includes('effort')) noteModelEffortSnapshot(stamped, existing, pendingFields);
         const overlay: Record<string, unknown> = {};
         for (const field of preserveFields) {
           overlay[field] = (existing as unknown as Record<string, unknown>)[field];
@@ -5169,6 +5231,7 @@ export const remoteSessionStore = {
       || existing?.phase === 'needs-interaction'
       || runStatus.isRunning
       || runStatus.sideTaskRunning
+      || this.getPendingInteractions(sessionId, deviceId).length > 0
     ) {
       return false;
     }
@@ -5234,6 +5297,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if ('effort' in patch) {
+        noteModelEffortSnapshot(patched, shard.sessions[idx], sessionPendingWrites.pendingFields(sessionId));
+      }
       if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
         && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
         && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
@@ -5308,6 +5374,7 @@ export const remoteSessionStore = {
     options: SessionMessageWriteOptions = {},
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
+    releaseRetainedHistory(sessionId);
     const textFlushed = flushPendingTextDelta(sessionId);
     const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
       .map(message => overlayLivePlanSnapshot(sessionId, message));
@@ -5387,6 +5454,7 @@ export const remoteSessionStore = {
         if (textFlushed || projectionSettled) emit();
         return false;
       }
+      releaseRetainedHistory(sessionId);
       const preserved = existing.filter((item) => messageKey(item).startsWith('mobile-system-'));
       const next = preserved.length > 0 ? preserved : [];
       if (!remoteMessageListsEqual(existing, next)) {
@@ -5409,6 +5477,7 @@ export const remoteSessionStore = {
       if (textFlushed || projectionSettled) emit();
       return false;
     }
+    releaseRetainedHistory(sessionId);
     const latestTailMessage = latestWindow[latestWindow.length - 1];
     const latestTailIsUser = latestTailMessage.role === 'user';
     const latestSendAt = latestUserSendAt(sessionId);
@@ -5443,10 +5512,10 @@ export const remoteSessionStore = {
     );
     for (const item of existing) {
       const createdAt = item.createdAt;
-      const isNewerThanLatestPage = createdAt.localeCompare(latestNewestCreatedAt) >= 0;
+      const isNewerThanLatestPage = compareCreatedAt(createdAt, latestNewestCreatedAt) >= 0;
       const isVerifiedContiguous = joinedCoverage !== undefined
-        && createdAt.localeCompare(joinedCoverage.since) >= 0;
-      const isOlderLoadedPage = createdAt.localeCompare(latestOldestCreatedAt) < 0
+        && compareCreatedAt(createdAt, joinedCoverage.since) >= 0;
+      const isOlderLoadedPage = compareCreatedAt(createdAt, latestOldestCreatedAt) < 0
         && (isVerifiedContiguous || keepUnverifiedOlderPages);
       const isLocalSystemCard = messageKey(item).startsWith('mobile-system-');
       const isPendingLiveAssistant = isPendingLiveAssistantMessage(sessionId, item);
@@ -6009,6 +6078,34 @@ export const remoteSessionStore = {
     commitInputProjection(sessionId, next);
   },
 
+  withdrawInputProjectionClientId(
+    sessionId: string,
+    clientId: string,
+    options: { deviceId?: string } = {},
+  ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.deviceId)) return false;
+    const current = inputProjections.get(sessionId);
+    if (!current) return false;
+    const pendingQueue = current.pendingQueue.filter((item) => item.clientId !== clientId);
+    const unsentInputs = current.unsentInputs?.filter(({ item }) => item.clientId !== clientId);
+    const removedUnsent = unsentInputs?.length !== current.unsentInputs?.length;
+    const alreadyWithdrawn = current.withdrawnQueueClientIds?.includes(clientId) === true;
+    if (pendingQueue.length === current.pendingQueue.length && !removedUnsent && alreadyWithdrawn) return false;
+    const withdrawnQueueClientIds = alreadyWithdrawn
+      ? current.withdrawnQueueClientIds
+      : [...(current.withdrawnQueueClientIds ?? []), clientId];
+    const { queueReceipt: _queueReceipt, unsentInputs: _unsentInputs, ...rest } = current;
+    bumpInputProjectionAuthorityEpoch(sessionId);
+    commitInputProjection(sessionId, {
+      ...rest,
+      ...(rest.clearBoundary ? { clearBoundary: { ...rest.clearBoundary } } : {}),
+      pendingQueue,
+      ...(unsentInputs?.length ? { unsentInputs } : {}),
+      withdrawnQueueClientIds,
+    });
+    return true;
+  },
+
   captureInputProjectionAuthorityEpoch(sessionId: string): number {
     return inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
   },
@@ -6138,7 +6235,6 @@ export const remoteSessionStore = {
       activityAttention: unknown;
       activityLastActivityAtMs: unknown;
       activityStartedAtMs: unknown;
-      activityAutoRunStartedAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -6153,13 +6249,12 @@ export const remoteSessionStore = {
           activityAttention: item.activityAttention,
           activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
           activityStartedAtMs: item.activityStartedAtMs,
-          activityAutoRunStartedAtMs: item.activityAutoRunStartedAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs, activityAutoRunStartedAtMs }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -6176,9 +6271,7 @@ export const remoteSessionStore = {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
           suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
-          const autoRunStartedAtMs = activityPhase === 'running' ? parseAutoRunStartedAt(activityAutoRunStartedAtMs) : undefined;
           const activityChanged = writeSessionLiveActivity(sessionId, {
-            ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
@@ -6366,6 +6459,8 @@ export const remoteSessionStore = {
     const next = existing.filter((item) => item.request.requestId !== requestId
       || !isInteractionResolveSuppressed(sessionId, item));
     if (next.length === existing.length) return;
+    const reads = pendingInteractionReads.get(sessionId);
+    if (reads) reads.version = {};
     setPendingInteractionState(sessionId, next);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     emit();
@@ -6752,10 +6847,8 @@ export const remoteSessionStore = {
     changed = releaseInboxSignals(sessionId) || changed;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
-      const autoRunStartedAtMs = phase === 'running' ? parseAutoRunStartedAt(payload.autoRunStartedAtMs) : undefined;
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
-        ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
         sessionId,
         phase,
         compactDetail,
@@ -6766,12 +6859,14 @@ export const remoteSessionStore = {
       changed = writeSessionLiveActivity(sessionId, next) || changed;
       bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
-      changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
-        ...current,
-        isRunning: true,
-        sideTaskRunning: current.sideTaskRunning,
-        startedAt: current.startedAt ?? Date.now(),
-      })) || changed;
+      changed = writeSessionRunStatus(sessionId, phase === 'needs-interaction' && payload.isTurnRunning === false
+        ? { ...current, isRunning: false }
+        : clearLiveGenerationOnWideRunStart(current, {
+          ...current,
+          isRunning: true,
+          sideTaskRunning: current.sideTaskRunning,
+          startedAt: current.startedAt ?? Date.now(),
+        })) || changed;
       if (phase === 'needs-interaction') {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       }
@@ -7835,6 +7930,16 @@ export const remoteSessionStore = {
     return () => {
       listeners.delete(cb);
       if (listeners.size === 0) sessionRunningSubs.delete(sessionId);
+    };
+  },
+
+  subscribeInputProjection(sessionId: string, cb: (projection: InputProjection) => void): () => void {
+    const existing = inputProjectionSubs.get(sessionId) ?? new Set<(projection: InputProjection) => void>();
+    existing.add(cb);
+    inputProjectionSubs.set(sessionId, existing);
+    return () => {
+      existing.delete(cb);
+      if (existing.size === 0 && inputProjectionSubs.get(sessionId) === existing) inputProjectionSubs.delete(sessionId);
     };
   },
 

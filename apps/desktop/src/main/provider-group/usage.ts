@@ -340,7 +340,11 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -371,6 +375,37 @@ function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShar
     : null;
 }
 
+function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model: string | null | undefined, now: number) {
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  const limit = accountUsageLimitFromWindows([
+    ...account.windows.map(window => ({ usedPercent: window.usedPercent,
+      resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
+    ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
+  ], now);
+  const state = quotaWindowsScheduleState(account.windows, now);
+  const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
+  const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
+  return {
+    state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit },
+    scopedAvailable: !scoped || (scopedLeft ?? 0) > 0,
+  };
+}
+
+export function sharedClaudeQuotaAvailableSince(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, reportedAt: number,
+): boolean {
+  const snapshot = providerGroupShareQuotaSnapshot(raw, now);
+  if (snapshot?.providerKind !== 'claude' || !claudeModelFamily(model)) return false;
+  return [snapshot, ...(snapshot.otherAccounts ?? [])].some(account => {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) return false;
+    const hasWindow = (duration: number) => account.windows.some(w => w.windowMs === duration
+      && (w.resetAtMs === null || w.resetAtMs > now));
+    if (!hasWindow(FIVE_HOURS_MS) || !hasWindow(WEEK_MS)) return false;
+    const { state, scopedAvailable } = sharedClaudeAccountState(account, model, now);
+    return !state.limited && (state.minWindowLeft ?? 0) > 0 && scopedAvailable;
+  });
+}
+
 export function providerGroupMemberUsageState(
   member: {
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
@@ -389,22 +424,16 @@ export function providerGroupMemberUsageState(
       || (snapshot?.providerKind !== 'openai' && (agentKind === 'claude-code' || claudeModelFamily(model) !== null));
     if (!isClaudeShare || !snapshot) return { ...state, limited: false, resetAtMs: null };
     let nextReset: number | null = null;
+    let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const scoped = matchScopedWindowForModel(account.scoped, model);
-      const limit = accountUsageLimitFromWindows([
-        ...account.windows.map(window => ({ usedPercent: window.usedPercent,
-          resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
-        ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
-      ], now);
-      if (!limit.limited) {
-        const accountState = quotaWindowsScheduleState(account.windows, now);
-        const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
-        const minWindowLeft = tightestLeft([accountState.minWindowLeft ?? null, scopedLeft]);
-        return { ...accountState, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+      const candidate = sharedClaudeAccountState(account, model, now).state;
+      if (!candidate.limited) {
+        if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
+      } else if (candidate.resetAtMs !== null) {
+        nextReset = Math.min(nextReset ?? candidate.resetAtMs, candidate.resetAtMs);
       }
-      if (limit.resetAtMs !== null) nextReset = Math.min(nextReset ?? limit.resetAtMs, limit.resetAtMs);
     }
-    return { ...state, limited: true, resetAtMs: nextReset };
+    return best ?? { ...state, limited: true, resetAtMs: nextReset };
   }
   return member.codexUsage
     ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
@@ -518,7 +547,7 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       return previous?.current() && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS
         ? deps.parseSnapshot(previous.snapshot, deps.now()) : null;
     },
-    async read(member: ProviderGroupMember): Promise<T | null> {
+    async read(member: ProviderGroupMember, accept?: (member: ProviderGroupMember, snapshot: T | null) => boolean): Promise<T | null> {
       if (!deps.isCurrent() || !readable(member)) return null;
       const key = JSON.stringify([member.agentDeviceId, member.providerId]);
       const previous = cached.get(key);
@@ -543,6 +572,11 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
           if (pending.get(key) !== request) return null;
           pending.delete(key);
           if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+            if (accept && previous?.current() && cached.get(key) === previous
+              && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS && !accept(member, snapshot)) {
+              previous.refresh = entry.refresh;
+              return previous.snapshot;
+            }
             if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
             cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
           }

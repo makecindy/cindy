@@ -3,15 +3,18 @@ import {
   flushDraft,
   getDraft,
   hasPendingDraftAttachments,
+  holdDraftInlineImages,
   subscribeDraftContent,
   tiptapDocHasContent,
+  withRecordedImageMigration,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { rewriteToRemoteMedia } from '../../../shared/remoteMediaUrl';
 
-function sameSubmittedAttachment(file: AttachedFile, current: AttachedFile): boolean {
-  if (file === current) return true;
+function sameSubmittedAttachment(submitted: AttachedFile, current: AttachedFile): boolean {
+  if (submitted === current) return true;
+  const file = current.url === submitted.url ? submitted : withRecordedImageMigration(submitted);
   if (file.mcpAppResourceKey !== current.mcpAppResourceKey ||
       JSON.stringify([file.annotationRegions, file.annotationCrop]) !==
         JSON.stringify([current.annotationRegions, current.annotationCrop])) return false;
@@ -59,6 +62,7 @@ export function captureNewTaskDraftSubmission(
 ) {
   flushDraft(key);
   const draft = getDraft(key);
+  const releaseInlineImages = holdDraftInlineImages(key);
   let changed = false;
   const onSelectionEdit = (editedKey: string, target: DraftSelectionTarget) => {
     if (key === editedKey && selection?.generation === target.generation &&
@@ -76,6 +80,7 @@ export function captureNewTaskDraftSubmission(
     }
   });
   function dispose() {
+    releaseInlineImages();
     pendingDraftSelections.delete(onSelectionEdit);
     unsubscribe();
   }

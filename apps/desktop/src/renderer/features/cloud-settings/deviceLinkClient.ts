@@ -67,10 +67,38 @@ export function createDeviceLinkSettingsClient(
   let generation = 0;
   let session: DeviceRemoteSettingsOpenReply | undefined;
   let connecting: Promise<CloudSettingsCapabilities> | undefined;
+  const pendingAuthorizations = new Set<string>();
 
   const check = () => {
     if (closed) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
     assertOwner();
+  };
+
+  const cancelPending = () => {
+    if (pendingAuthorizations.size === 0) return;
+    const operationIds = [...pendingAuthorizations];
+    pendingAuthorizations.clear();
+    const invoke = window.electronAPI?.deviceLink?.invoke;
+    if (!invoke) return;
+    void (async () => {
+      for (const operationId of operationIds) {
+        try {
+          assertOwner();
+        } catch {
+          return;
+        }
+        try {
+          await invoke(deviceId, DEVICE_REMOTE_SETTINGS_CHANNEL, [
+            {
+              op: 'command',
+              command: { kind: 'manage', command: { operation: 'cancel', operationId } },
+            },
+          ]);
+        } catch {
+          continue;
+        }
+      }
+    })();
   };
 
   const invokeTarget = async <T>(payload: unknown): Promise<T> => {
@@ -204,10 +232,17 @@ export function createDeviceLinkSettingsClient(
     ) {
       throw new Error('CLOUD_SETTINGS_UNSUPPORTED');
     }
+    if (command.operation === 'run') {
+      pendingAuthorizations.add(command.operationId);
+    }
     const raw = await invokeTarget<unknown>({
       op: 'command',
       command: { kind: 'manage', command },
     });
+    const parsedRaw = settingsWebResultSchema.safeParse(raw);
+    if (command.operation === 'run' && parsedRaw.success && !parsedRaw.data.ok) {
+      pendingAuthorizations.delete(command.operationId);
+    }
     const unwrapped = unwrapResult(raw);
     if (!unwrapped.ok || !('management' in unwrapped)) {
       throw new Error('CLOUD_SETTINGS_INVALID_RESPONSE');
@@ -221,6 +256,9 @@ export function createDeviceLinkSettingsClient(
         : m.kind !== 'operation' || m.operationId !== command.operationId
     ) {
       throw new Error('CLOUD_SETTINGS_INVALID_RESPONSE');
+    }
+    if (m.kind === 'operation' && !['running', 'waiting'].includes(m.phase)) {
+      pendingAuthorizations.delete(m.operationId);
     }
     return m;
   };
@@ -311,8 +349,13 @@ export function createDeviceLinkSettingsClient(
         writing = false;
       }
     },
+    cancelAuthorizations() {
+      if (closed) return;
+      cancelPending();
+    },
     close() {
       if (closed) return;
+      cancelPending();
       closed = true;
       generation += 1;
       session = undefined;

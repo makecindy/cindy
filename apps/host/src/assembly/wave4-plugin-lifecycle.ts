@@ -4,6 +4,11 @@ import type { releaseDocumentPanelSlot } from '../../../desktop/src/main/cindy-b
 import type { GhostPanelMediaResolved } from '../../../desktop/src/main/cindy-brain/previewGate.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { GhostHandoffFile, GhostTrustInfo, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type {
+  GithubPluginRelease,
+  GithubPluginReleaseInstallResult,
+  GithubPluginReleaseResult,
+} from '../../../desktop/src/shared/githubPluginRelease.js';
 import type { GhostAccountReuseResult } from '../../../desktop/src/shared/pluginAccountReuse.js';
 import type { PluginPublisherStartResult } from '../../../desktop/src/main/plugin-publisher/types.js';
 import type { PluginHandoffListing } from '../agent/wave4/plugin43/handoff.js';
@@ -17,7 +22,8 @@ import {
   type Wave4PluginPanelChannel,
 } from '../agent/wave4/pluginPanelsCore.js';
 import type { HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
+import { assembledGithubTokenReader } from './git-github.js';
 import type { wireWave4PluginLifecycle } from './wiring/wave4-plugin-lifecycle.js';
 
 declare module './family-ports.js' {
@@ -59,9 +65,10 @@ function release(at: string) {
 function plugin(at: string) {
   return {
     [at]: shape('pluginId name iconUrl updatedAt market latestSubmission actions localInstanceId',
-      'description displayAuthor authorSettings publisherKind localVersion localInstallation'),
+      'description displayAuthor authorSettings publisherKind localVersion localInstallation listingRevision delistRequest'),
+    [at + '.delistRequest']: shape('status', 'decisionReason'),
     [at + '.authorSettings']: shape('anonymous canEdit'),
-    [at + '.market']: shape('state version releaseId reason'),
+    [at + '.market']: shape('state version releaseId reason', 'name'),
     [at + '.actions']: shape('submitUpdate viewMarket'),
     [at + '.localInstallation|0']: shape('state instanceId version origin enabled'),
     [at + '.localInstallation|1']: shape('state', 'candidates'),
@@ -89,6 +96,26 @@ export const wave4PluginLifecycle = {
         acquired: 'required',
         token: 'required',
       } satisfies ResultFields<GhostPanelSlotAcquireResult>,
+    },
+    'ghosts:github-release': {
+      'result|0': {
+        status: 'required',
+        release: 'required',
+      } satisfies ResultFields<Extract<GithubPluginReleaseResult, { release: GithubPluginRelease }>>,
+      'result|0.release': {
+        version: 'required',
+        assetId: 'required',
+        sha256: 'required',
+        size: 'required',
+        prerelease: 'required',
+      } satisfies ResultFields<GithubPluginRelease>,
+      'result|1': {
+        status: 'required',
+      } satisfies ResultFields<Extract<GithubPluginReleaseResult, { status: 'empty' | 'sign-in' | 'forbidden' | 'unavailable' }>>,
+      'result|2': {
+        status: 'required',
+        version: 'required',
+      } satisfies ResultFields<Extract<GithubPluginReleaseResult, { status: 'updated' }>>,
     },
     'ghosts:handoff-list': {
       'result|0[]': handoffFileFields,
@@ -119,6 +146,16 @@ export const wave4PluginLifecycle = {
     },
     'ghosts:install': {
       result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
+    },
+    'ghosts:install-github-release': {
+      'result|0': {
+        status: 'required',
+        instanceId: 'required',
+        version: 'required',
+      } satisfies ResultFields<Extract<GithubPluginReleaseInstallResult, { status: 'installed' }>>,
+      'result|1': {
+        status: 'required',
+      } satisfies ResultFields<Exclude<GithubPluginReleaseInstallResult, { status: 'installed' }>>,
     },
     'ghosts:open-retirement': {
       result: {
@@ -153,6 +190,7 @@ export const wave4PluginLifecycle = {
       result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
     },
     'plugin-contributions:cancel-review': release('result'),
+    'plugin-contributions:delist': { result: shape('status eventId version submittedAt') },
     'plugin-contributions:review-updates': { 'result[]': shape('pluginId key releaseId version sha256 revision status decidedAt unread') },
     'plugin-contributions:list': { result: shape('plugins nextCursor queriedAt'), ...plugin('result.plugins[]') },
     'plugin-contributions:detail': { result: shape('plugin history nextCursor queriedAt'), ...plugin('result.plugin'),
@@ -178,7 +216,8 @@ export const wave4PluginLifecycle = {
       }
       if (isLocalPackageChannel(channel)) {
         if (!ctx.capturePluginLocalPackage) throwIpcError('PRECONDITION_FAILED', 'Original plugin operation unavailable');
-        return ctx.capturePluginLocalPackage(ctx, request, channel, args);
+        const readGithubToken = ctx.github ? assembledGithubTokenReader(ctx as HostAssemblyContext) : undefined;
+        return ctx.capturePluginLocalPackage(ctx, request, channel, args, readGithubToken);
       }
       const invoke = ctx.capturePluginLifecycle?.(request, channel);
       if (!invoke) throwIpcError('PRECONDITION_FAILED', 'Original plugin operation unavailable');

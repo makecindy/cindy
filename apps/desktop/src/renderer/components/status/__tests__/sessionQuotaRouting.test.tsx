@@ -7,6 +7,7 @@ import { groupUsageCostRows, type UsageCostRow } from '@cindy/maker-shared/usage
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { turnEstimateAmounts } from '../../../../shared/turnEstimateAmounts';
+import { buildTurnUsageDetails } from '../../../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../../../shared/regionalMoney';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { QuotaHoverCard } from '../QuotaHoverCard';
@@ -844,6 +845,24 @@ describe('sessionQuotaRouting projections', () => {
     })).toBeNull();
   });
 
+  it('counts all session tokens but only complete receipts toward the cache hit rate', () => {
+    const missing: ChatMessage = {
+      clientId: 'missing', role: 'assistant', content: '',
+      turnUsageDetails: buildTurnUsageDetails({ inputTokens: 60_000, cacheUsageUnavailable: true })!,
+    };
+    const complete: ChatMessage = {
+      clientId: 'complete', role: 'assistant', content: '',
+      turnUsageDetails: buildTurnUsageDetails({
+        inputTokens: 20_000, cacheReadTokens: 80_000, cacheCreateTokens: 0,
+      })!,
+    };
+    const input = { historyComplete: true, sessionUsage: null, t: mockT };
+    expect.soft(projectSessionQuotaUsage({ ...input, messages: [missing] }))
+      .toMatchObject({ totalTokens: 60_000, cacheHitRate: null });
+    expect(projectSessionQuotaUsage({ ...input, messages: [missing, complete] }))
+      .toMatchObject({ totalTokens: 160_000, cacheHitRate: 0.8 });
+  });
+
   it('keeps task totals when a priced Codex route and its serving receipts cannot be distinguished', () => {
     const providerId = 'xd';
     const standard = 'gpt-5.5';
@@ -864,7 +883,7 @@ describe('sessionQuotaRouting projections', () => {
       messages: receipts, costDetails, currentProviderId: providerId, t: mockT,
       sessionUsage: taskOverview(usd(6, 'actual-cost')),
     };
-    const expected = { totalTokens: 10_000, consumptionSummary: null };
+    const expected = { totalTokens: 10_000, cacheHitRate: 0, consumptionSummary: null };
     expect(projectSessionQuotaUsage({
       ...input, currentModelId: discounted, lastRouteChange: transition,
     })).toEqual(expected);
@@ -977,7 +996,7 @@ describe('sessionQuotaRouting projections', () => {
       ...input,
       messages: [{ ...datedReceipt, turnMoney: haiku.money }, pinnedToOpus, pricedReceiptMessage(opus, 0)],
     };
-    const overview = { totalTokens: 10_000, consumptionSummary: null };
+    const overview = { totalTokens: 10_000, cacheHitRate: 0, consumptionSummary: null };
     expect(projectSessionQuotaUsage(input)).toEqual(overview);
     expect(projectSessionQuotaUsage({
       ...input, lastRouteChange: { ...lastRouteChange, from: { ...lastRouteChange.from, model: datedModel } },
@@ -990,7 +1009,7 @@ describe('sessionQuotaRouting projections', () => {
     const editions = { ...input, messages: [...input.messages, receiptMessage(otherEdition, 2)],
       costDetails: [opus, haiku, otherEdition], sessionUsage: taskOverview(usd(5)),
     };
-    expect(projectSessionQuotaUsage(editions)).toEqual({ totalTokens: 11_000, consumptionSummary: null });
+    expect(projectSessionQuotaUsage(editions)).toEqual({ totalTokens: 11_000, cacheHitRate: 0, consumptionSummary: null });
     expect(buildProviderConsumptionSummary({
       ...editions, currentModelId: datedModel,
       lastRouteChange: { ...lastRouteChange, to: { ...lastRouteChange.to, model: datedModel } },
@@ -1074,7 +1093,7 @@ describe('sessionQuotaRouting projections', () => {
     const input = {
       currentProviderId, messages: [openai, legacy], sessionUsage: null, t: mockT,
     };
-    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, cacheHitRate: 0, consumptionSummary: null });
     const attributed = { ...legacy, turnUsageDetails: { ...usage, providerId: currentProviderId } };
     expect(buildProviderConsumptionSummary({ ...input, messages: [openai, attributed] })?.segments).toMatchObject([
       { role: 'current', tokensText: '9.0k', pending: false },
@@ -1093,7 +1112,7 @@ describe('sessionQuotaRouting projections', () => {
       currentProviderId: providerId, currentModelId, sessionUsage: null, t: mockT,
       messages: [prior, unresolved],
     };
-    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, cacheHitRate: 0, consumptionSummary: null });
     const resolved = { ...unresolved, turnUsageDetails: { ...unresolvedUsage, model: currentModelId } };
     expect(buildProviderConsumptionSummary({ ...input, messages: [prior, resolved] })?.segments).toMatchObject([
       { role: 'current', tokensText: '9.0k', pending: false },
@@ -1634,7 +1653,7 @@ describe('sessionQuotaRouting projections', () => {
       currentModelId: to.model,
       t: mockT,
     };
-    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 3_000, consumptionSummary: null });
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 3_000, cacheHitRate: 0, consumptionSummary: null });
     const usage = buildProviderConsumptionSummary({
       ...input,
       messages: [...input.messages, receiptMessage({ providerId: to.providerId, model: to.model }, 4)],

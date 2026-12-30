@@ -4,11 +4,13 @@ import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
 import { clearPluginReviewLocation } from './PluginReviewPage';
+import { PluginQuestionContext } from './PluginAskCindy';
 import { usePluginPublicationNavigation } from './lib/usePluginPublicationNavigation';
 import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
 import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type PluginSubmitOptions } from './MyPluginsPage';
+import { contributionSubmitErrorKey } from './lib/useContributionPreview';
 import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
 import type { MyPluginView } from '../../../shared/pluginContributions';
@@ -54,7 +56,11 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { readInstalledGhostsSnapshot, useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
@@ -68,6 +74,7 @@ import {
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
+import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
@@ -76,6 +83,7 @@ import {
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
@@ -123,10 +131,12 @@ import {
   sortInstalledForDisplay,
   type GhostPluginListItem,
 } from './lib/ghostPluginViewModel';
+import { oauthReconnectSuggestionText } from './lib/oauthReconnectSuggestion';
 import {
   githubUpdateKey,
   ignoredRoundStorageKey,
   isBatchFinished,
+  isUpdateWaiting,
   updateRoundKey,
   type NamedGithubReleaseUpdate,
 } from './lib/updateAllModel';
@@ -317,6 +327,7 @@ function InstalledPluginDisclosure({
             >
               <GhostPluginIcon
                 iconDataUrl={item.iconDataUrl}
+                iconAbsent={!ghostPluginIconSource(item.iconDataUrl)}
                 iconId={item.id}
                 iconName={item.name}
                 onIconLoadError={onIconLoadError}
@@ -459,7 +470,9 @@ function LocalPluginCatalogSource({
     [t],
   );
   const { user, mode, dataOwnerId, dataOwnerGeneration, isAuthenticated } = useAuth();
-  const reviewUnread = usePluginReviewUpdates().updates.filter(item => item.unread);
+  const reviewUpdates = usePluginReviewUpdates();
+  const reviewUnread = reviewUpdates.updates.filter(item => item.unread);
+  const feedback = reviewUpdates.feedback ?? [];
   const signInForContribution = useSignInToCindy('/plugins?myPlugins=1');
   const contributionOwner = JSON.stringify([dataOwnerId, dataOwnerGeneration, user?.id, mode]);
   const contributionOwnerRef = useRef(contributionOwner);
@@ -567,12 +580,10 @@ function LocalPluginCatalogSource({
         .join('\0'),
     [ghosts],
   );
-  const [selection, setSelection] = useState<{ id: string; reviewPluginId?: string } | null>(null);
-  const selectedId = selection?.id ?? null;
-  const setSelectedId = useCallback((id: string | null) => setSelection(id ? { id } : null), []);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
-  const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
+  const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local', location.key);
   const catalogMemoryRef = useRef(catalogMemory);
   catalogMemoryRef.current = catalogMemory;
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
@@ -742,9 +753,9 @@ function LocalPluginCatalogSource({
   usePluginMarketForegroundRefresh(refreshMarketOnForeground, lastMarketRefreshAtRef);
   useEffect(() => {
     return window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged(() => {
-      void refreshMarket(true).catch(() => undefined);
+      void refreshMarketOnForeground().catch(() => undefined);
     });
-  }, [refreshMarket]);
+  }, [refreshMarketOnForeground]);
   useEffect(() => {
     if (
       installedGhostMarketKeyRef.current === installedGhostMarketKey ||
@@ -934,7 +945,7 @@ function LocalPluginCatalogSource({
                   (marketItem?.sourceType === 'server' && marketItem.scope === 'public')
                 ? null
                 : ghost.manifest.author ?? null,
-            marketUpdate,
+            marketUpdate: isUpdateWaiting(marketUpdate) ? null : marketUpdate,
             githubUpdate: marketUpdate
               ? null
               : githubUpdateByInstanceId.get(installedGhostStoragePart(ghost)) ?? null,
@@ -1385,8 +1396,10 @@ function LocalPluginCatalogSource({
   }, [refreshMarket]);
 
   const handleCreateWithCindy = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
     const commands = await loadAllCommands(agentKind, null);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const creator = commands.find((command) => (
       command.kind === 'agent-skill'
       && command.builtIn === true
@@ -1399,11 +1412,24 @@ function LocalPluginCatalogSource({
       toast.error(t('settings.ghosts.page.creatorUnavailable'));
       return;
     }
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+    const started = existing?.builtInSkillIntent?.name === CINDY_PLUGIN_CREATOR_NAME ? existing : undefined;
+    const firstBlock = existing?.text?.content?.[0];
+    const leading = firstBlock?.type === 'paragraph'
+      ? leadingSlashInvocation(firstBlock.content?.[0]?.text ?? '')?.name
+      : undefined;
+    const restored = leading === CINDY_PLUGIN_CREATOR_NAME || leading === `cindy:${CINDY_PLUGIN_CREATOR_NAME}`
+      ? leading
+      : undefined;
+    const keptText = started?.text ?? (restored ? existing?.text : undefined);
+    const previousBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+    if (previousBlocks.length === 0) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const command = plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
-      builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
-      attachments: [],
+      ...existing,
+      text: keptText ?? { ...command, content: [...(command.content ?? []), ...previousBlocks] },
+      builtInSkillIntent: started?.builtInSkillIntent ?? { name: CINDY_PLUGIN_CREATOR_NAME, commandName: restored ?? creator.name },
+      attachments: existing?.attachments ?? [],
       focusAtEnd: true,
     });
     openNewTaskLocalDialogue(navigate);
@@ -1567,8 +1593,10 @@ function LocalPluginCatalogSource({
       const owner = contributionOwnerRef.current;
       const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
       let cached = detailCache.peek(pluginId);
-      const preview = typeof item === 'string' ? marketItems.find(item => item.pluginId === pluginId) : item;
-      if (cached && preview && (cached.releaseId !== preview.releaseId || cached.installState !== preview.installState)) {
+      const latest = catalogMemoryRef.current.snapshot?.items.find(entry => entry.pluginId === pluginId);
+      const preview = typeof item === 'string' || latest?.releaseId === item.releaseId ? latest : item;
+      if (cached && preview && (cached.releaseId !== preview.releaseId || cached.installState !== preview.installState ||
+          cached.pendingUpdateVersion !== preview.pendingUpdateVersion || cached.updateScheduled !== preview.updateScheduled)) {
         detailCache.invalidate(pluginId);
         cached = undefined;
       }
@@ -1609,7 +1637,7 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, marketItems, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();
@@ -1630,6 +1658,16 @@ function LocalPluginCatalogSource({
     marketDetailEntry.current = undefined;
     setMarketDetail(null);
   }, [handleSelectMarket, recommendationNonce, requestPluginCatalogScrollRestore]);
+  const [questionReviewId, setQuestionReviewId] = useState<string | undefined>(() =>
+    catalogMemory.question?.key === location.key ? catalogMemory.question.reviewId : undefined);
+  useEffect(() => {
+    const previous = catalogMemory.question;
+    if (!previous || previous.key !== location.key || showMyPlugins) return;
+    catalogMemory.question = null;
+    setQuestionReviewId(previous.reviewId);
+    if (previous.market) void handleSelectMarket(previous.market.pluginId, previous.market.source, false, 'back');
+    else if (previous.installedId) setSelectedId(previous.installedId);
+  }, [catalogMemory, handleSelectMarket, location.key, showMyPlugins]);
 
   const refreshVisibleMarketDetail = useCallback(async (pluginId: string, background = false) => {
     const requestId = marketDetailRequestRef.current;
@@ -1987,8 +2025,13 @@ function LocalPluginCatalogSource({
     if (!contributor) {
       const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!ghost || localPublishingUnavailableKey(ghost) || ghost.publishingSource?.kind !== 'local') return false;
+      if (mode === 'local' && (await signInForContribution()) === 'cancelled') return false;
       const nonce = rememberContributionIntent(ghost);
       const next = new URLSearchParams(searchParams); next.set('myPlugins', '1'); next.set('contributionIntent', nonce);
+      if (mode === 'local') {
+        navigate('/login', { replace: true, state: { returnTo: `/plugins?${next}` } });
+        return false;
+      }
       setSearchParams(next);
       if (mode !== 'cloud') {
         await signInForContribution();
@@ -2022,7 +2065,9 @@ function LocalPluginCatalogSource({
       }
       if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
       if (result.operation?.status !== 'succeeded' || !result.operation.receipt) {
-        toast.error(t(`settings.ghosts.contribution.errors.${result.operation?.failure?.code ?? result.errorCode ?? 'INTERNAL'}`, {
+        const errorKey = contributionSubmitErrorKey(result.operation?.failure?.code ?? result.errorCode);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, {
           defaultValue: t('settings.ghosts.contribution.submitFailed'),
         }));
         return false;
@@ -2033,7 +2078,11 @@ function LocalPluginCatalogSource({
         openMyPlugins(result.operation.receipt.pluginId);
       return true;
     } catch (error) {
-      if (contributionOwnerRef.current === owner) { toast.error(t(contributionErrorKey(error), { defaultValue: t('settings.ghosts.contribution.loadFailed') })); }
+      if (contributionOwnerRef.current === owner) {
+        const errorKey = contributionErrorKey(error);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, { defaultValue: t('settings.ghosts.contribution.loadFailed') }));
+      }
       return false;
     } finally {
       if (preparedId && contributionOwnerRef.current === owner) void window.electronAPI.pluginContributions.discard(preparedId).catch(() => undefined);
@@ -2059,9 +2108,9 @@ function LocalPluginCatalogSource({
   }, [searchParams, contributor, contributionOwner, ghosts]);
 
   const handleSelectInstalledCard = useCallback(
-    (id: string, reviewPluginId?: string) => {
+    (id: string) => {
       capturePluginCatalogScroll(`installed:${id}`);
-      setSelection({ id, reviewPluginId });
+      setSelectedId(id);
     },
     [capturePluginCatalogScroll],
   );
@@ -2138,7 +2187,7 @@ function LocalPluginCatalogSource({
   const publicationNav = usePluginPublicationNavigation({
     owner: contributionOwner, publishingId, pluginId: publicationId, instanceId: selectedId,
     inCatalog: pluginCatalogVisible && !marketDetailRefreshing,
-    showingReviews: Boolean(publicationId && (location.state?.pluginReview?.pluginId === publicationId || selection?.reviewPluginId === publicationId)),
+    showingReviews: Boolean(publicationId && location.state?.pluginReview?.pluginId === publicationId),
   });
   const onManagePublication = publicationId ? () => {
     publicationNav.leavePlugin(publicationId);
@@ -2216,7 +2265,18 @@ function LocalPluginCatalogSource({
     ? () => viewPlugin(publishingId, publicationNav.backToPlugin?.instanceId, 'back') : undefined;
   const backToPublishing = publicationNav.backToPublishing ? onManagePublication : undefined;
   const backLabel = backToPublishing || relatedMarketTrail.current.items.length ? t('settings.back') : undefined;
-  if (showMyPlugins) return <>
+  const clearQuestionReviewId = useCallback(() => { setQuestionReviewId(undefined); }, []);
+  const question = {
+    reviewId: questionReviewId,
+    clearReviewId: clearQuestionReviewId,
+    remember(reviewId?: string) {
+      catalogMemory.question = {
+        key: location.key, reviewId, installedId: selectedId,
+        market: marketDetail ? { pluginId: marketDetail.pluginId, source: visibleMarketEntry(marketDetail.pluginId) } : undefined,
+      };
+    },
+  };
+  if (showMyPlugins) return <PluginQuestionContext value={question}>
     {backToPlugin && <PluginDetailHistoryBack active={active} onBack={backToPlugin} />}
     <MyPluginsPage
     key={contributionOwner}
@@ -2239,7 +2299,7 @@ function LocalPluginCatalogSource({
       requestPluginCatalogScrollRestore();
       setSelectedId(null); setMarketDetail(null); setSearchParams(next, { replace: true });
     }}
-  /></>;
+  /></PluginQuestionContext>;
 
 
   if (marketDetail) {
@@ -2264,7 +2324,7 @@ function LocalPluginCatalogSource({
       </Button> : undefined,
     } : undefined;
     return (
-      <>
+      <PluginQuestionContext value={question}>
       <PluginDetailHistoryBack active={active} onBack={backToPublishing ?? handleMarketBack} />
       <PluginCatalogView publication={publicationNav} aside={panelAside} notice={recommendationNotice} detail={{ market: {
         detail: marketDetail,
@@ -2288,7 +2348,7 @@ function LocalPluginCatalogSource({
         onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
         onIconLoadError: handleMarketIconLoadError,
       } }} />
-      </>
+      </PluginQuestionContext>
     );
   }
 
@@ -2313,7 +2373,7 @@ function LocalPluginCatalogSource({
   }
 
   if (selectedDetail) return (
-    <>
+    <PluginQuestionContext value={question}>
     <PluginDetailHistoryBack active={active} onBack={backToPublishing ?? backFromSelectedDetail} />
     <PluginCatalogView publication={publicationNav} aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
@@ -2325,8 +2385,6 @@ function LocalPluginCatalogSource({
         publication?.market.state === 'available' && publication.actions.viewMarket ? publication.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,
-      onShowDetails: selection?.reviewPluginId && selection.reviewPluginId === selectedMarketInstall?.pluginId
-        ? () => setSelectedId(selectedDetail.id) : undefined,
       onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
       installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
       panelStatus,
@@ -2367,9 +2425,11 @@ function LocalPluginCatalogSource({
       toggleDisabled: scopeDir !== null && selectedGhost !== null && !selectedGhost.enabled,
       onIconLoadError: handleMarketIconLoadError,
     } }} />
-    </>
+    </PluginQuestionContext>
   );
 
+  const hasFeedback = feedback.some(item => item.kind === 'review');
+  const replies = new Set(feedback.filter(item => item.kind === 'reply').map(item => item.pluginId));
   const unreadReviewTone = reviewUnread.length === 0
     ? undefined
     : reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : 'done';
@@ -2427,7 +2487,7 @@ function LocalPluginCatalogSource({
           />,
         },
         notice: recommendationNotice,
-        publication: { onClick: () => openMyPlugins(), unreadTone: unreadReviewTone },
+        publication: { onClick: () => openMyPlugins(), unreadTone: unreadReviewTone, hasFeedback },
         headerActions: <GhostPluginActions
           onInstall={() => void handleInstall()}
           onInstallGithubRelease={() => setGithubInstallOwner(contributionOwner)}
@@ -2553,7 +2613,8 @@ function LocalPluginCatalogSource({
                     : item.marketUpdate?.pluginId === marketInstallBusyId
                 }
                 effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
-                cloudMode={mode === 'cloud'}
+                unreadReply={!item.retirement && item.marketItem?.sourceType === 'server' &&
+                  item.marketItem.scope === 'public' && replies.has(item.marketItem.pluginId)}
                 onSelect={handleSelectInstalledCard}
                 onPrimary={handlePrimaryAction}
                 onMarketUpdate={handleMarketUpdateCard}
@@ -2578,13 +2639,13 @@ function LocalPluginCatalogSource({
           revision: catalogDataRevision,
           installedItems: marketSnapshot?.items,
           installedGhosts: ghosts,
-          scope: catalogTab === 'installed' && !query.trim() ? 'official' : effectiveOriginFilter,
+          scope: catalogTab === 'installed' && !query.trim() ? 'all' : effectiveOriginFilter,
           onScope: setOriginFilter,
           showOrganization: showEnterprise,
           visible: active && (!!query.trim() || catalogTab === 'market'),
           loadPage: window.electronAPI.pluginMarket.query,
           online: catalogOnline,
-          renderRevision: JSON.stringify([marketBusyId, marketCatalogEntry, recommendation?.nonce, navigationEntry && location.key]),
+          renderRevision: JSON.stringify([marketBusyId, marketCatalogEntry, recommendation?.nonce, navigationEntry && location.key, ...replies]),
           onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
           total: marketTotal,
           renderPublicPreview: showInstalledEmpty ? publicItems => {
@@ -2597,6 +2658,7 @@ function LocalPluginCatalogSource({
                       <GhostPluginIcon key={item.pluginId} size="detail"
                         iconId={item.ghostId} iconName={item.name}
                         iconDataUrl={ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
+                        iconAbsent={!ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
                         onIconLoadError={handleMarketIconLoadError} />
                     ))}
                   </div>
@@ -2606,7 +2668,7 @@ function LocalPluginCatalogSource({
                 <Button className="mt-5" variant="cta" size="lg"
                   onClick={() => {
                     setQuery('');
-                    setOriginFilter('official');
+                    setOriginFilter('all');
                     setCatalogTab('market');
                   }}>
                   {t('settings.ghosts.page.browseMarket')}
@@ -2615,6 +2677,7 @@ function LocalPluginCatalogSource({
             );
           } : undefined,
           renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric}
+            unreadReply={item.sourceType === 'server' && item.scope === 'public' && replies.has(item.pluginId)}
             busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
             onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? marketCatalogEntry)}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
@@ -2713,7 +2776,7 @@ function MarketRecommendationFace({
     {detailButton}
     <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
       <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
-        placeholderIconDataUrl={icon.placeholderIconDataUrl}
+        placeholderIconDataUrl={icon.placeholderIconDataUrl} iconAbsent={icon.iconAbsent}
         iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
         onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
@@ -2735,6 +2798,7 @@ const loadedMarketRowIcons = new WeakMap<NonNullable<PluginMarketItem['icon']>, 
 
 export function MarketPluginCard({
   item,
+  unreadReply = false,
   compact = false,
   featured = false,
   recommendationDeck,
@@ -2748,6 +2812,7 @@ export function MarketPluginCard({
   onIconLoadError,
 }: {
   item: PluginMarketItem;
+  unreadReply?: boolean;
   compact?: boolean;
   featured?: boolean;
   recommendationDeck?: PluginRecommendationDeck;
@@ -2878,6 +2943,7 @@ export function MarketPluginCard({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={rowIconUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           iconId={item.ghostId}
           iconName={item.name}
           officialCatalog={publisherFilter === 'official'}
@@ -2896,7 +2962,10 @@ export function MarketPluginCard({
         />
         <span className="flex min-w-0 flex-1 flex-col self-stretch pt-0.5">
           <span className="plugin-catalog-name-group plugin-market-row-name-group flex min-w-0 items-center gap-2">
-            <span className="plugin-catalog-name truncate text-15 font-medium text-[var(--text-primary)]" title={item.name}>{item.name}</span>
+            <span className="flex min-w-0 max-w-full items-center gap-2">
+              <span className="plugin-catalog-name truncate text-15 font-medium text-[var(--text-primary)]" title={item.name}>{item.name}</span>
+              {unreadReply ? <AttentionDot tone="done" size={6} className="mt-px" /> : null}
+            </span>
             <span className="plugin-market-row-facts contents">
               {sourceMark}
               {metric === undefined ? (
@@ -3005,7 +3074,7 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
   updateBusy,
   updatePending,
   effectiveEnabled,
-  cloudMode,
+  unreadReply,
   onSelect,
   onPrimary,
   onMarketUpdate,
@@ -3018,15 +3087,14 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
   updateBusy: boolean;
   updatePending: boolean;
   effectiveEnabled: boolean;
-  cloudMode: boolean;
-  onSelect: (id: string, reviewPluginId?: string) => void;
+  unreadReply: boolean;
+  onSelect: (id: string) => void;
   onPrimary: (item: GhostPluginListItem) => void;
   onMarketUpdate: (id: string) => void;
   onGithubUpdate: (update: NonNullable<PresentedGhostPluginItem['githubUpdate']>) => void;
   onReapprove: (id: string) => void;
   onIconLoadError: () => void;
 }) {
-  const market = item.marketItem;
   const handleUpdate = useMemo(
     () =>
       item.marketUpdate
@@ -3039,14 +3107,6 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
   const handleReapprove = useCallback(() => onReapprove(item.id), [item.id, onReapprove]);
   const handlePrimary = useCallback(() => onPrimary(item), [item, onPrimary]);
   const handleManage = useCallback(() => onSelect(item.id), [item.id, onSelect]);
-  const reviewPluginId =
-    cloudMode && !item.retirement && market?.sourceType === 'server' && market.scope !== 'personal'
-      ? market.pluginId
-      : undefined;
-  const handleReviews = useMemo(
-    () => (reviewPluginId ? () => onSelect(item.id, reviewPluginId) : undefined),
-    [item.id, reviewPluginId, onSelect],
-  );
   return (
     <GhostPluginCard
       item={item}
@@ -3054,7 +3114,6 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
       marketItem={item.marketItem}
       author={item.author}
       updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
-      updateScheduled={item.marketUpdate?.updateScheduled === true}
       updateBusy={updateBusy}
       updatePending={updatePending}
       updateProgressKey={
@@ -3065,7 +3124,7 @@ const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
       effectiveEnabled={effectiveEnabled}
       onPrimary={handlePrimary}
       onManage={handleManage}
-      onReviews={handleReviews}
+      unreadReply={unreadReply}
       onIconLoadError={onIconLoadError}
     />
   );
@@ -3075,11 +3134,11 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   item,
   readOnly = false,
   sourceLabel,
+  accountNotice,
   showLocalUnread = true,
   marketItem,
   author,
   updateVersion,
-  updateScheduled = false,
   updateBusy = false,
   updatePending = false,
   updateProgressKey,
@@ -3088,18 +3147,18 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   effectiveEnabled,
   onPrimary,
   onManage,
-  onReviews,
+  unreadReply = false,
   onIconLoadError,
 }: {
   item: Pick<GhostPluginListItem, 'id' | 'name' | 'description'> &
     Partial<GhostPluginListItem> & { localIconDataUrl?: string };
   readOnly?: boolean;
   sourceLabel?: string;
+  accountNotice?: string;
   showLocalUnread?: boolean;
   marketItem?: PluginMarketItem | null;
   author?: string | null;
   updateVersion?: string;
-  updateScheduled?: boolean;
   updateBusy?: boolean;
   updatePending?: boolean;
   updateProgressKey?: string;
@@ -3108,7 +3167,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   effectiveEnabled?: boolean;
   onPrimary: () => void;
   onManage: () => void;
-  onReviews?: () => void;
+  unreadReply?: boolean;
   onIconLoadError?: () => void;
 }) {
   const { t } = useTranslation();
@@ -3140,12 +3199,15 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     item.approvalState !== undefined && item.approvalState !== 'approved';
   const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
-  const warningKeys = ([
-    item.restartRequired ? 'settings.ghosts.errors.restartRequired' : null,
-    needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
-    item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
-  ] as const).filter(key => key !== null);
-  const compact = !readOnly && !item.retirement && warningKeys.length === 0;
+  const warnings = [
+    item.restartRequired ? t('settings.ghosts.errors.restartRequired') : null,
+    needsReapproval ? t('settings.ghosts.reapproval.badge') : null,
+    item.oauthAuthorizationExpired ? t('settings.ghosts.page.oauthAuthorizationExpired') : null,
+    item.oauthReauthorizationSuggested && enabled !== false && !needsReapproval
+      ? oauthReconnectSuggestionText(t, item.oauthReauthorizationSuggested) : null,
+    accountNotice && !needsReapproval ? accountNotice : null,
+  ].filter(text => text !== null);
+  const compact = !readOnly && !item.retirement && warnings.length === 0;
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3161,15 +3223,10 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const updateOffered = Boolean(updateVersion && onUpdate);
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
   const showUpdate = updateOffered || updateRing !== null;
-  const updateLabel = updateScheduled
-    ? t('settings.ghosts.installConsent.updateScheduledAria', {
-        name: item.name,
-        version: updateVersion ?? item.version ?? '',
-      })
-    : t('settings.ghosts.page.updateAria', {
-        name: item.name,
-        version: updateVersion ?? item.version ?? '',
-      });
+  const updateLabel = t('settings.ghosts.page.updateAria', {
+    name: item.name,
+    version: updateVersion ?? item.version ?? '',
+  });
   const primary = ghostPrimaryAction({
     canUse: item.canUse ?? false,
     tabPanel: item.tabPanel ?? false,
@@ -3264,6 +3321,8 @@ export const GhostPluginCard = memo(function GhostPluginCard({
             </span>
             {item.retirement?.unread ? (
               <AttentionDot tone="awaiting" size={6} className="mt-px" />
+            ) : unreadReply ? (
+              <AttentionDot tone="done" size={6} className="mt-px" />
             ) : unread ? (
               <AttentionDot size={6} className="mt-px" />
             ) : null}
@@ -3309,11 +3368,11 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           ) : null}
           {item.retirement ? (
             <span> · {t('settings.ghosts.retirement.status')}</span>
-          ) : warningKeys.map((key, index) => (
-            <span key={key} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
+          ) : warnings.map((text, index) => (
+            <span key={text} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
               {' · '}
               {index === 0 ? <AlertTriangle size={11} className="shrink-0" aria-hidden="true" /> : null}
-              <span>{t(key)}</span>
+              <span>{text}</span>
             </span>
           ))}
         </span>
@@ -3328,15 +3387,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
         {description}
       </span>
       {!readOnly ? (
-        <span className={cn('plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1',
-          onReviews && 'min-w-0 flex-wrap')}>
-          {onReviews ? (
-            <Button type="button" variant="secondary" tone="quiet" size="sm" className="px-1.5"
-              aria-label={t('settings.ghosts.reviews.reviewPlugin', { name: item.name })}
-              onClick={stopAnd(onReviews)}>
-              {t('settings.ghosts.reviews.tab')}
-            </Button>
-          ) : null}
+        <span className="plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1">
           <Tip text={t('settings.ghosts.page.manageAction')}>
             <Button
               type="button"
@@ -3381,11 +3432,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
                 title={updateLabel}
                 className={cn('col-start-1 row-start-1 min-w-20', updateRing && 'invisible')}
               >
-                {t(
-                  updateScheduled
-                    ? 'settings.ghosts.installConsent.updateScheduled'
-                    : 'settings.ghosts.installConsent.confirmUpdate',
-                )}
+                {t('settings.ghosts.installConsent.confirmUpdate')}
               </Button>
             ) : null}
           </span> : null}

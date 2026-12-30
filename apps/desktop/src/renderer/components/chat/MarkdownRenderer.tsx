@@ -8,14 +8,16 @@ import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { DraftFrameCard } from './DraftFrameCard';
-import { RichAnswer } from './RichAnswer';
+import { RichAnswer, type RichMediaRenderOptions } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useFilePreviewLightbox } from './FilePreviewLightboxHost';
 import { Spinner } from '@/components/ui/spinner';
 import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { createContext, createElement, memo, useContext, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
@@ -27,12 +29,21 @@ import { MessageLayoutContext, MessageSpan } from '@/cindy-brain/PluginMessageSu
 import { collectMessageBlocks, remarkMessageSlots } from './pluginMessageDocument';
 import type { PluginMessageBlock } from '../../../shared/pluginUi';
 import remarkGfm from 'remark-gfm';
+import remarkFastLabelEnd from './remarkFastLabelEnd';
+import { degradedAnswerParts, shouldDegradeMarkdownToPlainText, splitPlainTextChunks } from './markdownGuard';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
-import { DEFER_STREAMING_CODE_LENGTH, rehypeHighlightShared, rehypeHighlightStreaming } from './rehypeHighlightShared';
+import {
+  DEFER_STREAMING_CODE_LENGTH,
+  VIEWPORT_HIGHLIGHT_ATTR,
+  VIEWPORT_HIGHLIGHT_PROP,
+  rehypeHighlightShared,
+  rehypeHighlightStreaming,
+} from './rehypeHighlightShared';
+import { useViewportCodeHighlight } from './viewportCodeHighlight';
 import rehypeKatex from 'rehype-katex';
 import rehypeSlug from 'rehype-slug';
 import 'katex/dist/katex.min.css';
@@ -42,7 +53,7 @@ import { normalizeDisplayMathFences } from './normalizeDisplayMath';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import remarkLocalPathLinks, { BARE_PATH_ATTR } from './remarkLocalPathLinks';
 import remarkHtmlImages from './remarkHtmlImages';
-import remarkBareSpaceLocalImages from './remarkBareSpaceLocalImages';
+import remarkBareSpaceLocalDestinations from './remarkBareSpaceLocalDestinations';
 import remarkPreserveRawLocalDestinations, {
   RAW_IMAGE_TARGET_PROP,
   RAW_LOCAL_IMAGE_SRC_PROP,
@@ -218,24 +229,26 @@ function isCarouselCodeChild(child: ReactNode): boolean {
 export const REMARK_PLUGINS: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
 ];
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkSessionLinks,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
@@ -256,19 +269,47 @@ const REPAIRED_FENCE_PLUGINS: PluggableList = STREAMING_REHYPE_PLUGINS.map((plug
   plugin === rehypeHighlightStreaming ? [rehypeHighlightStreaming, { syntheticCloser: true }] : plugin,
 );
 
+function wrapRawMultilineJson(content: string): string | null {
+  const trimmed = content.trim();
+  if (!trimmed.includes('\n') && !trimmed.includes('\r')) return null;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object') return null;
+  } catch {
+    return null;
+  }
+  const normalized = content.replace(/\r\n?/g, '\n');
+  let maxBackticks = 2;
+  for (const match of normalized.matchAll(/`+/g)) {
+    if (match[0].length > maxBackticks) maxBackticks = match[0].length;
+  }
+  const fence = '`'.repeat(maxBackticks + 1);
+  const body = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+  return `${fence}json\n${body}${fence}`;
+}
+
 export function normalizeMarkdownRendererContent(
   content: string,
   preserveLineCount = false,
 ): string {
+  if (!preserveLineCount) {
+    const fencedJson = wrapRawMultilineJson(content);
+    if (fencedJson !== null) return fencedJson;
+  }
   const normalized = normalizeMathDelimiters(content, { preserveLineCount });
   return preserveLineCount ? normalized : normalizeDisplayMathFences(normalized);
 }
 export function readMessageBlocks(source: string, privileged: boolean, messageSnapshot?: object): PluginMessageBlock[] {
+  if (shouldDegradeMarkdownToPlainText(source)) return [];
   const plugins = privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
   const processor = unified().use(remarkParse).use(messageSnapshot ? withMessageSnapshot(plugins, messageSnapshot) : plugins);
   const blocks: PluginMessageBlock[] = [];
   for (const part of splitRichAnswer(source)) {
     if (part.kind !== 'markdown') continue;
+    if (shouldDegradeMarkdownToPlainText(part.source)) continue;
     const text = normalizeMarkdownRendererContent(part.source);
     collectMessageBlocks(processor.runSync(processor.parse(text), text) as MarkdownRoot, part.key, blocks);
   }
@@ -336,6 +377,7 @@ interface MarkdownRendererProps {
   onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
   readableBareLinks?: boolean;
   emitSourceLines?: boolean;
+  sourceLineAnchor?: number;
   remoteMediaOrigin?: RemoteMediaOrigin;
   enableDocumentGallery?: boolean;
   insideCarousel?: boolean;
@@ -710,6 +752,7 @@ function LightboxImage({
   streaming = false,
   allowLocalFileOpen = false,
   documentPreview = false,
+  useOriginalSize = false,
   insideCarousel = false,
   ...props
 }: {
@@ -720,6 +763,7 @@ function LightboxImage({
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
   documentPreview?: boolean;
+  useOriginalSize?: boolean;
   insideCarousel?: boolean;
   [key: string]: unknown;
 }) {
@@ -773,7 +817,9 @@ function LightboxImage({
     await copyImage();
   }
 
-  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const previewSrc = isRemoteSrc && src
+    ? toRemoteMediaPreviewUrl(src)
+    : src && !documentPreview && !useOriginalSize ? composerImagePreviewUrl(src) : src;
   const inlineSrc =
     isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
@@ -1094,6 +1140,11 @@ function useResolvedMarkdownTarget(
     });
   }, [remoteAbsPath, remoteOrigin, workingDir]);
 
+  const lookupHref =
+    target.kind === 'local-candidate' && target.documentHref && !isStreaming && !remoteOrigin &&
+    peekResolveLocalPathSmart(target.href, workingDir)?.status === 'none'
+      ? target.documentHref
+      : target.href;
   const resolveFromCache = useCallback((): MarkdownTarget | null => {
     if (isStreaming || target.kind !== 'local-candidate') return null;
     const candidate = target;
@@ -1110,27 +1161,26 @@ function useResolvedMarkdownTarget(
         kind: decision.kind,
       });
     }
-    const cached = peekResolveLocalPathSmart(candidate.href, workingDir);
+    const cached = peekResolveLocalPathSmart(lookupHref, workingDir);
     return cached ? resolvedLocalFromResult(candidate, cached) : null;
-  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath]);
+  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath, lookupHref]);
 
   useEffect(() => {
     if (isStreaming || target.kind !== 'local-candidate') return;
-    const candidate = target;
     let cancelled = false;
     if (remoteOrigin) {
       if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
       void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
       return;
     }
-    if (peekResolveLocalPathSmart(candidate.href, workingDir)) return;
-    void resolveLocalPathSmartCached(candidate.href, workingDir).then(() => {
+    if (peekResolveLocalPathSmart(lookupHref, workingDir)) return;
+    void resolveLocalPathSmartCached(lookupHref, workingDir).then(() => {
       if (!cancelled) setCacheGen((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen]);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen, lookupHref]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
@@ -1284,10 +1334,11 @@ function MarkdownTargetLink({
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
   const fileSidebarTargetSessionId = fileCtx.disableFileSidebar ? undefined : sidebarTargetSessionId;
+  const allowDocumentFragment = !fromBarePath && !isRemoteFileOrigin(fileCtx.origin);
   const initialTarget = useMemo(() => {
-    const target = classifyMarkdownLinkTarget(href, localFileRefs);
+    const target = classifyMarkdownLinkTarget(href, localFileRefs, allowDocumentFragment);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
-  }, [href, localFileRefs, allowPrivilegedLinks]);
+  }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
   const openInlineTarget = async (browserTarget?: 'external') => {
     if (target.kind === 'anchor') {
@@ -1326,6 +1377,9 @@ function MarkdownTargetLink({
           };
         } else {
           result = await resolveLocalPathSmart(target.href, workingDir, { refresh: true });
+          if (result.status === 'none' && target.documentHref) {
+            result = await resolveLocalPathSmart(target.documentHref, workingDir, { refresh: true });
+          }
         }
         if (result.status === 'multiple') {
           toast.error(t('chat.markdownRenderer.duplicateFiles', { count: result.candidates.length }));
@@ -1353,7 +1407,10 @@ function MarkdownTargetLink({
   };
   const activate = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (target.kind === 'external') {
-      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t);
+      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t, {
+        origin: fileCtx.origin,
+        sessionId: sessionId ?? fileCtx.sessionId,
+      });
     }
     event.preventDefault();
     return openInlineTarget(isSeparateLinkActivation(event) ? 'external' : undefined);
@@ -1477,6 +1534,8 @@ function MarkdownTargetLink({
   );
 }
 
+const InsideMarkdownLinkContext = createContext(false);
+
 function InlineCodeWithTarget({
   text,
   children,
@@ -1498,9 +1557,13 @@ function InlineCodeWithTarget({
   setModelLightboxPath: (absPath: string | null) => void;
   sessionId?: string;
 }) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);
-  const initialTarget = useMemo(() => classifyInlineCodeTarget(text), [text]);
+  const initialTarget = useMemo(
+    () => (insideLink ? null : classifyInlineCodeTarget(text)),
+    [insideLink, text],
+  );
   const target = useResolvedMarkdownTarget(
     initialTarget ?? { kind: 'plain-text', href: text, reason: 'not-a-target' },
     workingDir,
@@ -1579,6 +1642,13 @@ function FenceCode({ className, children, node: _node, ...props }: HTMLAttribute
   const held = (!plain || !wasPlain || previous.held) && selectionIntersects(codeRef.current);
   const key = previous.key + Number(!held && (previous.held || plain !== wasPlain));
   const rendered = held || (plain && wasPlain && key === previous.key) ? previous.children : children;
+  const rawProps = props as Record<string, unknown>;
+  const viewportHighlightLang =
+    typeof rawProps[VIEWPORT_HIGHLIGHT_ATTR] === 'string'
+      ? (rawProps[VIEWPORT_HIGHLIGHT_ATTR] as string)
+      : typeof _node?.properties?.[VIEWPORT_HIGHLIGHT_PROP] === 'string'
+        ? (_node.properties[VIEWPORT_HIGHLIGHT_PROP] as string)
+        : undefined;
   useLayoutEffect(() => {
     committed.current = { children: rendered, held, key };
     if ((held || plain) && codeRef.current) updateFenceText(codeRef.current, nodeToText(children));
@@ -1591,6 +1661,11 @@ function FenceCode({ className, children, node: _node, ...props }: HTMLAttribute
     release();
     return () => code.ownerDocument.removeEventListener('selectionchange', release);
   }, [held]);
+  useViewportCodeHighlight(
+    codeRef,
+    plain && !held ? viewportHighlightLang : undefined,
+    plain ? children : '',
+  );
   return (
     <code key={key} ref={codeRef}
       className={cn(className, FENCED_CODE_CLASS)} {...props}>
@@ -1640,7 +1715,60 @@ function splitLeadingFence(chunk: { start: number; content: string }) {
   ];
 }
 
-const MarkdownRendererBase = memo(function MarkdownRendererBase({
+const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
+  content,
+  emitSourceLines,
+  sourceLineAnchor,
+  startLine,
+}: {
+  content: string;
+  emitSourceLines?: boolean;
+  sourceLineAnchor?: number;
+  startLine?: number;
+}) {
+  const chunks = useMemo(
+    () =>
+      splitPlainTextChunks(
+        content,
+        undefined,
+        emitSourceLines ? sourceLineAnchor : undefined,
+        startLine,
+      ),
+    [content, emitSourceLines, sourceLineAnchor, startLine],
+  );
+  return (
+    <div data-markdown-plain-fallback="true" className="msg-markdown select-text">
+      {chunks.map((chunk) => (
+        <div
+          key={chunk.startLine}
+          dir="auto"
+          data-source-line={emitSourceLines ? chunk.startLine : undefined}
+          className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        >
+          {chunk.text}
+        </div>
+      ))}
+    </div>
+  );
+});
+
+type MarkdownRendererBaseProps = MarkdownRendererProps & { preserveOriginalImage?: boolean };
+
+const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererBaseProps) {
+  const degraded = useMemo(() => shouldDegradeMarkdownToPlainText(props.content), [props.content]);
+  if (degraded) {
+    return (
+      <PlainTextMarkdownFallback
+        content={props.content}
+        emitSourceLines={props.emitSourceLines}
+        sourceLineAnchor={props.sourceLineAnchor}
+      />
+    );
+  }
+  return <MarkdownRendererFull {...props} />;
+});
+
+const MarkdownRendererFull = memo(function MarkdownRendererFull({
   messageSnapshot,
   messagePart,
   groupMentionSegments,
@@ -1661,13 +1789,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   emitSourceLines = false,
   remoteMediaOrigin: remoteMediaOriginProp,
   enableDocumentGallery = false,
+  preserveOriginalImage = false,
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
   imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
-}: MarkdownRendererProps) {
+}: MarkdownRendererBaseProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const unclosedSvgBodies = useMemo(
@@ -1767,11 +1896,34 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     [remoteMediaOriginProp, currentSessionId, sessionFileCtx],
   );
   const resolveMediaInWorkspace = Boolean(currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
-  const [textLightboxFile, setTextLightboxFile] = useState<{
+  const [textLightboxFile, setLocalTextLightboxFile] = useState<{
     path: string;
     name: string;
     line?: number;
   } | null>(null);
+  const previewHost = useFilePreviewLightbox();
+  const sharedPreviewHost = currentSessionId && currentSessionId === sessionFileCtx.sessionId
+    && sessionFileCtx.localConfirmed && sessionFileCtx.origin.kind === 'local'
+    && workingDir === sessionFileCtx.workingDir && !remoteMediaOrigin && !onPreviewOpenChange
+    ? previewHost : null;
+  const activeFileOpener = useRef<((file: typeof textLightboxFile) => void) | null>(null);
+  const sessionFileCtxRef = useRef(sessionFileCtx);
+  sessionFileCtxRef.current = sessionFileCtx;
+  const setTextLightboxFile = useCallback((file: typeof textLightboxFile): void => {
+    if (activeFileOpener.current !== setTextLightboxFile) return;
+    if (file && sharedPreviewHost && toWorkdirRel(workingDir ?? '', file.path)) {
+      sharedPreviewHost.open({
+        kind: 'document', sessionId: currentSessionId, filePath: file.path,
+        fileName: file.name, initialLine: file.line, file: sessionFileCtxRef.current,
+      });
+    } else {
+      setLocalTextLightboxFile(file);
+    }
+  }, [sharedPreviewHost, currentSessionId, workingDir]);
+  useLayoutEffect(() => {
+    activeFileOpener.current = setTextLightboxFile;
+    return () => { activeFileOpener.current = null; };
+  }, [setTextLightboxFile]);
   const [modelLightboxPath, setModelLightboxPath] = useState<string | null>(null);
   const previewOpen = Boolean(lightbox || textLightboxFile || modelLightboxPath);
   useEffect(() => {
@@ -1874,6 +2026,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               alt={alt}
               onZoom={setLightboxSrc}
               documentPreview={enableDocumentGallery}
+              useOriginalSize={preserveOriginalImage}
               insideCarousel={insideCarousel}
               {...imageProps}
             />
@@ -1928,6 +2081,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
+                  useOriginalSize={preserveOriginalImage}
                   insideCarousel={insideCarousel}
                   {...imageProps}
                   allowLocalFileOpen={resolveMediaInWorkspace && !mediaOrigin}
@@ -2055,23 +2209,25 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const bare = readableBareLinks && href ? readableBareLink(href, children) : null;
         return (
-          <MarkdownTargetLink
-            href={targetHref}
-            workingDir={workingDir}
-            isStreaming={isStreaming}
-            localFileRefs={localFileRefs}
-            setLightboxSrc={setLightboxSrc}
-            setTextLightboxFile={setTextLightboxFile}
-            setModelLightboxPath={setModelLightboxPath}
-            anchorProps={bare ? { ...safeProps, title: href } : safeProps}
-            githubChip={bare?.github}
-            allowPrivilegedLinks={allowPrivilegedLinks}
-            fromBarePath={fromBarePath}
-            remoteMediaOrigin={remoteMediaOrigin}
-            sessionId={currentSessionId}
-          >
-            {bare ? bare.label : children}
-          </MarkdownTargetLink>
+          <InsideMarkdownLinkContext.Provider value={true}>
+            <MarkdownTargetLink
+              href={targetHref}
+              workingDir={workingDir}
+              isStreaming={isStreaming}
+              localFileRefs={localFileRefs}
+              setLightboxSrc={setLightboxSrc}
+              setTextLightboxFile={setTextLightboxFile}
+              setModelLightboxPath={setModelLightboxPath}
+              anchorProps={bare ? { ...safeProps, title: href } : safeProps}
+              githubChip={bare?.github}
+              allowPrivilegedLinks={allowPrivilegedLinks}
+              fromBarePath={fromBarePath}
+              remoteMediaOrigin={remoteMediaOrigin}
+              sessionId={currentSessionId}
+            >
+              {bare ? bare.label : children}
+            </MarkdownTargetLink>
+          </InsideMarkdownLinkContext.Provider>
         );
       },
     }),
@@ -2095,11 +2251,13 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       embeddedMediaStreaming,
       imageCaption,
       enableDocumentGallery,
+      preserveOriginalImage,
       gallerySection,
       insideCarousel,
       onPreviewOpenChange,
       clickedOccurrence,
       setLightboxSrc,
+      setTextLightboxFile,
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
       messageLayout,
@@ -2174,7 +2332,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           filePath={textLightboxFile.path}
           fileName={textLightboxFile.name}
           initialLine={textLightboxFile.line}
-          onClose={() => setTextLightboxFile(null)}
+          onClose={() => setLocalTextLightboxFile(null)}
         />
       )}
       {modelLightboxPath && (
@@ -2198,7 +2356,11 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
   const streaming = incoming.isStreaming ?? false;
   const reducedMotion = useReducedMotion();
   const streamFadeEnabled = useStreamFadeEnabled();
-  const reveal = useStreamingReveal(incoming.content, streaming, !reducedMotion && streamFadeEnabled,
+  const degradedPlainText = useMemo(
+    () => shouldDegradeMarkdownToPlainText(incoming.content),
+    [incoming.content],
+  );
+  const reveal = useStreamingReveal(incoming.content, streaming && !degradedPlainText, !reducedMotion && streamFadeEnabled,
     content => endsWithLongOpenFence(content, DEFER_STREAMING_CODE_LENGTH));
   const source = reveal.text;
   const props = useMemo(
@@ -2223,18 +2385,24 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       </WorkspaceMediaSrc>
     );
   };
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
+  const renderMediaFor = (partKey: number) => (node: RichNode, options?: RichMediaRenderOptions) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} preserveOriginalImage={options?.preserveOriginal} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
     return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
-  const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
+  const parts = useMemo(() => {
+    if (degradedPlainText) return degradedAnswerParts(source, props.renderRichAnswers, props.emitSourceLines);
+    return props.renderRichAnswers ? splitRichAnswer(source) : [];
+  }, [source, props.renderRichAnswers, props.emitSourceLines, degradedPlainText]);
+  if (!degradedPlainText && parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'draft'
+  const children = parts.map(part => part.kind === 'plain'
+    ? <PlainTextMarkdownFallback key={part.key} content={part.source} startLine={part.startLine}
+        emitSourceLines={props.emitSourceLines} sourceLineAnchor={props.sourceLineAnchor} />
+    : part.kind === 'draft'
     ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
         <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
       </DraftFrameCard>
@@ -2242,5 +2410,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
-    : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
+    : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />);
+  if (parts.length === 1 && parts[0].kind === 'plain') return children[0];
+  return <div className="rich-answer-body">{children}</div>;
 }

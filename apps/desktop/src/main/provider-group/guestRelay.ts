@@ -21,6 +21,7 @@ export interface ProviderGroupGuestRelayDeps {
   readGroup(providerId: string): ProviderGroupConfig | null;
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
   readResetAt?(failure: RelayRunFailure): number | null;
+  readLocalReservePercent(providerId: string): number;
   reshareAllows?(agentDeviceId: string, reshareKey: string | undefined): boolean;
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   reshareNeedsUpdate?(agentDeviceId: string): boolean;
@@ -159,11 +160,13 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         }));
       if (!scope.isCurrent()) return { kind: 'unavailable' };
       let load: GroupRelayLoad | undefined;
+      const localReserve = deps.readLocalReservePercent(providerId);
       const pick = await scope.router.pick({
         providerId,
         agentKind: kind as AgentKind,
         model,
         ...(capability ? { capability } : {}),
+        ...(localReserve > 0 ? { localReservePercent: localReserve } : {}),
         exclude: skip,
         ...(exclude.size > 0 ? { fresh: true } : {}),
         ...(reserve ? { onPicked: (memberKey: string) => { load = scope.externalLoad.trackRelay(providerId, memberKey); } } : {}),
@@ -248,6 +251,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
           scopedModel,
+          decision.cause,
         );
       }
       return config.autoSwitch;
@@ -277,7 +281,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
         const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
-          scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
+          scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel, decision.cause);
       }
       return config.autoSwitch;
     },

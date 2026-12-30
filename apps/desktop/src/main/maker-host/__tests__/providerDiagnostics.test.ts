@@ -1149,6 +1149,19 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
     expect(r).toMatchObject({ ok: false, code: 'UPSTREAM_ERROR', status: 200 });
   });
 
+  it.each([
+    { type: 'rate_limit_error', message: 'all accounts are cooling down' },
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+  ])('reports a rate limit from the first SSE error frame ($type)', async error => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k', wireProtocol: 'openai-chat' },
+      async () => new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'RATE_LIMITED', status: 200 });
+  });
+
   it('openai-chat 探测:200 SSE 无 data 帧 → WIRE_INCOMPATIBLE', async () => {
     const r = await runProviderProbe(
       {
@@ -1844,6 +1857,50 @@ describe('native SDK connection probes', () => {
   });
 });
 
+
+it.each([
+  ['claude-code', 'anthropic-messages'],
+  ['codex', 'openai-responses'],
+  ['pi', 'openai-chat'],
+] as const)('sends Copilot IDE headers for an unlisted %s model on the assigned account endpoint', async (agent, wireProtocol) => {
+  const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.headers?.['Editor-Version'])!.execution.pi.headers!;
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-discovered', name: 'Copilot',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { [agent]: {
+      baseUrl: 'https://api.individual.githubcopilot.com', catalogPresetId: 'github-copilot', wireProtocol,
+      headers: { 'eDiToR-PlUgIn-VeRsIoN': 'custom/1', 'X-Api-Key': 'stale' },
+      models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  const token = 'fixture;proxy-ep=proxy.business.githubcopilot.com;';
+  setDiagnosticsOAuthTokenReader(() => token);
+  const spec = await resolveSavedProbeSpec('copilot-discovered', agent);
+  const { url, init } = buildProbeRequest(spec);
+  expect(new URL(url).hostname).toBe('api.business.githubcopilot.com');
+  const headers = new Headers(init.headers);
+  expect(headers.get('editor-version')).toBe(defaults['Editor-Version']);
+  expect(headers.get('copilot-integration-id')).toBe(defaults['Copilot-Integration-Id']);
+  expect(headers.get('editor-plugin-version')).toBe('custom/1');
+  expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+  expect(headers.has('x-api-key')).toBe(false);
+});
+
+it('omits Copilot IDE headers when a saved Copilot preset points at a custom proxy', async () => {
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-proxy', name: 'Copilot proxy',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { codex: {
+      baseUrl: 'https://api.individual.githubcopilot.com.example.org', catalogPresetId: 'github-copilot',
+      wireProtocol: 'openai-responses', models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  setDiagnosticsOAuthTokenReader(() => 'fixture');
+  const { init } = buildProbeRequest(await resolveSavedProbeSpec('copilot-proxy', 'codex'));
+  const headers = new Headers(init.headers);
+  expect(headers.has('editor-version')).toBe(false);
+  expect(headers.has('copilot-integration-id')).toBe(false);
+});
 
 it('keeps the Copilot SDK identity but uses the assigned enterprise host for connection tests', async () => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;

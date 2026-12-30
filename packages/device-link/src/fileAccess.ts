@@ -3,6 +3,21 @@ import { validFileVersion } from './fileTransferPolicy';
 
 export const FILE_INLINE_MAX_BYTES = 64 * 1024;
 
+export function originalFileCacheUrl(url: string): string {
+  if (!url.startsWith('xdt-file://') || url.includes('\0')) return url;
+  try {
+    const ref = new URL(url);
+    if (ref.hash || ref.username || ref.password || ref.port) return url;
+    if (!ref.host && !ref.search && ref.pathname.startsWith('/'))
+      return 'xdt-file://open?path=' + encodeURIComponent(decodeURIComponent(ref.pathname));
+    if (!['local', 'open'].includes(ref.host) || (ref.pathname && ref.pathname !== '/')) return url;
+    for (const key of ref.searchParams.keys()) if (!['path', 'baseDir', 'maxBytes'].includes(key)) return url;
+    const paths = ref.searchParams.getAll('path');
+    if (paths.length === 1 && paths[0]?.startsWith('/')) return 'xdt-file://open?path=' + encodeURIComponent(paths[0]);
+  } catch {}
+  return url;
+}
+
 export interface DeviceFileResult {
   ossKey: string;
   size: number;

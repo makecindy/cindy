@@ -26,7 +26,7 @@ export interface LatestTurnUsageSummary {
   details: TurnUsageDetails;
 }
 
-function formatTurnUsagePercent(value: number | null): string | null {
+export function formatTurnUsagePercent(value: number | null): string | null {
   if (value === null || !Number.isFinite(value)) return null;
   const percent = Math.min(100, Math.max(0, value * 100));
   if (Math.abs(percent - Math.round(percent)) < 0.05) return `${Math.round(percent)}%`;
@@ -36,10 +36,10 @@ function formatTurnUsagePercent(value: number | null): string | null {
 function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
   const read = formatCompactTokens(Math.max(0, Math.floor(details.cacheReadTokens)));
   const create = formatCompactTokens(Math.max(0, Math.floor(details.cacheCreateTokens)));
-  const rate = formatTurnUsagePercent(details.cacheHitRate);
+  const rate = details.cacheUsageUnavailable ? '—' : formatTurnUsagePercent(details.cacheHitRate);
   const localized = t(rate ? 'usageDetails.cacheLine' : 'usageDetails.cacheLineNoRate', {
-    read,
-    create,
+    read: details.cacheUsageUnavailable ? '—' : read,
+    create: details.cacheUsageUnavailable ? '—' : create,
     rate: rate ?? '',
   });
 

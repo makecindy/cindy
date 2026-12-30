@@ -18,7 +18,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { downloadPercentLabel } from '@/components/ui/download-meter';
+import { DownloadMeter, downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -46,6 +46,7 @@ import type { AutoUpdateWindow } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { extractIpcError } from '@/utils/ipcError';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
 import {
   HARNESS_MENU_ITEM_CLASS,
@@ -71,7 +72,21 @@ import {
   type ScheduledRelaunchSetting,
 } from '../../../shared/scheduledRelaunch';
 
-type AgentKind = 'claude-code' | 'codex' | 'pi';
+type ManagedCliKind = 'claude-code' | 'codex';
+type AgentKind = ManagedCliKind | 'pi';
+interface ManagedCliStatus {
+  disabled: boolean;
+  lockedByEnv: boolean;
+}
+interface ExternalRefreshRequest {
+  tick: number;
+  checkLatest: boolean;
+}
+type ManagedCliStatusChangeHandler = (
+  kind: ManagedCliKind,
+  status: ManagedCliStatus,
+  refreshLocalSource?: boolean,
+) => void;
 
 interface AgentVersionState {
   loading: boolean;
@@ -112,20 +127,31 @@ const DESKTOP_SOCIAL_LINKS = [
 function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
+  refresh: (checkLatest?: boolean) => Promise<void>;
 } {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
   const mounted = useRef(false);
-  const checkPending = useRef(false);
+  const pendingCheck = useRef<symbol | null>(null);
+  const localProbe = useRef(0);
 
   const check = useCallback(() => {
-    if (checkPending.current) return;
-    checkPending.current = true;
+    if (pendingCheck.current) return;
+    const request = Symbol();
+    pendingCheck.current = request;
     setState((prev) => ({ ...prev, checking: true }));
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind, { checkLatest: true })
       .then(
         (latest) => {
-          if (!mounted.current) return;
+          if (!mounted.current || pendingCheck.current !== request) return;
+          if (latest.error === 'engine_disabled') {
+            setState({
+              ...INITIAL,
+              loading: false,
+              error: 'engine_disabled',
+            });
+            return;
+          }
           const probeFailed = !latest.version && latest.error !== 'binary_not_ready';
           const failed = latest.latestCheckFailed || probeFailed;
           setState((prev) => {
@@ -144,7 +170,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
           });
         },
         () => {
-          if (mounted.current) {
+          if (mounted.current && pendingCheck.current === request) {
             setState((prev) => ({
               ...prev,
               checking: false,
@@ -155,36 +181,72 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
         },
       )
       .finally(() => {
-        checkPending.current = false;
+        if (pendingCheck.current === request) pendingCheck.current = null;
       });
   }, [kind]);
 
+  const refresh = useCallback(async (checkLatest = false) => {
+    const probe = ++localProbe.current;
+    pendingCheck.current = null;
+    try {
+      const res = await window.electronAPI.maker.agent.getBinaryVersion(kind);
+      if (!mounted.current || localProbe.current !== probe) return;
+      if (res.error === 'engine_disabled') {
+        setState({
+          ...INITIAL,
+          loading: false,
+          error: 'engine_disabled',
+        });
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        version: res.version,
+        error: res.error,
+        latestVersion: null,
+        updateAvailable: false,
+        checkFailed: false,
+        checkedAt: null,
+        checking: false,
+      }));
+      if (checkLatest) check();
+    } catch (err: unknown) {
+      if (!mounted.current || localProbe.current !== probe) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setState((prev) => ({ ...prev, loading: false, version: null, error: message, checking: false }));
+    }
+  }, [kind, check]);
+
   useEffect(() => {
     mounted.current = true;
-    let cancelled = false;
+    const probe = ++localProbe.current;
+    const isCurrent = () => mounted.current && localProbe.current === probe;
+    let disabled = false;
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
         (res) => {
-          if (cancelled) return;
+          if (!isCurrent()) return;
+          disabled = res.error === 'engine_disabled';
           setState((prev) => ({ ...prev, loading: false, version: res.version, error: res.error }));
         },
         (err: unknown) => {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           const message = err instanceof Error ? err.message : String(err);
           setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
         },
       )
       .then(() => {
-        if (!cancelled && checkOnMount) check();
+        if (isCurrent() && !disabled && checkOnMount) check();
       });
     return () => {
-      cancelled = true;
+      pendingCheck.current = null;
       mounted.current = false;
     };
   }, [kind, check, checkOnMount]);
 
-  return { state, check };
+  return { state, check, refresh };
 }
 
 const SEMVER_RE = /\d+\.\d+\.\d+(?:[-+.\w]*)?/;
@@ -195,12 +257,21 @@ function extractSemver(raw: string): string {
 
 function renderVersion(state: AgentVersionState, t: (key: string) => string): string {
   if (state.loading) return t('settings.about.version.loading');
+  if (state.error === 'engine_disabled') return t('settings.about.version.uninstalled');
   if (state.version) return extractSemver(state.version);
   if (state.error === 'binary_not_ready') return t('settings.about.version.notReady');
   return t('settings.about.version.unknown');
 }
 
-export function AgentVersionsRows() {
+export function AgentVersionsRows({
+  onManagedCliStatusChange,
+  onManagedCliAction,
+  externalRefreshByKind,
+}: {
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
+  onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
+  externalRefreshByKind?: Partial<Record<ManagedCliKind, ExternalRefreshRequest>>;
+} = {}) {
   const { t } = useTranslation();
   const hostClient = window.electronAPI.hostClientMode === true;
   const hostLabel = (name: string) => t(aboutSettings.hostVersionLabel.titleKey, { name });
@@ -214,9 +285,15 @@ export function AgentVersionsRows() {
       )}
       <HarnessVersionBlock kind="claude-code" name="Claude Code"
         id={aboutSettings.hostVersionLabel.targetId}
-        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
+        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')}
+        hostClient={hostClient} onManagedCliStatusChange={onManagedCliStatusChange}
+        onManagedCliAction={onManagedCliAction}
+        externalRefresh={externalRefreshByKind?.['claude-code']} />
       <HarnessVersionBlock kind="codex" name="Codex"
-        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')} hostClient={hostClient} />
+        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')}
+        hostClient={hostClient} onManagedCliStatusChange={onManagedCliStatusChange}
+        onManagedCliAction={onManagedCliAction}
+        externalRefresh={externalRefreshByKind?.codex} />
       {hostClient ? (
         <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
       ) : (
@@ -226,14 +303,33 @@ export function AgentVersionsRows() {
   );
 }
 
-function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
-  kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
+function HarnessVersionBlock({
+  kind,
+  name,
+  id,
+  label,
+  hostClient,
+  onManagedCliStatusChange,
+  onManagedCliAction,
+  externalRefresh,
+}: {
+  kind: AgentKind;
+  name: string;
+  id?: string;
+  label: string;
+  hostClient: boolean;
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
+  onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
+  externalRefresh?: ExternalRefreshRequest;
 }) {
-  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
+  const { state, check, refresh } = useAgentBinaryVersion(kind, !hostClient);
   return (
     <SettingsBlock id={id} className="p-0">
       <AgentVersionRow kind={kind} name={name} label={label}
-        state={state} onCheck={check} hostClient={hostClient} />
+        state={state} onCheck={check} onRefresh={refresh} hostClient={hostClient}
+        onManagedCliStatusChange={onManagedCliStatusChange}
+        onManagedCliAction={onManagedCliAction}
+        externalRefresh={externalRefresh} />
     </SettingsBlock>
   );
 }
@@ -244,33 +340,100 @@ function AgentVersionRow({
   label,
   state,
   onCheck,
+  onRefresh,
   hostClient,
+  onManagedCliStatusChange,
+  onManagedCliAction,
+  externalRefresh,
 }: {
   kind: AgentKind;
   name: string;
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
+  onRefresh: (checkLatest?: boolean) => Promise<void>;
   hostClient: boolean;
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
+  onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
+  externalRefresh?: ExternalRefreshRequest;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [preparing, setPreparing] = useState(false);
+  const [managingAction, setManagingAction] = useState<'uninstalling' | 'installing' | null>(null);
+  const [lockedByEnv, setLockedByEnv] = useState(false);
+  const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
+  const prevExternalRefreshTick = useRef(externalRefresh?.tick ?? 0);
+  const wasDisabledRef = useRef(false);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
     return () => { active.current = false; };
   }, []);
+  const managedCliApi = !hostClient && kind !== 'pi' ? window.electronAPI.engineRoot?.managedCli : undefined;
+  const isDisabled = state.error === 'engine_disabled';
+  const externalRefreshTick = externalRefresh?.tick ?? 0;
+  useEffect(() => {
+    if (hostClient || kind === 'pi' || !externalRefresh) return;
+    if (externalRefresh.tick === prevExternalRefreshTick.current) return;
+    prevExternalRefreshTick.current = externalRefresh.tick;
+    void onRefresh(externalRefresh.checkLatest);
+  }, [externalRefresh, hostClient, kind, onRefresh]);
+  useEffect(() => {
+    if (hostClient || kind === 'pi' || state.loading) return;
+    if (!isDisabled) {
+      const recoveredFromDisabled = wasDisabledRef.current;
+      wasDisabledRef.current = false;
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, recoveredFromDisabled);
+      return;
+    }
+    wasDisabledRef.current = true;
+    if (!managedCliApi) {
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: false }, false);
+      return;
+    }
+    let cancelled = false;
+    void managedCliApi(kind, 'get').then(
+      async (res) => {
+        if (cancelled) return;
+        if (!res.disabled) {
+          const versionRes = await window.electronAPI.maker?.agent?.getBinaryVersion(kind).catch(() => null);
+          if (cancelled) return;
+          if (versionRes && versionRes.error !== 'engine_disabled' && versionRes.error !== 'binary_not_ready') {
+            void onRefresh(!hostClient);
+            return;
+          }
+        }
+        setLockedByEnv(res.lockedByEnv);
+        setHasResidualFiles(Boolean(res.hasResidualFiles));
+        onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: res.lockedByEnv }, false);
+      },
+      () => {
+        if (!cancelled) {
+          setLockedByEnv(false);
+          setHasResidualFiles(false);
+          onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: false }, false);
+        }
+      },
+    );
+    return () => { cancelled = true; };
+  }, [externalRefreshTick, hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, onRefresh, state.loading]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
-  const updateAvailable = Boolean(state.updateAvailable && currentVersion && latestVersion);
+  const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
+  const busy = preparing || managingAction !== null;
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
       active.current && !next.checking &&
+        next.error !== 'engine_disabled' &&
         next.updateAvailable &&
         next.version &&
         next.latestVersion &&
@@ -278,15 +441,19 @@ function AgentVersionRow({
         extractSemver(next.latestVersion),
     );
   };
-  const status = preparing
-    ? t('settings.about.piKernel.download')
-    : state.checking
-    ? t('settings.about.harnessChecking')
-    : state.checkFailed
-      ? t('settings.about.harnessCheckFailed')
-      : updateAvailable
-        ? t('settings.about.harnessUpdateAvailable')
-        : '';
+  const status = managingAction === 'uninstalling'
+    ? t('settings.about.harnessUninstalling')
+    : managingAction === 'installing'
+      ? t('settings.about.harnessInstalling')
+      : preparing
+        ? t('settings.about.piKernel.download')
+        : state.checking
+          ? t('settings.about.harnessChecking')
+          : state.checkFailed
+            ? t('settings.about.harnessCheckFailed')
+            : updateAvailable
+              ? t('settings.about.harnessUpdateAvailable')
+              : '';
 
   const handleUpdate = async () => {
     if (hostClient || kind === 'pi') return;
@@ -349,37 +516,250 @@ function AgentVersionRow({
     }
   };
 
+  const runManagedCliUninstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy) return;
+    setManagingAction('uninstalling');
+    onManagedCliAction?.(kind, true);
+    try {
+      const result = await managedCliApi(kind, 'uninstall');
+      if (!active.current) return;
+      setLockedByEnv(result.lockedByEnv);
+      setHasResidualFiles(Boolean(result.hasResidualFiles ?? result.cleanupIncomplete));
+      onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: result.lockedByEnv }, true);
+      await onRefresh(false);
+      if (!active.current) return;
+      if (result.cleanupIncomplete) {
+        toast.warning(t('settings.about.harnessUninstallPartialToast', { name }));
+      } else {
+        toast.success(t('settings.about.harnessUninstalledToast', { name }));
+      }
+    } catch {
+      if (active.current) toast.error(t('settings.about.harnessUninstallFailed', { name }));
+    } finally {
+      onManagedCliAction?.(kind, false);
+      if (active.current) setManagingAction(null);
+    }
+  };
+
+  const handleUninstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy) return;
+    const confirmed = await confirm({
+      title: t('settings.about.harnessUninstallTitle', { name }),
+      description: t('settings.about.harnessUninstallDescription', { name }),
+      confirmText: t('settings.about.harnessUninstallConfirm', { name }),
+      cancelText: t('settings.about.harnessUpdateCancel'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed || !active.current) return;
+    await runManagedCliUninstall();
+  };
+
+  const handleInstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
+    setManagingAction('installing');
+    onManagedCliAction?.(kind, true);
+    try {
+      await managedCliApi(kind, 'install');
+      if (!active.current) return;
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
+      await onRefresh(true);
+      if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
+    } catch {
+      if (active.current) toast.error(t('settings.about.harnessInstallFailed', { name }));
+    } finally {
+      onManagedCliAction?.(kind, false);
+      if (active.current) setManagingAction(null);
+    }
+  };
+
   return (
     <HarnessVersionMenuRow
       label={label}
       manageLabel={t('settings.about.harnessManage', { name })}
       version={renderVersion(state, t)}
       status={status}
-      pending={state.checking || preparing}
+      pending={state.checking || busy}
     >
-      <HarnessVersionMenuItem
-        label={t('settings.about.harnessUpdateButton', { name })}
-        version={latestVersion}
-        disabled={hostClient || !updateAvailable || state.checking || preparing}
-        onSelect={() => void handleUpdate()}
-      />
-      {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || preparing} onSelect={onCheck}>
-        {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
-      </DropdownMenuItem>
-      {state.checkedAt && (
-        <HarnessMenuFootnote>
-          {t('settings.about.harnessCheckedAt', {
-            time: new Date(state.checkedAt).toLocaleString(i18n.language),
-          })}
-        </HarnessMenuFootnote>
+      {isDisabled && managedCliApi ? (
+        <>
+          <DropdownMenuItem
+            className={HARNESS_MENU_ITEM_CLASS}
+            disabled={busy || lockedByEnv}
+            onSelect={() => void handleInstall()}
+          >
+            {managingAction === 'installing'
+              ? t('settings.about.harnessInstalling')
+              : t('settings.about.harnessInstallButton', { name })}
+          </DropdownMenuItem>
+          {hasResidualFiles && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="danger"
+                className={HARNESS_MENU_ITEM_CLASS}
+                disabled={busy}
+                onSelect={() => void runManagedCliUninstall()}
+              >
+                {managingAction === 'uninstalling'
+                  ? t('settings.about.harnessUninstalling')
+                  : t('settings.about.harnessCleanupResidualButton')}
+              </DropdownMenuItem>
+            </>
+          )}
+          <HarnessMenuFootnote>
+            {t(lockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledFootnote')}
+          </HarnessMenuFootnote>
+        </>
+      ) : (
+        <>
+          <HarnessVersionMenuItem
+            label={t('settings.about.harnessUpdateButton', { name })}
+            version={latestVersion}
+            disabled={hostClient || !updateAvailable || state.checking || busy}
+            onSelect={() => void handleUpdate()}
+          />
+          {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || busy} onSelect={onCheck}>
+            {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
+          </DropdownMenuItem>
+          {state.checkedAt && (
+            <HarnessMenuFootnote>
+              {t('settings.about.harnessCheckedAt', {
+                time: new Date(state.checkedAt).toLocaleString(i18n.language),
+              })}
+            </HarnessMenuFootnote>
+          )}
+          {managedCliApi && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="danger"
+                className={HARNESS_MENU_ITEM_CLASS}
+                disabled={busy || state.checking}
+                onSelect={() => void handleUninstall()}
+              >
+                {managingAction === 'uninstalling'
+                  ? t('settings.about.harnessUninstalling')
+                  : t('settings.about.harnessUninstallButton', { name })}
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
       )}
     </HarnessVersionMenuRow>
   );
 }
 
-function EngineRootRow() {
+function LocalEngineRow({
+  kind,
+  cliStatus,
+  refreshTick = 0,
+  onCliStatusChange,
+}: {
+  kind: ManagedCliKind;
+  cliStatus?: ManagedCliStatus;
+  refreshTick?: number;
+  onCliStatusChange?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
+}) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState<{ path: string; invalid: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const active = useRef(true);
+  const api = window.electronAPI.engineRoot;
+  const name = kind === 'codex' ? 'Codex' : 'Claude Code';
+  const hasManagedCliApi = typeof api.managedCli === 'function';
+  const disabled = Boolean(cliStatus?.disabled);
+  const lockedByEnv = Boolean(cliStatus?.lockedByEnv);
+  const chooseDisabled = busy || !source || (hasManagedCliApi && !cliStatus) || disabled;
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    void api.source(kind, 'get').then(value => {
+      if (!disposed) setSource(value);
+    }).catch(() => {
+      if (!disposed) setSource({ path: '', invalid: true });
+    });
+    return () => { disposed = true; };
+  }, [api, kind, refreshTick]);
+
+  async function change(action: 'choose' | 'reset') {
+    if (action === 'choose' && chooseDisabled) return;
+    setBusy(true);
+    try {
+      const next = await api.source(kind, action);
+      if (active.current) setSource(next);
+    } catch (error) {
+      if (!active.current) return;
+      const ipcError = extractIpcError(error);
+      if (
+        action === 'choose' &&
+        ipcError?.code === 'PRECONDITION_FAILED' &&
+        ipcError.message.trim() === 'managed cli is uninstalled'
+      ) {
+        const cliState = api.managedCli ? await api.managedCli(kind, 'get').catch(() => null) : null;
+        if (!active.current) return;
+        let nextDisabled = cliState ? Boolean(cliState.disabled) : true;
+        const nextLockedByEnv = Boolean(cliState?.lockedByEnv);
+        if (!nextDisabled) {
+          const versionRes = await window.electronAPI.maker?.agent?.getBinaryVersion(kind).catch(() => null);
+          if (!active.current) return;
+          if (!versionRes || versionRes.error === 'engine_disabled' || versionRes.error === 'binary_not_ready') {
+            nextDisabled = true;
+          }
+        }
+        onCliStatusChange?.(kind, { disabled: nextDisabled, lockedByEnv: nextLockedByEnv });
+        void api.source(kind, 'get').then(value => {
+          if (active.current) setSource(value);
+        }).catch(() => {});
+        toast.error(
+          `${name} — ${t(nextLockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledError')}`,
+        );
+        return;
+      }
+      toast.error(t('settings.about.storage.localEngineError'));
+    } finally {
+      if (active.current) setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsRow wrap title={name}
+      hint={<><span className="[overflow-wrap:anywhere]">{disabled ? (source?.path || t('settings.about.version.uninstalled')) : (source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine')))}</span>
+        <br />{source?.invalid && <>{t('settings.about.storage.localEngineError')}<br /></>}
+        {disabled
+          ? t(lockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledError')
+          : t('settings.about.storage.engineRootHint')}</>}
+      trailing={<div className="flex flex-wrap gap-2">
+        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={chooseDisabled}
+          aria-label={name + ' — ' + t('settings.about.storage.localEngine')} onClick={() => void change('choose')}>
+          {t('settings.about.storage.localEngine')}
+        </Button>
+        {(source?.path || source?.invalid) && <Button data-settings-search-action="Restore the managed Windows engine" variant="secondary" size="sm" disabled={busy}
+          aria-label={name + ' — ' + t('settings.about.storage.managedEngine')} onClick={() => void change('reset')}>
+          {t('settings.about.storage.managedEngine')}
+        </Button>}
+      </div>}
+    />
+  );
+}
+
+function EngineRootRow({
+  cliStatusByKind,
+  refreshTickByKind,
+  onCliStatusChange,
+}: {
+  cliStatusByKind?: Partial<Record<ManagedCliKind, ManagedCliStatus>>;
+  refreshTickByKind?: Partial<Record<ManagedCliKind, number>>;
+  onCliStatusChange?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
+} = {}) {
   const { t } = useTranslation();
   const [root, setRoot] = useState('');
   const [busy, setBusy] = useState(true);
@@ -421,12 +801,129 @@ function EngineRootRow() {
           </Button>}
         </div>}
       />
+      {window.electronAPI.platform === 'win32' && <>
+        <LocalEngineRow
+          kind="claude-code"
+          cliStatus={cliStatusByKind?.['claude-code']}
+          refreshTick={refreshTickByKind?.['claude-code']}
+          onCliStatusChange={onCliStatusChange}
+        />
+        <LocalEngineRow
+          kind="codex"
+          cliStatus={cliStatusByKind?.codex}
+          refreshTick={refreshTickByKind?.codex}
+          onCliStatusChange={onCliStatusChange}
+        />
+      </>}
     </SettingsBlock>
   );
 }
 
 export function AboutSection() {
   const { t } = useTranslation();
+  const [managedCliByKind, setManagedCliByKind] = useState<Partial<Record<ManagedCliKind, ManagedCliStatus>>>({});
+  const managedCliByKindRef = useRef<Partial<Record<ManagedCliKind, ManagedCliStatus>>>({});
+  const [localEngineRefreshTick, setLocalEngineRefreshTick] = useState<Record<ManagedCliKind, number>>({
+    'claude-code': 0,
+    codex: 0,
+  });
+  const [externalRefreshByKind, setExternalRefreshByKind] = useState<Partial<Record<ManagedCliKind, ExternalRefreshRequest>>>({});
+  const localManagedCliActionRef = useRef<Record<ManagedCliKind, boolean>>({
+    'claude-code': false,
+    codex: false,
+  });
+  const authSyncSeqRef = useRef<Record<ManagedCliKind, number>>({
+    'claude-code': 0,
+    codex: 0,
+  });
+  const updateManagedCliStatus = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
+    managedCliByKindRef.current[kind] = status;
+    setManagedCliByKind(prev =>
+      prev[kind]?.disabled === status.disabled && prev[kind]?.lockedByEnv === status.lockedByEnv
+        ? prev
+        : { ...prev, [kind]: status },
+    );
+  }, []);
+  const handleManagedCliStatusChange = useCallback<ManagedCliStatusChangeHandler>(
+    (kind, status, refreshLocalSource = false) => {
+      updateManagedCliStatus(kind, status);
+      if (refreshLocalSource) {
+        setLocalEngineRefreshTick(prev => ({ ...prev, [kind]: prev[kind] + 1 }));
+      }
+    },
+    [updateManagedCliStatus],
+  );
+  const handleManagedCliAction = useCallback((kind: ManagedCliKind, active: boolean) => {
+    localManagedCliActionRef.current[kind] = active;
+  }, []);
+  const handleLocalEngineStatusChange = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
+    const prevDisabled = managedCliByKindRef.current[kind]?.disabled;
+    updateManagedCliStatus(kind, status);
+    if (prevDisabled !== status.disabled) {
+      setExternalRefreshByKind(prev => ({
+        ...prev,
+        [kind]: { tick: (prev[kind]?.tick ?? 0) + 1, checkLatest: !status.disabled },
+      }));
+    }
+  }, [updateManagedCliStatus]);
+
+  useEffect(() => {
+    if (window.electronAPI.hostClientMode) return undefined;
+    const onAuthStateChanged = window.electronAPI.maker?.auth?.onStateChanged;
+    const managedCliApi = window.electronAPI.engineRoot?.managedCli;
+    if (typeof onAuthStateChanged !== 'function' || typeof managedCliApi !== 'function') {
+      return undefined;
+    }
+    let disposed = false;
+    const unsubscribe = onAuthStateChanged((payload) => {
+      const agentKind = payload?.agentKind;
+      if (agentKind !== 'claude-code' && agentKind !== 'codex') return;
+      if (localManagedCliActionRef.current[agentKind]) return;
+      const seq = ++authSyncSeqRef.current[agentKind];
+      const isCurrent = () =>
+        !disposed && authSyncSeqRef.current[agentKind] === seq && !localManagedCliActionRef.current[agentKind];
+      void managedCliApi(agentKind, 'get')
+        .then(async (cliState) => {
+          if (!isCurrent()) return;
+          const prev = managedCliByKindRef.current[agentKind];
+          const nextStatus: ManagedCliStatus = {
+            disabled: Boolean(cliState.disabled),
+            lockedByEnv: Boolean(cliState.lockedByEnv),
+          };
+          if (!prev) {
+            if (!nextStatus.disabled) return;
+          } else if (prev.disabled === nextStatus.disabled && prev.lockedByEnv === nextStatus.lockedByEnv) {
+            return;
+          }
+          if (prev?.disabled && !nextStatus.disabled) {
+            const versionRes = await window.electronAPI.maker.agent.getBinaryVersion(agentKind).catch(() => null);
+            if (!isCurrent()) return;
+            if (!versionRes || versionRes.error === 'engine_disabled' || versionRes.error === 'binary_not_ready') {
+              return;
+            }
+          }
+          updateManagedCliStatus(agentKind, nextStatus);
+          if (!prev || prev.disabled !== nextStatus.disabled) {
+            setExternalRefreshByKind(current => ({
+              ...current,
+              [agentKind]: {
+                tick: (current[agentKind]?.tick ?? 0) + 1,
+                checkLatest: !nextStatus.disabled,
+              },
+            }));
+            setLocalEngineRefreshTick(current => ({
+              ...current,
+              [agentKind]: current[agentKind] + 1,
+            }));
+          }
+        })
+        .catch(() => {});
+    });
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [updateManagedCliStatus]);
 
   return (
     <AboutSectionView
@@ -437,8 +934,18 @@ export function AboutSection() {
         )}
         <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
-        {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && <EngineRootRow />}
-        <AgentVersionsRows />
+        {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && (
+          <EngineRootRow
+            cliStatusByKind={managedCliByKind}
+            refreshTickByKind={localEngineRefreshTick}
+            onCliStatusChange={handleLocalEngineStatusChange}
+          />
+        )}
+        <AgentVersionsRows
+          onManagedCliStatusChange={handleManagedCliStatusChange}
+          onManagedCliAction={handleManagedCliAction}
+          externalRefreshByKind={externalRefreshByKind}
+        />
         <DebugLogToggleRow />
         <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">
           <OpenLogsRow />
@@ -1303,7 +1810,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, errorCode, download } = useUpdateStatus();
+  const { status, version, errorCode, download, downloadingVersion } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1323,17 +1830,22 @@ function AppVersionRow({
   const isChecking = !isDownloading && (checking || status === 'checking');
   const readyWarningKey = isReady ? readyUpdateWarningKey(errorCode) : undefined;
   const isNativeBuildSwitch = isReady && !readyWarningKey && isSameVersionAppUpdate(version);
-  const downloadingVersion =
-    status === 'downloading' && !isSameVersionAppUpdate(version) ? version : undefined;
-  const toastTargetVersion = status === 'superseding' ? undefined : version;
-  const downloadPercent =
-    download && typeof download.total === 'number' && download.total > 0
-      ? downloadPercentLabel(download.percent)
-      : null;
-  const progressPercent =
-    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
-      ? downloadPercent
-      : null;
+  const rawDownloadingTarget = isDownloading
+    ? (downloadingVersion ?? (status === 'downloading' ? version : undefined))
+    : undefined;
+  const downloadingTarget =
+    rawDownloadingTarget && !isSameVersionAppUpdate(rawDownloadingTarget)
+      ? rawDownloadingTarget
+      : undefined;
+  const toastTargetVersion = status === 'superseding'
+    ? undefined
+    : (version ?? (status === 'downloading' ? downloadingVersion : undefined));
+  const trustedDownload = download
+    ? typeof download.total === 'number' && download.total > 0
+      ? download
+      : { ...download, percent: null }
+    : undefined;
+  const progressPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
 
   const buttonLabel = isChecking
     ? t('settings.about.checkForUpdates.checking')
@@ -1348,8 +1860,8 @@ function AppVersionRow({
           : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
-    ? downloadingVersion
-      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
+    ? downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingTarget })
       : t('settings.about.checkForUpdates.downloadingTooltip')
     : isNativeBuildSwitch
       ? t('update.banner.nativeBuildSubtitle')
@@ -1381,43 +1893,62 @@ function AppVersionRow({
     }
   };
 
+  const trailing = (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span
+        title={versionDetail}
+        className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
+      >
+        {versionDisplay}
+      </span>
+      {canCheckForUpdates && (
+        <Button
+          type="button"
+          data-settings-search-action="Check for app updates immediately"
+          variant="secondary"
+          size="sm"
+          compact
+          className="-mr-1 tabular-nums"
+          disabled={isChecking}
+          aria-busy={isChecking || undefined}
+          title={buttonTooltip}
+          onClick={() => void handleCheck()}
+        >
+          {isChecking || isDownloading ? (
+            <Spinner size={12} />
+          ) : isReady ? (
+            <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
+          ) : (
+            <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
+          )}
+          <span>{buttonLabel}</span>
+        </Button>
+      )}
+    </div>
+  );
+
+  if (isDownloading && trustedDownload) {
+    const progressLabel = downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingProgressLabelVersion', {
+          version: downloadingTarget,
+        })
+      : t('settings.about.checkForUpdates.downloadingProgressLabel');
+    return (
+      <SettingsField
+        id={id}
+        title={<span title={versionDetail}>{label}</span>}
+        action={trailing}
+      >
+        <DownloadMeter label={progressLabel} progress={trustedDownload} />
+      </SettingsField>
+    );
+  }
+
   return (
     <SettingsRow
       id={id}
       title={<span title={versionDetail}>{label}</span>}
-      trailing={
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            title={versionDetail}
-            className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
-          >
-            {versionDisplay}
-          </span>
-          {canCheckForUpdates && (
-            <Button
-              type="button"
-              data-settings-search-action="Check for app updates immediately"
-              variant="secondary"
-              size="sm"
-              compact
-              className="-mr-1 tabular-nums"
-              disabled={isChecking}
-              aria-busy={isChecking || undefined}
-              title={buttonTooltip}
-              onClick={() => void handleCheck()}
-            >
-              {isChecking || isDownloading ? (
-                <Spinner size={12} />
-              ) : isReady ? (
-                <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
-              ) : (
-                <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
-              )}
-              <span>{buttonLabel}</span>
-            </Button>
-          )}
-        </div>
-      }
+      trailing={trailing}
     />
   );
 }

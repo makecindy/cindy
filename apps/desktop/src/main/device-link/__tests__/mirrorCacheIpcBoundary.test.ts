@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   peerUpload: undefined as undefined | ((source: Buffer, mime?: string, signal?: AbortSignal) => Promise<string | null>),
   canUseDeviceLink: true,
   diagnosticsInfo: vi.fn(),
+  dialEvidence: vi.fn(),
   loggers: {} as Record<string, { warn: ReturnType<typeof vi.fn> }>,
   quitHandlers: new Map<string, { fn: () => void; phase: string }>(),
   cache: {
@@ -53,6 +54,9 @@ vi.mock('../../logger', () => ({
     h.loggers[scope] = logger;
     return logger;
   },
+}));
+vi.mock('../agentNetRuntime.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agentNetRuntime.js')>(), agentNetDialEvidence: h.dialEvidence,
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (name: string, fn: () => void, phase: string) => {
@@ -99,6 +103,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(),
 }));
 vi.mock('../index', () => ({
+  onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   getDeviceLinkPeerLinks: () => ({ links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }], relayRttMs: 40 }),
   hasOfflineDirectPath: () => false,
@@ -128,6 +133,7 @@ vi.mock('../index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   revokeController: vi.fn(),
   restoreController: vi.fn(),
   broadcast: vi.fn(),
@@ -181,6 +187,7 @@ vi.mock('../subscriptionRefcount', () => ({
 
 import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { registerDeviceLinkIpc } from '../ipc';
+import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from '../sourceFileAccessRecovery';
 import { rewriteOutboundMedia } from '../outboundMedia';
 import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from '../filePeer';
@@ -192,9 +199,11 @@ import {
   revokeController,
   restoreController,
   disconnectAllControllers,
+  disconnectOneController,
   remoteInvoke,
 } from '../index';
 import { setDeviceControlEnabled } from '../settings-store.desktop';
+import { REMOTE_WEB_PAGE_OPEN } from '../../../shared/remoteWebPage';
 
 const senderEvents = new EventEmitter();
 const destroyedAccess = (): never => { throw new Error('Object has been destroyed'); };
@@ -468,6 +477,29 @@ it('records the originating window and raw error before the IPC adapter maps it'
   }
 });
 
+it('reports the live dial evidence of the peer a request could not reach', async () => {
+  vi.useFakeTimers();
+  const recorder = vi.fn();
+  setStructuredDiagnosticRecorder(recorder);
+  try {
+    h.dialEvidence.mockReturnValueOnce({ reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 6, relay: 'udp', otherPeerLinked: true });
+    vi.mocked(remoteInvoke).mockRejectedValueOnce(
+      new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet'));
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, {
+      deviceId: 'private-peer', channel: 'local-db:sessions:list', args: [],
+    })).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(h.dialEvidence).toHaveBeenCalledExactlyOnceWith('private-peer');
+    expect(recorder.mock.calls.map(([event]) => event.meta)).toEqual([expect.objectContaining({
+      code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp', connection: 'other-peer-linked', attempt: 5,
+    })]);
+    expect(JSON.stringify(recorder.mock.calls)).not.toContain('private-peer');
+    h.quitHandlers.get('device-link-ipc-diagnostics')!.fn();
+  } finally {
+    setStructuredDiagnosticRecorder(null);
+    vi.useRealTimers();
+  }
+});
+
 describe('mirror-cache IPC 授权边界', () => {
   it('五个 channel 都已注册', () => {
     for (const [channel] of MIRROR_CACHE_CALLS) {
@@ -539,6 +571,7 @@ describe('local control authorization IPC boundary', () => {
     [DEVICE_LINK_INVOKE.RESTORE, { deviceId: 'peer' }, restoreController],
     [DEVICE_LINK_INVOKE.REVOKE, { deviceId: 'peer' }, revokeController],
     [DEVICE_LINK_INVOKE.DISCONNECT_ALL, undefined, disconnectAllControllers],
+    [DEVICE_LINK_INVOKE.DISCONNECT_ALL, { deviceId: 'peer' }, disconnectOneController],
   ] as const;
 
   it.each(calls)(
@@ -568,6 +601,32 @@ describe('local control authorization IPC boundary', () => {
     for (const channel of [...calls.map(([channel]) => channel), ...Object.values(DESKTOP_LOCAL), ...Object.values(LOCAL_NETWORK_LOCAL)]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel), channel).toBe(false);
     }
+  });
+});
+
+describe('remote web page IPC', () => {
+  const page = { deviceId: 'dev-1', sessionId: 'task-1', url: 'http://localhost:5173/' };
+
+  it.each<[string, () => void]>([
+    ['an untrusted sender', () => { h.trusted = false; }],
+    ['an account without device links', () => { h.canUseDeviceLink = false; }],
+  ])('refuses %s before contacting the other computer', async (_name, arrange) => {
+    arrange();
+    await expect(call(REMOTE_WEB_PAGE_OPEN, page)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each<['CHANNEL_NOT_ALLOWED' | 'IPC_ERROR', string, string]>([
+    ['CHANNEL_NOT_ALLOWED', 'not allowed', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'],
+    ['IPC_ERROR', '[WEB_TUNNEL_NOT_IN_TASK] private detail', 'WEB_TUNNEL_NOT_IN_TASK'],
+  ])('reports %s from the other computer without its message', async (code, message, expected) => {
+    vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: false, error: { code, message } });
+    await expect(call(REMOTE_WEB_PAGE_OPEN, page)).rejects.toThrow(`[${expected}] Remote web page unavailable`);
+  });
+
+  it('refuses any address other than localhost', async () => {
+    await expect(call(REMOTE_WEB_PAGE_OPEN, { ...page, url: 'http://192.0.2.10:5173/' })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(remoteInvoke).not.toHaveBeenCalled();
   });
 });
 

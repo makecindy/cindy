@@ -62,6 +62,7 @@ export interface ComposerDraft {
   botGroupQuote?: BotGroupQuoteView;
   botGroupSelectionQuotes?: readonly BotGroupSelectionQuote[];
   botGroupTopicTitle?: string;
+  botGroupPlugin?: { pluginId: string; name: string; organization: boolean; reference?: string };
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
 }
@@ -145,6 +146,17 @@ function areSyncedAttachmentListsEqual(
   );
 }
 
+const spilledInlineImageUrls = new WeakMap<AttachedFile, string>();
+
+function isSpilledInlineFileMatch(fragmentFile: AttachedFile, currentFile: AttachedFile): boolean {
+  const url = spilledInlineImageUrls.get(fragmentFile);
+  if (!url || fragmentFile.url || !fragmentFile.base64 || currentFile.url !== url || currentFile.base64) {
+    return false;
+  }
+  const { base64: _payload, ...metadata } = fragmentFile;
+  return areAttachedFileSnapshotsEqual({ ...metadata, url }, currentFile);
+}
+
 export function removeRemoteOptimisticDraftFragment(
   current: RemoteOptimisticDraftSnapshot,
   fragment: RemoteOptimisticDraftSnapshot,
@@ -185,7 +197,11 @@ export function removeRemoteOptimisticDraftFragment(
     text: nextText,
     attachments: current.attachments.filter((file) => {
       const fragmentFile = fragmentAttachmentsById.get(file.id);
-      return !fragmentFile || !areAttachedFileSnapshotsEqual(file, fragmentFile);
+      return (
+        !fragmentFile ||
+        (!areAttachedFileSnapshotsEqual(file, fragmentFile) &&
+          !isSpilledInlineFileMatch(fragmentFile, file))
+      );
     }),
     browserComments: current.browserComments.filter(
       (comment) => !fragmentCommentIds.has(comment.id),
@@ -247,7 +263,7 @@ function startImageGeneration(key: string, id: string, url?: string): DraftImage
 const imageBudget = createDraftImageBudget({
   sessionId: (key) => {
     const prefix = ownerPrefix();
-    if (!key.startsWith(prefix) || listeners.has(key) || draftFlushers.has(key)) return undefined;
+    if (!key.startsWith(prefix) || listeners.has(key) || draftFlushers.has(key) || inlineImageHolds.has(key)) return undefined;
     const sessionId = key.slice(prefix.length);
     return hasPendingDraftAttachments(sessionId) ? undefined : sessionId;
   },
@@ -256,6 +272,7 @@ const imageBudget = createDraftImageBudget({
     const draft = drafts.get(key)!;
     const { base64: _payload, ...metadata } = file;
     const spilled = { ...metadata, url };
+    spilledInlineImageUrls.set(file, url);
     const generation = draftImageGenerations.get(key)?.get(file.id) ?? startImageGeneration(key, file.id);
     generation.url = url;
     const attachments = draft.attachments.map((item) => item === file ? spilled : item);
@@ -301,6 +318,7 @@ function deleteStoredDraft(key: string): void {
 
 const draftDiscardGenerations = new Map<string, number>();
 const pendingDraftAttachments = new Set<{ sessionId: string }>();
+const inlineImageHolds = new Map<string, number>();
 const remoteOptimisticRecoveries = new Map<string, RemoteOptimisticRecoveryState>();
 const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
   object,
@@ -459,6 +477,27 @@ export function mergeIncomingAttachments(
   return result;
 }
 
+type LocalImageMigration = { fromUrl: string; toUrl: string; ext: string; mimeType: string; size: number };
+const localImageMigrations = new Map<string, LocalImageMigration>();
+const localImageMigrationKey = (id: string, url: string) => `${id}\n${url}`;
+
+function withMigratedImageUrl(file: AttachedFile, info: LocalImageMigration): AttachedFile {
+  return {
+    ...file,
+    url: info.toUrl,
+    path: file.path === info.fromUrl ? info.toUrl : file.path,
+    ext: file.ext || info.ext,
+    mimeType: file.mimeType || info.mimeType,
+    size: file.size || info.size,
+    ...(file.annotationSourceUrl === info.fromUrl ? { annotationSourceUrl: info.toUrl } : {}),
+  };
+}
+
+export function withRecordedImageMigration(file: AttachedFile): AttachedFile {
+  const info = file.url ? localImageMigrations.get(localImageMigrationKey(file.id, file.url)) : undefined;
+  return info ? withMigratedImageUrl(file, info) : file;
+}
+
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
@@ -467,6 +506,27 @@ const syncBridge = createComposerDraftSyncBridge({
     if (!url) return { confirm: () => { add.pendingInline = false; } };
     const current = draftImageGenerations.get(key)?.get(id);
     return current?.url === url ? current : startImageGeneration(key, id, url);
+  },
+  migrateLocalImageUrl: (localKey, id, info) => {
+    flushDraft(localKey);
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (!existing) return null;
+    const index = existing.attachments.findIndex((file) => file.id === id && file.url === info.fromUrl);
+    if (index < 0) return null;
+    const { fromUrl, toUrl, ext, mimeType, size } = info;
+    const migration = { fromUrl, toUrl, ext, mimeType, size };
+    localImageMigrations.set(localImageMigrationKey(id, fromUrl), migration);
+    const migrated = withMigratedImageUrl(existing.attachments[index]!, migration);
+    localAttachmentOrder(key, info.knownIds).adds.set(id, { url: info.toUrl, pendingInline: false });
+    const generation = draftImageGenerations.get(key)?.get(id);
+    if (generation) generation.url = info.toUrl;
+    else startImageGeneration(key, id, info.toUrl);
+    const attachments = existing.attachments.map((item, idx) => (idx === index ? migrated : item));
+    storeDraft(key, { ...existing, attachments });
+    notifyDraftListeners(key, 'host-sync');
+    syncDraftUrlsToMain();
+    return migrated;
   },
   observeLocalImage: (localKey, incoming) => {
     const key = draftKey(localKey);
@@ -841,7 +901,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim()) return true;
+  if (draft.botGroupQuote || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim() || draft.botGroupPlugin) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }
@@ -995,7 +1055,15 @@ export function saveDraft(
 export function captureDraftRecoveryScope(sessionId: string) {
   const token = captureDraftDiscardToken(sessionId);
   return {
+    flush: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      draftFlushers.get(token.ownerScopedKey)?.();
+    },
     get: () => drafts.get(token.ownerScopedKey),
+    clearVoiceDictation: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      voiceDictatedDraftKeys.delete(token.ownerScopedKey);
+    },
     save: (draft: ComposerDraft) => {
       if (!isDraftDiscardTokenCurrent(token)) return;
       saveDraftAtKey(sessionId, token.ownerScopedKey, draft, {
@@ -1173,6 +1241,22 @@ export function cancelPendingDraftAttachments(sessionId: string): void {
     if (pending.sessionId === sessionId) released = pendingDraftAttachments.delete(pending);
   }
   if (released) imageBudget.request();
+}
+
+export function holdDraftInlineImages(sessionId: string): () => void {
+  const key = draftKey(sessionId);
+  inlineImageHolds.set(key, (inlineImageHolds.get(key) ?? 0) + 1);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const remaining = (inlineImageHolds.get(key) ?? 1) - 1;
+    if (remaining > 0) inlineImageHolds.set(key, remaining);
+    else {
+      inlineImageHolds.delete(key);
+      imageBudget.request();
+    }
+  };
 }
 
 export function moveDraftToSession(
@@ -1598,6 +1682,7 @@ export function resetComposerDraftSyncForTest(): void {
   persistTimers.clear();
   for (const key of drafts.keys()) deleteStoredDraft(key);
   pendingDraftAttachments.clear();
+  inlineImageHolds.clear();
   presenceCache.clear();
 }
 

@@ -113,6 +113,7 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
   const value = {
     scope: () => ({ router, externalLoad, isCurrent: () => ownerCurrent }),
     readGroup: (id: string) => (id === 'anthropic' ? CONFIG : null),
+    readLocalReservePercent: () => 0,
     isRemoteAllowed: () => true,
     now: () => now,
     replaceReportedUsage: vi.fn(),
@@ -331,7 +332,7 @@ describe('provider-group:remote', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
       isTurnRunning: () => false, now: () => now });
     const externalLoad = createProviderGroupExternalLoad({ now: () => now });
-    const handler = await handleProviderGroupRemote({
+    const handler = await handleProviderGroupRemote({ readLocalReservePercent: () => 0, 
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config, isRemoteAllowed: () => true, now: () => now,
       replaceReportedUsage: vi.fn(), sessionGroup: async () => null,
@@ -433,19 +434,19 @@ describe('provider-group:remote', () => {
     }));
     const input = { providerId: 'anthropic', memberKey: MINI.key, cause: 'usage-limit' as const, model: 'claude-fable-5' };
     await client.cool('owner', { ...input, resetAt: 50_000 });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 50_000, input.model);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 50_000, input.model, 'usage-limit');
     await client.cool('owner', { ...input, resetAt: 10_000 + 365 * 86_400_000 });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS, input.model);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS, input.model, 'usage-limit');
     await client.cool('owner', input);
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, input.model);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, input.model, 'usage-limit');
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'usage-limit' });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined, 'usage-limit');
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'auth' });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined, 'auth');
     await client.cool('owner', { providerId: 'anthropic', memberKey: MINI.key, cause: 'overload', model: 'gpt-6.2-astra' });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra', 'overload');
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'overload' });
-    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined, 'overload');
   });
 
   it('only falls back to a short cooldown when an old owner rejects model-scoped reports', async () => {
@@ -566,6 +567,7 @@ describe('provider-group:remote', () => {
     const d = {
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config,
+      readLocalReservePercent: () => 0,
       isRemoteAllowed: () => true,
       now: () => now,
       replaceReportedUsage: vi.fn(),
@@ -932,7 +934,7 @@ describe('O1 directory budget expiry stays resource-local', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => ({}), isTurnRunning: () => false, now });
     const externalLoad = createProviderGroupExternalLoad({ now });
-    const view = async () => handleProviderGroupRemote({ scope: () => ({ router, externalLoad, isCurrent: () => true }),
+    const view = async () => handleProviderGroupRemote({ readLocalReservePercent: () => 0,  scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config, isRemoteAllowed: () => true, now,
       replaceReportedUsage: () => undefined, sessionGroup: async () => null }, 'C', { action: 'view', providerId: 'openai' });
     return { clock, reads, directory, view };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
@@ -10,9 +10,11 @@ import { MarkdownFileReader } from './MarkdownFileReader';
 import { DiagramDocumentPreview } from './DiagramDocumentPreview';
 import {
   createTextPageLineStarts,
+  locateTextPageLine,
   readTextPage,
   searchTextPages,
   textPageRows,
+  type TextPageLinePosition,
   type TextPageMatch,
   type TextPreviewPages,
 } from './textPreviewPages';
@@ -20,18 +22,22 @@ import {
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
 const SEARCH_DEBOUNCE_MS = 200;
 
-export function PagedTextDocument({ pages, name, rendered, onFailure, showSource, testID }: {
+export function PagedTextDocument({ pages, name, rendered, initialLine: requestedLine, onFailure, showSource, testID }: {
   pages: TextPreviewPages;
   name: string;
   rendered?: 'markdown' | 'html' | 'diagram';
+  initialLine?: number | null;
   onFailure(): void;
   showSource(): void;
   testID?: string;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const initialLine = rendered === 'html' || rendered === 'diagram' ? null : requestedLine;
   const [index, setIndex] = useState(0);
-  const [loaded, setLoaded] = useState<{ index: number; text: string; firstLine: number } | null>(null);
+  const [target, setTarget] = useState<TextPageLinePosition | null>(null);
+  const [locating, setLocating] = useState(() => Number.isSafeInteger(initialLine) && (initialLine ?? 0) > 0);
+  const [loaded, setLoaded] = useState<{ pages: TextPreviewPages; index: number; text: string; firstLine: number } | null>(null);
   const [htmlUrl, setHtmlUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState<'page' | 'html' | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -45,10 +51,39 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
   const [matchIndex, setMatchIndex] = useState(0);
   const [matchShown, setMatchShown] = useState(false);
   const lineStarts = useMemo(() => createTextPageLineStarts(pages), [pages]);
-  const text = index === 0 ? pages.first : loaded?.index === index ? loaded.text : null;
+  const completedLookup = useRef<{ pages: TextPreviewPages; line: number } | null>(null);
+  useEffect(() => {
+    if (completedLookup.current?.pages === pages && completedLookup.current.line === requestedLine) return;
+    completedLookup.current = null;
+    if (!Number.isSafeInteger(initialLine) || (initialLine ?? 0) <= 0) {
+      setTarget(null);
+      setLocating(false);
+      return;
+    }
+    let active = true;
+    const abort = new AbortController();
+    setTarget(null);
+    setLocating(true);
+    void locateTextPageLine(pages, initialLine!, abort.signal).then(
+      position => {
+        if (!active) return;
+        completedLookup.current = { pages, line: initialLine! };
+        setTarget(position);
+        if (position) {
+          setLoaded({ pages, index: position.page, text: position.text, firstLine: position.firstLine });
+          setIndex(position.page);
+        }
+        setLocating(false);
+      },
+      () => { if (active) setFailed('page'); },
+    );
+    return () => { active = false; abort.abort(); };
+  }, [initialLine, pages, requestedLine]);
+  const currentPage = loaded?.pages === pages && loaded.index === index ? loaded : null;
+  const text = index === 0 ? pages.first : currentPage?.text ?? null;
   const rows = useMemo(() => (text === null || rendered ? undefined : textPageRows(text)), [text, rendered]);
   const lines = useMemo(() => rows?.map(row => row.text), [rows]);
-  const firstLine = index === 0 ? 1 : loaded?.index === index ? loaded.firstLine : 0;
+  const firstLine = index === 0 ? 1 : currentPage?.firstLine ?? 0;
   const lineNumbers = useMemo(() => {
     if (!rows) return undefined;
     const numbers: (number | null)[] = [];
@@ -65,16 +100,16 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     return numbers;
   }, [rows, firstLine, text]);
   useEffect(() => {
-    if (index === 0) return;
+    if (index === 0 || currentPage) return;
     let active = true;
     void readTextPage(pages.file, index)
       .then(async pageText => {
         const pageFirstLine = await lineStarts.firstLine(index);
-        if (active) setLoaded({ index, text: pageText, firstLine: pageFirstLine });
+        if (active) setLoaded({ pages, index, text: pageText, firstLine: pageFirstLine });
       })
       .catch(() => { if (active) setFailed('page'); });
     return () => { active = false; };
-  }, [index, pages, lineStarts]);
+  }, [index, pages, lineStarts, currentPage]);
   useEffect(() => {
     if (!findOpen) return;
     if (!query) {
@@ -139,6 +174,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     setMatchIndex(next);
     setMatchShown(true);
     const match = matches[next]!;
+    setTarget(null);
     if (match.page !== index) setIndex(match.page);
   };
   const findController: TextDocumentFindController = {
@@ -158,6 +194,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
   const loading = <View style={{ flex: 1, justifyContent: 'center' }}>
     <ActivityIndicator color={colors.textSecondary} />
   </View>;
+  if (locating && rendered !== 'html' && rendered !== 'diagram') return loading;
   if (rendered === 'html') return htmlUrl
     ? <HtmlFileReader html="" previewUrl={htmlUrl} javaScriptEnabled={false} onFailure={showSource} testID={testID} />
     : loading;
@@ -167,12 +204,13 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
   return (
     <View style={{ flex: 1 }}>
       {text === null ? loading : rendered === 'markdown'
-        ? <MarkdownFileReader key={index} markdown={text} imageSources={NO_EXTERNAL_IMAGES} onFailure={showSource} testID={testID} />
+        ? <MarkdownFileReader key={index} markdown={text} imageSources={NO_EXTERNAL_IMAGES} targetLine={target?.page === index ? target.line : undefined} onFailure={showSource} testID={testID} />
         : <TextDocumentPreview
             key={index}
             text={text}
             lines={lines}
             lineNumbers={lineNumbers}
+            initialLine={target?.page === index ? target.row + 1 : null}
             find={findController}
             page={{ number: index + 1, count: pages.count }}
             testID={testID}
@@ -183,7 +221,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
           systemImage="chevron.left"
           label={t('message.attachmentPreview.previousPage')}
           disabled={index === 0 || text === null}
-          onPress={() => setIndex(Math.max(0, index - 1))}
+          onPress={() => { setTarget(null); setIndex(Math.max(0, index - 1)); }}
         />
         <PreviewToolLabel text={`${index + 1} / ${pages.count}`} />
         <PreviewIconButton
@@ -191,7 +229,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
           systemImage="chevron.right"
           label={t('message.attachmentPreview.nextPage')}
           disabled={index + 1 >= pages.count || text === null}
-          onPress={() => setIndex(Math.min(pages.count - 1, index + 1))}
+          onPress={() => { setTarget(null); setIndex(Math.min(pages.count - 1, index + 1)); }}
         />
       </PreviewToolbar>
     </View>
