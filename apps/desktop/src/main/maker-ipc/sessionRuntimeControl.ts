@@ -172,6 +172,7 @@ interface SessionRuntimeControlState {
   pendingRouteExplicit: boolean;
   fallbackHop: number;
   visitedRoutes: Set<string>;
+  inheritedRouteExclusions?: Set<string>;
   fallbackFailures?: Map<string, RecoveryCandidateReason>;
   failedRoutes: Map<string, number>;
   lastRouteChange: SessionRuntimeRouteChange | null;
@@ -498,7 +499,12 @@ export function acceptSessionRuntimeMutation(params: {
 
 function resetVisitedRoutes(state: SessionRuntimeControlState): void {
   state.visitedRoutes.clear();
+  state.inheritedRouteExclusions = undefined;
   state.fallbackFailures = undefined;
+}
+
+export function sessionRuntimeInheritedRouteExclusions(sessionId: string): Set<string> {
+  return stateFor(sessionId).inheritedRouteExclusions ??= new Set();
 }
 
 export function sessionRuntimeFallbackFailures(sessionId: string): Map<string, RecoveryCandidateReason> {

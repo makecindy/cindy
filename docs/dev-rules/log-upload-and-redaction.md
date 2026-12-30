@@ -29,7 +29,7 @@
 | `MOBILE_HEAP_GROWTH` | 同一段前台活动中，每 5 分钟取一次 JS 已分配量的最低值，比此前的最低值高出至少 400 MiB 且自身达到 700 MiB 时记录，每次 App 运行最多一条。`heapMiBTotal` 是这个最低值，不是当时的读数。`openedTaskCount` 是本段前台新打开的不同任务数。两个阈值没有线上分布数据，先按保守值设定 |
 | `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录。`action` 是达到 10 秒时所在的阶段：`connect` 等连接（含电脑离线）、`subscribe` 等订阅确认、`content` 等首屏内容、`settle` 内容已就绪但已读确认等收尾未完成。`connectMs`、`subscribeMs`、`contentMs` 是前三个阶段各自的用时。仅 `action=subscribe` 时另带 `phase` 和 `retryCount`，含义见下文「订阅确认在等什么」 |
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
-| `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
+| `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史读取而改读原始消息。已显示的内容会保留到原始消息写入，这条记录不代表用户看到了空白，是否变空看 `MOBILE_HISTORY_CLEARED`。`action` 为 `scan-budget`（单个任务超出读取预算）、`split-context`（旧版电脑端无法切分工具上下文）、`unsupported_capability`（其他不支持的情况）、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是改读前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
 | `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起。仅 `action=microphone` 时另带 `stage`、`reason`、`source` 和 `capturedAudioMs`，含义见下文「通话为什么以麦克风错误结束」 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`。听写中断按取消收尾。`engine` 为实际尝试的云端引擎（`volcengine`、`qwen`、`whisper` 或 `unknown`），`retryCount` 为本轮已发起的识别恢复次数（含空稿重试和混合通道自主恢复），`capturedAudioMs` 为采集或回放的音频时长 |
@@ -106,6 +106,14 @@
 - 不上报「电脑是否回过其他请求」。手机本地生成的错误和真实回复在这一层分不清，直连通道的回复也不经过这里。
 
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
+
+电脑的 `SYNC_NOT_CONNECTED` 先看 `meta.code`，不要按 `reason` 筛：经过文案映射的同类失败没有 `reason`。没有 `meta.code` 的是其他链路错误（如 `reason=LINK_NOT_OPEN`）或旧版本。`LOCAL_LINK_DOWN` 是本机连接断开，`PEER_UNREACHABLE` 是没有确认对方离线、且拨不通（本机到中继断开时无法确认对方是否离线，也归在这里，因此 `disposition=relay-down` 时不能当作对方在线的证据），`OTHER` 是其余情况。只有 `PEER_UNREACHABLE` 带下列字段，取值都来自固定清单：
+
+- `phase`：最近 120 秒内最后一次失败拨号的原因。对方连进来或拨通后记录即清除。`NO_RECENT_DIAL_FAILURE` 表示没有这样的记录，`unknown` 表示取不到拨号状态，两者都不能当作拨号正常。`NATIVE_CONNECT_TIMEOUT` 只说明拨号没有成功完成：期限内没有应答、连接已建立但本机初始化超时，或期限未到但连接已从本机引擎消失，都会报它，不能据此判断问题在哪一侧。`NATIVE_CONNECTION_CLOSED` 也包括本机不再接受该对端的情况。`CONNECTION_LIMIT`、`STREAM_LIMIT`、`PEER_NOT_ADMITTED`、`CONNECT_FAILED` 等由本机引擎直接返回，先查本机。`OTHER` 是清单外的原因。
+- `disposition`：本机到中继的状态。`relay-down` 表示那次拨号失败时已断开；`relay-udp`／`relay-websocket` 是当时主进程最近收到的通路，切换前后可能差一拍，刚连上中继、还没收到通路状态时也会记成 `relay-websocket`，要看多次失败是否一致，不能凭单条判断。没有近期失败记录时取上报时的状态。它只描述本机一侧，不代表对方到中继的通路，也不代表那次拨号实际走了这条通路（可能先试局域网，或在本机就被拒绝）。
+- `connection`：上报时本机是否还连着别的设备。`no-other-peer-linked` 也可能只是没有别的设备在线，不能单独说明本机有问题；`other-peer-linked` 也可能只是局域网直连，不能排除本机外网断开或对这一台的连接出错。
+- `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
+- 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
 
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 

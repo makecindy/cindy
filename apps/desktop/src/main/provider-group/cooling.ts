@@ -4,6 +4,7 @@ export const PROVIDER_GROUP_FAILURE_COOLDOWN_MS = 2 * 60_000;
 export const PROVIDER_GROUP_COOLING_SCOPE_CAP = 64;
 export type ProviderGroupCooling = number | Record<string, number>;
 export type ProviderGroupPersistedCooling = Record<string, Record<string, ProviderGroupCooling>>;
+export type ProviderGroupCoolingRecovery = { providerId: string; memberKey: string; scope: string; until: number };
 
 export function coolingScope(model?: string): string {
   if (!model) return '';

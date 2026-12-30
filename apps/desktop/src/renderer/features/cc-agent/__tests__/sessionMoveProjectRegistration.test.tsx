@@ -58,7 +58,7 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions, patchLocal: state.patchLocal }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { getDeviceName: () => '' },
+  remoteProjectsStore: { getDeviceName: () => '', subscribe: () => () => {} },
   useRemoteProjectSessions: () => remoteSessions,
   getSessionDeviceId: (id: string) => remoteSessions.find(s => s.id === id)?.deviceLinkDeviceId ?? undefined,
 }));
@@ -117,6 +117,7 @@ vi.mock('../hooks/useProjectInfo', () => ({
 vi.mock('../sidebar/SessionProjectMenuButton', () => ({ SessionProjectMenuButton: () => null }));
 vi.mock('../sidebar/SessionTaskMenu', () => ({
   SessionTaskMenu: ({ move }: { move?: ReactNode }) => <div>{move}</div>,
+  isUnlandedCreationPreview: () => false,
 }));
 vi.mock('../sidebar/SessionProjectMoveSubmenu', () => ({
   SessionProjectMoveSubmenu: ({ onBrowseProject }: { onBrowseProject: () => void }) => (
