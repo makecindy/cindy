@@ -8,7 +8,7 @@ import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/d
 function setup(
   projection: Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'onOpened' | 'setupAssessment' | 'reconnectSuggestion' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
+    'onOpened' | 'opensComputerPreview' | 'setupAssessment' | 'reconnectSuggestion' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
   > = {},
 ) {
   let owner = 'a',
@@ -518,6 +518,23 @@ describe('mobile plugin pages', () => {
     ).rejects.toThrow();
     await h.invoke('poll', { pageId: page.pageId, after: 0 });
     expect(h.service.notify(page.pageId, 'practice', 'Foreground toast')).toBe(true);
+  });
+  it('offers the computer page only to a controller that can open it', async () => {
+    const computer = { url: 'http://localhost:8792/_studio/', slot: 'studio', sessionId: 'preview-task' };
+    const url = 'http://127.0.0.1:8792/_m/index.html';
+    const intents = async (capable: boolean, preview: { url?: string; computer?: typeof computer }) => {
+      const h = setup({ opensComputerPreview: () => capable }), page = await h.open();
+      const presented = h.service.presentPreview(page.pageId, 'practice', preview);
+      const { result } = await h.invoke('poll', { pageId: page.pageId, after: 0 });
+      return [presented, (result as { intents: unknown[] }).intents];
+    };
+    expect(await intents(true, { url, computer })).toEqual(['computer', [expect.objectContaining({ kind: 'preview', url, computer })]]);
+    expect(await intents(true, { computer })).toEqual(['computer', [expect.objectContaining({ url: computer.url, computer })]]);
+    const [presented, [phone]] = await intents(false, { url, computer }) as [string, [object]];
+    expect(presented).toBe('page');
+    expect(phone).toMatchObject({ url });
+    expect(phone).not.toHaveProperty('computer');
+    expect(await intents(false, { computer })).toEqual([null, []]);
   });
   it('drops native cover when suspending and resumes business requests without a lost uncover effect', async () => {
     const h = setup(),

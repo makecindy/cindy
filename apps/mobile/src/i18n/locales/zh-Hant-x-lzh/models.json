@@ -52,6 +52,15 @@
       "max": "至深",
       "ultra": "極",
       "persistent": "恆久"
+    },
+    "codexEffortDescriptions": {
+      "low": "疾應淺思",
+      "medium": "速與思兼顧",
+      "high": "深思熟慮，宜於繁務",
+      "xhigh": "極意深研，宜於難題",
+      "max": "單 Agent 至深籌思，不自遣 Subagent 並作",
+      "ultra": "自遣 Subagent 並行分治，宜於繁複重務",
+      "persistent": "長時自進重務，不自遣 Subagent"
     }
   },
   "contextWindowSwitch": {
