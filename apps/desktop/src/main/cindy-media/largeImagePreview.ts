@@ -1,27 +1,25 @@
-import { utilityProcess } from 'electron';
 import os from 'node:os';
-import path from 'node:path';
 import {
   LARGE_IMAGE_MAX_PIXELS, type PreviewKind,
 } from '../../shared/composerImagePreview.js';
 import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES } from '../device-link/chatThumbnail.js';
-import { svgPreviewEnv } from './svgPreview.js';
+import { startMediaPreview } from './mediaPreviewProcess.desktop.js';
+import { fullDecodeBytes, RENDER_OVERHEAD, SYSTEM_RESERVE } from './largeImageMemory.js';
 import type { LargeImageRequest, LargeImageResult } from './largeImageProcess.js';
 
 const MIB = 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const COOLDOWN_MS = 30_000;
 
-export type LargeImageRenderer = (request: LargeImageRequest, signal: AbortSignal) => Promise<LargeImageResult | null>;
+type RenderResult = LargeImageResult | 'insufficient-memory' | null;
+export type LargeImageRenderer = (request: LargeImageRequest, signal: AbortSignal) => Promise<RenderResult>;
 
 export const renderInUtility: LargeImageRenderer = (request, signal) => new Promise(resolve => {
-  const child = utilityProcess.fork(path.join(__dirname, 'largeImageProcess.js'), [], {
-    serviceName: 'cindy-large-image', stdio: 'ignore', env: svgPreviewEnv(),
-  });
+  const child = startMediaPreview('largeImageProcess.js');
   let done = false;
   const abort = () => finish(null);
   const timer = setTimeout(abort, TIMEOUT_MS);
-  function finish(result: LargeImageResult | null) {
+  function finish(result: RenderResult) {
     if (done) return;
     done = true;
     clearTimeout(timer);
@@ -62,7 +60,7 @@ export function createLargeImagePreviews(render = renderInUtility, available = o
     const cached = get(key, kind);
     if (cached) return cached;
     const detail = typeof kind === 'string' ? undefined : kind;
-    const memoryLimit = 256 * MIB + pixels * (detail ? 10 : 8);
+    const fullLimit = fullDecodeBytes(pixels, detail);
     if (bytes.length > THUMB_INPUT_MAX_BYTES || pixels > LARGE_IMAGE_MAX_PIXELS ||
         (failures.get(key) ?? 0) > Date.now()) return null;
     let job = pending.get(key);
@@ -75,9 +73,11 @@ export function createLargeImagePreviews(render = renderInUtility, available = o
       const work = tail.then(async () => {
         if (!needed()) return;
         try {
-          const result = available() >= memoryLimit + 512 * MIB
-            ? await render({ bytes, detail, memoryLimit }, controller.signal) : null;
-          if (!needed()) return;
+          const memoryLimit = Math.min(fullLimit, available() - SYSTEM_RESERVE);
+          const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+          if (memoryLimit < (jpeg ? RENDER_OVERHEAD : fullLimit)) return;
+          const result = await render({ bytes, detail, memoryLimit }, controller.signal);
+          if (!needed() || result === 'insufficient-memory') return;
           if (result?.fit && (detail || (result.hover && result.thumb))) {
             if (detail) details.set(key, Buffer.from(result.fit));
             else {

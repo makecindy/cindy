@@ -114,3 +114,38 @@ it('decodes once into three bounded previews and crops rotated edge tiles in sou
   expect(await sharp(edge.fit).metadata()).toMatchObject({ width: 176, height: 352 });
   await expect(renderLargeImage({ ...request, detail: { ...detail, x: 3 } })).rejects.toThrow('Empty image region');
 });
+
+it('reserves system memory and retries the same JPEG tile immediately when the budget recovers', async () => {
+  const mib = 1024 ** 2;
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc2]);
+  const detail = { level: 0, x: 11, y: 22, columns: 3, rows: 2 };
+  const render = vi.fn<LargeImageRenderer>().mockResolvedValueOnce('insufficient-memory').mockResolvedValue(success);
+  let available = 767 * mib;
+  const previews = createLargeImagePreviews(render, () => available);
+  const request = () => previews.request('tile', detail, jpeg, pixels, fresh, new AbortController().signal);
+  expect(await request()).toBeFalsy();
+  expect(render).not.toHaveBeenCalled();
+  available = 2048 * mib;
+  expect(await request()).toBeFalsy();
+  expect(render.mock.calls[0][0].memoryLimit).toBe((2048 - 512) * mib);
+  available = 3422 * mib;
+  expect(await request()).toEqual(success.fit);
+  expect(render.mock.calls[1][0]).toEqual({ bytes: jpeg, detail, memoryLimit: (3422 - 512) * mib });
+  expect(await request()).toEqual(success.fit);
+  expect(render).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the original full-decode guard for other formats and caps an abundant JPEG budget', async () => {
+  const mib = 1024 ** 2;
+  let available = 1024 * mib;
+  const render = vi.fn<LargeImageRenderer>().mockResolvedValue(success);
+  const previews = createLargeImagePreviews(render, () => available);
+  const signal = new AbortController().signal;
+  expect(await previews.request('png', 'fit', bytes, pixels, fresh, signal)).toBeFalsy();
+  expect(render).not.toHaveBeenCalled();
+  available = plenty();
+  const jpeg = Buffer.from([0xff, 0xd8]);
+  expect(await previews.request('jpg', 'thumb', jpeg, pixels, fresh, signal)).toEqual(success.thumb);
+  expect(render.mock.calls[0][0].memoryLimit).toBe(256 * mib + 8 * pixels);
+  expect(await previews.request('png', 'fit', bytes, pixels, fresh, signal)).toEqual(success.fit);
+});
