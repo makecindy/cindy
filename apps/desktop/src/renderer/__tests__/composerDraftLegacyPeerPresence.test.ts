@@ -99,7 +99,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     remoteInvoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (peerVersion === LEGACY_VERSION) {
         throw new Error(
-          `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] blocked non-allowlisted channel: ${channel}`,
+          `Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`,
         );
       }
       if (transientFailure) throw new Error('[INVOKE_TIMEOUT] peer did not answer in time');
@@ -214,13 +214,28 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     }
   });
 
+  it.each(['Encrypted transport required', 'Untrusted transport mode'])(
+    'recovers on the next reconnect when a draft-capable peer refused over the link itself: %s',
+    async (reason) => {
+      peerVersion = UPGRADED_VERSION;
+      remoteInvoke.mockRejectedValueOnce(new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] ${reason}`));
+      await startWithDirtyDrafts();
+      await emitPresence({ appVersion: UPGRADED_VERSION });
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+      expect(mutateCalls()).toHaveLength(1 + DIRTY_DRAFTS);
+    },
+  );
+
   it('settles on one verdict when a refusal straddles a reconnect of the same legacy peer', async () => {
     let refuse!: (error: Error) => void;
     remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
     await startWithDirtyDrafts();
     await emitPresence();
     reopenListener?.({ deviceId: LEGACY_PEER });
-    refuse(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] answered over the previous link'));
+    refuse(new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`));
     await settle();
     for (let reconnect = 0; reconnect < 5; reconnect += 1) {
       reopenListener?.({ deviceId: LEGACY_PEER });
@@ -333,7 +348,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     saveDraft(sessionKey(1), { text: plainTextToComposerDocument('accepted first'), attachments: [] });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(mutateCalls().length).toBeGreaterThan(1);
-    refuse(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] late answer'));
+    refuse(new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`));
     await settle();
 
     remoteInvoke.mockClear();
