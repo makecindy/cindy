@@ -287,6 +287,9 @@ test('a failed coverage run or an unresolved site marks the analysis incomplete 
   assert.equal(aborted.status, 2);
   assert.match(aborted.stdout, /分析未完成：覆盖清单脚本被信号 SIGABRT 终止（多半是内存不够）。本 PR 没改覆盖清单脚本时先重跑一次/);
   assert.doesNotMatch(aborted.stdout, /方向正确/);
+  const broken = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', 'no-such-base', '--head', 'HEAD', '--report-only'], { encoding: 'utf8', cwd: r.dir });
+  assert.equal(broken.status, 2);
+  assert.match(broken.stdout, /分析未完成：检查器出错（.+）。先把分支和主干同步一次再推/);
 });
 
 test('deleting an old desktop file offsets the smaller replacement, whether the handler or only its helper moved', () => {

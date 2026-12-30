@@ -927,29 +927,34 @@ if (isMain) {
     if (result.incomplete.length) process.exitCode = 2;
     else if (result.violations.length && !args.includes('--report-only')) process.exitCode = 1;
   };
-  const quick = touchedMainSources(repo, base, head);
-  if (!quick.touched.length && !quick.unreadable.some((name) => name.startsWith(MAIN))) {
-    finish({ base, head: head ?? 'WORKTREE', triggered: false, incomplete: [], violations: [] });
-  } else {
-    let coveragePath = option('--coverage-json');
-    let tempDir = null;
-    try {
-      let pending = Promise.resolve(undefined);
-      if (!coveragePath) {
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
-        coveragePath = path.join(tempDir, 'coverage.json');
-        pending = runCoverage(repo, coveragePath);
+  try {
+    const quick = touchedMainSources(repo, base, head);
+    if (!quick.touched.length && !quick.unreadable.some((name) => name.startsWith(MAIN))) {
+      finish({ base, head: head ?? 'WORKTREE', triggered: false, incomplete: [], violations: [] });
+    } else {
+      let coveragePath = option('--coverage-json');
+      let tempDir = null;
+      try {
+        let pending = Promise.resolve(undefined);
+        if (!coveragePath) {
+          tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
+          coveragePath = path.join(tempDir, 'coverage.json');
+          pending = runCoverage(repo, coveragePath);
+        }
+        const prepared = prepare({ repo, base, head, root });
+        const coverageError = await pending;
+        if (!fs.existsSync(coveragePath)) {
+          console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ? coverageHint(coverageError) : '找不到覆盖清单'}。`);
+          process.exitCode = 2;
+        } else {
+          finish(analyze({ repo, base, head, root, prepared, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError: coverageError && coverageHint(coverageError) }));
+        }
+      } finally {
+        if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
       }
-      const prepared = prepare({ repo, base, head, root });
-      const coverageError = await pending;
-      if (!fs.existsSync(coveragePath)) {
-        console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ? coverageHint(coverageError) : '找不到覆盖清单'}。`);
-        process.exitCode = 2;
-      } else {
-        finish(analyze({ repo, base, head, root, prepared, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError: coverageError && coverageHint(coverageError) }));
-      }
-    } finally {
-      if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  } catch (error) {
+    console.log(`[host-migration-direction] ⚠ 分析未完成：检查器出错（${String(error?.message ?? error).split('\n')[0].slice(0, 200)}）。先把分支和主干同步一次再推；仍然出错请找 Host 迁移负责人。`);
+    process.exitCode = 2;
   }
 }
