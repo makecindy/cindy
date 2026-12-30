@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   token: 'isolated-test-token',
   refresh: vi.fn(async () => true),
   profiles: [] as unknown[],
+  workspaceSettings: new Map<string, Record<string, unknown>>(),
   sockets: [] as Array<EventEmitter & { readyState: number; send: ReturnType<typeof vi.fn>; ping: ReturnType<typeof vi.fn>; close: () => void; terminate: ReturnType<typeof vi.fn> }>,
   handle: vi.fn<(route: string, method: string, body?: unknown) => { status?: number; headers?: Record<string, string>; body?: unknown; rawBody?: string }>(),
 }));
@@ -21,7 +22,12 @@ vi.mock('../../cindy-media/taskImageDelivery.js', () => ({ materializeTaskImageT
 vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({ captureRemoteMediaCacheValidity: () => () => {}, remoteMediaCacheGeneration: () => 0 }));
 vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
 vi.mock('../chatServerWorkspaces.js', () => ({
-  chatServerWorkspaces: () => ({ read: () => null, save: vi.fn(), remove: vi.fn(), listRooms: () => [] }),
+  chatServerWorkspaces: () => ({
+    read: (roomId: string) => fixture.workspaceSettings.get(roomId) ?? null,
+    save: vi.fn((roomId: string, value: Record<string, unknown>) => { fixture.workspaceSettings.set(roomId, value); }),
+    remove: vi.fn((roomId: string) => { fixture.workspaceSettings.delete(roomId); }),
+    listRooms: () => [...fixture.workspaceSettings.keys()],
+  }),
   chatServerAutoContinueRooms: () => ({ read: () => [], save: vi.fn() }),
   chatServerTaskCards: () => ({
     read: () => ({}),
@@ -147,6 +153,7 @@ interface RoomMessageFixture {
   threadRootId: string | null;
   replyCount?: number;
   revision?: number;
+  reactions?: Array<{ emoji: string; count: number; me: boolean }>;
 }
 
 interface RoomFixture {
@@ -157,7 +164,12 @@ interface RoomFixture {
   revision: number;
   updatedAt: string;
   messages: RoomMessageFixture[];
-  changeLog: Array<{ cursor: number; type: string; entityId: string; data: { message: RoomMessageFixture } }>;
+  changeLog: Array<{
+    cursor: number;
+    type: string;
+    entityId: string;
+    data: { message?: RoomMessageFixture; emoji?: string; present?: boolean };
+  }>;
 }
 
 function createRooms(count: number): Map<string, RoomFixture> {
@@ -273,38 +285,66 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
   let warn: ReturnType<typeof vi.fn>;
   let omitListHead = false;
   let failSnapshotFor: Set<string>;
+  let hiddenRooms: Set<string>;
+  let plansByRoom: Map<string, () => Array<Record<string, unknown>>>;
+  let continuePlanCalls: Array<{ roomId: string; planId: string; body: unknown }>;
 
-  function setupRooms(count: number, options: { omitListHead?: boolean } = {}) {
+  function setupRooms(count: number, options: { omitListHead?: boolean; supportsListRemoval?: boolean } = {}) {
     roomsMap = createRooms(count);
     snapshotHits = new Map();
     omitListHead = options.omitListHead ?? false;
     failSnapshotFor = new Set();
+    hiddenRooms = new Set();
+    plansByRoom = new Map();
+    continuePlanCalls = [];
+    const listRemovalEnabled = options.supportsListRemoval ?? false;
     const members = [
       { id: SELF_ID, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: SELF_ID, avatar: null },
       { id: PEER_ID, kind: 'human', name: 'Chris', state: 'joined', role: 'member', ownerActorId: PEER_ID, avatar: null },
     ];
-    fixture.handle.mockImplementation(route => {
+    fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/me') {
-        return { body: { actor: { id: SELF_ID } } };
+        return {
+          body: {
+            actor: { id: SELF_ID },
+            ...(listRemovalEnabled ? { capabilities: { conversationListStateVersion: 1, groupSingleSpeaker: 1 } } : {}),
+          },
+        };
       }
       if (route === '/actors') return { body: [] };
-      if (route.startsWith('/conversations?')) {
+      if (route.startsWith('/conversation-list-state?')) {
         return {
-          body: [...roomsMap.values()].map(room => ({
-            id: room.id,
-            kind: 'group',
-            name: room.name,
-            topic: '',
-            description: '',
-            response_mode: 'mentioned',
-            speaking_mode: 'auto',
-            created_at: room.updatedAt,
-            updated_at: room.updatedAt,
-            revision: room.revision,
-            archived: false,
-            state: 'joined',
-            ...(omitListHead ? {} : { head: String(room.cursor) }),
-          })),
+          body: [...hiddenRooms].map(conversationId => ({ conversationId, hidden: true, revision: 1 })),
+        };
+      }
+      const listStateMatch = /^\/conversations\/([^/]+)\/list-state$/.exec(route);
+      if (listStateMatch && method === 'POST') {
+        const roomId = listStateMatch[1]!;
+        const nextHidden = Boolean((body as { hidden?: unknown } | undefined)?.hidden);
+        if (nextHidden) hiddenRooms.add(roomId);
+        else hiddenRooms.delete(roomId);
+        return { body: { conversationId: roomId, hidden: nextHidden, revision: 1 } };
+      }
+      if (route.startsWith('/conversations?')) {
+        const includeHidden = new URL(route, 'https://chat.cindy.app').searchParams.get('includeHidden') === 'true';
+        return {
+          body: [...roomsMap.values()]
+            .filter(room => includeHidden || !hiddenRooms.has(room.id))
+            .map(room => ({
+              id: room.id,
+              kind: 'group',
+              name: room.name,
+              topic: '',
+              description: '',
+              response_mode: 'mentioned',
+              speaking_mode: 'auto',
+              created_at: room.updatedAt,
+              updated_at: room.updatedAt,
+              revision: room.revision,
+              archived: false,
+              state: 'joined',
+              ...(omitListHead ? {} : { head: String(room.cursor) }),
+            })),
         };
       }
       const changesMatch = /^\/changes\?(.+)$/.exec(route);
@@ -384,7 +424,17 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
         const found = room?.messages.find(m => m.id === msgMatch[2]);
         return found ? { body: found } : { status: 404, body: { error: { code: 'NOT_FOUND' } } };
       }
-      if (route.endsWith('/executions') || route.includes('/execution-failures?') || route.endsWith('/plans')) return { body: [] };
+      const planActionMatch = /^\/conversations\/([^/]+)\/plans\/([^/]+)$/.exec(route);
+      if (planActionMatch && method === 'POST') {
+        continuePlanCalls.push({ roomId: planActionMatch[1]!, planId: planActionMatch[2]!, body });
+        return { body: {} };
+      }
+      const plansMatch = /^\/conversations\/([^/]+)\/plans(?:\?.*)?$/.exec(route);
+      if (plansMatch) {
+        const readPlans = plansByRoom.get(plansMatch[1]!);
+        return { body: readPlans ? readPlans() : [] };
+      }
+      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [] };
       if (route === '/profile/refresh') return { body: {} };
       return { body: {} };
     });
@@ -437,6 +487,7 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
     vi.setSystemTime(new Date('2026-10-10T00:00:00Z'));
     fixture.packaged = true;
     fixture.profiles = [];
+    fixture.workspaceSettings.clear();
     fixture.sockets = [];
     fixture.handle.mockReset();
     notify = vi.fn();
@@ -832,6 +883,231 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
     if (!refreshed.ok) throw new Error(refreshed.errorCode);
     const rootAfter = refreshed.group.messages.find(m => m.id === rootMsg.id);
     expect(rootAfter?.threadPreview?.replies?.[0]?.text).toBe('Edited reply text');
+  });
+
+  it('polls overflow hidden auto-continue rooms to advance plans silently while skipping ordinary hidden rooms', async () => {
+    setupRooms(17, { supportsListRemoval: true });
+    const botId = '40000000-0000-4000-8000-000000000001';
+    const hiddenAutoRoom = roomsMap.get(makeRoomId(1))!;
+    const ordinaryHiddenRoom = roomsMap.get(makeRoomId(17))!;
+    const planIdFor = (index: number) => `80000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+    let hiddenPlanStatus: 'running' | 'waiting' | 'done' = 'running';
+    let hiddenStep0Status: 'running' | 'done' = 'running';
+    const makePlan = (index: number, status: 'running' | 'waiting' | 'done', step0: 'running' | 'done') => ({
+      id: planIdFor(index),
+      revision: 3,
+      kind: 'work',
+      source_message_id: makeMessageId(index, 1),
+      request_text: `ship ${index}`,
+      organizer_id: botId,
+      creator_id: SELF_ID,
+      status,
+      current_step: 0,
+      created_at: '2026-10-03T00:00:00Z',
+      updated_at: '2026-10-03T00:00:00Z',
+      steps: [
+        { position: 0, botId, botName: 'Bot', task: 'step 1', status: step0 },
+        { position: 1, botId, botName: 'Bot', task: 'step 2', status: status === 'done' ? 'done' : 'pending' },
+      ],
+    });
+
+    for (let i = 1; i <= 16; i += 1) {
+      const roomId = makeRoomId(i);
+      fixture.workspaceSettings.set(roomId, {
+        projectDir: null,
+        plans: {},
+        autoContinue: true,
+        startedHere: [planIdFor(i)],
+      });
+      plansByRoom.set(
+        roomId,
+        i === 1
+          ? () => [makePlan(1, hiddenPlanStatus, hiddenStep0Status)]
+          : () => [makePlan(i, 'running', 'running')],
+      );
+    }
+
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(await service.chatServer!.manage!({ groupId: hiddenAutoRoom.id, action: { type: 'hide' } })).toMatchObject({ ok: true });
+    expect(await service.chatServer!.manage!({ groupId: ordinaryHiddenRoom.id, action: { type: 'hide' } })).toMatchObject({ ok: true });
+    for (let i = 2; i <= 16; i += 1) {
+      expect((await service.getGroup(makeRoomId(i))).ok).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(server.activeScopes.has(`conversation:${hiddenAutoRoom.id}`)).toBe(false);
+    expect(server.activeScopes.has(`conversation:${ordinaryHiddenRoom.id}`)).toBe(false);
+
+    notify.mockClear();
+    attention.mockClear();
+    onChanged.mockClear();
+    snapshotHits.clear();
+    continuePlanCalls.length = 0;
+
+    appendIncomingMessage(hiddenAutoRoom, 'Intermediate hidden room update while step 1 runs');
+    appendIncomingMessage(ordinaryHiddenRoom, 'Ordinary hidden room update');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(snapshotHits.get(hiddenAutoRoom.id) ?? 0).toBeGreaterThan(0);
+    expect(snapshotHits.get(ordinaryHiddenRoom.id) ?? 0).toBe(0);
+    expect(continuePlanCalls).toEqual([]);
+    expect(notify.mock.calls.some(([event]) => (event as { groupId: string }).groupId === hiddenAutoRoom.id)).toBe(false);
+    expect(attention.mock.calls.some(([roomId]) => roomId === hiddenAutoRoom.id)).toBe(false);
+    expect(onChanged.mock.calls.some(([event]) => (event as { groupId: string }).groupId === hiddenAutoRoom.id)).toBe(false);
+
+    hiddenPlanStatus = 'waiting';
+    hiddenStep0Status = 'done';
+    appendIncomingMessage(hiddenAutoRoom, 'Remote worker finished step 1');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(continuePlanCalls).toContainEqual({
+      roomId: hiddenAutoRoom.id,
+      planId: planIdFor(1),
+      body: expect.objectContaining({ action: 'continue' }),
+    });
+    expect(notify.mock.calls.some(([event]) => (event as { groupId: string }).groupId === hiddenAutoRoom.id)).toBe(false);
+    expect(attention.mock.calls.some(([roomId]) => roomId === hiddenAutoRoom.id)).toBe(false);
+    expect(snapshotHits.get(ordinaryHiddenRoom.id) ?? 0).toBe(0);
+
+    const listed = await service.listGroups();
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.groups.some(group => group.id === hiddenAutoRoom.id)).toBe(false);
+      expect(listed.groups.some(group => group.id === ordinaryHiddenRoom.id)).toBe(false);
+    }
+    expect(await service.getGroup(hiddenAutoRoom.id)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+
+    hiddenPlanStatus = 'done';
+    appendIncomingMessage(hiddenAutoRoom, 'Remote worker finished step 2');
+    await vi.advanceTimersByTimeAsync(5_000);
+    snapshotHits.clear();
+    appendIncomingMessage(hiddenAutoRoom, 'Update after plan settled');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(snapshotHits.get(hiddenAutoRoom.id) ?? 0).toBe(0);
+  });
+
+  it('bumps per-message reactionRevisions only when polled catch-up contains reaction.changed (with chatHistoryStore)', async () => {
+    deps.chatHistoryStore = createMemoryHistoryStore();
+    setupRooms(20);
+    const overflowRoom = roomsMap.get(makeRoomId(1))!;
+    const targetMsg = overflowRoom.messages[0]!;
+    targetMsg.reactions = [{ emoji: '👍', count: 1, me: false }];
+
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const readRevisions = async () => {
+      const result = await service.getGroup(overflowRoom.id);
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.errorCode);
+      return { room: result.group.reactionRevision, messages: result.group.reactionRevisions };
+    };
+    const demoteOverflowRoom = async () => {
+      for (let i = 6; i <= 20; i += 1) {
+        expect((await service.getGroup(makeRoomId(i))).ok).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(server.activeScopes.has(`conversation:${overflowRoom.id}`)).toBe(false);
+    };
+
+    const initial = await readRevisions();
+    expect(initial.messages).toEqual({});
+
+    await demoteOverflowRoom();
+    await vi.advanceTimersByTimeAsync(4_500);
+    onChanged.mockClear();
+    appendIncomingMessage(overflowRoom, 'Plain text message without reaction changes');
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ groupId: overflowRoom.id, change: 'messages' }), undefined);
+    expect(await readRevisions()).toEqual(initial);
+
+    await demoteOverflowRoom();
+    onChanged.mockClear();
+    overflowRoom.cursor += 1;
+    overflowRoom.revision += 1;
+    overflowRoom.updatedAt = new Date().toISOString();
+    overflowRoom.changeLog.push({
+      cursor: overflowRoom.cursor,
+      type: 'reaction.changed',
+      entityId: targetMsg.id,
+      data: { emoji: '👍', present: false, message: structuredClone(targetMsg) },
+    });
+    overflowRoom.cursor += 1;
+    overflowRoom.revision += 1;
+    overflowRoom.updatedAt = new Date().toISOString();
+    overflowRoom.changeLog.push({
+      cursor: overflowRoom.cursor,
+      type: 'reaction.changed',
+      entityId: targetMsg.id,
+      data: { emoji: '👍', present: true, message: structuredClone(targetMsg) },
+    });
+
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ groupId: overflowRoom.id, change: 'messages' }), undefined);
+    const afterSwap = await readRevisions();
+    expect(afterSwap).toEqual({ room: initial.room, messages: { [targetMsg.id]: 2 } });
+
+    await demoteOverflowRoom();
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(await readRevisions()).toEqual(afterSwap);
+  });
+
+  it('resets room reactionRevision on changed non-live snapshot poll without chatHistoryStore and stays stable when unchanged', async () => {
+    setupRooms(20);
+    const overflowRoom = roomsMap.get(makeRoomId(1))!;
+    const targetMsg = overflowRoom.messages[0]!;
+    targetMsg.reactions = [{ emoji: '👍', count: 1, me: false }];
+
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const readRoomRevision = async () => {
+      const result = await service.getGroup(overflowRoom.id);
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.errorCode);
+      return result.group.reactionRevision!;
+    };
+    const demoteOverflowRoom = async () => {
+      for (let i = 6; i <= 20; i += 1) {
+        expect((await service.getGroup(makeRoomId(i))).ok).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(server.activeScopes.has(`conversation:${overflowRoom.id}`)).toBe(false);
+    };
+
+    const initialRevision = await readRoomRevision();
+    await demoteOverflowRoom();
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(await readRoomRevision()).toBe(initialRevision);
+
+    await demoteOverflowRoom();
+    overflowRoom.cursor += 2;
+    overflowRoom.revision += 2;
+    overflowRoom.updatedAt = new Date().toISOString();
+    await vi.advanceTimersByTimeAsync(4_500);
+    const afterSwapRevision = await readRoomRevision();
+    expect(afterSwapRevision).toBeGreaterThan(initialRevision);
+
+    await demoteOverflowRoom();
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(await readRoomRevision()).toBe(afterSwapRevision);
   });
 });
 
