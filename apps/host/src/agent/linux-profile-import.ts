@@ -11,9 +11,10 @@ import {
 } from '@cindy/maker-core/handover-gate';
 
 const run = promisify(execFile);
+const customVersionsDirectory = 'cindy-versions';
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
   'DevToolsActivePort', 'host-endpoint.json', WRITER_ADMISSION_LEDGER_FILE, 'handover-reboot.sqlite',
-  'cindy-host-service.lock.db', 'dev-single-instance-lock', 'cindy-versions']);
+  'cindy-host-service.lock.db', 'dev-single-instance-lock', customVersionsDirectory]);
 const marker = '.host-profile-import';
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
@@ -265,7 +266,9 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         if (isSourceTransient(name) || name === 'host-api-token') {
           const transientPath = join(source, name);
           const stat = await lstat(transientPath, { bigint: true });
-          if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
+          if (name === customVersionsDirectory) {
+            if (!stat.isDirectory()) return refuse();
+          } else if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
           else if (!stat.isFile() || stat.nlink !== 1n) return refuse();
           continue;
         }

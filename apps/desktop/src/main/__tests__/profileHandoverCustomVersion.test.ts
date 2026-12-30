@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -334,4 +335,24 @@ describe('custom version handover routing and preparation', () => {
     expect(inspectCustomVersionHandoverState(f.source, 'darwin')).toBe('allow');
     expect(await managedRoute(f.install)).toBe('retire');
   });
+});
+
+it('restores the previous selection when a version launch starts after selected.json was reset', () => {
+  const f = createFixture('darwin');
+  const customId = randomUUID();
+  const launchId = randomUUID();
+  const selectedFile = join(f.source, 'cindy-versions', 'selected.json');
+  mkdirSync(join(f.source, 'cindy-versions', 'launches'), { recursive: true, mode: 0o700 });
+  writeFileSync(selectedFile, JSON.stringify({ id: customId }) + '\n');
+  writeFileSync(
+    join(f.source, 'cindy-versions', 'launches', `${launchId}.json`),
+    JSON.stringify({ id: launchId, state: 'pending', helperPid: 424242 }) + '\n',
+  );
+  const helperAliveOnceSelectionIsReset = () => JSON.parse(readFileSync(selectedFile, 'utf8')).id === 'original';
+
+  expect(
+    prepareCustomVersionForHandover(f.source, 'darwin', { isPidAlive: helperAliveOnceSelectionIsReset }),
+  ).toBe(false);
+  expect(JSON.parse(readFileSync(selectedFile, 'utf8'))).toEqual({ id: customId });
+  expect(readdirSync(join(f.source, 'cindy-versions')).filter(name => name.startsWith('.cindy-'))).toEqual([]);
 });

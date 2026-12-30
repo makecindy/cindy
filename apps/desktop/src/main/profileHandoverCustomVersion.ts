@@ -277,6 +277,46 @@ export function inspectCustomVersionHandoverState(
   return 'reset-selection';
 }
 
+const RESET_SELECTION_CONTENT = '{"id":"original"}\n';
+
+function replaceSelectedFile(
+  selectedPath: string,
+  canonicalVersionsRoot: string,
+  content: string,
+  platform: NodeJS.Platform,
+): void {
+  const staged = stageExclusiveFileSync(selectedPath, content, 0o600);
+  try {
+    renameSyncWithRetry(staged, selectedPath, platform === 'win32', () => {
+      const current = presentStat(selectedPath);
+      if (
+        current &&
+        (!current.isFile() || current.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform))
+      ) {
+        throw new Error('HANDOVER_UNVERIFIED');
+      }
+    });
+    syncPosixDirectory(canonicalVersionsRoot, platform);
+  } catch (error) {
+    try {
+      unlinkSync(staged);
+    } catch {}
+    throw error;
+  }
+}
+
+function restoreSelectionIfStillReset(
+  selectedPath: string,
+  canonicalVersionsRoot: string,
+  previousSelection: string,
+  platform: NodeJS.Platform,
+): void {
+  try {
+    if (readFileSync(selectedPath, 'utf8') !== RESET_SELECTION_CONTENT) return;
+    replaceSelectedFile(selectedPath, canonicalVersionsRoot, previousSelection, platform);
+  } catch {}
+}
+
 export function prepareCustomVersionForHandover(
   source: string,
   platform: NodeJS.Platform = process.platform,
@@ -297,23 +337,20 @@ export function prepareCustomVersionForHandover(
     return false;
   }
 
-  const staged = stageExclusiveFileSync(selectedPath, '{"id":"original"}\n', 0o600);
+  let previousSelection: string;
   try {
-    renameSyncWithRetry(staged, selectedPath, platform === 'win32', () => {
-      const current = presentStat(selectedPath);
-      if (
-        current &&
-        (!current.isFile() || current.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform))
-      ) {
-        throw new Error('HANDOVER_UNVERIFIED');
-      }
-    });
-    syncPosixDirectory(canonicalVersionsRoot, platform);
+    previousSelection = readFileSync(selectedPath, 'utf8');
   } catch {
-    try {
-      unlinkSync(staged);
-    } catch {}
     return false;
   }
-  return inspectCustomVersionHandoverState(source, platform, options) === 'allow';
+
+  try {
+    replaceSelectedFile(selectedPath, canonicalVersionsRoot, RESET_SELECTION_CONTENT, platform);
+  } catch {
+    restoreSelectionIfStillReset(selectedPath, canonicalVersionsRoot, previousSelection, platform);
+    return false;
+  }
+  if (inspectCustomVersionHandoverState(source, platform, options) === 'allow') return true;
+  restoreSelectionIfStillReset(selectedPath, canonicalVersionsRoot, previousSelection, platform);
+  return false;
 }
