@@ -103,6 +103,9 @@ export interface DeviceCertificate {
   serial: string;
   signature: string;
 }
+export function certificateGeneration(certificate: DeviceCertificate): string | undefined {
+  return /^rejoin-([a-f0-9]{32})\./.exec(certificate.serial)?.[1];
+}
 export interface RequestProof {
   at: number;
   nonce: string;

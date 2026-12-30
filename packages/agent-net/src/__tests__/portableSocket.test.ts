@@ -3240,3 +3240,68 @@ it.each(['pending', 'retiring', 'timeout', 'current'] as const)(
     }
   },
 );
+
+it.each(['first', 'repeat', 'after-timeout', 'rotation'] as const)(
+  'admits a verified same-key rejoin without restoring a removed membership (%s)', async mode => {
+    vi.useFakeTimers();
+    const local = generateIdentity('local'), remote = generateIdentity('remote');
+    const { root, bootstrap } = createPrivateNetwork('Membership handoff', local);
+    const issuedAt = Date.now() - 5_000;
+    const original = mode === 'first' ? undefined : 'rejoin-' + 'a'.repeat(32) + '.original';
+    const next = 'rejoin-' + 'b'.repeat(32) + '.new';
+    const member = (serial: string | undefined, delta: number): DeviceView => ({
+      certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject,
+        identity: remote, role: 'member', serial, now: issuedAt + delta }),
+      name: 'Remote', online: false, remoteControlEnabled: true, capabilities: [],
+    });
+    const prior = member(original, 0), rejoined = member(next, 2_000);
+    const make = () => Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const, goaway: new RelayGoaway(), devices: [prior], delegations: [],
+      send() {}, presence() {}, close() {}, onDatagram() {},
+    });
+    const old = make(), candidate = make();
+    const connect = vi.fn().mockResolvedValueOnce(old).mockResolvedValue(candidate);
+    let transport!: TransportOptions;
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { identity: local, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+        base: 'https://relay.example.test', connect, directorySnapshot: async () => ({ devices: candidate.devices }) },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, createTransport: async options => {
+        transport = options;
+        return { id: 'local', dial: {}, async close() {}, async connect() { throw new Error('UNUSED'); } };
+      } },
+    });
+    try {
+      const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+      const publish = (device: DeviceView) => { candidate.devices = [device]; candidate.emit('directory'); };
+      expect(transport.admit(key)).toBe(true);
+      old.goaway.receive({ type: 'goaway', graceMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      old.devices = mode === 'rotation' ? [rejoined] : [];
+      old.emit('directory');
+      expect(transport.admit(key)).toBe(false);
+      if (mode === 'after-timeout') await vi.advanceTimersByTimeAsync(1_000);
+      for (const stale of [member(next, 0), member(original?.replace('original', 'renewed'), 1_000),
+        member('rejoin-invalid.renewed', 1_000), member(undefined, 1_000),
+        { ...prior, certificate: { ...rejoined.certificate, signature: prior.certificate.signature } }, prior]) {
+        publish(stale);
+        expect(transport.admit(key)).toBe(false);
+      }
+      publish(rejoined);
+      expect(transport.admit(key)).toBe(true);
+      old.emit('close', 1012);
+      await socket.refreshDirectory();
+      expect(socket.certificateFor(remote.deviceId)).toEqual(rejoined.certificate);
+      publish(prior);
+      expect(transport.admit(key)).toBe(false);
+      publish(member(next.replace('.new', '.renewed'), 3_000));
+      expect(transport.admit(key)).toBe(true);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally {
+      socket.close();
+      const timers = vi.getTimerCount();
+      vi.useRealTimers();
+      expect(timers).toBe(0);
+    }
+  },
+);

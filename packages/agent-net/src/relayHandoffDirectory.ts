@@ -1,4 +1,4 @@
-import { delegationPrincipalMatches, type Delegation, type DeviceCertificate, type DeviceView } from '@cindy/agent-net-protocol';
+import { certificateGeneration, delegationPrincipalMatches, type Delegation, type DeviceCertificate, type DeviceView } from '@cindy/agent-net-protocol';
 
 interface Directory {
   readonly devices: DeviceView[];
@@ -7,10 +7,20 @@ interface Directory {
 
 type Credential = DeviceCertificate | Delegation;
 
+export function sameMemberAuthority(previous: DeviceCertificate, next: DeviceCertificate): boolean {
+  return previous.signingKey === next.signingKey && previous.transportKey === next.transportKey
+    && previous.role === next.role && certificateGeneration(previous) === certificateGeneration(next);
+}
+
 function sameAuthority(previous: Credential, next: Credential): boolean {
   if ('guestDeviceId' in previous) return 'guestDeviceId' in next && delegationPrincipalMatches(previous, next);
-  return 'deviceId' in next && previous.signingKey === next.signingKey
-    && previous.transportKey === next.transportKey && previous.role === next.role;
+  return 'deviceId' in next && sameMemberAuthority(previous, next);
+}
+
+function replacesRemoved(removed: Credential, next: Credential): boolean {
+  if (next.issuedAt <= removed.issuedAt || sameAuthority(removed, next)) return false;
+  if ('guestDeviceId' in removed) return 'guestDeviceId' in next;
+  return 'deviceId' in next && (certificateGeneration(removed) === undefined || certificateGeneration(next) !== undefined);
 }
 
 function snapshot(directory: Directory) {
@@ -49,19 +59,19 @@ export class RelayHandoffDirectory {
 
   restrict(devices: DeviceView[], delegations?: Delegation[]): Directory {
     if (!this.removed.size) return { devices, delegations };
-    const blocked = new Set<string>();
+    const present = new Set<string>();
     const allowed = (id: string, credential: Credential) => {
       const removed = this.removed.get(id);
-      if (!removed || (credential.issuedAt > removed.issuedAt && !sameAuthority(removed, credential))) return true;
-      blocked.add(id);
-      return false;
+      if (!removed) return true;
+      present.add(id);
+      return replacesRemoved(removed, credential);
     };
     const result = {
       devices: devices.filter(({ certificate }) => allowed(certificate.deviceId, certificate)),
       delegations: delegations?.filter(grant => allowed('guest:' + grant.id, grant)),
     };
     if (!this.previous) for (const id of this.removed.keys()) {
-      if (!blocked.has(id) && (delegations || !id.startsWith('guest:'))) this.removed.delete(id);
+      if (!present.has(id) && (delegations || !id.startsWith('guest:'))) this.removed.delete(id);
     }
     return result;
   }

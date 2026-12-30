@@ -12,7 +12,7 @@ import {
   API, AGENT_NET_VERSION, MAX_FRAME_BYTES, MAX_MEDIA_OBJECT_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, MAX_GRANT_LIFETIME_MS, MEDIA_NETWORK_QUOTA_BYTES, ID_PATTERN, KEY_PATTERN, notificationKeyPayload, decodeDatagrams, encodeDatagrams,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type PushRegistration, type DeviceMetadata,
   sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins, MAX_CONTROL_BYTES,
-  guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
+  certificateGeneration, guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
 } from '@cindy/agent-net-protocol';
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
 import { Store, type DeviceRecord, type NetworkRecord, type RelayStore, type State } from './store.js';
@@ -390,8 +390,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     });
     return { networkId: n.id, deviceId: c.deviceId, certificate: c };
   }
-  const certificateGeneration = (certificate: DeviceCertificate): string | undefined =>
-    /^rejoin-([a-f0-9]{32})\./.exec(certificate.serial)?.[1];
   const sameMembership = (current: DeviceRecord, incoming: DeviceCertificate): boolean =>
     current.membershipGeneration === certificateGeneration(incoming);
 

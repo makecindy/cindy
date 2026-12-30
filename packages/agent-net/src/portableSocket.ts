@@ -1,5 +1,5 @@
 import { SocketEvents } from './socketEvents.js';
-import { RelayHandoffDirectory } from './relayHandoffDirectory.js';
+import { RelayHandoffDirectory, sameMemberAuthority } from './relayHandoffDirectory.js';
 import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
 import type { PeerDialReport, PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
 import {
@@ -1072,8 +1072,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private applyRelayDirectory(uplink: SocketUplink): void {
     const devices = !this.handoff ? uplink.devices : uplink.devices.map(view => {
       const prior = this.roster.get(view.certificate.deviceId);
-      if (view.online || !prior?.online || prior.certificate.signingKey !== view.certificate.signingKey
-        || prior.certificate.transportKey !== view.certificate.transportKey) return view;
+      if (view.online || !prior?.online || !sameMemberAuthority(prior.certificate, view.certificate)) return view;
       return { ...view, online: true, remoteControlEnabled: prior.remoteControlEnabled,
         remoteDesktopEnabled: prior.remoteDesktopEnabled, capabilities: prior.capabilities, busy: prior.busy };
     });
