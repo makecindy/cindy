@@ -798,15 +798,19 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [groups, visibleGroups, railCollapsed]);
-  const chatOrderKey = (bot: (typeof visibleBots)[number]) => {
-    if (cindyOptions.some(option => option.bot === bot)) return 'cindy';
-    const remote = 'deviceId' in bot;
-    const actor = cloudCompanionAt(cloud, remote ? bot.deviceId : cloud.selfDeviceId ?? undefined, bot.id);
-    return actor ? JSON.stringify(['actor', actor.id]) : JSON.stringify(['bot', remote ? bot.deviceId : null, bot.id]);
+  const chatOrderIdentity = (bot: (typeof visibleBots)[number]) => {
+    if (cindyOptions.some(option => option.bot === bot)) return { orderKey: 'cindy' };
+    const device = 'deviceId' in bot ? bot.deviceId : null;
+    const botKey = JSON.stringify(['bot', device, bot.id]);
+    const orderDevice = device ?? cloud.selfDeviceId;
+    const actor = cloudCompanionAt(cloud, orderDevice ?? undefined, bot.id);
+    if (!actor?.id || cloud.actors.some(other => other !== actor &&
+      (other.id === actor.id || other.externalId === bot.id))) return { orderKey: botKey, botKey, orderDevice };
+    return { orderKey: JSON.stringify(['actor', actor.id]), botKey, orderDevice };
   };
   const automaticChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      orderKey: chatOrderKey(bot),
+      ...chatOrderIdentity(bot),
       pinUnknown: 'deviceId' in bot && bot.pinned === undefined,
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
       pinnedAt: bot.pinnedAt ?? 0,

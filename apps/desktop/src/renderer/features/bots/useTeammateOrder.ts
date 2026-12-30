@@ -14,7 +14,8 @@ function subscribe(listener: () => void) {
   };
 }
 
-type Chat = { orderKey: string; pinned: boolean; pinUnknown?: boolean };
+type Chat = { orderKey: string; pinned: boolean; pinUnknown?: boolean; botKey?: string; orderDevice?: string | null };
+type TemporaryKeys = Map<string, string | null>;
 type Order = { pinned: string[]; regular: string[] };
 type Gesture = {
   source: string;
@@ -57,10 +58,32 @@ export function moveTeammate(order: Order, source: string, target: string, after
   return next.every((key, i) => key === keys[i]) ? null : { ...order, [section]: next };
 }
 
+function resolveTemporaryKeys(rows: readonly Chat[], previous: Order, temporary: TemporaryKeys): Order {
+  const replacements = new Map<string, string>();
+  const existing = new Set([...previous.pinned, ...previous.regular]);
+  for (const { botKey, orderKey, orderDevice } of rows) {
+    if (!botKey || botKey === orderKey || !temporary.has(botKey) || !existing.has(botKey)) continue;
+    const device = temporary.get(botKey);
+    if (!orderDevice || (device && device !== orderDevice) || rows.some(row => row.orderKey === botKey)) continue;
+    replacements.set(botKey, orderKey);
+  }
+  if (!replacements.size) return previous;
+  const update = (keys: string[]) => keys.flatMap(key => {
+    const actor = replacements.get(key);
+    return actor ? existing.has(actor) ? [] : [actor] : [key];
+  });
+  return { pinned: update(previous.pinned), regular: update(previous.regular) };
+}
+
 export function useTeammateOrder<T extends Chat>(ownerId: string | null, automatic: T[]) {
   const read = () => readSidebarOwnerStorage(KEY, ownerId);
   const stored = useSyncExternalStore(subscribe, read);
-  const manual = parse(stored);
+  const [temporary, setTemporary] = useState<{ owner: DataOwnerGeneration; keys: TemporaryKeys; value: string } | null>(null);
+  const saved = parse(stored);
+  const current = temporary && temporary.value === stored && temporary.owner.dataOwnerId === ownerId && isDataOwnerGenerationCurrent(temporary.owner);
+  const manual = saved && current
+    ? resolveTemporaryKeys(automatic, saved, temporary.keys)
+    : saved;
   const [drag, setDrag] = useState<Gesture | null>(null);
   const active = drag && drag.owner.dataOwnerId === ownerId && isDataOwnerGenerationCurrent(drag.owner) && drag.stored === stored ? drag : null;
   const previous = active?.snapshot ?? manual;
@@ -72,8 +95,16 @@ export function useTeammateOrder<T extends Chat>(ownerId: string | null, automat
     ? resolved.sort((a, b) => ranks.get(a.orderKey)! - ranks.get(b.orderKey)!)
     : automatic;
   const serialized = manual && !active ? JSON.stringify(order) : null;
-  const save = (value: string) => {
+  const save = (value: string, dropped = false) => {
     if (ownerId && getDataOwnerGeneration().dataOwnerId === ownerId && read() === stored && writeSidebarOwnerStorage(KEY, ownerId, value)) {
+      const prior = new Set([...(saved?.pinned ?? []), ...(saved?.regular ?? [])]);
+      const keys: TemporaryKeys = new Map();
+      for (const row of rows) {
+        if (row.botKey !== row.orderKey) continue;
+        if (dropped || !prior.has(row.orderKey)) keys.set(row.orderKey, row.orderDevice ?? null);
+        else if (current && temporary.keys.has(row.orderKey)) keys.set(row.orderKey, temporary.keys.get(row.orderKey) ?? row.orderDevice ?? null);
+      }
+      setTemporary(keys.size ? { owner: getDataOwnerGeneration(), keys, value } : null);
       listeners.forEach(listener => listener());
     }
   };
@@ -108,7 +139,7 @@ export function useTeammateOrder<T extends Chat>(ownerId: string | null, automat
   return {
     rows,
     manual: Boolean(manual),
-    reset: () => { setDrag(null); save('null'); },
+    reset: () => { setDrag(null); save('null'); setTemporary(null); },
     props: (row: T) => ({
       'data-teammate-order': row.orderKey,
       onDragStart(event: DragEvent<HTMLElement>) {
@@ -139,7 +170,7 @@ export function useTeammateOrder<T extends Chat>(ownerId: string | null, automat
         if (!drop) return;
         event.preventDefault();
         event.stopPropagation();
-        save(JSON.stringify(drop.result));
+        save(JSON.stringify(drop.result), true);
       },
       className: active
         ? 'relative before:absolute before:inset-x-2 before:h-px before:bg-[var(--focus-ring)] data-[teammate-drop=before]:before:top-0 data-[teammate-drop=after]:before:bottom-0 before:hidden data-[teammate-drop]:before:block'

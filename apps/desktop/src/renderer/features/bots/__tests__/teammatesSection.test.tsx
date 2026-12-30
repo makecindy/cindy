@@ -3444,6 +3444,63 @@ describe('teammate list drop', () => {
   const order = () => Array.from(document.querySelectorAll('[data-teammate-order]'),
     el => JSON.parse(el.getAttribute('data-teammate-order')!));
 
+  const savedOrder = () => JSON.parse(localStorage.getItem(
+    Object.keys(localStorage).find(key => key.startsWith('sidebar.teammateOrder'))!,
+  )!);
+
+  it.each([true, false])('promotes only a freshly arranged local key when cloud identity arrives (pinned=%s)', async pinned => {
+    mocks.profiles = ['A', 'B', 'C'].map((id, i) => bot({ id, name: id, lastMessageAt: 30 - i, pinnedAt: pinned ? 30 - i : null }));
+    const view = await renderSidebar();
+    drag('A', 'B').drop();
+    expect(names()).toEqual(['B', 'A', 'C']);
+    cloudHome('desk');
+    view.rerender(<TeammatesSection />);
+    const expected = [['bot', null, 'B'], ['actor', 'actor-a'], ['bot', null, 'C']];
+    expect(order()).toEqual(expected);
+    expect(savedOrder()[pinned ? 'pinned' : 'regular']).toEqual(expected.map(key => JSON.stringify(key)));
+    mocks.cloud = { ...mocks.cloud, actors: [] };
+    view.rerender(<TeammatesSection />);
+    drag('A', 'B', 45).drop();
+    cloudHome('desk');
+    view.rerender(<TeammatesSection />);
+    expect(order()).toEqual(expected);
+    expect(savedOrder()[pinned ? 'pinned' : 'regular']).toEqual(expected.map(key => JSON.stringify(key)));
+  });
+
+  it('promotes the matching remote device key when the actor arrives after dragging', async () => {
+    setup();
+    mocks.profiles = mocks.profiles.slice(1);
+    mocks.remoteBots = [{
+      id: 'A', deviceId: 'mini', deviceName: 'Mini', name: 'Remote Alpha', pinned: false,
+      avatar: '', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+      online: true, activityAt: 40,
+    }];
+    const view = await renderSidebar();
+    drag('Remote Alpha', 'B', 75, '/bots/remote/mini/A').drop();
+    cloudHome('mini');
+    view.rerender(<TeammatesSection />);
+    expect(order()).toEqual([['bot', null, 'B'], ['actor', 'actor-a'], ['bot', null, 'C']]);
+  });
+
+  it.each(['other device', 'changed local device', 'generation', 'other account', 'ambiguous'])('does not infer a temporary identity from %s', async scenario => {
+    setup();
+    if (scenario === 'changed local device') mocks.cloud.selfDeviceId = 'old-desk';
+    const view = await renderSidebar();
+    drag('A', 'B').drop();
+    cloudHome(scenario === 'other device' ? 'mini' : 'desk');
+    if (scenario === 'generation') setDataOwnerGeneration('fixture-owner', 2);
+    if (scenario === 'other account') {
+      mocks.dataOwnerId = 'second';
+      setDataOwnerGeneration('second', 2);
+    }
+    if (scenario === 'ambiguous') mocks.cloud.actors.push({ ...mocks.cloud.actors[0], id: 'unrelated' });
+    view.rerender(<TeammatesSection />);
+    if (scenario === 'ambiguous') expect(order()[1]).toEqual(['bot', null, 'A']);
+    else if (scenario === 'other account') expect(order()[0]).toEqual(['actor', 'actor-a']);
+    else expect(order()[2]).toEqual(['actor', 'actor-a']);
+    expect(savedOrder().regular).toContain(JSON.stringify(['bot', null, 'A']));
+  });
+
   it('keeps a cloud actor in place across local and remote home changes', async () => {
     setup();
     cloudHome('desk');
