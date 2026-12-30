@@ -16,7 +16,7 @@ import {
   type MailDraftRecordStore,
   type MailRecordPruneLimits,
 } from './mailRecordStore.js';
-import { pendingAttachmentPaths, removeStagedAttachment } from './mailStagedAttachments.js';
+import { pendingAttachmentPaths, removeStagedAttachment, stagedAttachmentIdentity } from './mailStagedAttachments.js';
 
 const MAX_MUTATE_UPSERT = 64;
 const MAX_MUTATE_REMOVE = 256;
@@ -438,8 +438,11 @@ export class MailCardService {
     } catch {
       otherPendingPaths = new Set([...priorPendingPaths]);
     }
+    const nextKeys = new Set([...nextPendingPaths].map(stagedAttachmentIdentity));
+    const otherKeys = new Set([...otherPendingPaths].map(stagedAttachmentIdentity));
     for (const file of [...priorPendingPaths]) {
-      if (!nextPendingPaths.has(file) && !otherPendingPaths.has(file)) removeStagedAttachment(file, this.deps.tempDir);
+      const key = stagedAttachmentIdentity(file);
+      if (!nextKeys.has(key) && !otherKeys.has(key)) removeStagedAttachment(file, this.deps.tempDir);
     }
     return { ok: true };
   }

@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { isValidPluginStoragePart } from '../../shared/pluginIdentity.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
-import { pendingAttachmentPaths, removeStagedAttachment } from './mailStagedAttachments.js';
+import { pendingAttachmentPaths, removeStagedAttachment, stagedAttachmentIdentity } from './mailStagedAttachments.js';
 
 export const MAIL_RECORDS_SOFT_MAX_ENTRIES = 500;
 export const MAIL_RECORDS_SOFT_MAX_BYTES = 512 * 1024;
@@ -296,8 +296,9 @@ export function createMailDraftRecordStore(options: {
       } catch {
         return;
       }
+      const remainingKeys = new Set([...remaining].map(stagedAttachmentIdentity));
       for (const pending of staged) {
-        if (!remaining.has(pending)) removeStagedAttachment(pending, options.stagedTempDir);
+        if (!remainingKeys.has(stagedAttachmentIdentity(pending))) removeStagedAttachment(pending, options.stagedTempDir);
       }
     },
 

@@ -656,3 +656,33 @@ it('reclaims validated staged snapshots when uninstall removes their plugin reco
   store.remove('qq');
   expect(fs.existsSync(file)).toBe(false);
 });
+
+it('keeps staged snapshots referenced with different filename casing', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  const recordsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-records-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  onTestFinished(() => fs.rmSync(recordsRoot, { recursive: true, force: true }));
+  const f = fixture({ tempDir: () => tempRoot });
+  const dir = path.join(stagedOwnerDir(tempRoot), 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const upperPath = path.join(dir, 'AAAAAAAA-2222-4222-8222-222222222222.txt');
+  const lowerPath = path.join(dir, 'aaaaaaaa-2222-4222-8222-222222222222.txt');
+  fs.writeFileSync(upperPath, 'bytes');
+  const qq = {
+    account: 'account', draftId: 'draft', callId: 'call-2', state: 'draft' as const,
+    pendingAttachments: [{ path: lowerPath }],
+  };
+  const gmail = { ...qq, callId: 'call-1', pendingAttachments: [{ path: upperPath }] };
+  expect(await f.service.handleRecords('qq', { op: 'mutate', upsert: { key: qq } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: gmail } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate', upsert: { key: { ...gmail, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.existsSync(upperPath)).toBe(true);
+  const store = createMailDraftRecordStore({ getRootDir: () => recordsRoot, stagedTempDir: () => tempRoot });
+  const doc = (record: typeof gmail) => ({ version: 1 as const, migratedFromKv: true, legacyKvCleaned: true, records: { key: record } });
+  store.write('qq', doc(qq));
+  store.write('gmail', doc(gmail));
+  store.remove('gmail');
+  expect(fs.existsSync(upperPath)).toBe(true);
+});

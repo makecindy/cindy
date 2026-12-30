@@ -19,6 +19,10 @@ export function stagedAttachmentRoot(tempDir?: () => string): {
   return { base, uidBucket, ownerBucket, bucket: path.join(ownerBucket, activeProfileStorageKey()), uid };
 }
 
+export function stagedAttachmentIdentity(file: string): string {
+  return path.normalize(file).toLowerCase();
+}
+
 export function stagedAttachmentParts(file: string, tempDir?: () => string): string[] | null {
   if (!file || file.length > 4096 || file.includes('\0')) return null;
   if (path.sep === '/' ? file.includes('\\') : file.includes('/')) return null;
