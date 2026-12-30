@@ -771,6 +771,7 @@ export function createTurnExecutor(deps) {
     history.noteSessionAgentKind(sessionId, dbKind(session.agentKind ?? turns.get(sessionId)?.dbKind));
     deps.interactions?.attach(session, sessionId, { history, isCurrent: deps.isCurrent,
       isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
+    deps.bindAsyncQuestionDispatcher?.(session);
     const ownerDb = deps.getOwner?.() ?? null;
     let receivedTerminalError = null;
     const handleEvent = event => {
@@ -2366,6 +2367,9 @@ export function createTurnExecutor(deps) {
     },
     whenTurnErrorPersisted(id, persistId) {
       return histories.get(id)?.whenTurnErrorPersisted(id, persistId) ?? Promise.resolve();
+    },
+    reconcileAsyncQuestionNotPending(id, requestId) {
+      historyFor(id).reconcileAsyncQuestionNotPending(id, requestId);
     },
     getHistoryToolName(id, toolUseId) {
       return histories.get(id)?.getHistoryToolName(id, toolUseId) ?? '';

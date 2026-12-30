@@ -13,17 +13,7 @@ const OK_TRUE_RESULT: HostIpcSchema = {
   },
 };
 
-const CUSTOM_MCP_STDIO: HostIpcSchema = {
-  type: 'object',
-  optional: true,
-  properties: {
-    command: { type: 'string' },
-    args: { type: 'array', items: { type: 'string' } },
-    env: { type: 'record', values: { type: 'string' } },
-  },
-};
-
-const CUSTOM_MCP_CONFIG: HostIpcSchema = {
+const CUSTOM_MCP_CONFIG_INPUT: HostIpcSchema = {
   type: 'object',
   properties: {
     id: { type: 'string' },
@@ -38,9 +28,19 @@ const CUSTOM_MCP_CONFIG: HostIpcSchema = {
   },
 };
 
+const CUSTOM_MCP_STDIO: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    command: { type: 'string' },
+    args: { type: 'array', items: { type: 'string' } },
+    env: { type: 'record', values: { type: 'string' } },
+  },
+};
+
 const CUSTOM_MCP_CONFIG_WITH_STDIO: HostIpcSchema = {
-  ...CUSTOM_MCP_CONFIG,
-  properties: { ...CUSTOM_MCP_CONFIG.properties, stdio: CUSTOM_MCP_STDIO },
+  ...CUSTOM_MCP_CONFIG_INPUT,
+  properties: { ...CUSTOM_MCP_CONFIG_INPUT.properties, stdio: CUSTOM_MCP_STDIO },
 };
 
 const CUSTOM_MCP_INITIALIZE_ISSUE: HostIpcSchema = {
@@ -49,6 +49,11 @@ const CUSTOM_MCP_INITIALIZE_ISSUE: HostIpcSchema = {
     category: { type: 'string', enum: ['oauth', 'unauthorized', 'server', 'network'] },
     httpStatus: { type: 'number', integer: true, optional: true },
   },
+};
+
+const CUSTOM_MCP_OAUTH_STATE: HostIpcSchema = {
+  type: 'string',
+  enum: ['available', 'connected', 'needs_relogin'],
 };
 
 const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
@@ -64,7 +69,7 @@ const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
   },
 };
 
-const CUSTOM_MCP_LIST_ENTRY_WITH_STDIO: HostIpcSchema = {
+const CUSTOM_MCP_LIST_ENTRY_V2: HostIpcSchema = {
   type: 'object',
   properties: {
     id: { type: 'string' },
@@ -76,6 +81,16 @@ const CUSTOM_MCP_LIST_ENTRY_WITH_STDIO: HostIpcSchema = {
     readError: { type: 'string', enum: ['stdio-unreadable'], optional: true },
     available: { type: 'boolean', optional: true },
     initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
+    oauthState: { ...CUSTOM_MCP_OAUTH_STATE, optional: true },
+  },
+};
+
+const CUSTOM_MCP_AUTHORIZE_INPUT: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', nonBlank: true, maxLength: 40 },
+    url: { type: 'string', nonBlank: true, maxLength: 4096 },
+    transport: MCP_TRANSPORT,
   },
 };
 
@@ -128,12 +143,32 @@ const MCP_DUPLICATE_CONNECTION: HostIpcSchema = {
 
 export const MAKER_MCP_IPC: readonly HostIpcEntry[] = [
   {
+    channel: 'desktop:mcp:authorize',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    timeoutMs: 240_000,
+    awaitsAcceptedWork: true,
+    params: [CUSTOM_MCP_AUTHORIZE_INPUT],
+    result: { type: 'boolean' },
+  },
+  {
+    channel: 'desktop:mcp:disconnect',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 40 }],
+    result: { type: 'boolean' },
+  },
+  {
     channel: 'maker:mcp:custom:create',
     contractVersion: 1,
     audience: ['local'],
     access: 'write',
     sender: 'trusted-app-renderer',
-    params: [CUSTOM_MCP_CONFIG],
+    params: [CUSTOM_MCP_CONFIG_INPUT],
     result: OK_TRUE_RESULT,
   },
   {
@@ -180,7 +215,7 @@ export const MAKER_MCP_IPC: readonly HostIpcEntry[] = [
     result: {
       type: 'object',
       properties: {
-        servers: { type: 'array', items: CUSTOM_MCP_LIST_ENTRY_WITH_STDIO },
+        servers: { type: 'array', items: CUSTOM_MCP_LIST_ENTRY_V2 },
         agentKind: { ...AGENT_KIND, optional: true },
         engineKind: { ...ENGINE_KIND, optional: true },
       },
@@ -201,7 +236,7 @@ export const MAKER_MCP_IPC: readonly HostIpcEntry[] = [
     audience: ['local'],
     access: 'write',
     sender: 'trusted-app-renderer',
-    params: [CUSTOM_MCP_CONFIG],
+    params: [CUSTOM_MCP_CONFIG_INPUT],
     result: OK_TRUE_RESULT,
   },
   {

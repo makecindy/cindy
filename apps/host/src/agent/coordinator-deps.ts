@@ -98,7 +98,7 @@ export interface HostCoordinatorQueueDeps {
     remoteHostId?: string | null; status?: string | null }): boolean;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
-  interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
+  interactions?: { pending(sessionId: string): unknown[] | undefined; hasPendingBlocking?(sessionId: string): boolean } | null;
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
   hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
@@ -305,7 +305,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     getSdkSessionId: async id => (await deps.readSession(id)).sdkSessionId || undefined,
     hasAssistantProgressAfter: deps.hasAssistantProgressAfter,
     getRecoveryContextSnapshot: deps.getRecoveryContextSnapshot,
-    hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+    hasPendingInteraction: id => deps.interactions?.hasPendingBlocking
+      ? deps.interactions.hasPendingBlocking(id)
+      : (deps.interactions?.pending(id)?.length ?? 0) > 0,
     hasPendingCredentialSwitch: deps.hasPendingCredentialSwitch,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
     createUserMessage: ctx.autoResume.createUserMessage,

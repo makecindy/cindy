@@ -45,6 +45,24 @@ export interface EffortQuickMenuSpeed {
 const speedKeyOf = (value: SpeedValue): SpeedKey =>
   value === 'ultrafast' ? 'ultrafast' : value ? 'fast' : 'standard';
 
+export function hasCodexSubagentEffortDistinction(
+  agent: string | null | undefined,
+  efforts: readonly string[],
+): boolean {
+  return agent === 'codex' && (efforts.includes('ultra') || efforts.includes('persistent'));
+}
+
+export function codexEffortDescription(
+  t: (key: string, options?: { defaultValue?: string }) => string,
+  agent: string | null | undefined,
+  efforts: readonly string[],
+  effort: Effort,
+): string | null {
+  if (!hasCodexSubagentEffortDistinction(agent, efforts)) return null;
+  const text = t(`effortLevelDescriptions.codex.${effort}`, { defaultValue: '' });
+  return text ? text : null;
+}
+
 export function EffortQuickMenu({
   efforts,
   effort,
@@ -53,6 +71,7 @@ export function EffortQuickMenu({
   unselectedLabel = null,
   canCommitCurrent,
   labelOf,
+  descriptionOf,
   onEffortChange,
   speed,
   hint = null,
@@ -70,6 +89,7 @@ export function EffortQuickMenu({
   unselectedLabel?: string | null;
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
+  descriptionOf?: (effort: Effort) => string | null;
   onEffortChange: (effort: Effort) => WriteResult;
   speed: EffortQuickMenuSpeed | null;
   hint?: string | null;
@@ -103,6 +123,17 @@ export function EffortQuickMenu({
       ? orderedEfforts[Math.min(orderedEfforts.length - 1, Math.max(0, Math.round(resolvedExternalDragPos)))] ?? null
       : null;
   const labelEffort = preview ?? externalPreview ?? shownEffort;
+  const activeDescription = descriptionOf && labelEffort ? (descriptionOf(labelEffort) ?? '') : '';
+  const reservedDescriptions = descriptionOf
+    ? Array.from(
+        new Set(
+          orderedEfforts
+            .map((item) => descriptionOf(item) ?? '')
+            .filter((text) => text.length > 0 && text !== activeDescription),
+        ),
+      )
+    : [];
+  const showDescription = Boolean(descriptionOf && (activeDescription || reservedDescriptions.length > 0));
 
   const settle = <T,>(result: WriteResult, pending: T, clear: (match: (current: T | null) => T | null) => void) => {
     const drop = () => clear((current) => (current === pending ? null : current));
@@ -179,6 +210,29 @@ export function EffortQuickMenu({
               disabled={disabled}
             />
           </TrackbarRow>
+          {showDescription && (
+            <div
+              data-effort-quick-description-slot
+              className="mt-2 grid grid-cols-1 text-11 leading-[1.45] text-[var(--text-secondary)]"
+            >
+              {reservedDescriptions.map((text) => (
+                <span
+                  key={text}
+                  aria-hidden="true"
+                  data-effort-quick-description-sizer
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-w-0 select-none"
+                >
+                  {text}
+                </span>
+              ))}
+              <p
+                data-effort-quick-description
+                className="col-start-1 row-start-1 min-w-0"
+              >
+                {activeDescription}
+              </p>
+            </div>
+          )}
           {resetAction && (
             <div className="mt-1 flex items-center justify-end">
               <button
