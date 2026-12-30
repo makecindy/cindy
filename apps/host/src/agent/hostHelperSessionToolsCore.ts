@@ -189,7 +189,11 @@ export function createHostHelperSessionTools(
     });
   };
 
-  const worktreeInFlight = new Map<string, Promise<Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>>>>();
+  const worktreeInFlight = new Map<string, {
+    sparseProfile?: string;
+    repoDir?: string;
+    run: Promise<Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>>>;
+  }>();
 
   return {
     setCurrentSessionTitle: async ({ sessionId, title, mode }) => {
@@ -606,9 +610,18 @@ export function createHostHelperSessionTools(
       }).catch(error => ({ ok: false as const, errorCode: errorCodeOf(error), message: msgOf(error) }));
     },
 
-    createTaskWorktree: ({ callerSessionId, repoDir, baseRef }) => {
+    createTaskWorktree: ({ callerSessionId, repoDir, baseRef, sparseProfile }) => {
       const existing = worktreeInFlight.get(callerSessionId);
-      if (existing) return existing;
+      if (existing) {
+        if (existing.sparseProfile !== sparseProfile || (sparseProfile && existing.repoDir !== repoDir)) {
+          return Promise.resolve({
+            ok: false as const,
+            errorCode: 'WORKTREE_UNAVAILABLE',
+            message: 'Another worktree request is in progress with a different repository or profile.',
+          });
+        }
+        return existing.run;
+      }
       const run = ports.withAccountDataAccess(callerSessionId, async assertCurrent => {
         await assertTaskActionCurrent();
         await assertCurrent();
@@ -635,7 +648,9 @@ export function createHostHelperSessionTools(
         };
         const result = await prepareTaskWorktree(wt, {
           sessionId: callerSessionId, caller,
-          ...(repoDir ? { repoDir } : {}), ...(baseRef ? { baseRef } : {}),
+          ...(repoDir ? { repoDir } : {}),
+          ...(sparseProfile !== undefined ? { sparseProfile } : {}),
+          ...(baseRef ? { baseRef } : {}),
         });
         if (!result.ok) return result;
         if (result.created) {
@@ -657,6 +672,7 @@ export function createHostHelperSessionTools(
         return {
           ok: true as const, worktreePath: result.meta.path, branch: result.meta.branch,
           baseRepo: result.meta.baseRepo, sourceBranch: result.meta.sourceBranch, created: result.created,
+          ...(result.meta.sparseProfile ? { sparseProfile: result.meta.sparseProfile } : {}),
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
           ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
           ...(result.meta.multiboxWarnings?.length ? { multiboxWarnings: result.meta.multiboxWarnings } : {}),
@@ -664,7 +680,7 @@ export function createHostHelperSessionTools(
       }).catch((error): Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>> => ({
         ok: false, errorCode: errorCodeOf(error), message: msgOf(error),
       })).finally(() => worktreeInFlight.delete(callerSessionId));
-      worktreeInFlight.set(callerSessionId, run);
+      worktreeInFlight.set(callerSessionId, { run, sparseProfile, repoDir });
       return run;
     },
 

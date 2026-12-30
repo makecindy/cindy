@@ -638,3 +638,39 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   const unwiredCall = unwired.openRuntime('caller-task');
   assert.equal((await unwiredCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
 });
+
+test('create_task_worktree forwards sparse_profile, returns it in the receipt, and enforces profile validation and mismatch checks', async context => {
+  const f = await setupSessionToolsFixture(context);
+  const call = f.openRuntime('caller-task');
+  fs.mkdirSync(path.join(f.projectA, '.cindy'), { recursive: true });
+  fs.mkdirSync(path.join(f.projectA, 'packages', 'app'), { recursive: true });
+  fs.mkdirSync(path.join(f.projectA, 'packages', 'api'), { recursive: true });
+  fs.writeFileSync(path.join(f.projectA, 'packages', 'app', 'index.ts'), 'export const app = 1;\n');
+  fs.writeFileSync(path.join(f.projectA, 'packages', 'api', 'index.ts'), 'export const api = 1;\n');
+  fs.writeFileSync(
+    path.join(f.projectA, '.cindy', 'worktree-profiles.json'),
+    JSON.stringify({
+      version: 1,
+      profiles: {
+        client: { label: 'Client', sparse_paths: ['packages/app'] },
+        server: { label: 'Server', sparse_paths: ['packages/api'] },
+      },
+    }),
+  );
+  execFileSync('git', ['-C', f.projectA, 'add', '.'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', f.projectA, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'add sparse profiles'], { stdio: 'ignore' });
+
+  const unknown = await call('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'missing-profile' });
+  assert.equal(unknown.ok, false, JSON.stringify(unknown));
+  assert.equal(f.state.worktreeChanges.length, 0);
+
+  const created = await call('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'client' });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(created.created, true);
+  assert.equal(created.sparse_profile, 'client');
+  assert.equal(fs.existsSync(path.join(created.worktree_path, 'packages', 'app', 'index.ts')), true);
+  assert.equal(fs.existsSync(path.join(created.worktree_path, 'packages', 'api', 'index.ts')), false);
+
+  const mismatch = await call('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'server' });
+  assert.equal(mismatch.ok, false, JSON.stringify(mismatch));
+});
