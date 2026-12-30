@@ -18,6 +18,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { iconSize, iconStroke, spacing, useTheme } from '@/theme';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { useWallpaper } from '@/theme/wallpaper';
 import { BotGroupListRow, OFFLINE_AVATAR_OPACITY } from './BotGroupList';
 import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
@@ -358,6 +359,10 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
   onSelect, onTogglePin, status, active: selected }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
+  const readingMultiplier = useReadingMultiplier();
+  const rowAvatarSize = readingMultiplier < 1
+    ? Math.round(COMPANION_ROW_AVATAR_SIZE * readingMultiplier * 2) / 2
+    : COMPANION_ROW_AVATAR_SIZE;
   const wallpaper = useWallpaper();
   const opens = { kind: 'companion', id: botId, deviceId } as const;
   const active = useShownSelection(selected, opens);
@@ -412,7 +417,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
           } : undefined}
           avatar={<>
             <View style={connected === false && !quiet ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
-              <TeammateAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={COMPANION_ROW_AVATAR_SIZE} framed />
+              <TeammateAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={rowAvatarSize} framed />
             </View>
             <TeammateStatusDot status={status} cutoutColor={activeFill} />
           </>}

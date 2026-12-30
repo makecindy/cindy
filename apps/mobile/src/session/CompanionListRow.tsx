@@ -158,6 +158,11 @@ export function CompanionPresenceDot({ connected, testID = 'teammate.connection'
   </View>;
 }
 
+export const companionRowAvatarSize = (multiplier: number) =>
+  multiplier < 1
+    ? Math.round(COMPANION_ROW_AVATAR_SIZE * multiplier * 2) / 2
+    : COMPANION_ROW_AVATAR_SIZE;
+
 const companionRowHeight = (reading: ReadingLayout) =>
   reading.fitRow(COMPANION_ROW_HEIGHT, lineHeight.listTitle + lineHeight.subtitle, 0);
 
@@ -171,7 +176,10 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.c
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: companionRowHeight(reading), paddingLeft: LEFT_INSET },
   rowWithAction: { position: 'relative', height: companionRowHeight(reading) },
   rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
-  avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
+  avatar: {
+    width: companionRowAvatarSize(reading.multiplier),
+    height: companionRowAvatarSize(reading.multiplier),
+  },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
   trailingActionSlot: {
     position: 'absolute',

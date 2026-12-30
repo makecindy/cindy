@@ -14,6 +14,7 @@ import {
   subscribeRemoteResourceCache,
 } from '@/device-link/remoteResourceCache';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { iconSize, radius } from '@/theme/tokens';
 import { BOT_GROUP_AVATAR_MEMBERS, BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
 import { CompanionPresenceRing } from './CompanionPresenceRing';
@@ -67,7 +68,12 @@ export function BotGroupDuoAvatar({ deviceId, members, online, variant = 'row', 
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { box, avatar } = DUO_SIZES[variant];
+  const readingMultiplier = useReadingMultiplier();
+  const compactScale = readingMultiplier < 1 ? readingMultiplier : 1;
+  const base = DUO_SIZES[variant];
+  const box = compactScale < 1 ? Math.round(base.box * compactScale * 2) / 2 : base.box;
+  const avatar = compactScale < 1 ? Math.round(base.avatar * compactScale * 2) / 2 : base.avatar;
+  const emptyIconSize = compactScale < 1 ? Math.round(iconSize.md * compactScale) : iconSize.md;
   const [first, second] = members;
   const frame = { width: box, height: box };
   if (picture?.url) {
@@ -78,7 +84,7 @@ export function BotGroupDuoAvatar({ deviceId, members, online, variant = 'row', 
   }
   if (!first) {
     return <View style={[frame, styles.duoEmpty]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Users size={iconSize.md} color={colors.textTertiary} />
+      <Users size={emptyIconSize} color={colors.textTertiary} />
     </View>;
   }
   if (members.length >= 3) {

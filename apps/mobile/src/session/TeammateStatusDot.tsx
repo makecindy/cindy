@@ -14,6 +14,7 @@ import {
   teammateAvatarBadgePlusText,
 } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
 
 const { View } = ReactNative;
@@ -55,6 +56,8 @@ export function TeammateStatusDot({
   mutedUnread?: boolean;
 }) {
   const { colors, mode } = useTheme();
+  const readingMultiplier = useReadingMultiplier();
+  const compactScale = readingMultiplier < 1 ? readingMultiplier : 1;
   const wallpaper = useWallpaper();
   const { t } = useTranslation();
   const resolvedCutout = cutoutColor ?? (active ? resolveSidebarActiveFill(colors, mode, wallpaper) : colors.surface);
@@ -131,11 +134,17 @@ export function TeammateStatusDot({
     t(`devices.companions.avatarStatus.${status}`),
     ...(group && mentioned ? [t('groupChat.thread.mentioned')] : []),
   ].filter(Boolean).join(' · ');
+  const dotSize = compactScale < 1
+    ? Math.max(6, Math.round(TEAMMATE_AVATAR.dot * compactScale))
+    : TEAMMATE_AVATAR.dot;
+  const dotBorder = compactScale < 1
+    ? Math.max(1.5, Math.round(TEAMMATE_AVATAR.border * compactScale * 2) / 2)
+    : TEAMMATE_AVATAR.border;
   return <View testID={`teammate.status.${status}`} accessibilityRole="image"
     accessibilityLabel={label}
-    style={{ position: 'absolute', right: -1, bottom: -1, padding: TEAMMATE_AVATAR.border,
+    style={{ position: 'absolute', right: -1, bottom: -1, padding: dotBorder,
       borderRadius: radius.pill, backgroundColor: resolvedCutout }}>
-    <View style={{ width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot,
+    <View style={{ width: dotSize, height: dotSize,
       borderRadius: radius.pill, backgroundColor: color }} />
   </View>;
 }
