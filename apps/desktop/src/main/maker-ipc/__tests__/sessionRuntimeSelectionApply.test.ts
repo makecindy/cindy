@@ -1,13 +1,31 @@
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createSourceFile, forEachChild, isBinaryExpression, isIdentifier, ScriptTarget, SyntaxKind, transpileModule,
+  type Expression, type Node,
+} from 'typescript';
+import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
+import { refreshActiveModelContextSettings } from '../runtimeSetModel.js';
 import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
 import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
 import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openAcpSession, PiByomModelAbsentError, PiByomRouteAbsentError, type AcpLineTransport, type AgentEvent, type Maker, type Session } from '@cindy/maker-core';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
+import * as databaseSchema from '../../localDb/schema.js';
+import { createMainI18n } from '../../i18n.js';
+import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
+import * as ownerContext from '../../ownerContext.js';
+import { bindModelGroupSession, markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../model-groups/sessionBindings.js';
+import { recoveryContext } from '../../model-groups/recoveryPick.js';
 import { ColdPiRehydrationError } from '../coldPiRehydrationFailure.js';
 import { createContextOverflowRollover } from '../contextOverflowRollover.js';
 import { _resetSessionLastLiveUsageForTests, forgetSessionLastLiveUsage, rememberSessionLastLiveUsage } from '../sessionLastLiveUsage.js';
@@ -22,26 +40,39 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
+  pendingModelGroupChoiceRevision,
+  projectPendingAgentSwitchIntent,
+  registerMakerSessionAgentSwitchHandler,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import {
+  acceptSessionRuntimeMutation,
+  clearOwnerScopedSessionRuntimeSelection,
   clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
+  recordUserSessionRuntimeMutation,
+  projectSessionRuntimeControl,
 } from '../sessionRuntimeControl.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
+  createReadSessionRuntimeProfiles,
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
+import { createSetSessionEffort, createSetSessionFastMode, createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
+import { callbacksFromSessionModule } from '../../../renderer/features/cc-agent/__tests__/loadSidebarCallback.js';
+import { createEffortChangeCoordinator, enqueueEffortChange } from '../../../renderer/components/new-chat/effortChangeQueue.js';
+import { MAKER_INVOKE } from '../channels.js';
 import {
-  createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
+  createHandleSetModel, refreshPiModelSettingsUnderLock, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
-import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
+import { MakerScheduleRunner, type MakerScheduleRunnerDeps, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
 import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
+import { runtimeSelectionRequiresModelWindowConfirmation } from '../scheduledRuntimeModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
@@ -96,9 +127,10 @@ function pooledCatalog(): Catalog {
 }
 
 async function selectPoolModel(
-  action: 'hot' | 'rebuild',
+  action: 'hot' | 'refresh' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
+  options: { cold?: boolean; busy?: boolean; choices?: ReturnType<typeof testModelChoiceStore>;
+    finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
 ) {
   const catalog = pooledCatalog();
   const id = 'pi-pool-window';
@@ -132,9 +164,10 @@ async function selectPoolModel(
   const closeSession = vi.fn(async () => { active = undefined; });
   const requiresCodexThreadHostTransfer = vi.fn(async () => false);
   const needsSubscriptionAccountHandoff = vi.fn(async () => false);
-  const choices = testModelChoiceStore(() => 'fixture-owner');
+  const choices = options.choices ?? testModelChoiceStore(() => 'fixture-owner');
   const { createCanApplyAutomaticRuntimeSelection } = await import('../sessionRuntimeSelectionLanding.js');
   const pendingSwitches = createPendingAgentSwitchRegistry(choices);
+  const agentSwitchDeps: Partial<MakerSessionAgentSwitchHandlerDeps> = {};
   const select = createHandleSetModel(() => ({
     markRemoteSettingPersistedInsideHandler: vi.fn(),
     maker: {
@@ -142,21 +175,25 @@ async function selectPoolModel(
       listActiveSessions: () => active ? [active] : [],
     },
     needsSubscriptionAccountHandoff,
-    agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
+    agentSwitchPending: pendingSwitches, agentSwitchDeps, log,
     canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
-    getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
+    getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => options.busy === true,
     getCodexProxyAuthInjectionState: () => null,
     readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
     resolveConfiguredContextWindow: resolveWindow,
     getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
     localModelWindowSwitchErrorCode: (code: string) => isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code,
     clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+    registerPendingCredentialSwitchForSession: vi.fn(async () => {}),
     getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
     rehydrateColdPiRuntimeForWindowVerification: rehydrate,
     contextOverflowRolloverHolder: { prepareModelWindowSwitch },
-    persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+    persistSessionFields: async (_id: string, patch: object, commit?: { modelChoiceCommit?: Parameters<typeof choices.land>[1] }) => {
+      if (commit?.modelChoiceCommit) await choices.land(_id, commit.modelChoiceCommit);
+      Object.assign(row, patch);
+    },
     updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
     broadcastSessionRuntimeProjection: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -166,7 +203,7 @@ async function selectPoolModel(
     orderBy: () => ({ limit: async () => options.switchBoundary ? [options.switchBoundary] : [] }),
   }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
-  return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
+  return { select, pendingSwitches, agentSwitchDeps, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
     releaseRuntime: () => { active = undefined; },
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
@@ -289,6 +326,39 @@ describe('local Codex subscription changes before send', () => {
 });
 
 describe('Pi model changes under the session lock', () => {
+  type ApplyScheduledPiSelection = NonNullable<MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock']>;
+
+  function loadDesktopPiSelection() {
+    const file = fs.readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = createSourceFile('register.ts', file, ScriptTarget.Latest, true);
+    function findSelection(node: Node): Expression | undefined {
+      if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken &&
+          isIdentifier(node.left) && node.left.text === 'applyPiImModelSelectionHolder') {
+        return node.right;
+      }
+      return forEachChild(node, findSelection);
+    }
+    const selection = findSelection(source);
+    if (!selection) throw new Error('Desktop Pi model selection callback is missing');
+    const compiled = transpileModule(`return (${selection.getText(source)});`, {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    const i18n = createMainI18n(() => ['en']);
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    return (handleSetModel: ReturnType<typeof createHandleSetModel>): ApplyScheduledPiSelection => {
+      const ports = {
+        handleSetModel, piModelSelectionUnderLockOptions, runtimeSelectionRequiresModelWindowConfirmation,
+        ScheduledModelSelectionApplyError, log,
+        t: i18n.t, tCount: i18n.tCount, getMainClassicalStyle: i18n.getMainClassicalStyle,
+        getResolvedMainLocale: i18n.getResolvedMainLocale, rawMainString: i18n.rawMainString,
+        lookupWithFallbackForTest: i18n.lookupWithFallbackForTest,
+      };
+      return new Function(...Object.keys(ports), compiled)(...Object.values(ports)) as ApplyScheduledPiSelection;
+    };
+  }
+
+  const createDesktopPiSelection = loadDesktopPiSelection();
+
   async function scheduledPiSession(providerId = 'openai', orcaRole: 'lead' | 'worker' | null = null) {
     const f = await selectPoolModel('hot', 'local');
     const { id, model, contextWindow } = f.row;
@@ -315,15 +385,12 @@ describe('Pi model changes under the session lock', () => {
     return { ...f, refresh };
   }
 
-  it.each([
-    { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
-    { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
-    { entry: 'direct', cold: false, orcaRole: 'lead' as const },
-    { entry: 'queued', cold: true, orcaRole: 'lead' as const },
-    { entry: 'direct', cold: false, orcaRole: 'worker' as const },
-  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold, orca: $orcaRole)', async ({ entry, cold, orcaRole }) => {
-    const f = await scheduledPiSession('openai', orcaRole ?? null);
-    const { id, model, providerId, contextWindow } = f.row;
+  function createScheduledPiDispatch(
+    f: Awaited<ReturnType<typeof scheduledPiSession>>,
+    entry: 'direct' | 'queued' = 'direct',
+    cold = false,
+  ) {
+    const { id } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
     const send = vi.fn<Session['send']>(async (_message, options) => {
       await options?.onAccepted?.();
@@ -349,15 +416,7 @@ describe('Pi model changes under the session lock', () => {
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
       notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
-      applyPiModelSelectionUnderLock: async (sid, nextModel, nextProvider, previous, options) => {
-        const result = await f.select(sid, nextModel, nextProvider, undefined, undefined,
-          piModelSelectionUnderLockOptions(previous, options));
-        if (result.contextWindowConfirmationRequired || result.superseded) {
-          throw new ScheduledModelSelectionApplyError({ model: nextModel, providerId: nextProvider },
-            result.superseded ? 'superseded' : 'context-window-confirmation');
-        }
-        return { status: result.deferred ? 'deferred' : 'applied' };
-      },
+      applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
         enqueuePrompt: async request => {
@@ -379,12 +438,28 @@ describe('Pi model changes under the session lock', () => {
       recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
       notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
     };
+    const fire = (index: number) => {
+      if (cold && entry === 'direct') f.releaseRuntime();
+      return runner.fire(schedule, {
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+      });
+    };
+    return { fire, send };
+  }
+
+  it.each([
+    { entry: 'direct', cold: false, orcaRole: null }, { entry: 'queued', cold: false, orcaRole: null },
+    { entry: 'direct', cold: true, orcaRole: null }, { entry: 'queued', cold: true, orcaRole: null },
+    { entry: 'direct', cold: false, orcaRole: 'lead' },
+    { entry: 'queued', cold: true, orcaRole: 'lead' },
+    { entry: 'direct', cold: false, orcaRole: 'worker' },
+  ] as const)('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold, orca: $orcaRole)', async ({ entry, cold, orcaRole }) => {
+    const f = await scheduledPiSession('openai', orcaRole);
+    const { id, model, providerId, contextWindow } = f.row;
+    const { fire, send } = createScheduledPiDispatch(f, entry, cold);
     for (const [index, tokens] of [224_999, 225_000, 237_500, 237_500].entries()) {
       f.row.contextTokens = tokens;
-      if (cold && entry === 'direct') f.releaseRuntime();
-      await expect(runner.fire(schedule, {
-        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
-      }), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
+      await expect(fire(index), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
       expect(f.live.setModel).toHaveBeenCalledTimes(index + 1);
       expect(f.live.setModel).toHaveBeenLastCalledWith(model, expect.objectContaining({ providerId }));
       expect(send).toHaveBeenCalledTimes(index + 1);
@@ -394,6 +469,175 @@ describe('Pi model changes under the session lock', () => {
     expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
     expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  async function scheduledPiCustomModel(targetContextWindow?: number) {
+    const providerId = 'local-scheduled000000000000000001';
+    const model = 'custom-local/deepseek-v4.1-flash';
+    const contextWindow = 1_048_576;
+    const f = await scheduledPiSession(providerId);
+    const provider: ProviderView = {
+      id: providerId, name: 'Local Pi Connection', source: 'user', connected: true,
+      auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://pi-model.example', authStrategy: 'api-key-header' } },
+      models: { pi: [{
+        id: model, name: 'DeepSeek', contextWindow: targetContextWindow ?? contextWindow, contextWindowVerified: true,
+        efforts: [], defaultEffort: null, piApi: 'openai-completions',
+      }] },
+    };
+    f.catalog.providers.push(provider);
+    Object.assign(f.row, { model, contextWindow, contextTokens: 944_821 });
+    f.live.model = model;
+    f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow });
+    return { ...f, provider };
+  }
+
+  it('distinguishes high usage from a smaller window on a settings refresh', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    await expect(refreshPiModelSettingsUnderLock(f.select, f.row.id, f.row.model, f.row.providerId))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_LIMIT_HIGH_USAGE' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('protects a live Pi task during a context limit edit and allows retry after compaction', async () => {
+    const store = await vi.importActual<typeof import('../../maker-host/model-context-limit-store.js')>('../../maker-host/model-context-limit-store.js');
+    const f = await scheduledPiCustomModel(800_000);
+    const { model, providerId } = f.row;
+    const route = { modelId: model, providerId, agent: 'pi' as const };
+    const stamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+    const harness = new IpcHarness();
+    const broadcastChanged = vi.fn();
+    const applyPiRefresh = refreshPiModelSettingsUnderLock.bind(null, f.select);
+    const live = Object.assign(f.live, { agentKind: 'pi' as const, requiresModelSwitchRebuild: () => true });
+    live.previewModelSwitch.mockResolvedValue({ action: 'rebuild', targetContextWindow: 800_000, windowVerified: false, reason: '' });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-settings-'));
+    const scoped = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+    onTestFinished(() => { scoped.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); });
+    store.writeModelContextLimits([route], f.row.contextWindow);
+    const deps: Partial<ProviderHandlerDeps> = {
+      assertTrustedSender: vi.fn(), beginRouteMutation: () => () => {},
+      currentOwnerSession: () => ({ dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration }),
+      listProviders: async () => [f.provider],
+      broadcastChanged,
+      readModelContextLimit: t => {
+        const limit = store.readModelContextLimit(t.agent, t.providerId, t.modelId);
+        return { limit, isCustomized: limit !== null };
+      },
+      writeModelContextLimit: (targets, limit) => store.writeModelContextLimitsWithRefresh(targets, limit, () =>
+        refreshActiveModelContextSettings({
+          targets, applyPiRefresh, inferProviderId: () => providerId, assertCurrent: () => {},
+          withSessionLock: async (_id, run) => run(), hasPendingSelection: () => false,
+          runtime: { maker: { getSession: () => live, listActiveSessions: () => [live], closeSession: f.closeSession } },
+        })),
+    };
+    registerProviderHandlers(harness, deps as ProviderHandlerDeps);
+    const save = () => harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_SET, route, 800_000, stamp);
+    const read = () => harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_GET, route);
+    const error = await save().catch((reason: unknown) => reason);
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({ contextWindow: 800_000 }));
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(broadcastChanged).not.toHaveBeenCalled();
+    await expect(read()).resolves.toMatchObject({ limit: 1_048_576 });
+    expect(error).toMatchObject({ code: 'MODEL_CONTEXT_LIMIT_SMALLER_WINDOW' });
+    f.row.contextTokens = 10_000;
+    await expect(save()).resolves.toMatchObject({ limit: 800_000 });
+    await expect(read()).resolves.toMatchObject({ limit: 800_000 });
+    expect(broadcastChanged).toHaveBeenCalledOnce();
+  });
+
+  it('dispatches successive runs following a verified third-party Pi route on both sides of 90%', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    for (const [index, tokens] of [943_718, 943_719, 944_821, 944_821].entries()) {
+      f.row.contextTokens = tokens;
+      await expect(fire(index), `dispatch at ${tokens}/${f.row.contextWindow}`).resolves.toMatchObject({ sessionId: f.row.id });
+      expect(send).toHaveBeenCalledTimes(index + 1);
+      expect(f.row.sdkSessionId).toBe('native-history');
+    }
+  });
+
+  it('explains how to recover a scheduled Pi run blocked by high usage in the same context window', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/schedule Pi route sync failed before dispatch/);
+    expect(message).not.toMatch(/smaller context window/i);
+    expect(message).toMatch(/compact|compress/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it('explains high context usage when a queued Pi preparation needs a window refresh in the same window', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    });
+    const direct = createScheduledPiDispatch(f);
+    await expect(direct.fire(0)).resolves.toMatchObject({ sessionId: f.row.id });
+    expect(direct.send).toHaveBeenCalledTimes(1);
+
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    const queued = createScheduledPiDispatch(f, 'queued');
+    const error = await queued.fire(1).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/Scheduled model selection could not be applied/);
+    expect(message).not.toMatch(/context window change requires confirmation/i);
+    expect(message).not.toMatch(/smaller context window/i);
+    expect(message).toMatch(/compact|compress/i);
+    expect(queued.send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+
+    f.row.contextTokens = 850_000;
+    await expect(queued.fire(2)).resolves.toMatchObject({ sessionId: f.row.id });
+    expect(queued.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the queued Pi window confirmation diagnostic when the target window really shrinks', async () => {
+    const targetContextWindow = 800_000;
+    const f = await scheduledPiCustomModel(targetContextWindow);
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f, 'queued');
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/context window change requires confirmation/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it('keeps a scheduled Pi message unsent when the target window really shrinks', async () => {
+    const targetContextWindow = 800_000;
+    const f = await scheduledPiCustomModel(targetContextWindow);
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/smaller|shrink|reduce|less than/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
   });
 
   it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
@@ -538,6 +782,331 @@ describe('Pi model changes under the session lock', () => {
 });
 
 describe('remembering a local model', () => {
+  it.each([
+    ...(['explicit', 'model-group', 'fallback'] as const).flatMap(reason =>
+      (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false, activeOverride: false, uiAxis: false }))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason =>
+      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis, activeOverride: false, uiAxis: false })))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason => [false, true].flatMap(activeOverride =>
+      (activeOverride ? [undefined, 'effort', 'fast'] as const : [undefined]).map(axis =>
+        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis: false, activeOverride, uiAxis: false })))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason =>
+      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis =>
+        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true })))),
+    { engine: 'pi' as const, reason: 'explicit' as const, busy: 'tracker' as const, axis: undefined,
+      productionCallback: false, coldAxis: false, activeOverride: false, uiAxis: false },
+    ...[true, false].flatMap(targetFastAllowed => [false, true].map(coldAxis =>
+      ({ targetFastAllowed, reason: 'model-group' as const, busy: 'tracker' as const, axis: 'fast' as const,
+        productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true }))),
+    ...(['deterministic', 'unavailable', 'window-unknown', 'transient', 'new-generation', 'owner-change', 'unrelated'] as const).map(rejection =>
+      ({ rejection, reason: 'explicit' as const, busy: 'tracker' as const, axis: undefined,
+        productionCallback: true, coldAxis: false, activeOverride: true, uiAxis: false })),
+  ].map(test => ({ engine: 'codex' as 'codex' | 'pi', targetFastAllowed: undefined as boolean | undefined,
+    rejection: undefined as 'deterministic' | 'unavailable' | 'window-unknown' | 'transient' | 'new-generation' | 'owner-change' | 'unrelated' | undefined, ...test })))(
+    'restores a busy $engine tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis, target-fast=$targetFastAllowed, rejection=$rejection)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis, engine, targetFastAllowed, rejection }) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
+    const file = path.join(directory, 'sessions.db');
+    let sqlite = new Database(file);
+    onTestFinished(() => { sqlite.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+    sqlite.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, pending_model_choice TEXT, scheduled_model_baseline TEXT); INSERT INTO sessions (id, status) VALUES ('pi-pool-window', 'active')");
+    const store = createSessionModelChoiceStore(() => ({ drizzle: drizzle(sqlite, { schema: databaseSchema }) }));
+    const choices = { ...store, scopeKey: () => 'fixture-owner', land: store.commit };
+    if (reason === 'model-group' || productionCallback || coldAxis) {
+      const owner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockReturnValue('fixture-owner');
+      const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(directory, ...parts));
+      onTestFinished(() => { owner.mockRestore(); ownerPath.mockRestore(); });
+    }
+    const options = { busy: busy === 'tracker', choices };
+    const f = await selectPoolModel('hot', 'local', options);
+    const nativeBusy = vi.spyOn(f.live, 'isTurnRunning').mockReturnValue(busy !== 'tracker');
+    if (busy === 'late-native') nativeBusy.mockReturnValueOnce(false);
+    const { id } = f.row;
+    if (productionCallback) {
+      const source = fs.readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
+      const start = source.indexOf('    onPendingSwitchChanged:', source.indexOf('const agentSwitchDeps:'));
+      const end = source.indexOf('    onUserRouteSelectionLanded:', start);
+      const compiled = transpileModule(`return ({${source.slice(start, end)}}).onPendingSwitchChanged;`, {
+        compilerOptions: { target: ScriptTarget.ES2022 },
+      }).outputText;
+      f.agentSwitchDeps.onPendingSwitchChanged = new Function('recordUserSessionRuntimeMutation',
+        'broadcastSessionPatched', 'peekModelGroupSessionBinding', 'broadcastSessionRuntimeProjection', compiled)(
+        recordUserSessionRuntimeMutation, vi.fn(), peekModelGroupSessionBinding, vi.fn(async () => {}));
+    }
+    const model = 'gpt-5.4';
+    Object.assign(f.row, { agentKind: engine, model, contextTokens: 100 });
+    Object.assign(f.live, { agentKind: engine, model });
+    const provider = f.catalog.providers.find(item => item.id === 'openai')!;
+    Object.assign(provider, { connected: true });
+    provider.models[engine] = [{ id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }];
+    f.catalog.providers.push({ ...provider, id: 'codex-target' });
+    const pickedKey = [engine, 'codex-target', model].join('\0');
+    const baseline = { agentKind: engine, model, providerId: 'openai', effort: 'high' as const, fastMode: false };
+    const expectedFast = axis === 'fast' && targetFastAllowed !== false;
+    const effectiveOverride = { ...baseline, providerId: 'active-override' };
+    const previousGeneration = activeOverride ? acceptSessionRuntimeMutation({
+      sessionId: id, source: 'agent', profile: effectiveOverride, deferred: false,
+    }) : 0;
+    const applySessionRuntimeSelection: Parameters<typeof createSessionControlRuntimeWriter>[0]['applySessionRuntimeSelection'] =
+      (task, next, providerId, selection, internalOptions) =>
+        f.select(task, next, providerId, undefined, selection, internalOptions);
+    const selectSameAgentModel = createSelectSameAgentModel({ applySessionRuntimeSelection });
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: f.pendingSwitches, agentSwitchDeps: {
+        ...f.agentSwitchDeps, getSessionRow: async () => f.row, getLiveSession: f.getSession,
+        pendingSwitches: f.pendingSwitches, selectSameAgentModel, log: f.log,
+      },
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: async () => f.catalog.providers }),
+      readUsableAgentDeviceProviders: vi.fn(async () => []),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      keepSessionTaskChoice: vi.fn(async () => {}),
+      readSessionRuntimeProfiles: async () => ({
+        effective: getSessionRuntimeControlSnapshot(id).effectiveOverride ?? baseline,
+        control: getSessionRuntimeControlSnapshot(id),
+      }),
+      applySessionRuntimeSelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
+    if (reason === 'fallback') {
+      await expect(f.select(id, model, 'codex-target', undefined, { effort: 'high', fastMode: false }, {
+        source: 'fallback', deferWhileRunning: true, routeExplicit: true,
+        routeChangeAttribution: { by: 'agent', reason: 'fallback' },
+      })).resolves.toMatchObject({ deferred: true, generation: 1 });
+    } else {
+      const result = await writer({ targetSessionId: id, expectedGeneration: previousGeneration,
+        patch: { model, providerId: 'codex-target', effort: 'high', fastMode: false },
+        ...(reason === 'model-group' ? { preserveModelGroupBinding: true, modelGroupPickedKey: pickedKey } : {}),
+      });
+      expect(result).toMatchObject({ ok: true, status: 'deferred', generation: previousGeneration + (productionCallback ? 2 : 1),
+        pendingMutation: { profile: { providerId: 'codex-target' } } });
+      if (productionCallback && result.ok) {
+        expect(result.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
+        expect(getSessionRuntimeControlSnapshot(id).pending).toMatchObject({ profile: { providerId: 'codex-target' } });
+        if (activeOverride) {
+          expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+          expect(result.effectiveProfile).toEqual(effectiveOverride);
+        }
+        expect(result).toMatchObject({ effectiveBoundary: 'next_send' });
+        if (!rejection) {
+          const followup = await writer({ targetSessionId: id, expectedGeneration: result.generation,
+            patch: { effort: 'high' } });
+          expect(followup).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { providerId: 'codex-target' } } });
+          if (followup.ok) expect(followup.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
+          if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+        }
+      }
+    }
+    expect(f.row.providerId).toBe('openai');
+    if (reason === 'model-group') {
+      expect(bindModelGroupSession(id, { type: 'route', id: 'fixture-route' }, pickedKey, Date.now(), {
+        manualChoiceRevision: pendingModelGroupChoiceRevision(f.pendingSwitches.get(id), pickedKey),
+        taskEffort: true, taskEffortLevel: 'high',
+      })).toBe(true);
+    }
+    if (axis) {
+      if (coldAxis) {
+        sqlite.close();
+        sqlite = new Database(file);
+        clearSessionRuntimeControlState(id);
+        f.pendingSwitches.forget(id);
+        expect(f.pendingSwitches.get(id)).toBeUndefined();
+      }
+      const axisPorts = {
+        maker: { getSession: () => undefined },
+        agentSwitchPending: f.pendingSwitches,
+        stagePendingUserRuntimeAxis: createStagePendingUserRuntimeAxis({
+          agentSwitchDeps: { getSessionRow: async () => f.row, selectSameAgentModel } as unknown as MakerSessionAgentSwitchHandlerDeps,
+          agentSwitchPending: f.pendingSwitches,
+          readUsableAgentDeviceProviders: vi.fn(async () => []),
+          getDesktopProviderService: () => ({ listProviders: async () => f.catalog.providers }) as never,
+          persistSessionFields: vi.fn(async () => {}), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+        }),
+        assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+        captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+        updateScheduledPreference: vi.fn(), updateSavedScheduledAxis: vi.fn(async () => false),
+        resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => patch,
+        readSessionRuntimeProfiles: async () => ({ baseline, effective: {
+          agentKind: engine, model, providerId: 'openai', effort: 'high', fastMode: false,
+        } }),
+        markRemoteSettingPersistedInsideHandler: vi.fn(),
+        persistSessionFields: async (_id: string, patch: object) => { Object.assign(f.row, patch); },
+        getPendingCredentialSwitchHolder: () => null,
+        rememberTaskEffort: vi.fn(async (sessionId: string, effort: string) => {
+          if (reason === 'model-group') markModelGroupSessionTaskEffort(sessionId, effort);
+        }),
+        createSubscriptionFastPolicy: (_sid: string, getProviderId: () => string | null | undefined) => ({
+          isAllowed: () => targetFastAllowed === undefined ||
+            (getProviderId() === 'codex-target' ? targetFastAllowed : !targetFastAllowed),
+        }),
+        log: f.log,
+      };
+      if (uiAxis) {
+        await f.pendingSwitches.restore?.(id);
+        const loadCallback = callbacksFromSessionModule('../../components/new-chat/ChatInput.tsx');
+        let switchHandler!: (...args: unknown[]) => Promise<unknown>;
+        registerMakerSessionAgentSwitchHandler({ handle: (channel: string, handler: unknown) => {
+          if (channel === MAKER_INVOKE.SWITCH_SESSION_AGENT) switchHandler = handler as typeof switchHandler;
+        } } as Parameters<typeof registerMakerSessionAgentSwitchHandler>[0], {
+          ...f.agentSwitchDeps, getSessionRow: async () => f.row, getLiveSession: f.getSession,
+          pendingSwitches: f.pendingSwitches, selectSameAgentModel, log: f.log,
+        } as unknown as MakerSessionAgentSwitchHandlerDeps, vi.fn());
+        const switchAgent = vi.fn(async (target: string, nextModel: string, providerId: string | null,
+          overrides: { effort?: string; fastMode?: boolean; thinking?: boolean }) => {
+          await switchHandler(undefined, id, target, nextModel, providerId, overrides.effort, overrides.fastMode, undefined, overrides.thinking);
+          return true;
+        });
+        const setEffort = createSetSessionEffort(axisPorts as never);
+        const setFast = createSetSessionFastMode(axisPorts as never);
+        const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        Object.defineProperty(globalThis, 'window', { configurable: true,
+          value: { electronAPI: { maker: { setEffort: (sid: string, effort: string) => setEffort(sid, effort, true) } } } });
+        onTestFinished(() => {
+          if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+          else Reflect.deleteProperty(globalThis, 'window');
+        });
+        const bindings = {
+          sessionId: id, settingsLocked: false, runtimeAgentKind: engine, agentDeviceId: null,
+          activeModel: model, activeEffort: 'high', effectiveSourceId: 'codex-target', selectedProviderId: 'codex-target',
+          modelGroups: { managedMeta: { pendingSwitch: true, isSourceRoute: true } }, fastMode: false,
+          makerChatStore: { getAgentSwitchIntent: () => {
+            const projected = projectPendingAgentSwitchIntent(f.pendingSwitches.get(id));
+            return projected ? { ...projected, target: projected.targetAgentKind } : null;
+          } },
+          builtinAgentSwitchIntent: (intent: unknown) => intent, performAgentSwitch: switchAgent, performAgentSwitchRef: { current: switchAgent },
+          deviceLinkDeviceId: undefined, getSessionDeviceId: () => undefined,
+          enqueueEffortChange, effortChangeCoordinatorRef: { current: createEffortChangeCoordinator() },
+          modelMemory: null, currentModelAgentKind: engine, getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
+          syncSessionDraftModelPrefs: vi.fn(), setRememberedEffort: vi.fn(), onEffortDidChange: vi.fn(), rememberProviderChoice: vi.fn(),
+          onFastModeChange: (enabled: boolean) => setFast(id, enabled), log: f.log, t: (key: string) => key, toast: { error: vi.fn() },
+        };
+        const persistFastModeChange = loadCallback('persistFastModeChange', bindings);
+        const edit = loadCallback(axis === 'effort' ? 'handleEffortChange' : 'handleFastModeChange', { ...bindings, persistFastModeChange }) as
+          (value: string | boolean) => Promise<boolean>;
+        expect(await edit(axis === 'effort' ? 'low' : true)).toBe(true);
+      } else if (axis === 'effort') await createSetSessionEffort(axisPorts as never)(id, 'low', true);
+      else await createSetSessionFastMode(axisPorts as never)(id, true);
+      if (!coldAxis) expect(f.pendingSwitches.get(id)).toMatchObject(axis === 'effort' ? { effort: 'low' } : { fastMode: expectedFast });
+      if (axis === 'effort') expect(axisPorts.rememberTaskEffort).toHaveBeenCalledExactlyOnceWith(id, 'low');
+      if (axis === 'effort' && reason === 'model-group') expect(peekModelGroupSessionBinding(id)?.taskEffortLevel).toBe('low');
+      if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+    }
+    if (rejection) {
+      options.busy = false;
+      nativeBusy.mockReturnValue(false);
+      const replacement = { ...baseline, providerId: 'newer-choice' };
+      const replacePending = () => acceptSessionRuntimeMutation({ sessionId: id,
+        source: 'agent', profile: replacement, deferred: true });
+      if (rejection === 'unrelated') replacePending();
+      const initialPending = getPendingSessionRuntimeMutation(id);
+      expect(initialPending?.profile.providerId).toBe(rejection === 'unrelated' ? 'newer-choice' : 'codex-target');
+      const clear = f.pendingSwitches.clearIfRevision!.bind(f.pendingSwitches);
+      f.pendingSwitches.clearIfRevision = async (...args) => {
+        const result = await clear(...args);
+        if (rejection === 'owner-change') {
+          clearSessionRuntimeControlState(id);
+          for (let generation = 1; generation < initialPending!.generation; generation++) replacePending();
+        }
+        if (rejection === 'new-generation' || rejection === 'owner-change') replacePending();
+        return result;
+      };
+      const code = rejection === 'transient' ? 'HARNESS_SWITCH_NOT_READY'
+        : rejection === 'unavailable' ? 'MODEL_SELECTION_UNAVAILABLE'
+        : rejection === 'window-unknown' ? 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' : 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      await expect(applyPendingAgentSwitchIfIdle({ ...f.agentSwitchDeps,
+        pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+        selectSameAgentModel: vi.fn(async () => { throw createIpcError(code, 'fixture selection refused'); }),
+      } as unknown as MakerSessionAgentSwitchHandlerDeps, id)).rejects.toMatchObject({ code });
+      const profiles = await createReadSessionRuntimeProfiles({
+        maker: { getSessionMeta: async () => f.row, getSession: f.getSession },
+        agentSwitchPending: f.pendingSwitches, log: f.log,
+      } as unknown as Parameters<typeof createReadSessionRuntimeProfiles>[0])(id);
+      if (rejection === 'transient') {
+        expect(f.pendingSwitches.get(id)).toBeDefined();
+        expect((await f.choices.read(id))?.choice.kind).toBe('manual');
+        expect(getPendingSessionRuntimeMutation(id)).toBe(initialPending);
+      } else {
+        expect(f.pendingSwitches.get(id)).toBeUndefined();
+        expect(await f.choices.read(id)).toBeNull();
+        if (rejection === 'deterministic' || rejection === 'unavailable' || rejection === 'window-unknown') {
+          const selection = vi.fn(applySessionRuntimeSelection);
+          const work: Promise<void>[] = [];
+          createPendingSessionRuntimeControlSettlement({ applySessionRuntimeSelection: selection,
+            runtimeSelectionRequiresModelWindowConfirmation: () => false,
+            onSettlementWork: (_id, task) => { work.push(task); },
+            broadcastSessionRuntimeProjection: vi.fn(), onTurnErrorEvent: vi.fn(),
+            getSessionDbAgentKind: () => engine, broadcastToAllWindows: vi.fn(), log: f.log,
+          })(id, 'after-rejected-selection');
+          await Promise.all(work);
+          expect(selection).not.toHaveBeenCalled();
+          expect(profiles?.pendingMutation).toBeNull();
+          expect(profiles?.effective).toMatchObject(effectiveOverride);
+        } else {
+          expect(profiles?.pendingMutation?.profile).toEqual(replacement);
+        }
+      }
+      expect(f.row.providerId).toBe('openai');
+      return;
+    }
+    const saved = await f.choices.read(id);
+    sqlite.close();
+    sqlite = new Database(file);
+    clearSessionRuntimeControlState(id);
+    f.pendingSwitches.forget(id);
+    await f.pendingSwitches.restore?.(id);
+    if (reason === 'fallback' || engine === 'pi') {
+      expect(saved).toBeNull();
+      expect(f.pendingSwitches.get(id)).toBeUndefined();
+    } else {
+      expect(f.pendingSwitches.get(id)).toMatchObject({ model, providerId: 'codex-target', runtimeSource: 'agent' });
+      if (reason === 'model-group') expect(f.pendingSwitches.get(id)?.modelGroupPickedKey).toBe(pickedKey);
+      options.busy = false;
+      nativeBusy.mockReturnValue(false);
+      await applyPendingAgentSwitchIfIdle({ pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession,
+        selectSameAgentModel, log: f.log } as unknown as MakerSessionAgentSwitchHandlerDeps, id);
+      expect(f.pendingSwitches.get(id)).toBeUndefined();
+      expect(f.row).toMatchObject({ model, providerId: 'codex-target', sdkSessionId: 'native-history' });
+      if (axis) expect(f.row).toMatchObject({ effort: axis === 'effort' ? 'low' : 'high', fastMode: expectedFast });
+      expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
+        targetAgentKind: engine, targetAgentDeviceId: null, model, providerId: 'codex-target', runtimeSource: 'agent',
+        effort: axis === 'effort' ? 'low' : 'high', fastMode: expectedFast,
+      } } });
+      expect((await f.choices.read(id))?.choice.kind).toBe('applied');
+      if (reason === 'model-group') expect((await f.choices.read(id))?.choice).toMatchObject({
+        binding: { selection: { type: 'route', id: 'fixture-route' }, pickedKey,
+          options: { taskEffort: true, taskEffortLevel: axis === 'effort' ? 'low' : 'high' } },
+      });
+      if (axis === 'effort' && reason === 'model-group') {
+        expect(recoveryContext(peekModelGroupSessionBinding(id), { effort: 'high' })).toMatchObject({ effort: 'low', taskEffort: true });
+      }
+    }
+  });
+
+  it.each((['effort', 'fast'] as const).flatMap(axis =>
+    (['owner-change', 'read-failure'] as const).map(failure => ({ axis, failure }))))(
+    'does not edit axes when pending-choice restore fails ($axis, $failure)', async ({ axis, failure }) => {
+      const f = await selectPoolModel('hot', 'local');
+      const restore = vi.fn(async (_sessionId: string) => {
+        if (failure === 'owner-change') clearOwnerScopedSessionRuntimeSelection();
+        else throw new Error('fixture choice read failed');
+      });
+      const persistSessionFields = vi.fn();
+      const stagePendingUserRuntimeAxis = vi.fn();
+      const rememberTaskEffort = vi.fn();
+      const ports = {
+        agentSwitchPending: { ...f.pendingSwitches, restore }, persistSessionFields, stagePendingUserRuntimeAxis, rememberTaskEffort,
+        assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+        captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, f.row.id, { admitted: false }),
+      };
+      const result = axis === 'effort'
+        ? createSetSessionEffort(ports as never)(f.row.id, 'low', true)
+        : createSetSessionFastMode(ports as never)(f.row.id, true);
+      await expect(result).rejects.toThrow(failure === 'owner-change' ? '[PRECONDITION_FAILED]' : 'fixture choice read failed');
+      expect(restore).toHaveBeenCalledExactlyOnceWith(f.row.id);
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(stagePendingUserRuntimeAxis).not.toHaveBeenCalled();
+      expect(rememberTaskEffort).not.toHaveBeenCalled();
+    });
+
   it.each(['explicit', 'fallback'] as const)('remembers a same-provider Claude model only for an applied tool choice (%s)', async reason => {
     const f = await selectPoolModel('hot', 'local');
     const { id } = f.row;
@@ -1329,6 +1898,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       log,
       applySelection: (model: string, selection: { effort: 'high'; fastMode: FastMode; taskChoice?: true }, source: 'user' | 'fallback' = 'user') =>
         handleSetModel(id, model, options.providerId, undefined, selection, source === 'user' ? { source } : { source, fastExplicit: false }),
+      applySessionRuntimeSelection,
       setBusy: (busy: boolean) => { inTurn = busy; },
       settleTurnEnd: async () => {
         settlePendingSessionRuntimeControl(id, 'event:done');
@@ -1336,6 +1906,44 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it.each(['', 'medium'] as const)(
+    'returns the persisted effectiveEffort for immediate ACP model switches: %j',
+    async (resolvedEffort) => {
+      const f = setupBusyAcp({
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        initialModel: 'gemini-4-neon',
+      });
+      f.setBusy(false);
+      f.admitPluginEngineTarget.mockReturnValueOnce({
+        model: 'gemini-4-carbon',
+        effort: resolvedEffort,
+        fastMode: false,
+        permissionMode: 'ask',
+        engineName: 'Plugin Engine',
+      });
+
+      const result = await f.applySessionRuntimeSelection(
+        f.id,
+        'gemini-4-carbon',
+        'acp-plugin:_root__cindy-antigravity-acp:agy',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      );
+
+      expect(result).toMatchObject({
+        deferred: false,
+        superseded: false,
+        effectiveModelId: 'gemini-4-carbon',
+        effectiveEffort: resolvedEffort,
+      });
+      expect(f.persistSessionFields).toHaveBeenCalledWith(
+        f.id,
+        { model: 'gemini-4-carbon', effort: resolvedEffort, fastMode: false },
+        expect.any(Object),
+      );
+    },
+  );
 
   it('defers local ACP model and effort updates while busy and applies exactly once at turn end', async () => {
     const f = setupBusyAcp({

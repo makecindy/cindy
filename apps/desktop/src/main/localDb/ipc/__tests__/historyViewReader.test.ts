@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
 import { createHistoryViewReader } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
-import { HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
+import { displayedHistorySnapshot, HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 function row(n: number, role = 'thinking'): HistoryMessageSource {
   return { id: String(n), clientId: `c${n}`, rowid: n, role, content: 'body '.repeat(200), createdAt: new Date(1700000000000 + n).toISOString() };
 }
@@ -639,6 +639,29 @@ describe('history scan budget', () => {
     const { api, list } = reader(Array.from({ length: 150 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100000) })));
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(list).toHaveBeenCalledTimes(1);
+  });
+  it.each(['latest-turn', 'in-flight'])('keeps loaded history readable when the %s outgrows the budget', async (growth) => {
+    const source = [row(0, 'user'), row(1), row(2, 'user')];
+    let live: HistoryMessageSource[] = [];
+    const base = reader(source);
+    const api = createHistoryViewReader({ list: base.list, running: () => true, live: () => live,
+      anchor: async (_sid, id) => source.find((r) => r.id === id)! });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      retainOnFallback: true,
+      page: (before) => api.page('s', before),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const loaded = view.getSnapshot();
+    expect(loaded.items.length).toBeGreaterThan(0);
+    if (growth === 'in-flight') live = [{ ...row(3), content: 'x'.repeat(8 * 1024 * 1024) }];
+    else source.push(...Array.from({ length: 2500 }, (_, i) => row(i + 3)));
+    await view.refresh();
+    expect(view.getSnapshot().error).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(displayedHistorySnapshot(view.getSnapshot())).toMatchObject({ ready: true, stale: true, error: null });
+    expect(displayedHistorySnapshot(view.getSnapshot()).items).toBe(loaded.items);
+    view.setActive(false);
   });
   it('applies the same budget to in-flight content', async () => {
     const base = reader([row(0, 'user')]);

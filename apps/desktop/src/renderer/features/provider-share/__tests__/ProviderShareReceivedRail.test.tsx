@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ProviderShareReceived } from '@cindy/device-link';
+import type { ProviderShareInvitation, ProviderShareReceived } from '@cindy/device-link';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ProviderShareInsights } from '../../../../shared/providerShareInsights';
@@ -10,7 +10,11 @@ import { ProviderShareInsightsSection } from '../ProviderShareInsightsSection';
 import { toast } from '@/lib/toast';
 
 import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
-import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
+import {
+  ProviderShareInvitationDetail,
+  ProviderShareReceivedDetail,
+  ProviderShareReceivedRailGroup,
+} from '../ProviderShareReceivedRail';
 import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
@@ -349,7 +353,7 @@ describe('ProviderShareReceivedDetail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /providerShare\.received\.leaveAria/ }));
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'leave', memberId: 'mem-1' }));
-    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }), expect.any(AbortSignal));
   });
 
   it('lists the shared models the owner left visible', async () => {
@@ -587,6 +591,29 @@ const insights = (quota = true, usage = true, includeUsage = true): ProviderShar
   usage: usage && includeUsage ? { todayKey: '2026-10-19', coverageStart: null, parties: [{ key: 'owner', displayName: 'Shared Owner', avatarUrl: null, isYou: false, isOwner: true, isRelay: false, lastUsedAt: null, days: [] }] } : null,
 });
 describe('shared read-only insights', () => {
+  it.each(['page', 'groupMember'] as const)('lists anonymous accounts and updates incomplete quota notices on %s', async (variant) => {
+    vi.useFakeTimers();
+    const view = insights(true, false);
+    const account = view.quota!.accounts[0]!;
+    const accounts = [account, { ...account, balance: { ...account.balance!, remaining: 56.78 } }];
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: true, accounts } });
+    await act(async () => { render(<ProviderShareInsightsSection variant={variant} share={{ ...share, status: 'active' }} />); });
+    expect(screen.getByText('providerShare.insights.partialQuota')).toBeTruthy();
+    expect(screen.getAllByRole('heading', { level: 4 }).map(el => el.textContent)).toEqual([
+      'providerShare.insights.account:{"number":1}', 'providerShare.insights.account:{"number":2}',
+    ]);
+    expect(screen.getByText('$12.34')).toBeTruthy();
+    expect(screen.getByText('$56.78')).toBeTruthy();
+    expect(document.body.textContent).not.toContain(share.deviceName);
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: false, accounts } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.queryByText('providerShare.insights.partialQuota')).toBeNull();
+    expect(screen.getByText('$56.78')).toBeTruthy();
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: true, accounts: [] } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByText('providerShare.insights.noQuota')).toBeTruthy();
+    expect(screen.queryByText('$56.78')).toBeNull();
+  });
   it.each([[false, false], [true, false], [false, true], [true, true]])('renders independent quota=%s usage=%s permissions', async (quota, usage) => {
     const original = command.getMockImplementation()!;
     command.mockImplementation((cmd) => cmd.action === 'insights' ? Promise.resolve(insights(quota, usage, cmd.includeUsage)) : original(cmd));
@@ -743,5 +770,74 @@ describe('shared read-only insights', () => {
     });
     expect(screen.queryByText('$12.34')).toBeNull(); expect(screen.queryByText('Shared Owner')).toBeNull();
     setDataOwnerGeneration(null);
+  });
+});
+
+describe('ProviderShareInvitation pending UI', () => {
+  const invitation: ProviderShareInvitation = {
+    shareId: 'share-inv-rail',
+    memberId: 'mem-inv-rail',
+    providerId: 'anthropic',
+    providerLabel: 'Claude',
+    hostDeviceId: 'host-1',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+
+  it('renders pending invitations at top of the rail with pending badge and triggers selection', async () => {
+    received = [share];
+    const onSelect = vi.fn();
+    const onSelectInvitation = vi.fn();
+    render(
+      <ProviderShareReceivedRailGroup
+        selectedShareId={null}
+        onSelect={onSelect}
+        invitations={[invitation]}
+        selectedInvitationId={null}
+        onSelectInvitation={onSelectInvitation}
+      />,
+    );
+    const invRow = screen.getByTestId('provider-share-invitation-row');
+    const recRow = await screen.findByTestId('provider-share-received-row');
+    expect(invRow.compareDocumentPosition(recRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(invRow.textContent).toContain('Claude');
+    expect(invRow.textContent).toContain('providerShare.invitation.pendingBadge');
+    fireEvent.click(invRow);
+    expect(onSelectInvitation).toHaveBeenCalledWith('mem-inv-rail');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('renders pending detail pane without models, insights, or credential consent switch and handles enable/decline', async () => {
+    const onAccepted = vi.fn();
+    const onDeclined = vi.fn();
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'accept-invitation') {
+        return { shareId: invitation.shareId, memberId: invitation.memberId, status: 'active', ownerPaused: false };
+      }
+      if (cmd.action === 'leave') return { ok: true };
+      return [];
+    });
+
+    const view = render(
+      <ProviderShareInvitationDetail invitation={invitation} onAccepted={onAccepted} onDeclined={onDeclined} />,
+    );
+    expect(screen.getByText('providerShare.invitation.detailHeading')).toBeTruthy();
+    expect(screen.getByText(/providerShare\.invitation\.detailDescription/)).toBeTruthy();
+    expect(screen.queryByTestId('provider-share-received-models')).toBeNull();
+    expect(screen.queryByTestId('provider-share-credential-consent')).toBeNull();
+    expect(screen.queryByTestId('provider-share-insights')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('provider-share-invitation-detail-enable'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'accept-invitation', memberId: 'mem-inv-rail' }));
+    await waitFor(() => expect(onAccepted).toHaveBeenCalledWith('share-inv-rail', invitation));
+
+    view.rerender(
+      <ProviderShareInvitationDetail invitation={invitation} onAccepted={onAccepted} onDeclined={onDeclined} />,
+    );
+    fireEvent.click(screen.getByTestId('provider-share-invitation-detail-decline'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'leave', memberId: 'mem-inv-rail' }));
+    await waitFor(() => expect(onDeclined).toHaveBeenCalled());
   });
 });

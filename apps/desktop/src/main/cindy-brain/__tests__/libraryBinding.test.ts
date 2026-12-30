@@ -56,6 +56,61 @@ describe('LibraryBindingStore', () => {
     await expect(store.getBinding('_ns__acme__hello', { strict: true })).rejects.toThrow();
   }
 
+  async function seedPluginA() {
+    const store = new LibraryBindingStore(deps);
+    expect((await store.setBinding('plugin-a', candidate)).ok).toBe(true);
+    return { store, contents: await fs.promises.readFile(bindingFile, 'utf8') };
+  }
+
+  it.each([
+    ['setBinding', (store: LibraryBindingStore) => store.setBinding('plugin-b', candidate)],
+    ['removeBinding', (store: LibraryBindingStore) => store.removeBinding('plugin-b')],
+    ['markLibraryReady', (store: LibraryBindingStore) => store.markLibraryReady('plugin-a')],
+  ] as const)('rejects %s on an unparseable binding file and leaves it untouched', async (_name, write) => {
+    const { store } = await seedPluginA();
+    await fs.promises.writeFile(bindingFile, '{corrupt');
+
+    const outcome = await write(store).then(() => 'resolved', () => 'rejected');
+
+    expect({ outcome, bytes: await fs.promises.readFile(bindingFile, 'utf8') })
+      .toEqual({ outcome: 'rejected', bytes: '{corrupt' });
+    expect(await store.resolveLibraryRoot('plugin-a')).toEqual({
+      kind: 'default', root: path.join(defaultRootBase, 'plugin-a'),
+    });
+  });
+
+  it.each(['newer version', 'array bindings', 'incomplete record'] as const)(
+    'refuses to overwrite a binding file with %s', async (shape) => {
+      const { store, contents } = await seedPluginA();
+      const data = JSON.parse(contents);
+      if (shape === 'newer version') data.version = 2;
+      if (shape === 'array bindings') data.bindings = [];
+      if (shape === 'incomplete record') delete data.bindings['plugin-a'].generation;
+      const stored = JSON.stringify(data);
+      await fs.promises.writeFile(bindingFile, stored);
+
+      await expect(store.setBinding('plugin-b', candidate)).rejects.toThrow();
+      expect(await fs.promises.readFile(bindingFile, 'utf8')).toBe(stored);
+    },
+  );
+
+  it.each(['EACCES', 'EIO'])('keeps other bindings when a write hits %s while reading', async (code) => {
+    const { store, contents } = await seedPluginA();
+    const readFile = fs.promises.readFile.bind(fs.promises);
+    const failure = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (...args) => {
+      if (args[0] === bindingFile) throw Object.assign(new Error(code), { code });
+      return readFile(...args);
+    });
+
+    await expect(store.setBinding('plugin-b', candidate)).rejects.toThrow();
+    failure.mockRestore();
+    expect(await fs.promises.readFile(bindingFile, 'utf8')).toBe(contents);
+
+    expect((await store.setBinding('plugin-b', candidate)).ok).toBe(true);
+    expect(Object.keys(JSON.parse(await fs.promises.readFile(bindingFile, 'utf8')).bindings).sort())
+      .toEqual(['plugin-a', 'plugin-b']);
+  });
+
   it.each(['EACCES', 'EIO', 'malformed JSON', 'invalid schema', 'invalid bindings'] as const)(
     'fails custom library archive on %s and preserves the readable source for retry', async (failure) => {
       const { store, record, contents } = await createArchiveSource();
@@ -1225,5 +1280,134 @@ describe('validateLibraryCandidateLocation', () => {
       if (!locale.startsWith('zh')) expect(text, locale).not.toBe(zhCN);
     }
     expect(toLibraryValidationMessage({ message: '目录必须是绝对路径' }, (k) => i18n.t(k, 'en'))).toBe('目录必须是绝对路径');
+  });
+
+  it('目标为当前作品库自身、子目录、父目录或符号链接指向内部 → PATH_INVALID；同级前缀相似目录放行', async () => {
+    const currentLibraryRoot = path.join(tmp, 'external', GHOST_ID);
+    await fs.promises.mkdir(path.join(currentLibraryRoot, 'sub'), { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const linkToCurrent = path.join(tmp, 'link-current');
+    await fs.promises.symlink(currentLibraryRoot, linkToCurrent, linkType);
+
+    for (const bad of [
+      currentLibraryRoot,
+      `${currentLibraryRoot}${path.sep}`,
+      path.join(currentLibraryRoot, 'sub'),
+      path.join(currentLibraryRoot, 'uncreated', 'deep'),
+      path.dirname(currentLibraryRoot),
+      linkToCurrent,
+      path.join(linkToCurrent, 'uncreated'),
+    ]) {
+      const res = await validateLibraryCandidateLocation({
+        candidate: bad,
+        ghostId: GHOST_ID,
+        currentLibraryRoot,
+        deps,
+      });
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.errorCode, bad).toBe('PATH_INVALID');
+    }
+    expect(fs.existsSync(path.join(currentLibraryRoot, 'uncreated'))).toBe(false);
+
+    const sibling = `${currentLibraryRoot}-2`;
+    const allowed = await validateLibraryCandidateLocation({
+      candidate: sibling,
+      ghostId: GHOST_ID,
+      currentLibraryRoot,
+      deps,
+    });
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) expect(allowed.libraryRoot).toBe(path.join(sibling, GHOST_ID));
+  });
+
+  it('经符号链接配合 .. 穿越回受管目录或当前作品库(含已存在与未创建目标) → PATH_INVALID', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const managedSub = path.join(managedRoot, 'sub');
+    const managedTarget = path.join(managedRoot, 'target');
+    await fs.promises.mkdir(managedSub, { recursive: true });
+    await fs.promises.mkdir(managedTarget, { recursive: true });
+
+    const currentLibraryRoot = path.join(tmp, 'external-lib', GHOST_ID);
+    const currentSub = path.join(currentLibraryRoot, 'sub');
+    const currentTarget = path.join(currentLibraryRoot, 'target');
+    await fs.promises.mkdir(currentSub, { recursive: true });
+    await fs.promises.mkdir(currentTarget, { recursive: true });
+
+    const externalDir = path.join(tmp, 'external');
+    await fs.promises.mkdir(path.join(externalDir, 'target'), { recursive: true });
+    const linkToManaged = path.join(externalDir, 'link-managed');
+    const linkToCurrent = path.join(externalDir, 'link-current');
+    await fs.promises.symlink(managedSub, linkToManaged, linkType);
+    await fs.promises.symlink(currentSub, linkToCurrent, linkType);
+
+    const resolvesDotDotThroughLink =
+      (await fs.promises.realpath(`${linkToManaged}${path.sep}..`)).toLowerCase() ===
+      (await fs.promises.realpath(managedRoot)).toLowerCase();
+
+    const targets = [
+      `${linkToManaged}${path.sep}..${path.sep}newdir`,
+      `${linkToCurrent}${path.sep}..${path.sep}newdir`,
+      ...(resolvesDotDotThroughLink
+        ? [
+          `${linkToManaged}${path.sep}..`,
+          `${linkToManaged}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..`,
+          `${linkToCurrent}${path.sep}..${path.sep}target`,
+          `${linkToCurrent}${path.sep}..${path.sep}..`,
+        ]
+        : []),
+    ];
+
+    for (const bad of targets) {
+      const res = await validateLibraryCandidateLocation({
+        candidate: bad,
+        ghostId: GHOST_ID,
+        currentLibraryRoot,
+        deps,
+      });
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.errorCode, bad).toBe('PATH_INVALID');
+    }
+    expect(fs.existsSync(path.join(managedRoot, 'newdir'))).toBe(false);
+    expect(fs.existsSync(path.join(currentLibraryRoot, 'newdir'))).toBe(false);
+  });
+
+  it('受管目录为符号链接别名且候选路径含链接/.. 写回受管目录时 → PATH_INVALID；普通符号链接目标放行', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const realManaged = path.join(tmp, 'real-managed');
+    const managedAlias = path.join(tmp, 'user-data-alias');
+    const managedNew = path.join(realManaged, 'new');
+    const externalDir = path.join(tmp, 'external-target');
+    const externalSub = path.join(externalDir, 'sub');
+    await fs.promises.mkdir(managedNew, { recursive: true });
+    await fs.promises.mkdir(externalSub, { recursive: true });
+    await fs.promises.symlink(realManaged, managedAlias, linkType);
+
+    const linkInManaged = path.join(realManaged, 'link');
+    await fs.promises.symlink(externalSub, linkInManaged, linkType);
+
+    const aliasedDeps: LibraryBindingDeps = {
+      ...deps,
+      getManagedRoots: () => [managedAlias],
+    };
+
+    const bad = `${linkInManaged}${path.sep}..${path.sep}new`;
+    const rejected = await validateLibraryCandidateLocation({
+      candidate: bad,
+      ghostId: GHOST_ID,
+      deps: aliasedDeps,
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.errorCode).toBe('PATH_INVALID');
+    expect(fs.existsSync(path.join(externalDir, 'new'))).toBe(false);
+
+    const normalLink = path.join(tmp, 'normal-external-link');
+    await fs.promises.symlink(externalSub, normalLink, linkType);
+    const allowed = await validateLibraryCandidateLocation({
+      candidate: normalLink,
+      ghostId: GHOST_ID,
+      deps: aliasedDeps,
+    });
+    expect(allowed.ok).toBe(true);
   });
 });

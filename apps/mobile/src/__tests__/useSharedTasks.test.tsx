@@ -6,6 +6,7 @@ import { useSharedTasks } from '../device-link/useSharedTasks';
 import { notifySharedTaskMembershipChanged } from '../device-link/sharedTaskMembershipSignal';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { sharedTaskHostPeer, type SharedTaskListItem } from '@cindy/device-link';
+import { presignMobileAttachmentUpload } from '@/session/mobileAttachmentUpload';
 import type { RemoteSession } from '@/session/types';
 
 const state = vi.hoisted(() => ({
@@ -64,6 +65,55 @@ it('preserves only the pending guest host already on the phone until the list co
   await act(async () => { notifySharedTaskMembershipChanged(); });
   expect(state.store.removeDevice).toHaveBeenLastCalledWith(peer);
   expect(state.link.closeLink).toHaveBeenLastCalledWith(peer);
+});
+
+const movedShare = { sharedTaskId: 'joined', sessionId: 'session', ownerAccountId: 'other', hostDeviceId: 'desktop', title: 'Share', revision: 2 };
+it.each([
+  ['a complete list no longer has the share', [], 1],
+  ['the share moved to another computer', [movedShare], 2],
+  ['the list is incomplete', Object.assign([], { authorityIncomplete: true }), 2],
+  ['the list could not read this share', Object.assign([], { unavailableSharedTaskIds: ['joined'] }), 2],
+] as const)('decides whether a pending upload for a removed host may ask again when %s', async (_name, listed, attempts) => {
+  const peer = sharedTaskHostPeer('joined', 'old-desktop');
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([{ id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession]);
+  state.api.list.mockResolvedValue(listed as unknown as SharedTaskListItem[]);
+  const apiFetch = vi.fn(async () => { throw new Error('NETWORK_UNAVAILABLE'); });
+  const upload = presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {
+    token: 'synthetic', sharedTaskId: 'joined', deps: { apiFetch: apiFetch as never },
+  }).catch(error => error);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  await render();
+  expect(state.link.closeLink).toHaveBeenCalledWith(peer);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(apiFetch).toHaveBeenCalledTimes(attempts);
+  expect(await upload).toBeInstanceOf(Error);
+});
+
+it.each([
+  ['an incomplete list only suggested', Object.assign([], { authorityIncomplete: true })],
+  ['followed a move to a computer that could not be opened', [movedShare]],
+] as const)('stops a pending upload once a complete list confirms a removal that %s', async (_name, firstList) => {
+  const peer = sharedTaskHostPeer('joined', 'old-desktop');
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([{ id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession]);
+  state.store.removeDevice.mockImplementation(() => { state.store.getSessions.mockReturnValue([]); });
+  state.link.openLink.mockRejectedValue(new Error('synthetic open failure'));
+  state.api.list.mockResolvedValueOnce(firstList as unknown as SharedTaskListItem[]);
+  let fail!: (error: Error) => void;
+  const apiFetch = vi.fn(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const upload = presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {
+    token: 'synthetic', sharedTaskId: 'joined', deps: { apiFetch: apiFetch as never },
+  }).catch(error => error);
+  await render();
+  expect(state.store.getSessions()).toEqual([]);
+  state.link.status = 'connecting'; await render();
+  state.link.status = 'online'; await render();
+  expect(state.api.list).toHaveBeenCalledTimes(2);
+  await act(async () => { fail(new Error('NETWORK_UNAVAILABLE')); await vi.advanceTimersByTimeAsync(2_000); });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  expect(await upload).toBeInstanceOf(Error);
 });
 
 it('discovers owner shares without opening guest links or requiring remote control, and drops the snapshot once it cannot refresh', async () => {

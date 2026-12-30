@@ -366,4 +366,27 @@ describe('resolveEffectiveProvider', () => {
     expect(resolution.kind).toBe('provider');
     expect(resolution.kind === 'provider' ? resolution.provider.id : null).toBe('openai');
   });
+
+  it('rejects custom providers whose headerOverrideState is unknown even when an API key is readable', async () => {
+    const broken = provider({
+      id: 'broken-custom',
+      source: 'user',
+      strategy: 'api-key-header',
+      routing: {
+        'claude-code': {
+          upstream: 'https://broken.example.invalid/v1',
+          authStrategy: 'api-key-header',
+          headerOverrideState: 'unknown',
+        },
+      },
+    });
+    const d = deps({
+      hasCustomProviderKey: vi.fn(() => true),
+      listProviders: vi.fn(async () => [broken]),
+    });
+    await expect(checkImRouteAuth(row({ providerId: 'broken-custom' }), [broken], d)).resolves.toMatchObject({
+      ok: false,
+      missing: 'provider-key',
+    });
+  });
 });

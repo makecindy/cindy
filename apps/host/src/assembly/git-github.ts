@@ -47,11 +47,11 @@ function githubFor(ctx: HostAssemblyContext) {
     pullRequestObserved: (query, result) => watchers.get(ctx)?.observe(query, result),
     pullRequestsInvalidated: () => watchers.get(ctx)?.reset(),
   });
-  setPrRefsChangedListener((sessionId, client) => {
+  setPrRefsChangedListener((sessionId, client, pluginTaskPrOnly) => {
     const ownerStamp = ports.owner();
     const current = getCurrentDbClientSnapshot();
     if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending() && !ports.held()) {
-      ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: { sessionId } });
+      ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: pluginTaskPrOnly ? { sessionId, pluginTaskPrOnly } : { sessionId } });
     }
   });
   ports.onHold(() => { github.cancelBackground(); github.pulls.invalidateStatuses(); github.watches.pause(); });

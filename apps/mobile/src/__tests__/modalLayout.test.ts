@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { modalLayout } from '@/platform/modalLayout';
-import type { WindowGeometry } from '@/platform/windowGeometry';
+import { bottomSheetRegion, type WindowGeometry } from '@/platform/windowGeometry';
 
 const window: WindowGeometry = { width: 956, height: 670, regularWidth: true, regularHeight: true,
   insets: { top: 24, right: 84, bottom: 34, left: 0 }, barEdge: 'right',
@@ -26,5 +26,16 @@ describe('custom modal bounds', () => {
   });
   it('retains bottom sheet presentation on compact portrait phones', () => {
     expect(modalLayout({ ...window, width: 390, height: 844, barEdge: 'none' }).floating).toBe(false);
+  });
+  it('rests a bottom sheet on the screen edge when only the camera cutout is reserved', () => {
+    const phone: WindowGeometry = { ...window, width: 420, height: 912, barEdge: 'none',
+      insets: { top: 68, right: 0, bottom: 34, left: 0 },
+      regions: [{ kind: 'occlusion', x: 147, y: 20, width: 126, height: 37 }] };
+    const sheet = bottomSheetRegion(phone, modalLayout(phone).region);
+    expect(sheet).toEqual({ x: 0, y: 68, width: 420, height: 844 });
+    const typing = bottomSheetRegion(phone, modalLayout(phone, 348).region);
+    expect(typing.y + typing.height).toBe(564);
+    const folded: WindowGeometry = { ...phone, regions: [{ kind: 'occlusion', x: 0, y: 860, width: 420, height: 20 }] };
+    expect(bottomSheetRegion(folded, modalLayout(folded).region).height).toBe(792);
   });
 });
