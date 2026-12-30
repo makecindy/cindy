@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.js';
+import { CINDY_BUILT_IN_SKILL_NAMES } from '../../../desktop/src/shared/cindyBuiltInSkills.js';
 import { configureAppDataDir, getAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { provisionDecoupledWorkspace } from '../../../desktop/src/main/workspace-migration/service.js';
 import { relinkSharedCodexAuth } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
+import { reconcileGhostSkillLinks } from '../../../desktop/src/main/cindy-brain/skillSlot.js';
+import { prepareBuiltInSkills } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
 import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-host/codex-global-skills.js';
 import { isSafeManagedCodexTarget, readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { createRecoveryStore, grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeManager.js';
+import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import { prepareRetirementCutover, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
 import { acquireHostServiceLease } from '../runtime-lock.js';
@@ -1510,4 +1515,272 @@ test('Windows path rules reject relative dot-dot, drive-relative, and untrusted 
     const checker = await makeWinChecker({ [linkPath]: badTarget });
     await assert.rejects(checker.verify(linkPath, linkStat), handoverUnverified, label);
   }
+});
+
+interface LinkProfile {
+  home: string;
+  appData: string;
+  profile: string;
+  owner: string;
+  outside: string;
+}
+
+function linkProfile(t: TestContext): LinkProfile {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-profile-links-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const appData = join(home, 'app-data');
+  const profile = join(appData, 'CindyGlobal');
+  const outside = join(home, 'outside');
+  for (const directory of [profile, outside]) mkdirSync(directory, { recursive: true });
+  withCodexLinkEnv(t, home, appData);
+  return { home, appData, profile, owner: join(profile, 'owners', 'owner-a'), outside };
+}
+
+function writeAt(file: string, content = 'content') {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+function linkAt(file: string, target: string, type: 'file' | 'dir' | 'junction' = 'file') {
+  mkdirSync(dirname(file), { recursive: true });
+  symlinkSync(target, file, type);
+}
+
+function linksBelow(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = join(directory, entry.name);
+    return entry.isSymbolicLink() ? [path] : entry.isDirectory() ? linksBelow(path) : [];
+  });
+}
+
+async function linkPluginSkill({ home, owner }: LinkProfile) {
+  const approvalStateRoot = join(owner, 'ghost-install-state');
+  const approvedSkillRoot = join(approvalStateRoot, 'skill-snapshots', '_ns', '_root', 'helper', 'revision-a');
+  writeAt(join(approvedSkillRoot, 'skills', 'guide', 'SKILL.md'), '---\nname: guide\ndescription: fixture\n---\nbody\n');
+  const result = await reconcileGhostSkillLinks({
+    brainRoot: join(owner, 'cindy-brain'), approvalStateRoot, homeDir: home,
+    validateApprovedSkillSnapshot: async () => true,
+    ghosts: [{
+      dir: join(owner, 'cindy-brain', 'helper'), enabled: true, namespace: null, approvedSkillRoot,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+      manifest: {
+        schemaVersion: 2, id: 'helper', name: 'helper', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        skill: { items: [{ dir: 'skills/guide', name: 'guide', description: 'fixture' }] },
+      },
+    }] as unknown as Parameters<typeof reconcileGhostSkillLinks>[0]['ghosts'],
+  });
+  assert.deepEqual(result.actions, [{ linkName: 'helper--guide', op: 'linked' }]);
+  return join(approvalStateRoot, 'agent-skills', 'skills', 'helper--guide');
+}
+
+const PROFILE_LINKS: Array<[string, number, (profile: LinkProfile) => unknown]> = [
+  ['package links in a conversation folder whose target is gone', 2, ({ owner, outside }) => {
+    const modules = join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+    linkAt(join(modules, 'removed'), join(outside, 'store', 'removed'), directoryLinkType);
+    linkAt(join(modules, '@scope', 'removed'), join(owner, 'dialogues', 'gone', 'node_modules', 'removed'), directoryLinkType);
+  }],
+  ['package commands in a conversation folder', 1, ({ owner }) => {
+    const modules = join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+    writeAt(join(modules, 'tool', 'cli.js'));
+    linkAt(join(modules, '.bin', 'tool'), join('..', 'tool', 'cli.js'));
+  }],
+  ['relative package links in a conversation folder', 2, ({ owner }) => {
+    const site = join(owner, 'dialogues', '2026-12-01', 'site');
+    writeAt(join(site, 'packages', 'shared', 'index.js'));
+    linkAt(join(site, 'node_modules', 'shared'), join('..', 'packages', 'shared'), 'dir');
+    linkAt(join(site, 'node_modules', 'shared.js'), join('..', 'packages', 'shared', 'index.js'));
+  }],
+  ['Codex sign-in, skills and plugin cache', 5, async ({ home, appData, profile }) => {
+    const codexHome = join(profile, 'codex-home');
+    const shared = join(appData, 'Cindy', 'shared-system-skills');
+    const skill = join(shared, '.versions', 'v108-abc', 'learn', 'SKILL.md');
+    writeAt(skill, '# learn\n');
+    writeAt(join(home, '.codex', 'auth.json'), '{}');
+    for (const directory of ['.codex/skills', '.codex/plugins/cache/market', '.agents/skills'])
+      mkdirSync(join(home, directory), { recursive: true });
+    mkdirSync(codexHome);
+    await relinkSharedCodexAuth(join(home, '.codex', 'auth.json'), join(codexHome, 'auth.json'));
+    await prepareCodexGlobalSkillsLinks(codexHome, {
+      homeDir: home, appDataDir: appData, managedRoots: [profile, shared],
+      managedSkills: [{ claudeCommandName: 'cindy:learn', path: skill }],
+    });
+    await prepareCodexGlobalPluginsBridge(codexHome, { homeDir: home });
+  }],
+  ['built-in skills shared with the other edition', 4, async ({ home, appData, profile }) => {
+    const bundledRoot = join(home, 'bundled');
+    for (const name of CINDY_BUILT_IN_SKILL_NAMES)
+      writeAt(join(bundledRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: fixture\n---\nbody\n`);
+    await prepareBuiltInSkills({
+      bundledRoot, bundleVersion: 1, userDataDir: profile, appDataDir: appData, homeDir: home,
+      withSharedMutation: async (_names, operation) => operation(),
+    });
+  }],
+  ['an installed plugin skill', 1, linkPluginSkill],
+  ['remote desktop service versions', 2, ({ profile }) => {
+    setupManagedDaemonDir(profile, 'remote-desktop-service', ['0.1.200', '0.1.199']);
+  }],
+  ['the current log and the running window', process.platform === 'win32' ? 0 : 4, ({ profile }) => {
+    if (process.platform === 'win32') return;
+    writeAt(join(profile, 'logs', 'main-2026-12-01.log'));
+    linkAt(join(profile, 'logs', 'current.log'), 'main-2026-12-01.log');
+    linkAt(join(profile, 'SingletonLock'), 'host-1234');
+    linkAt(join(profile, 'SingletonCookie'), '1234567890');
+    linkAt(join(profile, 'SingletonSocket'), join(tmpdir(), 'gone', 'SingletonSocket'));
+  }],
+  ['packages and a Python environment in a companion folder', 3, ({ owner, outside }) => {
+    const workspace = join(owner, 'bots', 'bot-a', 'workspace');
+    writeAt(join(workspace, 'node_modules', 'tool', 'cli.js'));
+    linkAt(join(workspace, 'node_modules', '.bin', 'tool'), join('..', 'tool', 'cli.js'));
+    writeAt(join(outside, 'python3'));
+    linkAt(join(workspace, '.venv', 'bin', 'python3'), join(outside, 'python3'));
+    linkAt(join(workspace, '.venv', 'bin', 'python'), 'python3');
+  }],
+  ['a companion folder the user keeps elsewhere', 1, async ({ owner, outside }) => {
+    mkdirSync(join(owner, 'bots', 'bot-a'), { recursive: true });
+    await provisionDecoupledWorkspace(owner, 'bot-a', outside);
+  }],
+];
+
+for (const [label, count, prepare] of PROFILE_LINKS) {
+  test(`the handover keeps ${label} as links without reading their targets`, async t => {
+    const paths = linkProfile(t);
+    await prepare(paths);
+    const links = linksBelow(paths.profile).map(link => [link, readlinkSync(link)]);
+    assert.equal(links.length, count);
+    const fingerprint = await sharedProfileFingerprint(paths.profile);
+    writeAt(join(paths.outside, 'store', 'removed', 'later.js'));
+    for (const directory of readdirSync(paths.outside)) {
+      if (lstatSync(join(paths.outside, directory)).isDirectory()) writeAt(join(paths.outside, directory, 'later.txt'));
+    }
+    assert.equal(await sharedProfileFingerprint(paths.profile), fingerprint);
+    assert.deepEqual(linksBelow(paths.profile).map(link => [link, readlinkSync(link)]), links);
+  });
+}
+
+test('links left by agents, installers and downloaded programs are kept only below their listed folders', async t => {
+  const { profile, outside } = linkProfile(t);
+  const folders = [
+    'owners/owner-a/dialogues/worktree-recovery', 'owners/owner-a/bots/bot-a/workspace',
+    'owners/owner-a/bots/bot-a/.workspace-return-1', 'owners/owner-a/bots/bot-a/skills/notes',
+    'owners/owner-a/bots/bot-a/disabled-skills/notes', 'owners/owner-a/bots/bot-a/.import-skill-1',
+    'owners/owner-a/companion-cloud-backups/bot-a-1/skills/notes',
+    'owners/owner-a/companion-cloud-backups/bot-a-1/disabled-skills/notes',
+    'owners/owner-a/chat-workspaces/route', 'owners/owner-a/bot-groups/group/files',
+    'owners/owner-a/im-working-dir/telegram-1', 'owners/owner-a/task-copies/projects/site',
+    'owners/owner-a/task-copies/project-abc', 'owners/owner-a/learn/staging/run', 'owners/owner-a/learn/backups/skill',
+    'owners/owner-a/plugin-market/sources/market', 'dialogues/2026-01-01', 'im-working-dir/telegram-1',
+    'bots/bot-a/workspace', 'bots/bot-a/skills/notes', 'skillhub/backups/notes/token', 'cindy-make/source',
+    'cindy-make/worktrees/run', 'cindy-make/merge-worktrees/run', 'cindy-make/tools/node', 'managed-tools/tools/gh',
+    'llamacpp-runtime/b1-stage', 'ollama-runtime/0.1', 'pi-package-home/npm', 'pi-package-home/git',
+    'pi-agent-home/run-tmp/run', 'codex-home/tmp', `codex-accounts/${'a'.repeat(64)}/openai/tmp`,
+  ];
+  const entries = [
+    'owners/owner-a/bots/bot-b/.workspace-before-move-1', 'remote-agent/guest-homes/guest/claude-1/projects',
+    'browser-runtime/browser/default/user-data/SingletonLock', 'browser-runtime/browser/default/user-data/SingletonCookie',
+    'browser-runtime/browser/default/user-data/SingletonSocket', 'browser-runtime/browser/default/user-data/RunningChromeVersion',
+    'logs/latest', 'logs/sessions/task/latest',
+  ];
+  for (const link of [...folders.map(folder => folder + '/nested/tool'), ...entries])
+    linkAt(join(profile, ...link.split('/')), join(outside, 'gone'), directoryLinkType);
+  const fingerprint = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), fingerprint);
+  for (const link of [
+    ...folders.filter(folder => !/\/(?:workspace|\.workspace-return-1)$/.test(folder)),
+    ...entries.map(entry => entry + '-other').filter(entry => !entry.includes('/.workspace-') && !entry.includes('/claude-1/')),
+  ]) {
+    const refused = linkProfile(t);
+    linkAt(join(refused.profile, ...link.split('/')), join(refused.outside, 'gone'), directoryLinkType);
+    await assert.rejects(sharedProfileFingerprint(refused.profile), handoverUnverified, link);
+  }
+});
+
+test('links where Cindy keeps accounts, databases, settings and plugin files are still refused', async t => {
+  const cases: Array<[string, (profile: LinkProfile) => unknown]> = [
+    ['accounts folder', ({ profile, outside }) => linkAt(join(profile, 'owners'), outside, directoryLinkType)],
+    ['one account folder', ({ owner, outside }) => linkAt(owner, outside, directoryLinkType)],
+    ['conversations folder', ({ owner, outside }) => linkAt(join(owner, 'dialogues'), outside, directoryLinkType)],
+    ['companions folder', ({ owner, outside }) => linkAt(join(owner, 'bots'), outside, directoryLinkType)],
+    ['one companion folder', ({ owner, outside }) => linkAt(join(owner, 'bots', 'bot-a'), outside, directoryLinkType)],
+    ['companion file beside its folder', ({ owner, outside }) => linkAt(join(owner, 'bots', 'bot-a', 'profile.json'), join(outside, 'file'))],
+    ['database', ({ profile, outside }) => linkAt(join(profile, 'cindy-account.db'), join(outside, 'file'))],
+    ['device settings', ({ profile, outside }) => linkAt(join(profile, 'settings.json'), join(outside, 'file'))],
+    ['account settings', ({ owner, outside }) => linkAt(join(owner, 'settings.json'), join(outside, 'file'))],
+    ['old conversation record', ({ profile, outside }) => linkAt(join(profile, 'dialogues', 'worktree-markers', 'task.json'), join(outside, 'file'))],
+    ['worktree record', ({ owner, outside }) => linkAt(join(owner, 'dialogues', 'worktree-markers', 'task.json'), join(outside, 'file'))],
+    ['conversation-like folder elsewhere', ({ profile, outside }) =>
+      linkAt(join(profile, 'other', 'owner-a', 'dialogues', 'site', 'node_modules', 'tool'), outside, directoryLinkType)],
+    ['conversation-like folder nested deeper', ({ owner, outside }) =>
+      linkAt(join(owner, 'other', 'dialogues', 'site', 'node_modules', 'tool'), outside, directoryLinkType)],
+    ['plugin skill outside the profile', ({ owner, outside }) =>
+      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), outside, directoryLinkType)],
+    ['plugin skill of another account', ({ profile, owner }) => {
+      const other = join(profile, 'owners', 'owner-b', 'ghost-install-state', 'skill-snapshots', 'helper');
+      mkdirSync(other, { recursive: true });
+      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), other, directoryLinkType);
+    }],
+    ['missing plugin skill outside the profile', ({ owner, outside }) =>
+      linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), join(outside, 'gone'), directoryLinkType)],
+    ['plugin files', async paths => {
+      await linkPluginSkill(paths);
+      linkAt(join(paths.owner, 'ghost-install-state', 'skill-snapshots', '_ns', 'tool'), paths.outside, directoryLinkType);
+    }],
+  ];
+  for (const [label, prepare] of cases) {
+    const paths = linkProfile(t);
+    writeAt(join(paths.outside, 'file'));
+    await prepare(paths);
+    await assert.rejects(sharedProfileFingerprint(paths.profile), handoverUnverified, label);
+  }
+});
+
+test('a link replaced after it was listed is refused', async t => {
+  const paths = linkProfile(t);
+  const plugin = await linkPluginSkill(paths);
+  const command = join(paths.owner, 'dialogues', '2026-12-01', 'node_modules', 'tool');
+  linkAt(command, paths.outside, directoryLinkType);
+  for (const link of [plugin, command]) {
+    const kind = profileLinkKind(paths.profile, link);
+    assert.ok(kind);
+    const listed = lstatSync(link, { bigint: true });
+    const target = readlinkSync(link);
+    assert.equal(Buffer.from(await readProfileLink(paths.profile, link, listed, kind), 'base64').toString(), target);
+    renameSync(link, join(paths.home, kind));
+    symlinkSync(target, link, directoryLinkType);
+    await assert.rejects(readProfileLink(paths.profile, link, listed, kind), handoverUnverified, kind);
+    rmSync(link, { recursive: true });
+    await assert.rejects(readProfileLink(paths.profile, link, listed, kind), handoverUnverified, kind);
+  }
+});
+
+test('a profile with user links is admitted after a restart, and pointing one elsewhere needs another restart', async t => {
+  const { profile, owner } = linkProfile(t);
+  const modules = join(owner, 'dialogues', '2026-12-01', 'node_modules');
+  const link = join(modules, 'current');
+  for (const name of ['first', 'second']) mkdirSync(join(modules, name), { recursive: true });
+  linkAt(link, join(modules, 'first'), directoryLinkType);
+  const start = async (boot: string) => {
+    const witness = openRebootWitness(profile);
+    try {
+      const cutover = await prepareRetirementCutover({
+        target: profile, witness, readBoot: async () => ({ machine: 'local', boot }),
+        barrier: {
+          assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+          writers: async () => ({ complete: true, pids: [] }),
+          transports: async () => ({ telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+        },
+      });
+      (await acquireHostAdmission(profile, {
+        verifyRetirement: async root => { await cutover.verifyRetirement(root); },
+        fenceDatabases: async () => {},
+        sealRetirement: cutover.sealRetirement,
+      }, true)).release();
+    } finally { witness.close(); }
+  };
+  await assert.rejects(start('first'), { code: 'WRITER_RESTART_REQUIRED' });
+  rmSync(link, { recursive: true });
+  symlinkSync(join(modules, 'second'), link, directoryLinkType);
+  await assert.rejects(start('second'), { code: 'WRITER_RESTART_REQUIRED' });
+  await start('third');
+  assert.equal(realpathSync(link), join(modules, 'second'));
 });
