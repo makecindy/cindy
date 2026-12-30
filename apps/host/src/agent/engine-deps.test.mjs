@@ -680,8 +680,8 @@ test('harness version probe re-validates claude-code/codex via launchPath withou
   const customRoot = path.join(root, 'custom-engine-root');
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(customRoot, { recursive: true });
-  fs.writeFileSync(path.join(customRoot, '.cindy-engine-root'), '1\n');
-  fs.writeFileSync(path.join(profile, 'engine-root-settings.json'), JSON.stringify({ engineRootDir: customRoot }));
+  fs.writeFileSync(path.join(customRoot, '.cindy-managed-engines'), '');
+  fs.writeFileSync(path.join(profile, 'managed-engine-root.json'), JSON.stringify({ root: customRoot }));
 
   const executedMarker = path.join(root, 'codex-executed');
   const codexLayout = AGENT_BINARY_LAYOUT.codex;
@@ -718,12 +718,12 @@ test('harness version probe re-validates claude-code/codex via launchPath withou
 
   const before = await readVersion('codex', false, new AbortController().signal);
   assert.equal(before.binaryPath, codexBin);
-  assert.equal(before.version, '2.1.0');
+  assert.equal(before.version, 'codex-cli 2.1.0');
   assert.equal(before.error, undefined);
   assert.equal(fs.existsSync(executedMarker), true);
 
   fs.unlinkSync(executedMarker);
-  fs.unlinkSync(path.join(customRoot, '.cindy-engine-root'));
+  fs.unlinkSync(path.join(customRoot, '.cindy-managed-engines'));
 
   const after = await readVersion('codex', false, new AbortController().signal);
   assert.equal(after.binaryPath, null);
