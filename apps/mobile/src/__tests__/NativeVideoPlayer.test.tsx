@@ -186,6 +186,23 @@ describe('NativeVideoPlayer', () => {
     expect(onControlsVisible).toHaveBeenLastCalledWith(true);
   });
 
+  it.each(['dismiss', 'action', 'rail'] as const)(
+    'hides paused video controls on the first surface tap after a menu interaction (%s)', mode => {
+      let chrome!: ReturnType<typeof useVideoPreviewChrome>;
+      function Preview() {
+        chrome = useVideoPreviewChrome();
+        return el(NativeVideoPlayer, { onError: vi.fn(), url: 'https://example.test/paused.mp4',
+          visible: true, autoPlay: false, preview: chrome.preview });
+      }
+      act(() => root.render(el(Preview)));
+      act(() => chrome.onMenuOpenChange(true, mode === 'rail' ? 'rail' : undefined));
+      if (mode === 'action') act(() => chrome.onMenuOpenChange(false));
+      expect(chrome.visible).toBe(true);
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="files.preview.videoControls"]')!.click());
+      if (mode === 'rail') act(() => chrome.onMenuOpenChange(false, 'rail'));
+      expect(chrome.visible).toBe(false);
+    });
+
   it.each(['action', 'surface', 'button'] as const)(
     'keeps controls while the header menu is open and resumes hiding after the menu is done (%s)', finish => {
       let chrome!: ReturnType<typeof useVideoPreviewChrome>;

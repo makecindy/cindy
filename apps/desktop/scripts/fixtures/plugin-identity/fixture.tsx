@@ -76,6 +76,30 @@ const teamFixture: InstalledGhost = {
     tools: [{ name: 'lookup', description: 'Look up a record.' }] },
 };
 
+const reconnectFixture: InstalledGhost = {
+  ...teamFixture, namespace: null,
+  manifest: { ...teamFixture.manifest, id: 'jira-fixture', name: 'Jira', description: '查询和更新 Jira 事项。' },
+  oauthReauthorizationSuggested: {},
+};
+const reusedReconnectFixture: InstalledGhost = {
+  ...reconnectFixture,
+  manifest: { ...reconnectFixture.manifest, id: 'weekly-report-fixture', name: '周报助手', description: '根据 Jira 事项起草周报。' },
+  oauthReauthorizationSuggested: { sourcePluginName: 'Jira' },
+};
+
+function ReconnectSuggestedFixture() {
+  const { t } = useTranslation();
+  const [opened, setOpened] = useState<InstalledGhost | null>(null);
+  if (opened) return <GhostPluginDetailView ghost={null} detail={toGhostPluginDetail(opened)}
+    panelStatus={null} onBack={() => setOpened(null)} onToggle={noop} onUse={noop} onUpdate={noop}
+    onUpdateFromFile={noop} onUninstall={noop} toggleDisabled={false} />;
+  return <main className="mx-auto min-w-0 max-w-[944px] p-6">
+    <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
+    {[reconnectFixture, reusedReconnectFixture].map(ghost => <GhostPluginCard key={ghost.manifest.id}
+      item={toGhostPluginListItem(ghost)} onManage={() => setOpened(ghost)} onPrimary={noop} />)}
+  </main>;
+}
+
 function ByokManagedFixture({ unbound = false }: { unbound?: boolean }) {
   const { t } = useTranslation();
   const [detailOpen, setDetailOpen] = useState(unbound);
@@ -95,6 +119,7 @@ function PluginIdentityFixture({ mode }: { mode: string }) {
   const recommended = mode === 'preview' ? previewRecommendations : recommendations;
   const detailPending = mode.startsWith('detail-loading');
   const pending = mode === 'install-loading';
+  if (mode.startsWith('reconnect-suggested')) return <ReconnectSuggestedFixture />;
   if (mode === 'byok-managed' || mode === 'byok-unbound') return <ByokManagedFixture unbound={mode === 'byok-unbound'} />;
   if (mode === 'team-added-detail') return <MarketPluginDetailView detail={{ ...teamAddedOfficial, installState: 'not-installed', enabled: null, manifest: {
     schemaVersion: 3, id: 'feishu', name: '飞书', version: '1.0.0', kind: 'chip', entry: 'main.js',

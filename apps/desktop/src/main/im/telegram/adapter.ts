@@ -54,6 +54,7 @@ export const TELEGRAM_TOOLS_HINT =
 
 export interface TelegramAdapterOptions {
   supportsChannelTools?: boolean;
+  historyMediaToolsAvailable?: boolean;
   companionBotId?: string | (() => string | null);
   ambientReplyJudge?: AmbientReplyJudge;
   describeSelfForAmbientJudge?: () => Promise<{ name: string; description: string }>;
@@ -176,8 +177,7 @@ export function buildTelegramAdapter(
       if (event.speaker.isOwner === true) return undefined;
       return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode) =>
-      mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (
@@ -284,7 +284,8 @@ export function buildTelegramAdapter(
         replyMessageId: event.replyContext?.messageId,
         reservedChars: replyBlock.length,
         reservedMessages: event.replyContext ? 1 : 0,
-        historyMediaToolsAvailable: options.supportsChannelTools !== false,
+        historyMediaToolsAvailable:
+          options.historyMediaToolsAvailable ?? (options.supportsChannelTools !== false),
       });
       const historyMedia = event.ambient
         ? event.speaker?.id && (assembly.messageIds?.length ?? 0) > 0

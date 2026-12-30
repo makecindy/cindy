@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  TEAMMATE_AVATAR,
   aggregateTeammateStatus,
+  formatTeammateUnreadBadgeCount,
   partnerTaskDoneAckKey,
   hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
@@ -207,5 +209,30 @@ describe('inline group failure relevance', () => {
     { label: 'self-created plan with peer step', row: { bot_id: 'peer-bot', requester_id: 'peer', plan_id: 'p1' }, planCreatorId: 'self', expected: true },
   ])('scopes inline failure relevance for $label', ({ row, planCreatorId, expected }) => {
     expect(relevant(row, planCreatorId)).toBe(expected);
+  });
+});
+
+describe('formatTeammateUnreadBadgeCount', () => {
+  it.each([
+    [0, null],
+    [-3, null],
+    [Number.NaN, null],
+    [1, '1'],
+    [9, '9'],
+    [28, '28'],
+    [99, '99'],
+    [100, '99+'],
+    [256, '99+'],
+  ] as const)('formats %s as %s', (count, expected) => {
+    expect(formatTeammateUnreadBadgeCount(count)).toBe(expected);
+  });
+
+  it('keeps the numeric avatar badge concentric with the status dot', () => {
+    const dotOuter = TEAMMATE_AVATAR.dot + 2 * TEAMMATE_AVATAR.border;
+    const dotCenter = TEAMMATE_AVATAR.strip - (-1) - dotOuter / 2;
+    const badgeOuter = TEAMMATE_AVATAR.badgeHeight + 2 * TEAMMATE_AVATAR.badgeBorder;
+    const badgeCenter = TEAMMATE_AVATAR.strip - TEAMMATE_AVATAR.badgeOuterOffset - TEAMMATE_AVATAR.badgeOuterHeight / 2;
+    expect(TEAMMATE_AVATAR.badgeOuterHeight).toBe(badgeOuter);
+    expect(badgeCenter).toBe(dotCenter);
   });
 });

@@ -56,6 +56,7 @@ import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { floatingTopRow } from '@/platform/windowGeometry';
 import { isPushSupported } from '@/notifications/pushNotifications';
+import { NewTaskPermissionSettings } from '@/settings/NewTaskPermissionSettings';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { SheetModal } from '@/session/SheetModal';
@@ -412,6 +413,8 @@ export default function SettingsScreen() {
             </NativePullDownMenu>
           ) : null}
         </SettingsGroup>
+
+        <NewTaskPermissionSettings />
 
         <PromptRecommendationSettings />
 

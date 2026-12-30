@@ -9,6 +9,8 @@ void mountPage({
     onAuthStateChange: subscription('authState'),
     skillhub: {
       onLocalStateChanged: subscription('skills'),
+      onUsageAnalyticsRefreshed: subscription('usage'),
+      getIdleSkills: async () => ({ status: 'ready', windowDays: 30, skills: [] }),
       registry: { getByName: async () => ({
         success: true,
         manifest: { installs: { '//server/share/hf-parent/.agents/skills/add-feature': { version: '1.2.3' } } },

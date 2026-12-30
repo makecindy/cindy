@@ -28,6 +28,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     reconcileRemoteMessages: mocks.reconcile,
+    refreshRemoteQueue: vi.fn(),
     finalizeStuckRemoteTurn: mocks.finalize,
     getSnapshot: () => ({ agentStatus: { isRunning: mocks.running } }),
     subscribe: () => () => {},

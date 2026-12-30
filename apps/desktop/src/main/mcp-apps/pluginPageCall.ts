@@ -7,10 +7,12 @@ export interface PluginPageProgress {
 }
 
 export interface PluginPageCall {
+  usageSource?: 'user' | 'automatic';
   onProgress?: (progress: PluginPageProgress) => void;
   instance: string;
   revision: string;
   sessionId: string | null;
+  deviceId?: string;
   pluginSession?: true;
   clientId: string;
   tool: string;

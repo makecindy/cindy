@@ -3,6 +3,7 @@ import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
+import './loopback-tunnel/ownLoopbackPorts.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
 import { app, dialog, protocol, utilityProcess } from 'electron';
@@ -168,7 +169,6 @@ async function startDesktop(): Promise<void> {
       ? 'SharedArrayBuffer,AllowWgcScreenCapturer,AllowWgcScreenZeroHz'
       : 'SharedArrayBuffer',
   );
-  app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/');
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;

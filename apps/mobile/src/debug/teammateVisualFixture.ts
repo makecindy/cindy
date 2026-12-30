@@ -1,3 +1,4 @@
+import { silentTurnsTopicSummaries, VISUAL_SILENT_TURNS_TOPIC_BOT_ID, VISUAL_SILENT_TURNS_TOPIC_SESSION_ID } from '@/debug/silentTurnsVisualFixture';
 import {
   REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -101,6 +102,18 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
   if (channel === 'local-db:bots:get' && args[0] === 'visual-bot-b2b') return {
     id: 'visual-bot-b2b', canonicalSessionId: 'visual-teammate-b2b',
     sessions: [{ id: 'visual-teammate-b2b', role: 'canonical', status: 'active' }],
+  };
+  if (channel === 'local-db:bots:get' && args[0] === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return {
+    id: args[0], canonicalSessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, dmThreadsSupported: true,
+    sessions: [{ id: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID, role: 'canonical', status: 'active' }],
+  };
+  if (channel === 'local-db:bots:dm-thread:list'
+    && (args[0] as { botId?: string })?.botId === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return silentTurnsTopicSummaries(now);
+  if (channel === REMOTE_RESOURCE_GET_CHANNEL
+    && (args[0] as { ref?: { id?: string } })?.ref?.id === VISUAL_SILENT_TURNS_TOPIC_BOT_ID) return {
+    ref: { collectionId: TEAMMATES, kind: 'bot', id: VISUAL_SILENT_TURNS_TOPIC_BOT_ID }, revision: 'silent-topic-1',
+    display: { title: 'Cindy', avatar: teammates[0]!.avatar }, actions: [], blocks: [],
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID } }],
   };
   if (channel === REMOTE_RESOURCE_GET_CHANNEL
     && (args[0] as { ref?: { id?: string } })?.ref?.id === 'visual-bot-b2b') return {
@@ -264,7 +277,7 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
   return {
     collectionId: TEAMMATES,
     revision: 'visual-teammates-1',
-    items: teammates.map((bot) => ({
+    items: [...teammates.map((bot) => ({
       ref: { collectionId: TEAMMATES, kind: 'bot', id: bot.id },
       display: {
         title: bot.name,
@@ -280,6 +293,12 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
         ...(bot.following ?? []).map((sessionId) => ({ rel: 'following', target: { kind: 'session' as const, sessionId } })),
       ],
       revision: 'visual-1',
-    })),
+    })), {
+      ref: { collectionId: TEAMMATES, kind: 'bot', id: VISUAL_SILENT_TURNS_TOPIC_BOT_ID },
+      display: { title: 'Cindy · 话题', preview: '目前 12 人，名额还剩 3 个。', timestamp: now - 60 * 80 * MINUTE,
+        lastReplyAt: now - 60 * 80 * MINUTE, avatar: teammates[0]!.avatar },
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: VISUAL_SILENT_TURNS_TOPIC_SESSION_ID } }],
+      revision: 'visual-1',
+    }],
   } satisfies RemoteCollectionListResponse;
 }

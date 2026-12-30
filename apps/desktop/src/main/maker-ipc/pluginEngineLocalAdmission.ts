@@ -10,6 +10,6 @@ export function admitLocalPluginEngineSwitchTargetFromEngines(
 }
 
 export async function admitLocalPluginEngineSwitchTarget(target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) {
-  const engines = await listPluginEngineViewsForAdmission(target.providerId);
+  const engines = await listPluginEngineViewsForAdmission(target.providerId, target.model);
   return admitLocalPluginEngineSwitchTargetFromEngines(target, engines);
 }

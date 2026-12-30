@@ -1,5 +1,6 @@
 import { GatewayConnectionError, type resolveGatewayConnectionWith } from '../model-access/gatewayConnectionCore.js';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isByokProviderId, isProviderVideoApi, type AgentKind, type MediaCapability } from '@cindy/model-providers';
@@ -14,10 +15,12 @@ import type {
   PreparedMediaInvocationGuide,
   MediaResultExtractor,
   MediaResultFilter,
+  MediaResultItemField,
   MediaResultKind,
   ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
 import { normalizeImageParameters, type ImageParameters } from './imageParameters.js';
+import { isGuideDeclaredOnlyCapability } from './mediaCapabilities.js';
 import { isVideoBudgetExceeded, VIDEO_BUDGET_EXCEEDED } from './videoBudgetError.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { createLogger } from '../logger.js';
@@ -61,6 +64,8 @@ import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts 
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
 import { isSvg, SVG_MIME } from './svgDocument.js';
+import { mimeOf } from '../device-link/mediaMime.js';
+import type { LocalMediaPathAuthInput } from './localPathAccessCore.js';
 import { generateSharedImage } from './sharedImageClient.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
@@ -103,6 +108,17 @@ export interface MediaInvocationRuntime {
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'parseBlobUrl' | 'readFile' | 'resolveSafe' | 'supportedMime'>;
   imageCache: { resolveSafe: ResolveImageCacheRef };
   videoCache: { resolveSafe: ResolveImageCacheRef } | null;
+  localPathAccess: {
+    authorize(input: LocalMediaPathAuthInput, db: DbClient): Promise<boolean>;
+    resolveImageCache: ResolveImageCacheRef;
+    parseSessionImageUrl(url: string): { sessionId: string; filename: string } | null;
+    isReservedImageUrl(url: string): boolean;
+    verifyContainedFile(
+      absPath: string,
+      kind: 'blob' | 'image-cache' | 'video-cache',
+      url: string,
+    ): Promise<boolean>;
+  };
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
   renderSvgPreview(absPath: string): Promise<Buffer | null>;
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
@@ -149,6 +165,7 @@ const MAX_MEDIA_RESULTS = 16;
 const MAX_LOCAL_MEDIA_INPUTS = 32;
 const MAX_LOCAL_MEDIA_INPUT_TOTAL_BYTES = 128 * 1024 * 1024;
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+const RESULT_ITEM_TEXT = /^[A-Za-z0-9._:+=-]{1,256}$/;
 
 interface MediaConnection {
   baseUrl: string;
@@ -169,6 +186,7 @@ class MediaInvocationError extends Error {
     message: string,
     readonly outcomeUnknown = false,
     readonly httpStatus?: number,
+    readonly pollRetryable?: boolean,
   ) {
     super(message);
     this.name = 'MediaInvocationError';
@@ -878,11 +896,31 @@ async function dispatchRequest(input: {
         throw new MediaInvocationError(VIDEO_BUDGET_EXCEEDED.code, VIDEO_BUDGET_EXCEEDED.message, false, response.status);
       }
       const message = providerErrorMessage(buffer, managedHeaders);
+      const retryHeader = response.headers.get('x-should-retry')?.trim().toLowerCase();
+      const pollRetryable = retryHeader === 'false'
+        ? false
+        : retryHeader === 'true'
+          ? true
+          : response.status === 404 || response.status === 410
+            ? false
+            : undefined;
       if (response.status >= 500) {
         if (input.operation === 'poll') {
+          if (pollRetryable === false) {
+            throw new MediaInvocationError(
+              'UPSTREAM_REJECTED',
+              `上游状态查询返回 HTTP ${response.status}: ${message}`,
+              false,
+              response.status,
+              false,
+            );
+          }
           throw new MediaInvocationError(
             'POLL_UNAVAILABLE',
             `上游状态查询返回 HTTP ${response.status}，可稍后重试`,
+            false,
+            response.status,
+            true,
           );
         }
         throw new MediaInvocationError(
@@ -897,6 +935,7 @@ async function dispatchRequest(input: {
         `上游返回 HTTP ${response.status}: ${message}`,
         false,
         response.status,
+        pollRetryable,
       );
     }
     try {
@@ -990,25 +1029,71 @@ function matchesResultFilters(value: unknown, filters: readonly MediaResultFilte
   });
 }
 
-function valuesAtPath(value: unknown, path: readonly string[], filters: readonly MediaResultFilter[] = []): unknown[] {
-  let values = [value];
+interface PathMatch {
+  value: unknown;
+  trail: readonly unknown[];
+}
+
+function childValues(candidate: unknown, segment: string): unknown[] {
+  if (!candidate || typeof candidate !== 'object') return [];
+  if (segment === '*') return Array.isArray(candidate) ? candidate : Object.values(candidate);
+  const child = (candidate as Record<string, unknown>)[segment];
+  return child === undefined ? [] : [child];
+}
+
+function matchesAtPath(value: unknown, path: readonly string[], filters: readonly MediaResultFilter[] = []): PathMatch[] {
+  let matches: PathMatch[] = [{ value, trail: [] }];
   for (const [index, segment] of path.entries()) {
-    const next: unknown[] = [];
-    for (const candidate of values) {
-      if (segment === '*') {
-        if (Array.isArray(candidate)) next.push(...candidate);
-        else if (candidate && typeof candidate === 'object') {
-          next.push(...Object.values(candidate as Record<string, unknown>));
-        }
-      } else if (candidate && typeof candidate === 'object') {
-        const child = (candidate as Record<string, unknown>)[segment];
-        if (child !== undefined) next.push(child);
+    const predicates = segment === '*' ? filters.filter((filter) => filter.at === index) : [];
+    const next: PathMatch[] = [];
+    for (const match of matches) {
+      for (const child of childValues(match.value, segment)) {
+        if (predicates.length && !matchesResultFilters(child, predicates)) continue;
+        next.push({ value: child, trail: [...match.trail, child] });
       }
     }
-    const predicates = segment === '*' ? filters.filter((filter) => filter.at === index) : [];
-    values = predicates.length ? next.filter((item) => matchesResultFilters(item, predicates)) : next;
+    matches = next;
   }
-  return values;
+  return matches;
+}
+
+function valuesAtPath(value: unknown, path: readonly string[]): unknown[] {
+  return matchesAtPath(value, path).map((match) => match.value);
+}
+
+function resultItemValue(
+  { source, at, field }: MediaResultItemField,
+  trail: readonly unknown[],
+  taskId: string | undefined,
+): unknown {
+  if (source === 'taskId') return taskId;
+  const item = at === undefined ? undefined : trail[at];
+  if (!item || typeof item !== 'object' || Array.isArray(item) || field === undefined || !Object.hasOwn(item, field)) {
+    return undefined;
+  }
+  return (item as Record<string, unknown>)[field];
+}
+
+function resultItemFields(
+  extractor: MediaResultExtractor,
+  trail: readonly unknown[],
+  invocation: Pick<StoredMediaInvocation, 'id' | 'taskId'>,
+): Record<string, string | number> {
+  const fields: Record<string, string | number> = {};
+  for (const itemField of extractor.itemFields ?? []) {
+    const value = resultItemValue(itemField, trail, invocation.taskId);
+    if ((typeof value === 'number' && Number.isFinite(value)) ||
+        (typeof value === 'string' && RESULT_ITEM_TEXT.test(value))) {
+      fields[itemField.name] = value;
+      continue;
+    }
+    log.warn('media result item field dropped', {
+      invocationId: invocation.id,
+      field: itemField.name,
+      reason: value === undefined ? 'missing' : 'invalid',
+    });
+  }
+  return fields;
 }
 
 function taskIdFrom(values: readonly unknown[]): string | undefined {
@@ -1381,16 +1466,17 @@ async function materializeResults(
   extractors: readonly MediaResultExtractor[],
   scope: MediaAuthScope,
   db: DbClient,
-  binding: MediaInvocationBinding,
+  invocation: StoredMediaInvocation,
   imageBaseUrl?: string,
 ): Promise<Record<string, unknown>> {
-  const found: Array<{ raw: string; extractor: MediaResultExtractor }> = [];
+  const { binding } = invocation.guide;
+  const found: Array<{ raw: string; extractor: MediaResultExtractor; fields: Record<string, string | number> }> = [];
   const seen = new Set<string>();
   for (const extractor of extractors) {
-    for (const value of valuesAtPath(payload, extractor.path, extractor.filters)) {
+    for (const { value, trail } of matchesAtPath(payload, extractor.path, extractor.filters)) {
       if (typeof value !== 'string' || value.length === 0 || seen.has(value)) continue;
       seen.add(value);
-      found.push({ raw: value, extractor });
+      found.push({ raw: value, extractor, fields: resultItemFields(extractor, trail, invocation) });
       if (found.length > MAX_MEDIA_RESULTS) {
         throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游返回的媒体结果数量超过限制');
       }
@@ -1401,6 +1487,7 @@ async function materializeResults(
     if (extractor) found.push({
       raw: videoRuntime().videoTaskContent.videoTaskContentUrl(scope.taskContent.taskId, scope.taskContent.connection.baseUrl, scope.taskContent.contentPath),
       extractor,
+      fields: resultItemFields(extractor, [], invocation),
     });
   }
   if (found.length === 0) {
@@ -1410,6 +1497,7 @@ async function materializeResults(
   const svgs: string[] = [];
   const videos: string[] = [];
   const audio: string[] = [];
+  const outputs: Array<Record<string, string | number>> = [];
   for (const item of found) {
     assertAuthScope(scope);
     let media: Awaited<ReturnType<typeof mediaBytes>>;
@@ -1434,6 +1522,7 @@ async function materializeResults(
       else if (item.extractor.kind === 'image') images.push(url);
       else if (item.extractor.kind === 'video') videos.push(url);
       else audio.push(url);
+      outputs.push({ url, kind: item.extractor.kind, ...item.fields });
     } finally {
       await media.dispose?.();
     }
@@ -1452,6 +1541,7 @@ async function materializeResults(
     ...(audio.length > 0
       ? { xdt_audio_tracks: audio.map((url) => ({ xdt_audio_url: url, kind: 'generated' })) }
       : {}),
+    ...(found.some(({ fields }) => Object.keys(fields).length > 0) ? { media_outputs: outputs } : {}),
   };
 }
 
@@ -1940,7 +2030,7 @@ async function materializeSyncInvocation(
       (invocation.capability === 'image.generate' || invocation.capability === 'image.edit')
       ? connection?.baseUrl : undefined;
     const valueTarget = mediaValueTarget(invocation);
-    const media = await materializeResults(response, extractors, scope, db, binding, imageBaseUrl);
+    const media = await materializeResults(response, extractors, scope, db, invocation, imageBaseUrl);
     assertAuthScope(scope, invocation.owner);
     return persistCompletedInvocation(invocation, media, scope, db,
       () => recordMediaValue(invocation, valueTarget, response, scope, db));
@@ -2812,7 +2902,7 @@ async function materializeAsyncInvocation(
   try {
     if (isClientVideoInvocation(invocation)) (await resolveInvocationConnection(invocation)).assertCurrent?.();
     const valueTarget = mediaValueTarget(invocation);
-    const media = await materializeResults(response, responseGuide.poll.media, scope, db, invocation.guide.binding);
+    const media = await materializeResults(response, responseGuide.poll.media, scope, db, invocation);
     assertAuthScope(scope, invocation.owner);
     return persistCompletedInvocation(invocation, media, scope, db,
       () => recordMediaValue(invocation, valueTarget, response, scope, db));
@@ -3073,7 +3163,12 @@ async function pollInvocation(
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaDownloadError) return failure(error.code, error.message, false);
     if (error instanceof MediaInvocationError) {
-      return failure(error.code, error.message, error.code !== 'CONNECTION_CHANGED' && !hasSavedResult);
+      return failure(
+        error.code,
+        error.message,
+        error.code !== 'CONNECTION_CHANGED' && !hasSavedResult && error.pollRetryable !== false,
+        error.httpStatus !== undefined ? { http_status: error.httpStatus } : {},
+      );
     }
     return failure('POLL_UNAVAILABLE', '媒体任务状态查询失败', !hasSavedResult);
   }
@@ -3097,24 +3192,69 @@ function strictInputIssue(guide: PreparedMediaInvocationGuide, body: Record<stri
   });
 }
 
+export interface ResolveLocalMediaPathOptions {
+  restrictedToSessionId?: string;
+}
+
 export async function callCindyMedia(
   request: CindyMediaToolRequest,
   context?: MediaDownloadContext,
   sessionId?: string,
   observeResponse?: (response: unknown) => void,
   settlementObserver?: VideoSettlementObserver,
+  resolveOptions?: ResolveLocalMediaPathOptions,
 ): Promise<Record<string, unknown>> {
   try {
     if (request.action === 'resolve_local_path') {
+      const scope = currentAuthScope(context);
+      const db = captureMediaDb(scope);
+      const restrictedToSessionId = resolveOptions?.restrictedToSessionId;
       let resolved: { absPath: string; mimeType: string };
+      let authInput: LocalMediaPathAuthInput;
+      let fileKind: 'blob' | 'image-cache' | 'video-cache';
       try {
         if (request.url.startsWith('cindy-media://')) {
-          if (!runtime().blobStore.parseBlobUrl(request.url)) throw new Error('invalid cindy-media url');
+          const parsedBlob = runtime().blobStore.parseBlobUrl(request.url);
+          if (!parsedBlob) throw new Error('invalid cindy-media url');
           resolved = runtime().blobStore.resolveSafe(request.url);
+          authInput = {
+            kind: 'blob',
+            url: request.url,
+            hash: parsedBlob.hash,
+            ext: parsedBlob.ext,
+            mimeType: resolved.mimeType,
+            ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+          };
+          fileKind = 'blob';
         } else if (request.url.startsWith('xdt-image://')) {
-          resolved = runtime().imageCache.resolveSafe(request.url);
+          resolved = runtime().localPathAccess.resolveImageCache(request.url);
+          if (runtime().localPathAccess.isReservedImageUrl(request.url)) {
+            authInput = {
+              kind: 'reserved-image',
+              url: request.url,
+              ...(sessionId ? { currentSessionId: sessionId } : {}),
+              ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+            };
+          } else {
+            const parsedSession = runtime().localPathAccess.parseSessionImageUrl(request.url);
+            if (!parsedSession) throw new Error('invalid xdt-image url');
+            authInput = {
+              kind: 'session-image',
+              url: request.url,
+              urlSessionId: parsedSession.sessionId,
+              ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+            };
+          }
+          fileKind = 'image-cache';
         } else if (request.url.startsWith('xdt-video://')) {
           resolved = videoRuntime().videoCache.resolveSafe(request.url);
+          authInput = {
+            kind: 'video',
+            url: request.url,
+            ...(sessionId ? { currentSessionId: sessionId } : {}),
+            ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+          };
+          fileKind = 'video-cache';
         } else {
           return failure(
             'INVALID_INPUT',
@@ -3127,17 +3267,30 @@ export async function callCindyMedia(
           '受管媒体地址不合法或无法解析',
         );
       }
-      try {
-        const stat = await fs.stat(resolved.absPath);
-        if (!stat.isFile()) throw new Error('not a file');
-      } catch {
+      const allowed = await runtime().localPathAccess.authorize(authInput, db);
+      assertAuthScope(scope);
+      if (!allowed) {
         return failure('MEDIA_FILE_NOT_FOUND', '该受管媒体文件在本机已不存在');
+      }
+      const contained = await runtime().localPathAccess.verifyContainedFile(
+        resolved.absPath,
+        fileKind,
+        request.url,
+      );
+      assertAuthScope(scope);
+      if (!contained) {
+        return failure('MEDIA_FILE_NOT_FOUND', '该受管媒体文件在本机已不存在');
+      }
+      let mimeType = resolved.mimeType;
+      if (fileKind === 'image-cache' && mimeType === 'application/octet-stream') {
+        const ext = path.extname(resolved.absPath).slice(1).toLowerCase();
+        if (ext) mimeType = mimeOf(ext);
       }
       return {
         ok: true,
         url: request.url,
         local_path: resolved.absPath,
-        mime_type: resolved.mimeType,
+        mime_type: mimeType,
       };
     }
     if (request.action === 'import_image') return failure('PERMISSION_DENIED', '图片导入必须通过当前任务的 Host 授权入口。');
@@ -3148,6 +3301,13 @@ export async function callCindyMedia(
         { skipGateway: !getAppCapabilities().canUseCindyGateway },
       );
       if (availability.models.length === 0 && capability) {
+        if (isGuideDeclaredOnlyCapability(capability)) {
+          return failure('CAPABILITY_NOT_SUPPORTED', '当前没有模型的调用说明声明这项能力', false, {
+            outcomeKnown: true,
+            allowedActions: ['choose_another_model', 'use_another_tool'],
+            guidance: '这项能力只列出调用说明已明确声明的 Cindy AI 模型，不需要修改模型连接或媒体声明。自带连接的 Guide 已声明这项能力时，直接用它的 provider_id 和 model_id 调 prepare。',
+          });
+        }
         if (availability.candidateCount === 0) {
           return failure(
             'CAPABILITY_NOT_SUPPORTED',

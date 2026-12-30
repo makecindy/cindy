@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "companion-import:grok-bot-guide",
+  "row": "| `companion-import:grok-bot-guide` | invoke | contract | — | 0 | `bot-import/registration.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

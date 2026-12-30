@@ -87,6 +87,8 @@ describe('exact inbox workspace roots', () => {
     const dialogue = path.resolve('/dialogue');
     expect(inboxLocationAllowed({ workingDir: root, requireExactWorkspaceRoot: true }, [root], [dialogue])).toBe(true);
     expect(inboxLocationAllowed({ workingDir: nested, requireExactWorkspaceRoot: true }, [root], [dialogue])).toBe(false);
+    expect(inboxLocationAllowed({ workingDir: nested }, [root], [dialogue])).toBe(true);
+    expect(inboxLocationAllowed({ workingDir: nested }, [root], [dialogue], [nested])).toBe(false);
     expect(inboxLocationAllowed({ workingDir: dialogue, requireExactWorkspaceRoot: true }, [dialogue], [dialogue])).toBe(false);
     expect(inboxLocationAllowed({ workingDir: nested }, [root], [dialogue])).toBe(true);
   });

@@ -1766,3 +1766,86 @@ describe('saving an automation while its local plugin engine list is unconfirmed
     }), true));
   });
 });
+
+it.each(['idle', 'result', 'error', 'reopen'])('ignores a late pre-run hook test after switching dialogs (%s)', async outcome => {
+  const passed = { status: 'passed', exitCode: 0, durationMs: 12, stdout: 'from old test', stderr: '' };
+  const first = Promise.withResolvers<typeof passed>();
+  const second = Promise.withResolvers<typeof passed>();
+  const testPreRunHook = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  Object.assign(window.electronAPI.maker.schedule, { testPreRunHook });
+
+  const a = schedule({ id: 'a', preRunHook: { command: 'echo A' } });
+  const b = schedule({ id: 'b', preRunHook: { command: 'echo B' } });
+  const dialog = (initial: Schedule, open = true) => (
+    <ScheduleFormDialog open={open} initial={initial} onOpenChange={() => {}} onSubmit={async () => {}} />
+  );
+  const testButton = () => screen.getByRole('button', { name: 'scheduler.editor.preRunHook.test' }) as HTMLButtonElement;
+  const view = render(dialog(a));
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledTimes(1);
+  if (outcome !== 'error') view.rerender(dialog(a, false));
+  view.rerender(dialog(outcome === 'reopen' ? a : b));
+  if (outcome === 'idle') {
+    await act(async () => { first.resolve(passed); });
+    expect(screen.queryByText(/from old test/)).toBeNull();
+    expect(testButton().disabled).toBe(false);
+    return;
+  }
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    if (outcome === 'error') first.reject(new Error('old test failed'));
+    else first.resolve(passed);
+  });
+  expect(screen.queryByText(/from old test/)).toBeNull();
+  expect(state.error).not.toHaveBeenCalled();
+  expect(testButton().disabled).toBe(true);
+
+  await act(async () => { second.resolve({ ...passed, stdout: 'from current test' }); });
+  expect(screen.getByText(/from current test/)).toBeTruthy();
+  expect(testButton().disabled).toBe(false);
+});
+
+it.each(['success', 'error', 'overlap', 'overlap-error'])('ignores a previous hook after resetting a new task to blank (%s)', async outcome => {
+  const passed = { status: 'passed', exitCode: 0, durationMs: 12, stdout: 'previous blank task output', stderr: '' };
+  const first = Promise.withResolvers<typeof passed>();
+  const second = Promise.withResolvers<typeof passed>();
+  const testPreRunHook = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  Object.assign(window.electronAPI.maker.schedule, { testPreRunHook });
+  render(<ScheduleFormDialog open initial={null} onOpenChange={() => {}} onSubmit={async () => {}} />);
+  const enable = (command: string) => {
+    fireEvent.click(screen.getByText('scheduler.editor.preRunHook.enable'));
+    fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder'), {
+      target: { value: command },
+    });
+  };
+  const testButton = () => screen.getByRole('button', { name: 'scheduler.editor.preRunHook.test' }) as HTMLButtonElement;
+  enable('echo A');
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledWith(expect.objectContaining({ command: 'echo A' }));
+
+  fireEvent.click(screen.getByText('scheduler.template.useTemplate'));
+  fireEvent.click(screen.getByText('scheduler.template.blank'));
+  expect(screen.queryByDisplayValue('echo A')).toBeNull();
+  enable('echo B');
+  expect(testButton().disabled).toBe(false);
+  const overlap = outcome.startsWith('overlap');
+  if (overlap) {
+    fireEvent.click(testButton());
+    expect(testPreRunHook).toHaveBeenNthCalledWith(2, expect.objectContaining({ command: 'echo B' }));
+  }
+  await act(async () => {
+    if (outcome.endsWith('error')) first.reject(new Error('previous blank task failed'));
+    else first.resolve(passed);
+  });
+  expect(screen.queryByText(/previous blank task output/)).toBeNull();
+  expect(state.error).not.toHaveBeenCalled();
+  expect(testButton().disabled).toBe(overlap);
+
+  if (overlap) {
+    await act(async () => { second.resolve({ ...passed, stdout: 'current blank task output' }); });
+    expect(screen.getByText(/current blank task output/)).toBeTruthy();
+    expect(testButton().disabled).toBe(false);
+  }
+});

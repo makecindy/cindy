@@ -213,6 +213,31 @@ function hasPluginQuotaReading(account: SubscriptionAccountView | undefined, now
   return Boolean(usage?.balances?.length || usage?.windows?.some(window => !window.resetsAt || window.resetsAt > now));
 }
 
+function verifiedAntigravityAccountKey(account: SubscriptionAccountView): string | null {
+  if (account.paused || account.apiKey || account.authIssue) return null;
+  if (account.status !== 'ready' && account.status !== 'limited') return null;
+  const key = account.accountKey?.trim();
+  return key ? key : null;
+}
+
+function sharedAntigravityQuotaAccountIds(
+  accounts: readonly SubscriptionAccountView[],
+  isAntigravity: boolean,
+): ReadonlySet<string> {
+  if (!isAntigravity || accounts.length < 2) return new Set();
+  const counts = new Map<string, number>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const ids = new Set<string>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key && (counts.get(key) ?? 0) >= 2) ids.add(account.id);
+  }
+  return ids;
+}
+
 export function SubscriptionAccountsSection({
   providerId,
   kind = providerId as SubscriptionProvider,
@@ -447,6 +472,8 @@ export function SubscriptionAccountsSection({
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
   const summaryFamily = plugin ? providerId : kind;
+  const antigravity = plugin && isAntigravityProviderId(providerId, providerName);
+  const sharedQuotaAccountIds = sharedAntigravityQuotaAccountIds(accounts, antigravity);
   const sectionPool = computeSettingsAccountsPool(accounts, summaryFamily, summaryNow, providerName);
   const memberShareById = new Map(
     (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
@@ -539,6 +566,14 @@ export function SubscriptionAccountsSection({
               )}
             </span>
           ))}
+          {sharedQuotaAccountIds.size > 0 && (
+            <span
+              data-testid="subscription-accounts-summary-shared-quota"
+              className="w-full text-12 text-[var(--text-secondary)]"
+            >
+              {t('chat.errorExplain.usageLimit.cause2')}
+            </span>
+          )}
         </button>
       )}
       <div data-testid="subscription-accounts-body" className={expanded ? undefined : 'hidden'}>
@@ -828,6 +863,14 @@ export function SubscriptionAccountsSection({
                           {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
                             <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
                               {t('subscriptionAccounts.providerManagedAuthRow')}
+                            </p>
+                          )}
+                          {sharedQuotaAccountIds.has(account.id) && (
+                            <p
+                              data-testid="subscription-account-shared-quota"
+                              className="mt-0.5 text-12 text-[var(--text-secondary)]"
+                            >
+                              {t('chat.errorExplain.usageLimit.cause2')}
                             </p>
                           )}
                         </div>
