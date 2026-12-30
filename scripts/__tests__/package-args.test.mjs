@@ -7,18 +7,22 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
+  MANAGED_HOST_UNVERIFIED,
   PLATFORM_ARCHS,
   VERSIONLESS_VERSION,
   assertPageManualCommitted,
   assertPublishable,
   buildBuildInfo,
+  readManagedHost,
   createWindowsHotfixZip,
   debianArch,
   extractWindowsHotfixZip,
+  managedHostStartupSupported,
   pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
   resolveWindowsSystemTar,
+  shouldRunStartupInPackageDesktop,
   signedBuildInfo,
   startupHostSupport,
   startupPayload,
@@ -587,4 +591,71 @@ test('启动检查的环境不指向打包机真实的用户目录，也不带�
   assert.deepEqual(startupEnv(inherited, { home, platform: 'win32' }), {
     ...kept, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
   });
+});
+
+test('带 Host 启动检查仅对 macOS 放行，普通包与 Windows/Linux 带 Host 判定不变', () => {
+  assert.equal(managedHostStartupSupported('darwin'), true);
+  assert.equal(managedHostStartupSupported('win32'), false);
+  assert.equal(managedHostStartupSupported('linux'), false);
+  assert.match(MANAGED_HOST_UNVERIFIED, /仅 macOS 支持/);
+
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: undefined, platform }),
+      { mustStart: true, managedHostUnverified: false, startsHere: true },
+      `ordinary ${platform}`,
+    );
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: null, ciArtifact: false, stage: null, managedHost: undefined, platform }),
+      { mustStart: false, managedHostUnverified: false, startsHere: false },
+      `versionless ${platform}`,
+    );
+  }
+  assert.deepEqual(
+    shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: '/tmp/host', platform: 'darwin' }),
+    { mustStart: true, managedHostUnverified: false, startsHere: true },
+  );
+  assert.deepEqual(
+    shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: 'build', managedHost: '/tmp/host', platform: 'darwin' }),
+    { mustStart: false, managedHostUnverified: false, startsHere: false },
+  );
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: '/tmp/host', platform }),
+      { mustStart: true, managedHostUnverified: true, startsHere: false },
+      `managedHost ${platform}`,
+    );
+  }
+});
+
+test('build-info 的 managedHost:按打包时是否传 --managed-host 写入,旧包按 false,非布尔报错', () => {
+  const base = { version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [], signing: { mode: 'pending', webAuthnAppleTeamId: null } };
+  const withHost = parsePackageArgs(['--version', '1.2.3', '--arch', 'arm64', '--region', 'global', '--stage', 'build',
+    '--managed-host', '/tmp/host', '--managed-host-key', '/tmp/key'], { platform: 'darwin', arch: 'arm64' });
+  assert.equal(buildBuildInfo({ ...base, managedHost: Boolean(withHost.managedHost) }).managedHost, true);
+  assert.equal(buildBuildInfo(base).managedHost, false);
+  assert.equal(buildBuildInfo({ ...base, managedHost: 'true' }).managedHost, false);
+
+  assert.equal(readManagedHost({ managedHost: true }), true);
+  assert.equal(readManagedHost({ managedHost: false }), false);
+  assert.equal(readManagedHost({}), false);
+  for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
+    assert.throws(() => readManagedHost({ managedHost: bad }), /managedHost 不是布尔值/, JSON.stringify(bad));
+  }
+
+  const unsigned = { role: 'unsigned-app', name: 'cindy-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
+  const files = [{ role: 'installer', name: 'cindy-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
+  const pending = buildBuildInfo({ ...base, files: [unsigned], managedHost: true });
+  assert.equal(signedBuildInfo(pending, { files, teamId: 'ZZZZZ99999' }).managedHost, true);
+  const old = { ...pending };
+  delete old.managedHost;
+  assert.equal(signedBuildInfo(old, { files, teamId: 'ZZZZZ99999' }).managedHost, false);
+  assert.throws(() => signedBuildInfo({ ...pending, managedHost: 'yes' }, { files, teamId: 'ZZZZZ99999' }), /managedHost 不是布尔值/);
+
+  const verified = {
+    ...buildBuildInfo({ ...base, files, signing: { mode: 'developer-id+notarized' }, awaitingStartup: true, managedHost: true }),
+    commitSha: 'c'.repeat(40),
+  };
+  assert.doesNotThrow(() => startupSubject(verified));
+  assert.throws(() => startupSubject({ ...verified, managedHost: 'true' }), /managedHost 不是布尔值/);
 });
