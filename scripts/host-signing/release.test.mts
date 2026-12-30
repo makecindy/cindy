@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto, { createHash, type KeyObject } from 'node:crypto';
 import { appendFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -264,8 +264,10 @@ test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别
   const embedded = path.join(desktop.app, 'Contents/Resources/cindy-host');
   cpSync(root, embedded, { recursive: true });
   await put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: base.commit }));
-  const run: Runner = (file, args) => {
-    const name = args.at(-1)!;
+  const linked = path.join(path.dirname(config.out), 'linked');
+  await symlink(path.dirname(desktop.app), linked);
+  const run: Runner = (file, given) => {
+    const args = given.map(value => value.replace(linked, path.dirname(desktop.app))), name = args.at(-1)!;
     if (args.includes('-d') && name.startsWith(desktop.app) && !name.endsWith(desktop.main)) return deps.run(file, args).replace(desktop.identifier, 'org.test');
     return deps.run(file, args);
   };
@@ -299,13 +301,15 @@ test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别
   await assert.rejects(macPolicy(retry, run), /Host changed after signing/);
   await chmod(path.join(root, 'bin/node'), 0o755);
   await assert.rejects(macPolicy({ ...retry, receiptSha256: 'a'.repeat(64) }, run), /Artifact SHA-256 mismatch/);
-  await macPolicy({ ...input, out: path.join(dir, 'restored') }, run);
+  await macPolicy({ ...input, out: path.join(dir, 'restored'), desktop: { ...input.desktop, app: path.join(linked, path.basename(desktop.app)) } }, run);
   const damaged: [RegExp, () => Promise<unknown>][] = [
     [/Invalid managed Host release/, () => put(embedded, 'SHA256SUMS.json', '{}')],
     [/Invalid managed Host release/, () => put(embedded, 'bin/host.mjs', 'changed')],
     [/Invalid managed Host release/, () => put(embedded, 'bin/extra.mjs', 'extra')],
     [/Invalid managed Host release/, () => rm(path.join(embedded, 'bin/host.mjs'))],
-    [/Embedded Host permissions differ/, () => chmod(path.join(embedded, 'cindy-host'), 0o755)],
+    [/Embedded Host differs/, () => chmod(path.join(embedded, 'cindy-host'), 0o755)],
+    [/Embedded Host differs/, () => chmod(path.join(embedded, 'bin'), 0o700)],
+    [/Embedded Host differs/, () => mkdir(path.join(embedded, 'bin/empty'))],
     [/Invalid managed Host release/, () => put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: 'a'.repeat(40) }))],
   ];
   for (const [reason, damage] of damaged) {

@@ -74,7 +74,7 @@ node --import tsx apps/desktop/scripts/check-managed-host.mts --host "$SIGNED/ho
 node apps/desktop/scripts/package-desktop.mjs --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/acceptance-only.pem"
 ```
 
-Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时用 mac-policy 单独生成。它只核对，不重签 Host，不需要 Apple 账号。signed 是上一步的整个输出目录，receiptSha256 是独立记录的 acceptance-only.json 摘要，desktop 与 qa 的填法同前。Host 签后有改动时会拒绝。内嵌的 Host 用 Desktop 启动时的同一段校验逐个文件核对，并比对执行权限，与签好的不一致也会拒绝。输出目录里有 releasePolicy.json 和同一份 acceptance-only.json，两者一起交付，同样只供隔离验收。
+Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时用 mac-policy 单独生成。它只核对，不重签 Host，不需要 Apple 账号。signed 是上一步的整个输出目录，receiptSha256 是独立记录的 acceptance-only.json 摘要，desktop 与 qa 的填法同前。Host 签后有改动时会拒绝。内嵌的 Host 先过 Desktop 启动时的同一段校验，再与签好的逐项比对文件、目录、链接和执行权限，有改动、多出或缺少都会拒绝。输出目录里有 releasePolicy.json 和同一份 acceptance-only.json，两者一起交付，同样只供隔离验收。
 
 ```json
 {

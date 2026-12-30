@@ -18,15 +18,23 @@ export async function checkManagedHost(root: string, release: Release, sha256: s
   await verifyHostRelease(fs, root, { platform: 'darwin', arch, version, region }, { sha256, commit, modules });
 }
 
-export async function checkEmbeddedHost(app: string, host: string, release: Release, sha256: string, names: string[]) {
-  const { arch, version, region, commit } = release, resources = path.join(app, 'Contents/Resources');
+const layout = (root: string) => new Map(fs.readdirSync(root, { recursive: true, withFileTypes: true }).map(item => {
+  const file = path.join(item.parentPath, item.name);
+  const kind = item.isSymbolicLink() ? 'link' : (item.isDirectory() ? 'dir ' : 'file ') + (fs.lstatSync(file).mode & 0o111);
+  return [path.relative(root, file), kind] as const;
+}));
+
+export async function checkEmbeddedHost(desktop: string, host: string, release: Release, sha256: string) {
+  const app = fs.realpathSync.native(desktop), resources = path.join(app, 'Contents/Resources');
+  const { arch, version, region, commit } = release;
   const verify = coldStartVerifier(fs, { sha256, commit, modules: process.versions.modules }, { platform: 'darwin', arch, version, region,
     resources, executable: path.join(app, 'Contents/MacOS/Cindy'), packaged: true, custom: false, reset: false, api: false, unused: false });
   assert(verify);
   (await verify())();
-  for (const name of names) {
-    const embedded = fs.lstatSync(path.join(resources, 'cindy-host', name), { throwIfNoEntry: false });
-    if (embedded?.isFile()) assert.equal(embedded.mode & 0o111, fs.lstatSync(path.join(host, name)).mode & 0o111, 'Embedded Host permissions differ');
+  const signed = layout(host), embedded = layout(path.join(resources, 'cindy-host'));
+  for (const name of new Set([...signed.keys(), ...embedded.keys()])) {
+    if (embedded.has(name) || !signed.get(name)?.startsWith('file'))
+      assert.equal(embedded.get(name), signed.get(name), 'Embedded Host differs: ' + name);
   }
 }
 

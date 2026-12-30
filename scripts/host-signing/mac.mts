@@ -114,11 +114,11 @@ export async function macPolicy(config: MacPolicy, run: Runner) {
   await pin(issued.file, issued.sha256);
   const { inventorySha256, payloadSha256 }: Receipt = JSON.parse(await readFile(issued.file, 'utf8'));
   await pin(path.join(root, 'SHA256SUMS.json'), inventorySha256);
-  const { sums } = await verified(root, release, 'darwin');
+  await verified(root, release, 'darwin');
   const host = await inventory(root);
   assert.equal(host.digest, payloadSha256, 'Host changed after signing');
   const desktop = await trustDesktop(config.desktop, team, run);
-  await checkEmbeddedHost(desktop.app, root, release, inventorySha256, Object.keys(sums));
+  await checkEmbeddedHost(desktop.app, root, release, inventorySha256);
   const submission = path.join(config.signed, 'host.zip'), log = path.join(config.signed, 'notary-log.json');
   const accepted = JSON.parse(await readFile(path.join(config.signed, 'notary-submission.json'), 'utf8'));
   const policy: Policy = {
