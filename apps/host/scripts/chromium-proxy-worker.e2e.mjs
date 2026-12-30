@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   chromiumProxyWorkerStdio, createChromiumProxyHelper, createChromiumProxyWorkerTransport, FIRST_BACKOFF_MS,
 } from '../src/chromium-proxy.ts';
+import { sharedProfileFingerprint } from '../src/agent/retirement-coordinator.ts';
 
 if (process.platform !== 'darwin' && process.platform !== 'win32') {
   console.log('The Chromium proxy helper runs on macOS and Windows only; nothing to check here.');
@@ -254,6 +255,34 @@ try {
     } finally { await closeTestHelper(helper, children); }
     assert.equal(helper.state(), 'stopped');
     assert.deepEqual(fs.readdirSync(home), ['proxy-helper'], 'no caches, logs or saved state elsewhere in HOME');
+  });
+
+  await check('the handover check of the profile gives one answer, with the helper off, running or closed', async () => {
+    const profile = path.join(fs.realpathSync.native(root), 'handover-check');
+    const folder = path.join(profile, 'proxy-helper');
+    const contents = () => fs.readdirSync(folder, { recursive: true }).map(String).sort()
+      .map(name => `${name} ${fs.statSync(path.join(folder, name), { throwIfNoEntry: false })?.mtimeMs}`).join('\n');
+    fs.mkdirSync(profile);
+    fs.writeFileSync(path.join(profile, 'settings.json'), '{}');
+    const expected = await sharedProfileFingerprint(profile);
+    let before = '';
+    for (let start = 1; start <= 3; start++) {
+      const children = [];
+      const helper = createChromiumProxyHelper({ profileDir: profile, spawnImpl: (...args) => {
+        const child = testSpawn(...args);
+        children.push(trackChild(child));
+        return child;
+      } });
+      try {
+        await helper.warmUp();
+        assert.equal(helper.state(), 'ready');
+        assert.equal(await sharedProfileFingerprint(profile), expected, `start ${start}: running`);
+      } finally { await closeTestHelper(helper, children); }
+      assert.equal(await sharedProfileFingerprint(profile), expected, `start ${start}: closed`);
+      const after = contents();
+      assert.notEqual(after, before, `start ${start}: the helper wrote to its folder`);
+      before = after;
+    }
   });
 
   await check('a crashed helper: no answer meanwhile, started again after the backoff', async () => {

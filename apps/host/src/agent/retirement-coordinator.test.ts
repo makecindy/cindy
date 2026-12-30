@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -23,6 +24,7 @@ import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeMan
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import { prepareRetirementCutover, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
+import { createChromiumProxyHelper } from '../chromium-proxy.js';
 import { acquireHostServiceLease } from '../runtime-lock.js';
 import { openRebootWitness } from './reboot-witness.js';
 
@@ -305,6 +307,69 @@ test('managed remote-daemon and remote-desktop-service current/previous symlinks
     occupancy.release();
   }
   assert.ok(statSync(join(root, WRITER_ADMISSION_LEDGER_FILE)).size > 0);
+});
+
+async function writeLikeProxyHelper(profile: string, start: number): Promise<string> {
+  let folder = '';
+  const helper = createChromiumProxyHelper({
+    profileDir: profile, assets: () => ({ binary: 'electron', script: 'worker.cjs' }), logger: { warn() {} },
+    spawnImpl: ((_binary: string, _args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+      folder = options.env.CINDY_PROXY_WORKER_PROFILE!;
+      mkdirSync(join(folder, 'blob_storage', randomUUID()), { recursive: true });
+      writeFileSync(join(folder, 'LOG'), `start ${start}`);
+      throw new Error('files written, no process needed');
+    }) as unknown as typeof spawn,
+  });
+  await helper.warmUp().catch(() => {});
+  await helper.close();
+  return folder;
+}
+
+test('starting the proxy helper never changes the profile check, whether or not its folder exists', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-proxy-helper-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'settings.json'), '{}');
+  const without = await sharedProfileFingerprint(root);
+  for (const start of [1, 2, 3]) {
+    const folder = await writeLikeProxyHelper(root, start);
+    assert.equal(readdirSync(join(folder, 'blob_storage')).length, start);
+    assert.equal(await sharedProfileFingerprint(root), without, `start ${start}`);
+  }
+  rmSync(join(root, 'proxy-helper'), { recursive: true });
+  assert.equal(await sharedProfileFingerprint(root), without, 'folder removed');
+
+  mkdirSync(join(root, 'owners', 'proxy-helper'), { recursive: true });
+  const nested = await sharedProfileFingerprint(root);
+  assert.notEqual(nested, without);
+  writeFileSync(join(root, 'owners', 'proxy-helper', 'note.json'), '{}');
+  assert.notEqual(await sharedProfileFingerprint(root), nested, 'only the folder at the top is skipped');
+});
+
+test('a proxy helper entry that is a link, a file or really elsewhere is still refused', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-proxy-helper-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(profile);
+  mkdirSync(elsewhere);
+  const entry = join(profile, 'proxy-helper');
+  symlinkSync(elsewhere, entry, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'link to a folder');
+  unlinkSync(entry);
+  writeFileSync(entry, '');
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'plain file');
+  unlinkSync(entry);
+  mkdirSync(entry);
+  await sharedProfileFingerprint(profile);
+  const { realpath } = fsPromises;
+  const moved = t.mock.method(fsPromises, 'realpath', async (path: string) => path === entry ? elsewhere : realpath(path));
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'real path elsewhere');
+  } finally {
+    moved.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
