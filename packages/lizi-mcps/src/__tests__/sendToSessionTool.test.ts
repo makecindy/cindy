@@ -1587,7 +1587,7 @@ describe('send_to_session · sessionUrl receipt', () => {
         },
       ],
     });
-    expect(listSessionQueue).toHaveBeenCalledWith('target-1');
+    expect(listSessionQueue).toHaveBeenCalledWith('target-1', 'caller-1');
 
     const remoteQueued = parse(await registry.call('send_to_session', {
       target_session_id: 'studio::r-1',

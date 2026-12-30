@@ -1,6 +1,6 @@
 import {
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import type {
@@ -124,7 +124,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     const latest = await deps.getSnapshot(sessionId);
     if ('errorCode' in latest) return latest;
     const stillUncertain = latest.pendingQueue.some(
-      (candidate) => candidate.clientId === queuedMessageId && isUncertainPeerSteerItem(candidate),
+      (candidate) => candidate.clientId === queuedMessageId && isUncertainIsolatedQueueItem(candidate),
     );
     return latest.consumingClientIds.includes(queuedMessageId) || stillUncertain
       ? consumingFailure(queuedMessageId)
@@ -143,7 +143,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       }
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
-      if (isUncertainPeerSteerItem(resolved.item)) return consumingFailure(params.queuedMessageId);
+      if (isUncertainIsolatedQueueItem(resolved.item)) return consumingFailure(params.queuedMessageId);
       await params.beforeMutation?.();
       if ('updateText' in params) {
         return params.updateText(resolved.item)
@@ -170,7 +170,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     async cancel(params: BaseControlParams): Promise<SessionQueueControlResult> {
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
-      if (isUncertainPeerSteerItem(resolved.item)) return consumingFailure(params.queuedMessageId);
+      if (isUncertainIsolatedQueueItem(resolved.item)) return consumingFailure(params.queuedMessageId);
       await params.beforeMutation?.();
       if (!deps.removeQueuedMessage(params.sessionId, params.queuedMessageId, resolved.item)) {
         return classifyLostRace(params.sessionId, params.queuedMessageId);
@@ -181,7 +181,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     async steer(params: BaseControlParams): Promise<SessionQueueSteerResult> {
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
-      if (isUncertainPeerSteerItem(resolved.item)) {
+      if (isUncertainIsolatedQueueItem(resolved.item)) {
         return {
           ok: true,
           queuedMessageId: params.queuedMessageId,
@@ -215,7 +215,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       }
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
-      if (isUncertainPeerSteerItem(resolved.item)) return consumingFailure(params.queuedMessageId);
+      if (isUncertainIsolatedQueueItem(resolved.item)) return consumingFailure(params.queuedMessageId);
       await params.beforeMutation?.();
       const position = deps.moveQueuedMessage(
         params.sessionId,
@@ -236,7 +236,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     async hold(params: BaseControlParams): Promise<SessionQueueControlResult> {
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
-      if (isUncertainPeerSteerItem(resolved.item)) return consumingFailure(params.queuedMessageId);
+      if (isUncertainIsolatedQueueItem(resolved.item)) return consumingFailure(params.queuedMessageId);
       if (isAnsweredAsyncQuestionClientId(params.queuedMessageId)) {
         return {
           ok: false,
@@ -310,6 +310,7 @@ export interface QueueReorderCoordinator {
     target: { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number },
   ): Promise<ControlSteerDetailOutcome>;
+  hasUncertainPeerDeliveryItem?(sessionId: string, clientId?: string): boolean;
   hasUncertainPeerSteerItem?(sessionId: string, clientId?: string): boolean;
   retryStaleQueueBoundary(sessionId: string, clientId: string): void;
   isQueuePaused(sessionId: string): boolean;
@@ -351,7 +352,11 @@ export function createQueueReorderAdapter(deps: {
     const existing = coordinator
       .getQueueControlSnapshot(sessionId)
       .pendingQueue.find((item) => item.clientId === clientId);
-    if (isUncertainPeerSteerItem(existing) || coordinator.hasUncertainPeerSteerItem?.(sessionId, clientId)) {
+    if (
+      isUncertainIsolatedQueueItem(existing)
+      || coordinator.hasUncertainPeerDeliveryItem?.(sessionId, clientId)
+      || coordinator.hasUncertainPeerSteerItem?.(sessionId, clientId)
+    ) {
       return { kind: 'queued', reason: 'STEER_UNCERTAIN' };
     }
     const live = deps.getLiveSession(sessionId);
