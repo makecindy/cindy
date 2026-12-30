@@ -2368,15 +2368,33 @@ function commandRunsRemoteFetch(
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
         if (tokens.slice(1).some((t) => { const e = executableName(t); return e === 'curl' || e === 'wget'; })) return true;
-      } else if (nested.length > 0
-        && commandRunsRemoteFetch(serializeArgvForReview(nested), budget, depth + 1, seen)) return true;
+      } else if (nested.length > 0) {
+        const nestedOffset = tokens.length - nested.length;
+        const variants = decodedArgvVariants(
+          nested,
+          unwrapped.decodedTokens?.slice(nestedOffset),
+          unwrapped.unresolvedDecodedTokens?.slice(nestedOffset),
+        );
+        if (variants.some((candidate) => commandRunsRemoteFetch(
+          shellQuoteArgvForReview(candidate), budget, depth + 1, seen,
+        ))) return true;
+      }
     }
     if (bin === 'parallel') {
       const rest = tokens.slice(1);
       if (rest.some((t) => { const e = executableName(t); return e === 'curl' || e === 'wget'; })) return true;
       const shIdx = rest.findIndex((t) => SHELL_EXECUTORS.has(executableName(t)));
-      if (shIdx >= 0
-        && commandRunsRemoteFetch(serializeArgvForReview(rest.slice(shIdx)), budget, depth + 1, seen)) return true;
+      if (shIdx >= 0) {
+        const shOffset = 1 + shIdx;
+        const variants = decodedArgvVariants(
+          rest.slice(shIdx),
+          unwrapped.decodedTokens?.slice(shOffset),
+          unwrapped.unresolvedDecodedTokens?.slice(shOffset),
+        );
+        if (variants.some((candidate) => commandRunsRemoteFetch(
+          shellQuoteArgvForReview(candidate), budget, depth + 1, seen,
+        ))) return true;
+      }
     }
   }
   return false;
@@ -2570,9 +2588,18 @@ function highImpactExecutionNeedsConsent(
       const nested = xargsCommandTokens(rawTokens);
       if (nested === null) {
         if (rawTokens.slice(1).some((token) => SHELL_EXECUTORS.has(executableName(token)))) return true;
-      } else if (nested.length > 0 && (depth >= MAX_EXEC_REVIEW_DEPTH || highImpactExecutionNeedsConsent(
-        serializeArgvForReview(nested), budget, depth + 1, seen))) {
-        return true;
+      } else if (nested.length > 0) {
+        const nestedOffset = rawTokens.length - nested.length;
+        const variants = decodedArgvVariants(
+          nested,
+          rawUnwrapped.decodedTokens?.slice(nestedOffset),
+          rawUnwrapped.unresolvedDecodedTokens?.slice(nestedOffset),
+        );
+        if (depth >= MAX_EXEC_REVIEW_DEPTH || variants.some((candidate) => highImpactExecutionNeedsConsent(
+          shellQuoteArgvForReview(candidate), budget, depth + 1, seen,
+        ))) {
+          return true;
+        }
       }
     }
     if ((bin === 'source' || bin === '.' || isPipeExecutor(bin))
@@ -3024,15 +3051,63 @@ function directoryChangeTarget(tokens: string[]): { changesDirectory: boolean; t
 
 const FIND_EXEC_FLAG = /^-(?:exec|ok)(?:dir)?$/i;
 
+function decodedArgvVariants(
+  argv: string[],
+  decodedArgv?: ReadonlyArray<string | null>,
+  unresolvedDecodedArgv?: ReadonlyArray<string | null>,
+): string[][] {
+  if (!decodedArgv || decodedArgv.length !== argv.length) return [argv];
+  const primary: string[] = [];
+  let hasFallbackDiff = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const resolved = decodedArgv[i];
+    if (resolved !== null) {
+      primary.push(resolved);
+    } else {
+      primary.push(argv[i]!);
+      const fallback = unresolvedDecodedArgv?.[i];
+      if (fallback !== null && fallback !== undefined && fallback !== argv[i]) {
+        hasFallbackDiff = true;
+      }
+    }
+  }
+  if (!hasFallbackDiff) return [primary];
+  const secondary = argv.map((token, i) => decodedArgv[i] ?? unresolvedDecodedArgv?.[i] ?? token);
+  return [primary, secondary];
+}
+
 function findExecCommands(
   tokens: string[],
   budget?: ExpansionBudget,
-): { argv: string[]; dirRelative: boolean; terminated: boolean }[] | null {
-  const out: { argv: string[]; dirRelative: boolean; terminated: boolean }[] = [];
+  decodedTokens?: ReadonlyArray<string | null>,
+  unresolvedDecodedTokens?: ReadonlyArray<string | null>,
+): {
+  argv: string[];
+  decodedArgv?: Array<string | null>;
+  unresolvedDecodedArgv?: Array<string | null>;
+  dirRelative: boolean;
+  terminated: boolean;
+}[] | null {
+  const alignedDecoded = decodedTokens && decodedTokens.length === tokens.length ? decodedTokens : undefined;
+  const alignedUnresolved = unresolvedDecodedTokens && unresolvedDecodedTokens.length === tokens.length
+    ? unresolvedDecodedTokens
+    : undefined;
+  const out: {
+    argv: string[];
+    decodedArgv?: Array<string | null>;
+    unresolvedDecodedArgv?: Array<string | null>;
+    dirRelative: boolean;
+    terminated: boolean;
+  }[] = [];
   for (let i = 0; i < tokens.length; i++) {
     if (!FIND_EXEC_FLAG.test(tokens[i])) continue;
     let end = i + 1;
-    while (end < tokens.length && !/^(?:\\?;|\+)$/.test(tokens[end])) end++;
+    while (
+      end < tokens.length
+      && !/^(?:\\?;|\+)$/.test(tokens[end])
+      && alignedDecoded?.[end] !== ';'
+      && alignedDecoded?.[end] !== '+'
+    ) end++;
     const terminated = end < tokens.length;
     const starts = [i];
     for (let j = i + 1; j < end; j++) if (FIND_EXEC_FLAG.test(tokens[j])) starts.push(j);
@@ -3051,7 +3126,15 @@ function findExecCommands(
         if (budget.remaining < 0) return null;
       }
       const argv = tokens.slice(start + 1, end);
-      if (argv.length > 0) out.push({ argv, dirRelative: /dir$/i.test(tokens[start]), terminated });
+      if (argv.length > 0) {
+        out.push({
+          argv,
+          decodedArgv: alignedDecoded?.slice(start + 1, end),
+          unresolvedDecodedArgv: alignedUnresolved?.slice(start + 1, end),
+          dirRelative: /dir$/i.test(tokens[start]),
+          terminated,
+        });
+      }
     }
     i = end;
   }
@@ -3418,27 +3501,29 @@ function scopedDestructionReadingNeedsConsent(
       const deletes = tokens.some((token) => token === '-delete');
       const dynamicRoots = findHasDynamicRoots(tokens);
       let execMatchedRm = false;
-      const actions = findExecCommands(tokens, opts.budget);
+      const actions = findExecCommands(tokens, opts.budget, unwrapped.decodedTokens, unwrapped.unresolvedDecodedTokens);
       if (!actions) return true;
-      for (const { argv, dirRelative } of actions) {
-        const rmTargetsInExec = execCommandRmTargets(argv, depth + 1);
+      for (const { argv, decodedArgv, unresolvedDecodedArgv, dirRelative } of actions) {
         const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
-        if (rmTargetsInExec.some((target) => !isMatchedPathPlaceholder(target)
-          && destructiveTargetNeedsConsent(target, workspaceRoots, execScope))) return true;
-        if (rmTargetsInExec.some(isMatchedPathPlaceholder)) execMatchedRm = true;
-        const concreteRoots = hasMatchedPathPlaceholder(argv)
-          ? (dynamicRoots ? [UNPROVABLE_MATCH_ROOT] : findRoots)
-          : [null];
-        for (const root of concreteRoots) {
-          let innerArgv = argv;
-          if (root !== null) {
-            const sentinel = matchedPathSentinel(root, workspaceRoots, segmentOpts);
-            if (sentinel === null) return true;
-            innerArgv = argv.map((t) => substituteMatchedPath(t, sentinel));
+        for (const candidateArgv of decodedArgvVariants(argv, decodedArgv, unresolvedDecodedArgv)) {
+          const rmTargetsInExec = execCommandRmTargets(candidateArgv, depth + 1);
+          if (rmTargetsInExec.some((target) => !isMatchedPathPlaceholder(target)
+            && destructiveTargetNeedsConsent(target, workspaceRoots, execScope))) return true;
+          if (rmTargetsInExec.some(isMatchedPathPlaceholder)) execMatchedRm = true;
+          const concreteRoots = hasMatchedPathPlaceholder(candidateArgv)
+            ? (dynamicRoots ? [UNPROVABLE_MATCH_ROOT] : findRoots)
+            : [null];
+          for (const root of concreteRoots) {
+            let innerArgv = candidateArgv;
+            if (root !== null) {
+              const sentinel = matchedPathSentinel(root, workspaceRoots, segmentOpts);
+              if (sentinel === null) return true;
+              innerArgv = candidateArgv.map((t) => substituteMatchedPath(t, sentinel));
+            }
+            if (depth >= MAX_EXEC_REVIEW_DEPTH || scopedDestructionNeedsConsent(
+              shellQuoteArgvForReview(innerArgv), workspaceRoots, execScope, depth + 1,
+              scanPowerShellDotNet, seen)) return true;
           }
-          if (depth >= MAX_EXEC_REVIEW_DEPTH || scopedDestructionNeedsConsent(
-            shellQuoteArgvForReview(innerArgv), workspaceRoots, execScope, depth + 1,
-            scanPowerShellDotNet)) return true;
         }
       }
       if (deletes || execMatchedRm) {
@@ -3454,10 +3539,23 @@ function scopedDestructionReadingNeedsConsent(
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
         if (tokens.slice(1).some((token) => SHELL_EXECUTORS.has(executableName(token)))) return true;
-      } else if (nested.length > 0 && (depth >= MAX_EXEC_REVIEW_DEPTH || scopedDestructionNeedsConsent(
-        serializeArgvForReview(nested), workspaceRoots, segmentOpts, depth + 1,
-        scanPowerShellDotNet))) {
-        return true;
+      } else if (nested.length > 0) {
+        const nestedOffset = tokens.length - nested.length;
+        const variants = decodedArgvVariants(
+          nested,
+          unwrapped.decodedTokens?.slice(nestedOffset),
+          unwrapped.unresolvedDecodedTokens?.slice(nestedOffset),
+        );
+        if (depth >= MAX_EXEC_REVIEW_DEPTH || variants.some((candidate) => scopedDestructionNeedsConsent(
+          powerShellQuotes ? serializeArgvForReview(candidate) : shellQuoteArgvForReview(candidate),
+          workspaceRoots,
+          segmentOpts,
+          depth + 1,
+          scanPowerShellDotNet,
+          seen,
+        ))) {
+          return true;
+        }
       }
     }
     if (bin === 'parallel'
@@ -5517,15 +5615,35 @@ function shellReadingReadsDotenv(
     addNestedPayload(interpreterInlineCodePayload(tokens));
     addNestedPayload(shellSourceSelectorPayload(tokens));
     for (const body of substitutionBodies(segment)) addNestedPayload(body);
-    if (executableName(rawTokens[0] ?? '') === 'eval') addNestedPayload(rawTokens.slice(1).join(' '));
+    if (executableName(rawTokens[0] ?? '') === 'eval') {
+      for (const candidate of decodedArgvVariants(
+        rawTokens.slice(1),
+        tokenized.decoded?.slice(1),
+        tokenized.unresolvedDecoded?.slice(1),
+      )) {
+        addNestedPayload(candidate.join(' '));
+      }
+    }
     if (executableName(rawTokens[0] ?? '') === 'awk'
       && AWK_SCRIPT_EXECUTES_COMMANDS.test(rawTokens.slice(1).join(' '))) {
       addNestedPayload(rawTokens.slice(1).join(' '));
     }
     if (executableName(rawTokens[0] ?? '') === 'find') {
-      const actions = findExecCommands(rawTokens, opts.budget);
+      const actions = findExecCommands(rawTokens, opts.budget, tokenized.decoded, tokenized.unresolvedDecoded);
       if (!actions) return true;
-      for (const { argv } of actions) addNestedPayload(shellQuoteArgvForReview(argv));
+      for (const { argv, decodedArgv, unresolvedDecodedArgv } of actions) {
+        for (const candidate of decodedArgvVariants(argv, decodedArgv, unresolvedDecodedArgv)) {
+          addNestedPayload(shellQuoteArgvForReview(candidate));
+        }
+      }
+    } else if (bin === 'find') {
+      const actions = findExecCommands(tokens, opts.budget, unwrapped.decodedTokens, unwrapped.unresolvedDecodedTokens);
+      if (!actions) return true;
+      for (const { argv, decodedArgv, unresolvedDecodedArgv } of actions) {
+        for (const candidate of decodedArgvVariants(argv, decodedArgv, unresolvedDecodedArgv)) {
+          addNestedPayload(shellQuoteArgvForReview(candidate));
+        }
+      }
     }
     const hasGitInvocationText = /\bgit(?:\.exe)?(?:-credential[\w-]*)?\b/i.test(segment);
     const hasNestedGitInvocation = [...nestedCredentialPayloads]
@@ -7290,21 +7408,25 @@ function scanCatastrophicDeleteReading(
       const roots = findDeleteRoots(tokens);
       const deletes = tokens.includes('-delete');
       let execRecursiveRm = false;
-      const actions = findExecCommands(tokens, opts.budget);
+      const actions = findExecCommands(tokens, opts.budget, unwrapped.decodedTokens, unwrapped.unresolvedDecodedTokens);
       if (!actions) return REVIEW_LIMIT_REACHED;
-      for (const { argv, dirRelative } of actions) {
+      for (const { argv, decodedArgv, unresolvedDecodedArgv, dirRelative } of actions) {
         const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
-        const rmTargets = recursiveDeleteTargets(stripPrivilegeWrappers(argv));
-        for (const target of rmTargets) {
-          if (isMatchedPathPlaceholder(target)) {
-            execRecursiveRm = true;
-          } else {
-            const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, execScope);
-            if (hit) return hit;
+        for (const candidateArgv of decodedArgvVariants(argv, decodedArgv, unresolvedDecodedArgv)) {
+          const rmTargets = recursiveDeleteTargets(stripPrivilegeWrappers(candidateArgv));
+          for (const target of rmTargets) {
+            if (isMatchedPathPlaceholder(target)) {
+              execRecursiveRm = true;
+            } else {
+              const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, execScope);
+              if (hit) return hit;
+            }
           }
+          const innerHit = scanCatastrophicDeleteCommand(
+            shellQuoteArgvForReview(candidateArgv), workspaceRoots, execScope, depth + 1,
+          );
+          if (innerHit) return innerHit;
         }
-        const innerHit = scanCatastrophicDeleteCommand(shellQuoteArgvForReview(argv), workspaceRoots, execScope, depth + 1);
-        if (innerHit) return innerHit;
       }
       if (deletes || execRecursiveRm) {
         for (const root of roots) {
