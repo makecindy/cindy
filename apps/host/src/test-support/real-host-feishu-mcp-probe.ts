@@ -90,8 +90,9 @@ export async function runFeishuProbe(args: {
     interceptors: { request: { use(run: (config: { url?: string }) => unknown): number; eject(id: number): void } };
   };
   const redirect = http.interceptors.request.use(config => {
-    if (!config.url?.startsWith(FEISHU_ORIGIN)) throw new Error('unexpected Feishu origin');
-    config.url = fake.origin + config.url.slice(FEISHU_ORIGIN.length);
+    const target = new URL(config.url ?? '');
+    if (target.origin !== FEISHU_ORIGIN) throw new Error('unexpected Feishu origin');
+    config.url = fake.origin + target.pathname + target.search;
     return config;
   });
   const originalHost = im.scope.host!;
