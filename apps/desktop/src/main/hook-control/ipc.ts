@@ -14,7 +14,7 @@ import { captureChannelAccount } from '../im/shared/openChannelSession.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 
@@ -178,6 +178,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
 import { inspectOfficialHookSettings } from './store.js';
+import { officialAccountFingerprint } from './accountFingerprint.js';
 
 const log = createLogger('hook-control');
 
@@ -628,8 +629,7 @@ function broadcastTelegramBehavior(view: TelegramHookBehaviorState): void {
 function currentAccountFingerprint(): string | null {
   const userId = authManager.getCurrentUserId();
   if (!userId) return null;
-  const fingerprintSource = `${CURRENT_CINDY_REGION}\0${userId}`;
-  return createHash('sha256').update(fingerprintSource).digest('base64url').slice(0, 22);
+  return officialAccountFingerprint(CURRENT_CINDY_REGION, userId);
 }
 
 const officialBinding = createOfficialBindingControl({

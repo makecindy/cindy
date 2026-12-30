@@ -1,0 +1,50 @@
+import path from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { z } from 'zod';
+import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { deviceSharePrepareSchema, deviceSharePreparedSchema, type DeviceSharePrepare } from '../../shared/deviceShare.js';
+
+const metadata = deviceSharePreparedSchema.extend({
+  shareId: deviceSharePrepareSchema.shape.shareId,
+  clientId: deviceSharePrepareSchema.shape.clientId,
+  permissionMode: deviceSharePrepareSchema.shape.permissionMode,
+});
+const folder = 'device-share-workspaces';
+function fail(): never { throw new Error('DEVICE_SHARE_BINDING_UNAVAILABLE'); }
+function location(profile: string, id: string) {
+  const root = path.resolve(profile, folder);
+  return { root, localDir: path.join(root, id), file: path.join(root, id + '.json') };
+}
+
+export function prepareDeviceShareBinding(profile: string, raw: DeviceSharePrepare, remote: unknown) {
+  const input = deviceSharePrepareSchema.parse(raw);
+  const prepared = deviceSharePreparedSchema.parse(remote);
+  const { shareId, clientId, permissionMode } = input;
+  const { localDir, file, root } = location(profile, clientId);
+  const value = metadata.parse({ ...prepared, clientId, shareId, permissionMode });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (path.relative(path.join(realpathSync(profile), folder), realpathSync(root))) fail();
+  if (existsSync(file)) {
+    if (JSON.stringify(metadata.parse(JSON.parse(readFileSync(file, 'utf8')))) !== JSON.stringify(value)) fail();
+  } else {
+    if (existsSync(localDir)) fail();
+    atomicWriteFileSync(file, JSON.stringify(value), { durable: true });
+  }
+  mkdirSync(localDir, { recursive: true, mode: 0o700 });
+  if (path.relative(path.join(realpathSync(root), clientId), realpathSync(localDir))) fail();
+  return { ...prepared, localDir };
+}
+
+export function readDeviceShareBinding(profile: string, id: string, cwd?: string | null) {
+  const parts = cwd ? path.resolve(cwd).split(path.sep) : [];
+  const reserved = parts.some((part, index) => part.toLowerCase() === folder &&
+    (deviceSharePrepareSchema.shape.clientId.safeParse(parts[index + 1]).success ||
+      !path.relative(path.resolve(profile, folder), parts.slice(0, index + 1).join(path.sep))));
+  if (!deviceSharePrepareSchema.shape.clientId.safeParse(id).success) return reserved ? fail() : undefined;
+  const { localDir, file } = location(profile, id);
+  if (!existsSync(file)) return reserved ? fail() : undefined;
+  if (!cwd || path.relative(localDir, cwd) || path.relative(path.join(realpathSync(profile), folder, id), realpathSync(cwd))) fail();
+  const value = metadata.parse(JSON.parse(readFileSync(file, 'utf8')));
+  if (value.clientId !== id) fail();
+  return { ...value, localDir };
+}

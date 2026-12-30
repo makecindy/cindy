@@ -28,6 +28,12 @@ function freshDb(): GhostCardDb {
     const trimmed = stmt.trim();
     if (trimmed) raw.exec(trimmed);
   }
+  raw.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    INSERT INTO sessions VALUES ('s', NULL), ('other', NULL);
+    INSERT INTO messages VALUES ('s', 'a', 'assistant', 'done', 20, NULL), ('other', 'c', 'assistant', 'done', 30, NULL);
+  `);
   return drizzle(raw, { schema }) as unknown as GhostCardDb;
 }
 
@@ -53,6 +59,47 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
+  it('batches only declared task reviews and keeps the original owner on replacement and withdrawal', async () => {
+    setCurrentDbClient({ drizzle: db } as DbClient, 'owner');
+    const html = '<a data-ghost-task-pr="12:closed" data-ghost-link="https://review.example/12">Review</a>';
+    const query = { taskPrSessionIds: ['s', 'other'] };
+    await store.upsertGhostCard(row('a', { sessionId: 's', html }), db);
+    await store.upsertGhostCard(row('b', { sessionId: 'foreign', html }), db);
+    await store.upsertGhostCard(row('c', { sessionId: 'other', html: '<div data-cindy-superseded-by="a" hidden></div>' + html }), db);
+    await store.upsertGhostCard(row('a', { sessionId: 'other', ghostId: 'g2', html: html.replace('closed', 'merged') }), db);
+    expect(await store.listTaskPrCards(query)).toEqual({ taskPrs: [{
+      sessionId: 's', ghostId: 'g1', callId: 'a', updatedAt: 1000, number: 12, status: 'merged', url: 'https://review.example/12',
+    }] });
+    const pending = store.listTaskPrCards(query);
+    setCurrentDbClient({ drizzle: db } as DbClient, 'next');
+    expect(await pending).toEqual({ taskPrs: [] });
+    await store.upsertGhostCard(row('a', { sessionId: 's' }), db);
+    expect(await store.listTaskPrCards(query)).toEqual({ taskPrs: [] });
+    await expect(store.listTaskPrCards({ taskPrSessionIds: Array(101).fill('s') })).rejects.toThrow();
+  });
+
+  it('requires a visible root message or tool result in the same task even after later card updates', async () => {
+    setCurrentDbClient({ drizzle: db } as DbClient, 'owner');
+    const html = '<a data-ghost-task-pr="12:open" data-ghost-link="https://review.example/12">Review</a>';
+    for (const id of ['a', 'a::sp1', 'tool::sp2', 'missing', 'c']) {
+      await store.upsertGhostCard(row(id, { sessionId: 's', html }), db);
+    }
+    const raw = (db as unknown as { $client: Database.Database }).$client;
+    raw.exec(`
+      INSERT INTO messages VALUES ('s', 'result', 'tool_result', '{"xdt_card_id":"tool"}', 30, NULL);
+      INSERT INTO messages VALUES ('s', 'pasted', 'user', '{"xdt_card_id":"missing"}', 40, NULL);
+    `);
+    const ids = async () => (await store.listTaskPrCards({ taskPrSessionIds: ['s', 'other'] })).taskPrs.map(c => c.callId).sort();
+    expect(await ids()).toEqual(['a', 'a::sp1', 'tool::sp2']);
+    raw.exec("UPDATE messages SET rewind_at = 50 WHERE session_id = 's' AND client_id IN ('a', 'result')");
+    expect(await ids()).toEqual([]);
+    raw.exec("UPDATE messages SET rewind_at = NULL; UPDATE sessions SET cleared_at = 20 WHERE id = 's'");
+    expect(await ids()).toEqual(['tool::sp2']);
+    raw.exec("UPDATE sessions SET cleared_at = 30 WHERE id = 's'");
+    expect(await ids()).toEqual([]);
+    expect(await store.listGhostCardsBySession('s', db)).toHaveLength(5);
+  });
+
   it('reads recent shortcut cards in task order and forgets the marker when a card is replaced', async () => {
     const html = '<button data-ghost-action="preview" data-ghost-task-shortcut="globe">Preview</button>';
     for (const [callId, sessionId, updatedAt] of [['old', 's', 10], ['new', 's', 20], ['foreign', 'other', 30]] as const)

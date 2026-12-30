@@ -398,6 +398,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<unknown> => ipcRenderer.invoke('media:cache-for-session', params),
   readImageBytes: (params: { url: string }): Promise<{ base64: string; mimeType: string }> =>
     ipcRenderer.invoke('media:read-image-bytes', params),
+  readImagePreviewSize: (params: { url: string }): Promise<{ width: number; height: number }> =>
+    ipcRenderer.invoke('image-cache:preview-size', params),
   readCachedImageAsBase64: (
     params: { url: string },
   ): Promise<{ base64: string; mimeType: string }> =>
@@ -1004,6 +1006,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:session-background-tasks:stop', sessionId),
     deleteMessage: (sessionId: string, clientId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:message:delete', sessionId, clientId),
+    listActive: (): Promise<
+      Array<{
+        sessionId: string;
+        agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+        workDir: string;
+        capabilities: unknown;
+        isTurnRunning: boolean;
+      }>
+    > => ipcRenderer.invoke('maker:list-active'),
     resolveInteraction: (requestId: string, decision: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke('maker:resolve-interaction', requestId, decision),
     onTurnChangeSetUpdated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
