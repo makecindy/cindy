@@ -58,6 +58,8 @@ const OTP_LABEL =
   /(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i;
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|agree|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
+const ASCII_BOUNDED_LABEL = new RegExp(`${PRIMARY_LABEL.source}\\b`, 'i');
+const ALTERNATE_SIGN_IN_LABEL = /^(?:continue|sign ?in|log ?in|login) with\b/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
 const BARE_SEND_LABEL = /^(?:send|发送)$/i;
 const SEND_CODE_HELPER_LABEL =
@@ -548,7 +550,7 @@ function isInlineOtpSend(
   controlAreas?: ReadonlyMap<string, string>,
 ): boolean {
   const button = controls[index];
-  if (!isBareSendAction(button) || !run.length) return false;
+  if (button.kind !== 'button' || button.link || button.label !== '发送' || !run.length) return false;
   const { scoped: runInArea, hasContact, hasCodeField: hasOtp } = formContext(run, button, otpFieldIds, controlAreas);
   if (!runInArea.length || (!hasContact && !hasOtp)) return false;
   if (!hasOtp) {
@@ -570,13 +572,12 @@ function isInlineOtpSend(
   return false;
 }
 
-function isForeignNestedCjkButton(
+function isForeignNestedAddedAction(
   control: ScreenControl,
   fields: readonly ScreenControl[],
   controlAreas?: ReadonlyMap<string, string>,
 ): boolean {
-  return control.kind === 'button' && !!areaOf(control, controlAreas) &&
-    /^[\u4e00-\u9fff]/.test(control.label) &&
+  return isSubmitAction(control) && !ASCII_BOUNDED_LABEL.test(control.label) && !!areaOf(control, controlAreas) &&
     fields.some((field) => !sameWebArea(field, control, controlAreas));
 }
 
@@ -641,16 +642,20 @@ function primaryActionIndex(
     }
     const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
       isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
+    const fallback = find(lastInput, isCandidate);
+    const fallbackControl = fallback >= 0 ? controls[fallback] : undefined;
+    const skipsAlternate = lastAreaHasCode && fallbackControl?.kind === 'button' &&
+      ALTERNATE_SIGN_IN_LABEL.test(fallbackControl.label);
     const exactNext = find(lastInput, (control) =>
       isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-      (lastAreaHasCode || /[\u4e00-\u9fff]/.test(control.label)));
+      (/[\u4e00-\u9fff]/.test(control.label) ||
+        (!!fallbackControl && skipsAlternate && sameWebArea(control, fallbackControl, controlAreas))));
     if (exactNext >= 0) return exactNext;
-    const fallback = find(lastInput, isCandidate);
     if (fallback >= 0) return fallback;
     return find(lastField, (control) =>
       hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
   };
-  const attached = choose((control) => !isForeignNestedCjkButton(control, activeFields, controlAreas));
+  const attached = choose((control) => !isForeignNestedAddedAction(control, activeFields, controlAreas));
   return attached >= 0 ? attached : choose(() => true);
 }
 
@@ -672,7 +677,7 @@ function fieldsOutOfView(
     if (isOwnerField(control)) run.push(control);
     else if (
       isFormEndAction(control) &&
-      !isForeignNestedCjkButton(control, run, controlAreas) &&
+      !isForeignNestedAddedAction(control, run, controlAreas) &&
       !isInlineOtpSend(controls, i, run, undefined, controlAreas)
     ) finish();
   }
