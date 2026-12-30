@@ -655,7 +655,7 @@ describe('remote-agent personal and managed skill cache', () => {
       await cache.store('scope-fail', 'controller-fail', {
         personalFiles: [{ path: '.agents/skills/alpha/SKILL.md', data: Buffer.from('x').toString('base64') }],
       }).catch((error) => { caught = error; });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(caught).toBeDefined();
       expect(unhandled).toEqual([]);
     } finally {
