@@ -292,7 +292,7 @@ import {
 import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerMessageTooLargeError, AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -5447,6 +5447,33 @@ assertRouteCurrent();
     let pendingTurnStartPlanMode: boolean | null = null;
     let threadTouchedPlanMode = false;
     let planModeDefaultMarkerNeeded = false;
+    let planModeStateEpoch = 0;
+    type PlanModeDispatchSnapshot = {
+      touchedBefore: boolean;
+      defaultMarkerBefore: boolean;
+      epochAfter: number;
+    };
+    const notePlanModeTurnDispatched = (): PlanModeDispatchSnapshot => {
+      const touchedBefore = threadTouchedPlanMode;
+      const defaultMarkerBefore = planModeDefaultMarkerNeeded;
+      threadTouchedPlanMode = true;
+      planModeDefaultMarkerNeeded = true;
+      planModeStateEpoch += 1;
+      return { touchedBefore, defaultMarkerBefore, epochAfter: planModeStateEpoch };
+    };
+    const isUncertainPlanModeDispatchError = (error: unknown): boolean =>
+      error instanceof AppServerRequestTimeoutError
+      || error instanceof AppServerMessageTooLargeError
+      || (error instanceof Error && /\btimed?\s*out\b/i.test(error.message));
+    const rollbackPlanModeTurnDispatchOnDefiniteRejection = (
+      snapshot: PlanModeDispatchSnapshot | null,
+      error: unknown,
+    ): void => {
+      if (!snapshot || isUncertainPlanModeDispatchError(error)) return;
+      if (planModeStateEpoch !== snapshot.epochAfter) return;
+      threadTouchedPlanMode = snapshot.touchedBefore;
+      planModeDefaultMarkerNeeded = snapshot.defaultMarkerBefore;
+    };
     let proposedPlanText: string | null = null;
     const unattributedPlanCleanupTurnIds = new Set<string>();
     const unconfirmedStoppedPlanTurnIds = new Set<string>();
@@ -8218,6 +8245,7 @@ assertRouteCurrent();
         }
         threadTouchedPlanMode = true;
         planModeDefaultMarkerNeeded = true;
+        planModeStateEpoch += 1;
         assertCurrentHost('thread/resume MCP registration');
         registerRootCodexMcpContext();
         log.info('thread/resume ok', {
@@ -13275,7 +13303,10 @@ assertRouteCurrent();
           pendingWritableRootRevocationInterrupt = false;
           void interruptTurnForPermissionTighten(params.turn.id);
         }
-        if (!wasSameTurn) currentTurnPlanModeActive = pendingTurnStartPlanMode ?? planCycleActive;
+        if (!wasSameTurn) {
+          currentTurnPlanModeActive = pendingTurnStartPlanMode ?? planCycleActive;
+          if (currentTurnPlanModeActive) planModeStateEpoch += 1;
+        }
         terminalErroredTurnIds.delete(params.turn.id);
         beginCodexGenerationTurn(translatorRt, params.turn.id);
         log.debug('SDK ▶ turn start', {
@@ -14555,15 +14586,24 @@ assertRouteCurrent();
         activeTurnProviderId = mutableProviderId;
         const markTurnConfigAccepted = (): void => {
           threadMayHaveRollout = true;
+          if (mySendGen !== sendGeneration) {
+            if (turnParams.collaborationMode?.mode === 'plan') {
+              threadTouchedPlanMode = true;
+              planModeStateEpoch += 1;
+            }
+            return;
+          }
           if (turnParams.collaborationMode?.mode === 'plan') {
             threadTouchedPlanMode = true;
             planModeDefaultMarkerNeeded = true;
+            planModeStateEpoch += 1;
             return;
           }
           if (turnParams.collaborationMode?.mode === 'default') {
             threadTouchedPlanMode = true;
             if (turnParams.collaborationMode.settings.developer_instructions === null) {
               planModeDefaultMarkerNeeded = false;
+              planModeStateEpoch += 1;
             }
           }
         };
@@ -14739,8 +14779,10 @@ assertRouteCurrent();
             let rpcSettledOk = false;
             let retryResp: TurnStartResponse | undefined;
             let retryErr: unknown;
+            let retryPlanDispatch: PlanModeDispatchSnapshot | null = null;
             try {
               admission?.beforeDispatch();
+              if (turnStartsInPlanMode) retryPlanDispatch = notePlanModeTurnDispatched();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
@@ -14793,6 +14835,7 @@ assertRouteCurrent();
               handleTurnStartResp(resp, retryStartSeq);
               rpcSettledOk = true;
             } catch (e) {
+              rollbackPlanModeTurnDispatchOnDefiniteRejection(retryPlanDispatch, e);
               retryErr = e;
               throw e;
             } finally {
@@ -14864,8 +14907,10 @@ assertRouteCurrent();
         let hadActivePlanBeforeFinally = false;
         let initialStartTransportGen = transportDisconnectGeneration;
         let initialStartResp: TurnStartResponse | undefined;
+        let planDispatchSnapshot: PlanModeDispatchSnapshot | null = null;
         try {
           admission?.beforeDispatch();
+          if (turnStartsInPlanMode) planDispatchSnapshot = notePlanModeTurnDispatched();
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
             ...(admission && { beforeDispatch: admission.beforeDispatch }),
@@ -14969,7 +15014,10 @@ assertRouteCurrent();
               resetAcceptedUsageCursors('thread/resume after stale daemon');
               await reportExpectedRuntimeMcpAvailability();
               if (collaborationMode?.mode === 'default') {
-                planModeDefaultMarkerNeeded = true;
+                if (mySendGen === sendGeneration) {
+                  planModeDefaultMarkerNeeded = true;
+                  planModeStateEpoch += 1;
+                }
                 if (turnParams.collaborationMode?.mode === 'default') {
                   turnParams.collaborationMode.settings.developer_instructions = null;
                 }
@@ -14978,6 +15026,12 @@ assertRouteCurrent();
               publishModelRequestRetry();
               initialStartTransportGen = transportDisconnectGeneration;
               admission?.beforeDispatch();
+              if (
+                turnStartsInPlanMode
+                && (!planDispatchSnapshot || planModeStateEpoch !== planDispatchSnapshot.epochAfter)
+              ) {
+                planDispatchSnapshot = notePlanModeTurnDispatched();
+              }
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
                 ...(admission && { beforeDispatch: admission.beforeDispatch }),
@@ -15001,6 +15055,7 @@ assertRouteCurrent();
               initialStartSettledOk = true;
             } catch (retryErr) {
               if (isLocalAcceptBoundaryError(retryErr)) throw retryErr;
+              rollbackPlanModeTurnDispatchOnDefiniteRejection(planDispatchSnapshot, retryErr);
               log.error('thread/resume + retry turn/start failed', {
                 originalError: String(e),
                 retryError: String(retryErr),
@@ -15008,6 +15063,7 @@ assertRouteCurrent();
               finalErr = retryErr;
             }
           } else {
+            rollbackPlanModeTurnDispatchOnDefiniteRejection(planDispatchSnapshot, e);
             finalErr = e;
           }
         } finally {

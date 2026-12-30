@@ -39505,6 +39505,202 @@ describe('CodexAgent plan mode', () => {
     expect(await stopSession.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
     await stopSession.close();
   });
+
+  it('resets native collaborationMode to default on ordinary follow-up after pre-receipt plan failure and ignores late old-plan receipt', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-pre-receipt-terminal-error-default-reset',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const firstSend = handle.send({ type: 'user', content: 'first plan turn' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'ordinary follow-up before turn-1 receipt' });
+    const [, secondParams] = turnStartCalls(host)[1] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(secondParams.collaborationMode?.mode).toBe('default');
+    expect(secondParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await firstSend;
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'completed' } });
+
+    await handle.send({ type: 'user', content: 'second ordinary turn after late turn-1 receipt' });
+    const [, thirdParams] = turnStartCalls(host)[2] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(thirdParams.collaborationMode?.mode).toBe('default');
+    expect(thirdParams.collaborationMode?.settings?.developer_instructions).toBe('');
+
+    await handle.close();
+  });
+
+  it('resets native collaborationMode to default on ordinary follow-up after plan turn/start timeout', async () => {
+    const timedOutStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? timedOutStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-timeout-default-reset',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    const firstSend = handle.send({ type: 'user', content: 'timed out plan turn' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+    await firstSend;
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'ordinary follow-up after plan timeout' });
+    const [, followUpParams] = turnStartCalls(host)[1] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(followUpParams.collaborationMode?.mode).toBe('default');
+    expect(followUpParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+
+    await handle.close();
+  });
+
+  it('omits collaborationMode on ordinary turns after definite plan turn/start rejection or on non-plan threads, while preserving newer accepted plan state', async () => {
+    let rejectSeq = 0;
+    const rejectAgent = new CodexAgent(createDeps());
+    const rejectHost = installFakeHost(rejectAgent, (method) => {
+      if (method === Method.TurnStart) {
+        rejectSeq += 1;
+        if (rejectSeq === 1) {
+          return Promise.reject(
+            new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+          );
+        }
+        return { turn: { id: `turn-${rejectSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const rejectHandle = await rejectAgent.startSession({
+      sessionId: 'session-plan-definite-reject-no-collab-mode',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    await rejectHandle.send({ type: 'user', content: 'rejected plan turn' }, { planMode: true });
+    await rejectHandle.send({ type: 'user', content: 'ordinary turn after definite rejection' });
+    const [, afterRejectParams] = turnStartCalls(rejectHost)[1] as [
+      string,
+      { collaborationMode?: unknown },
+    ];
+    expect(afterRejectParams.collaborationMode).toBeUndefined();
+    await rejectHandle.close();
+
+    const plainAgent = new CodexAgent(createDeps());
+    const plainHost = installTurnHost(plainAgent);
+    const plainHandle = await plainAgent.startSession({
+      sessionId: 'session-never-used-plan-no-collab-mode',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    await plainHandle.send({ type: 'user', content: 'plain message 1' });
+    const [, plainParams] = turnStartCalls(plainHost)[0] as [
+      string,
+      { collaborationMode?: unknown },
+    ];
+    expect(plainParams.collaborationMode).toBeUndefined();
+    await plainHandle.close();
+
+    const firstRejected = deferred<{ turn: { id: string } }>();
+    let raceSeq = 0;
+    const raceAgent = new CodexAgent(createDeps());
+    const raceHost = installFakeHost(raceAgent, (method) => {
+      if (method === Method.TurnStart) {
+        raceSeq += 1;
+        return raceSeq === 1 ? firstRejected.promise : { turn: { id: `turn-${raceSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const raceHandle = await raceAgent.startSession({
+      sessionId: 'session-plan-late-reject-preserves-newer-plan',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const raceHandlers = raceHost.getThreadHandlers();
+    if (!raceHandlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const cancelledFirst = raceHandle.send(
+      { type: 'user', content: 'cancelled plan 1' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(raceHost)).toHaveLength(1);
+    });
+    ac.abort();
+
+    await raceHandle.send({ type: 'user', content: 'accepted plan 2' }, { planMode: true });
+    raceHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    raceHandlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'failed' } });
+
+    firstRejected.reject(
+      new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'stale rejected turn/start' }),
+    );
+    await cancelledFirst.catch(() => {});
+
+    await raceHandle.send({ type: 'user', content: 'ordinary after accepted plan 2 and stale rejection' });
+    const [, afterRaceParams] = turnStartCalls(raceHost)[2] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(afterRaceParams.collaborationMode?.mode).toBe('default');
+    expect(afterRaceParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+    await raceHandle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {
