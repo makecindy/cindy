@@ -709,6 +709,7 @@ interface ChatInputProps {
   queuePaused?: boolean;
   queueHoldPerMessage?: boolean;
   queueEditingClientId?: string | null;
+  queueEditSaving?: boolean;
   onQueueEditSubmit?: (
     clientId: string,
     content: SerializedComposerContent,
@@ -1043,6 +1044,7 @@ export function ChatInput({
   queuePaused = false,
   queueHoldPerMessage = false,
   queueEditingClientId = null,
+  queueEditSaving = false,
   onQueueEditSubmit,
   onQueueEditCancel,
   onQueueSteer,
@@ -2057,8 +2059,10 @@ export function ChatInput({
   });
   const { waiting: waitingForRemoteModels, start: waitForRemoteModels } = remoteModelSendWait;
   const [allowTypeDuringSend, setAllowTypeDuringSend] = useState(false);
-  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders && !waitingForRemoteModels;
-  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels;
+  const queueEditSaveInFlight = Boolean(queueEditingClientId && queueEditSaving);
+  const queueEditBusy = sendDispatchInFlight || queueEditSaveInFlight;
+  queueEditCancelAllowedRef.current = !queueEditBusy && !waitingForFolders && !waitingForRemoteModels;
+  const composerEditorLocked = disabled || queueEditBusy || waitingForFolders || waitingForRemoteModels;
   const composerMutationLockedRef = useRef(composerEditorLocked);
   composerMutationLockedRef.current = composerEditorLocked;
   useEffect(() => storageKey && localAttachmentPickerEnabled
@@ -10075,7 +10079,7 @@ export function ChatInput({
                       <button
                         type="button"
                         onClick={onQueueEditCancel}
-                        disabled={sendDispatchInFlight}
+                        disabled={queueEditBusy}
                         className={cn(
                           'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
                           'border border-[var(--border-default)] bg-[var(--composer-pill-bg)] text-[var(--composer-pill-icon)]',
