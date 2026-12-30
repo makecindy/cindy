@@ -651,3 +651,63 @@ test('Authorization wrapper and a background request share one refresh of the sa
   assert.ok(responses.every((response) => response.status !== 401));
   assert.equal(hostOAuth.oauthState(config), 'connected');
 });
+
+test('A cancelled authorization does not fail or discard the refresh a background request shares', async (context) => {
+  const t = lifoCleanup(context);
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-mcp-oauth-cancelled-refresh-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const fakeServer = createFakeOAuthMcpServer();
+  const origin = await fakeServer.start();
+  t.after(() => fakeServer.close());
+
+  const config: CustomMcpConfig = {
+    id: 'cancelledrefresh',
+    name: 'Shared Refresh',
+    transport: 'http',
+    url: `${origin}/mcp`,
+    headers: {},
+  };
+  const nowMs = 1_700_000_000_000;
+  seedDesktopOAuthFile(
+    profileDir,
+    OWNER_ID,
+    config,
+    desktopGrant(origin, 'desktop-access-1', 'desktop-refresh-1', nowMs - 60_000),
+  );
+  const hostOAuth = createHostCustomMcpOAuth({
+    ownerId: OWNER_ID,
+    credentials: await createDiskCredentials(profileDir),
+    readCustomMcpToken: () => null,
+    getCustomMcpServer: async (id) => (id === config.id ? config : null),
+    isCurrent: () => true,
+    assertCurrent: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+    now: () => nowMs,
+  });
+  t.after(() => hostOAuth.close());
+
+  const background = hostOAuth.oauthFor(config)!;
+  const authorizeCancel = new AbortController();
+  const authorizing = { ...background, refreshKey: background, signal: () => authorizeCancel.signal };
+  let releaseRefresh!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let resolveTokenHit!: () => void;
+  const tokenHit = new Promise<void>((resolve) => { resolveTokenHit = resolve; });
+  fakeServer.setRefreshGate(gate, () => resolveTokenHit());
+
+  const backgroundRequest = background.fetch(new URL(config.url), background, config.url);
+  await tokenHit;
+  const authorizingRequest = authorizing.fetch(new URL(config.url), authorizing, config.url);
+  authorizingRequest.catch(() => {});
+  authorizeCancel.abort(new Error('MCP_OAUTH_STOPPED'));
+  await assert.rejects(() => authorizingRequest, /MCP_OAUTH_STOPPED/);
+  releaseRefresh();
+  const response = await backgroundRequest;
+
+  assert.deepEqual(fakeServer.refreshCalls, ['desktop-refresh-1']);
+  assert.notEqual(response.status, 401);
+  assert.equal(hostOAuth.oauthState(config), 'connected');
+  assert.match(background.read(), /refreshed-refresh-/);
+});

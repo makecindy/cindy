@@ -20,7 +20,7 @@ export interface McpOAuth {
   markRelogin?(): void;
   signal?(): AbortSignal;
   assertCurrent?(): void;
-  refreshKey?: object;
+  refreshKey?: McpOAuth;
 }
 
 type Grant = {
@@ -221,17 +221,31 @@ async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant, si
   }
 }
 
+function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 function refreshOnce(server: URL, ports: McpOAuth, raw: string, grant: Grant, signal?: AbortSignal): Promise<void> {
   const owner = ports.refreshKey ?? ports;
   const existing = renewing.get(owner);
-  if (existing?.raw === raw) return existing.promise;
+  if (existing?.raw === raw) return waitFor(existing.promise, signal);
   const entry = { raw, promise: Promise.resolve() };
-  const promise = renew(server, ports, raw, grant, signal).finally(() => {
+  const promise = renew(server, owner, raw, grant, owner.signal?.()).finally(() => {
     if (renewing.get(owner) === entry) renewing.delete(owner);
   });
+  promise.catch(() => {});
   entry.promise = promise;
   renewing.set(owner, entry);
-  return promise;
+  return waitFor(promise, signal);
 }
 
 function sendAuthorized(
