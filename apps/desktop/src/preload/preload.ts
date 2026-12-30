@@ -1730,13 +1730,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getCard: (
       callId: string,
     ): Promise<{
-      card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
+      card: { callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number } | null;
     }> => ipcRenderer.invoke('ghosts:card:get', callId),
     taskArchiveStatus: (id: string) => ipcRenderer.invoke('ghosts:task-archive-status', id),
     listCardsBySession: (
       sessionId: string,
     ): Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
+      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
     }> => ipcRenderer.invoke('ghosts:card:list-by-session', sessionId),
     getRemoteCard: (
       deviceId: string,
@@ -4809,7 +4809,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openMediaWithDefaultApp: (params: { url: string }): Promise<void> =>
     ipcRenderer.invoke('media:open-with-default-app', params),
 
-  saveMediaAs: (params: { url: string }): Promise<{ canceled: boolean; savedPath?: string }> =>
+  saveMediaAs: (params: { url: string; exactPath?: boolean }): Promise<{ canceled: boolean; savedPath?: string }> =>
     ipcRenderer.invoke('media:save-as', params),
 
   cacheMediaForSession: (params: {
@@ -5277,7 +5277,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onChanged: fanOutProviderGroupChanged,
   },
   deviceLink: {
-    openWebPage: (target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }> =>
+    openWebPage: (target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<import('../shared/remoteWebPage').RemoteWebPage> =>
       ipcRenderer.invoke('device-link:web-page:open', target),
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
     cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>

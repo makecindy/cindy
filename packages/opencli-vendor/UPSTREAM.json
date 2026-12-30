@@ -319,6 +319,18 @@
     "clis/jimeng/generate.js": {
       "upstreamSha256": "08e36735b7abb79c5cf3a9d270befea2c06bc32634df95439c857a6d5c819f0f"
     },
+    "clis/binance/gainers.js": {
+      "upstreamSha256": "62e8b11269c753cbb14a12b4775cd69d279cfe70b4017d6636772515242710d3"
+    },
+    "clis/binance/losers.js": {
+      "upstreamSha256": "ee8f3646b33d04c74b4e6ce5a67880b0e4df2c1240345e42f671a2fbf0d43cda"
+    },
+    "clis/binance/ticker.js": {
+      "upstreamSha256": "49f5bed820556ea72cd347eed66a80618827015690f0d2ae5c30399ebd922f93"
+    },
+    "clis/binance/top.js": {
+      "upstreamSha256": "5cf132a38f8b13ee82a1684eb0364afd557cfdaea0bc206f5f3baeeb613d3b2c"
+    },
     "clis/eastmoney/northbound.js": {
       "upstreamSha256": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8"
     }
@@ -429,14 +441,14 @@
     "clis/bilibili/video.js": "a652cc631b695b729a826061ba0a3b7feed7719f294b6151745a14bab3505d5c",
     "clis/binance/asks.js": "e881cc998616958eb520c4e31549b99472bb0612799e1bd2bc1763c57398ea70",
     "clis/binance/depth.js": "1d638af9d76c92778bfc96d6d847cab96bd904a9493ad423e1d6ea5116a799cd",
-    "clis/binance/gainers.js": "62e8b11269c753cbb14a12b4775cd69d279cfe70b4017d6636772515242710d3",
+    "clis/binance/gainers.js": "5dfb9cdec24cfac671a21c99bbb704e576e7d6a724af7870733684aef585a087",
     "clis/binance/klines.js": "2e21366c29e2fcb305a261b1f0940ebe400b1970119c7bcbfc2533d1af3d8ec7",
-    "clis/binance/losers.js": "ee8f3646b33d04c74b4e6ce5a67880b0e4df2c1240345e42f671a2fbf0d43cda",
+    "clis/binance/losers.js": "3915eb5e0b6e6bcc0d62f6875df3644a8033d7e34cc2e8fde33e995753dcb3ba",
     "clis/binance/pairs.js": "52e7c1146284a0c2811934c68a14fb744780ea28afc52b5c14d2bf01bdcb6591",
     "clis/binance/price.js": "d814911340c374ac40058a0cc0edd8f70781f0c03e5c9be0d8efd6ed13d21e5e",
     "clis/binance/prices.js": "b958c04970675b5d97940f3dd02957c78b657c6a2bd8ed7e075e3beb9130720f",
-    "clis/binance/ticker.js": "49f5bed820556ea72cd347eed66a80618827015690f0d2ae5c30399ebd922f93",
-    "clis/binance/top.js": "5cf132a38f8b13ee82a1684eb0364afd557cfdaea0bc206f5f3baeeb613d3b2c",
+    "clis/binance/ticker.js": "ba618a8795e986839824b0352e3b26d1b9261bbab5f86ee23ecd2fb86e5c6916",
+    "clis/binance/top.js": "88306c1b930bb9c461a5ff7beeac20a3edf2de2986013f2844855fc48ad8a376",
     "clis/binance/trades.js": "390d8b58d32bac2c65e18d8abb696e636d9e34a4a1d05b95bd6ce47dab9eff83",
     "clis/bloomberg/businessweek.js": "395537c4a8d5aed1b186ffefacb1c79ea4d046fd9f867bcb970893572efe725b",
     "clis/bloomberg/crypto.js": "c986cba47a8614383b3a35619474407f74487f946a2f82a75510faaac525675d",
