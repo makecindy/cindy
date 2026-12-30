@@ -140,6 +140,28 @@ describe('OneshotModelPinPicker shared A adapter', () => {
     expect(onChange).toHaveBeenCalledWith(xdOption.id);
   });
 
+  it('keeps the same provider on this computer, another computer, and a share apart', async () => {
+    const remote = (agentDeviceId: string, group: string): OneshotPinOption => ({
+      ...options[0], id: `remote-cat:${encodeURIComponent(agentDeviceId)}:cat:openai:codex:gpt`, group,
+      providerId: 'openai', modelId: 'gpt', modelName: 'GPT', subscription: true,
+    });
+    const local: OneshotPinOption = { ...remote('unused', 'OpenAI'), id: 'cat:openai:codex:gpt' };
+    const mac = remote('dev-mac', 'OpenAI · Studio Mac');
+    const shared = remote('share:alpha', 'Team AI · Alice');
+    const onChange = vi.fn();
+    mount({ options: [local, mac, shared], value: shared.id, onChange, groupByProvider: true });
+    const providers = picker.providersOverride!;
+    expect(providers.map(provider => provider.name)).toEqual(['OpenAI', 'OpenAI · Studio Mac', 'Team AI · Alice']);
+    expect(new Set(providers.map(provider => provider.id)).size).toBe(3);
+    expect(providers.slice(1).map(provider => provider.logoKind)).toEqual(['openai', 'openai']);
+    expect(picker.currentProviderId).toBe(providers[2]!.id);
+    expect(picker.sourceDisconnected).toBe(false);
+    for (const [index, option] of [local, mac].entries()) {
+      expect(await picker.onUnifiedSelect!({ providerId: providers[index]!.id, modelId: 'gpt', engine: 'codex', fast: false, favoriteUid: null })).toBe(true);
+      expect(onChange).toHaveBeenLastCalledWith(option.id);
+    }
+  });
+
   it('preserves failure results, same-pin no-op, automatic clearing, and unknown-pin labels', async () => {
     const onChange = vi.fn(async () => false);
     const view = mount({ value: OPENROUTER_PIN, onChange });

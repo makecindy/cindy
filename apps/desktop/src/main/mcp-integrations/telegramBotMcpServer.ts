@@ -11,6 +11,7 @@ import { createLogger } from '../logger.js';
 import {
   readChannelToolScope,
   readTelegramReplyMediaScope,
+  type TelegramReplyMediaScope,
   type TelegramToolScope,
 } from '../im/shared/channelToolScope';
 
@@ -18,6 +19,15 @@ const log = createLogger('mcp/cindy_telegram_bot');
 
 export interface TelegramBotMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
+  captureScopeGuard?(
+    context: LiziMcpSessionContext,
+    scope: TelegramToolScope | TelegramReplyMediaScope,
+  ): () => void;
+  authorizeFile?(
+    context: LiziMcpSessionContext,
+    file: string,
+    operation: 'read' | 'write',
+  ): Promise<boolean>;
 }
 
 const HARD_BLOCKED_METHODS: ReadonlySet<string> = new Set([
@@ -61,6 +71,15 @@ function denied(error: string) {
   return result({ ok: false, errorCode: 'PERMISSION_DENIED', error }, true);
 }
 
+function stillCurrent(assertCurrent: () => void): boolean {
+  try {
+    assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function failure(err: unknown, method: string) {
   if (err instanceof TelegramApiError) {
     return result(
@@ -74,6 +93,13 @@ function failure(err: unknown, method: string) {
       },
       true,
     );
+  }
+  const structuredCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  if (/^[A-Z][A-Z0-9_]*$/.test(structuredCode)) {
+    return result({ ok: false, errorCode: structuredCode, error: structuredCode, method }, true);
   }
   const message = err instanceof Error ? err.message : String(err);
   if (/^[A-Z_]+(:\d+)?$/.test(message)) {
@@ -141,10 +167,12 @@ async function realPathWithinDir(workingDir: string | undefined, candidate: stri
   }
 }
 
-async function describeChat(scope: TelegramToolScope) {
+async function describeChat(scope: TelegramToolScope, assertCurrent: () => void) {
+  assertCurrent();
   const api = scope.im.getBotApi();
   if (!api) throw new Error('NOT_CONNECTED');
   const chat = await api.call<Record<string, unknown>>('getChat', { chat_id: scope.chatId });
+  assertCurrent();
   const payload: Record<string, unknown> = {
     ok: true,
     chat,
@@ -159,6 +187,7 @@ async function describeChat(scope: TelegramToolScope) {
         { chat_id: scope.chatId },
       ),
     ]);
+    assertCurrent();
     if (count.status === 'fulfilled') payload.member_count = count.value;
     if (admins.status === 'fulfilled') {
       payload.administrators = admins.value.map((a) => ({
@@ -230,16 +259,46 @@ const TELEGRAM_CALL_API_SCHEMA = z.object({
 export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_telegram_bot', version: '1.0.0' });
 
-  const scopeOf = (): TelegramToolScope | null => {
+  const captureScope = (): {
+    ctx: LiziMcpSessionContext;
+    scope: TelegramToolScope;
+    assertCurrent: () => void;
+  } | null => {
     const ctx = deps.getSessionContext();
     const scope = readChannelToolScope({
       sessionId: ctx.sessionId,
       sessionInstanceId: ctx.sessionInstanceId,
     });
-    return scope?.channel === 'telegram' && 'im' in scope ? scope : null;
+    if (!(scope?.channel === 'telegram' && 'im' in scope)) return null;
+    let hostGuard: (() => void) | undefined;
+    try {
+      scope.assertCurrent?.();
+      hostGuard = deps.captureScopeGuard?.(ctx, scope);
+    } catch {
+      return null;
+    }
+    const assertCurrent = () => {
+      if (
+        readChannelToolScope({
+          sessionId: ctx.sessionId,
+          sessionInstanceId: ctx.sessionInstanceId,
+        }) !== scope
+      ) {
+        throw new Error('TELEGRAM_SCOPE_EXPIRED');
+      }
+      scope.assertCurrent?.();
+      hostGuard?.();
+    };
+    try {
+      assertCurrent();
+    } catch {
+      return null;
+    }
+    return { ctx, scope, assertCurrent };
   };
 
-  const apiOf = (scope: TelegramToolScope) => {
+  const apiOf = (scope: TelegramToolScope, assertCurrent: () => void) => {
+    assertCurrent();
     const api = scope.im.getBotApi();
     if (!api) throw new Error('NOT_CONNECTED');
     return api;
@@ -252,19 +311,20 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_SEND_TEXT_SCHEMA,
     },
     async ({ text, parse_mode, reply_to_message_id, disable_notification }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       const reply = replyParams(scope, reply_to_message_id);
       if (reply === 'INVALID') return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       try {
-        const sent = await apiOf(scope).call<TgMessage>('sendMessage', {
+        const sent = await apiOf(scope, assertCurrent).call<TgMessage>('sendMessage', {
           ...scope.im.resolveSendTarget(scope.laneUserId),
           text,
           ...(parse_mode ? { parse_mode } : {}),
           ...(disable_notification ? { disable_notification: true } : {}),
           ...reply,
         });
-        echoOutbound(scope, text, sent);
+        if (stillCurrent(assertCurrent)) echoOutbound(scope, text, sent);
         return result(sentPayload(scope, sent));
       } catch (err) {
         return failure(err, 'sendMessage');
@@ -279,29 +339,98 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_SEND_MEDIA_SCHEMA,
     },
     async ({ kind, path: absPath, url, file_id, caption, reply_to_message_id }) => {
-      const scope = scopeOf();
-      const ctx = deps.getSessionContext();
-      const replyScope = !scope ? readTelegramReplyMediaScope(ctx) : null;
-      const target = scope ?? replyScope;
+      const captured = captureScope();
+      const ctx = captured?.ctx ?? deps.getSessionContext();
+      const replyScope = !captured ? readTelegramReplyMediaScope(ctx) : null;
+      const target = captured?.scope ?? replyScope;
       if (!target) return noScope();
+      let assertCurrent: () => void;
+      if (captured) {
+        assertCurrent = captured.assertCurrent;
+      } else {
+        let replyHostGuard: (() => void) | undefined;
+        try {
+          replyHostGuard = deps.captureScopeGuard?.(ctx, replyScope!);
+        } catch {
+          return noScope();
+        }
+        assertCurrent = () => {
+          if (readTelegramReplyMediaScope(ctx) !== replyScope) {
+            throw new Error('TELEGRAM_SCOPE_EXPIRED');
+          }
+          replyHostGuard?.();
+        };
+      }
+      try {
+        assertCurrent();
+      } catch {
+        return noScope();
+      }
       if (reply_to_message_id !== undefined && nativeMessageId(reply_to_message_id, '') === null) {
         return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       }
       let uploadPath = absPath;
+      let expectedFileIdentity: { realPath: string; dev: bigint; ino: bigint } | undefined;
       if (absPath) {
+        if (ctx.remoteHostId) {
+          return denied('远程会话不能发送控制端本机路径的文件。');
+        }
         if (!path.isAbsolute(absPath)) {
           return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
         }
-        if ((scope && !scope.requesterIsOwner) || replyScope?.requesterIsOwner === false) {
-          const real = await realPathWithinDir(deps.getSessionContext().workingDir, absPath);
-          if (!real) return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');
+        const nonOwner = captured ? !captured.scope.requesterIsOwner : replyScope?.requesterIsOwner !== true;
+        const within = await realPathWithinDir(ctx.workingDir, absPath);
+        if (within) {
+          uploadPath = within;
+          try {
+            const stat = await fs.stat(within, { bigint: true });
+            if (!stat.isFile()) return result({ ok: false, errorCode: 'FILE_ACCESS_DENIED', error: '文件不可用于发送' }, true);
+            expectedFileIdentity = { realPath: within, dev: stat.dev, ino: stat.ino };
+          } catch {
+            return result({ ok: false, errorCode: 'FILE_NOT_FOUND', error: '文件不可用于发送' }, true);
+          }
+        } else if (nonOwner) {
+          return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');
+        } else if (deps.authorizeFile) {
+          let real: string;
+          let preStat: { isFile(): boolean; dev: bigint; ino: bigint };
+          try {
+            real = await fs.realpath(absPath);
+            preStat = await fs.stat(real, { bigint: true });
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            return result(
+              {
+                ok: false,
+                errorCode: code === 'ENOENT' || code === 'ENOTDIR' ? 'FILE_NOT_FOUND' : 'FILE_ACCESS_DENIED',
+                error: '文件不可用于发送',
+              },
+              true,
+            );
+          }
+          if (!preStat.isFile()) {
+            return result({ ok: false, errorCode: 'FILE_ACCESS_DENIED', error: '文件不可用于发送' }, true);
+          }
+          try {
+            assertCurrent();
+          } catch (err) {
+            return failure(err, TELEGRAM_OUTBOUND_MEDIA[kind as keyof typeof TELEGRAM_OUTBOUND_MEDIA]?.method ?? 'sendMedia');
+          }
+          const allowed = await deps.authorizeFile(ctx, real, 'read');
+          if (!allowed) {
+            return denied('未获授权读取当前任务工作目录外的文件。');
+          }
           uploadPath = real;
+          expectedFileIdentity = { realPath: real, dev: preStat.dev, ino: preStat.ino };
         }
       }
       try {
+        assertCurrent();
         const sent = await target.im.sendMedia(target.laneUserId, {
           kind: kind as keyof typeof TELEGRAM_OUTBOUND_MEDIA,
+          assertCurrent,
           ...(uploadPath ? { absPath: uploadPath } : {}),
+          ...(expectedFileIdentity ? { expectedFileIdentity } : {}),
           ...(url ? { url } : {}),
           ...(file_id ? { fileId: file_id } : {}),
           ...(caption ? { caption } : {}),
@@ -321,15 +450,16 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_SEND_POLL_SCHEMA,
     },
     async ({ question, options, is_anonymous, allows_multiple_answers, type, correct_option_id, reply_to_message_id }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       const reply = replyParams(scope, reply_to_message_id);
       if (reply === 'INVALID') return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       if (type === 'quiz' && correct_option_id === undefined) {
         return result({ ok: false, errorCode: 'INVALID_PARAMS', error: 'quiz 必须给 correct_option_id' }, true);
       }
       try {
-        const sent = await apiOf(scope).call<TgMessage>('sendPoll', {
+        const sent = await apiOf(scope, assertCurrent).call<TgMessage>('sendPoll', {
           ...scope.im.resolveSendTarget(scope.laneUserId),
           question,
           options: options.map((text) => ({ text })),
@@ -339,7 +469,9 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           ...(correct_option_id !== undefined ? { correct_option_id } : {}),
           ...reply,
         });
-        echoOutbound(scope, `[投票] ${question}\n${options.map((o) => `• ${o}`).join('\n')}`, sent);
+        if (stillCurrent(assertCurrent)) {
+          echoOutbound(scope, `[投票] ${question}\n${options.map((o) => `• ${o}`).join('\n')}`, sent);
+        }
         return result(sentPayload(scope, sent));
       } catch (err) {
         return failure(err, 'sendPoll');
@@ -354,13 +486,14 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_SET_REACTION_SCHEMA,
     },
     async ({ emoji, message_id, is_big }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       const target = nativeMessageId(message_id, scope.triggerMessageId);
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       const value = emoji?.trim() ?? '';
       try {
-        await apiOf(scope).call('setMessageReaction', {
+        await apiOf(scope, assertCurrent).call('setMessageReaction', {
           chat_id: scope.chatId,
           message_id: target,
           reaction: value ? [{ type: 'emoji', emoji: value }] : [],
@@ -380,12 +513,49 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_DOWNLOAD_FILE_SCHEMA,
     },
     async ({ file_id, file_name }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
-      const workingDir = deps.getSessionContext().workingDir;
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { ctx, scope, assertCurrent } = captured;
+      if (ctx.remoteHostId) {
+        return denied('远程会话不能把文件下载到控制端本机目录。');
+      }
+      const workingDir = ctx.workingDir;
       if (!workingDir) return result({ ok: false, errorCode: 'NO_WORKING_DIR' }, true);
+      if (file_name !== undefined) {
+        const trimmedName = file_name.trim();
+        if (!trimmedName || trimmedName === '.' || trimmedName === '..' || /[/\\]/.test(trimmedName)) {
+          return result({ ok: false, errorCode: 'INVALID_ARGS', error: 'file_name 不能包含路径分隔符或相对路径。' }, true);
+        }
+      }
+      let destDir: string;
+      let workDirReal: string;
       try {
-        const saved = await scope.im.downloadFile(file_id, path.join(workingDir, DOWNLOAD_SUBDIR), file_name);
+        workDirReal = await fs.realpath(workingDir);
+        const candidateDest = path.join(workDirReal, DOWNLOAD_SUBDIR);
+        try {
+          const destLstat = await fs.lstat(candidateDest, { bigint: true });
+          if (destLstat.isSymbolicLink() || !destLstat.isDirectory()) {
+            return denied('下载目录不是有效的任务子目录，拒绝落盘。');
+          }
+          const destReal = await fs.realpath(candidateDest);
+          if (!withinDir(workDirReal, destReal)) {
+            return denied('下载目录超出当前任务工作目录，拒绝落盘。');
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+            return denied('无法校验下载目录，拒绝落盘。');
+          }
+        }
+        destDir = candidateDest;
+      } catch {
+        return result({ ok: false, errorCode: 'NO_WORKING_DIR' }, true);
+      }
+      try {
+        assertCurrent();
+        const saved = await scope.im.downloadFile(file_id, destDir, file_name, {
+          assertCurrent,
+          allowedRootDir: workDirReal,
+        });
         return result({ ok: true, absPath: saved.absPath, fileName: saved.fileName, size: saved.size });
       } catch (err) {
         return failure(err, 'getFile');
@@ -401,10 +571,10 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
     async () => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
       try {
-        return result(await describeChat(scope));
+        return result(await describeChat(captured.scope, captured.assertCurrent));
       } catch (err) {
         return failure(err, 'getChat');
       }
@@ -418,14 +588,15 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_PIN_MESSAGE_SCHEMA,
     },
     async ({ message_id, unpin, disable_notification }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       if (!scope.requesterIsOwner) return denied('置顶 / 取消置顶需要绑定用户本人触发的轮次。');
       const target = nativeMessageId(message_id, scope.triggerMessageId);
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       const method = unpin ? 'unpinChatMessage' : 'pinChatMessage';
       try {
-        await apiOf(scope).call(method, {
+        await apiOf(scope, assertCurrent).call(method, {
           chat_id: scope.chatId,
           message_id: target,
           ...(!unpin && disable_notification ? { disable_notification: true } : {}),
@@ -444,13 +615,14 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_DELETE_MESSAGE_SCHEMA,
     },
     async ({ message_id }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       if (!scope.requesterIsOwner) return denied('删除消息需要绑定用户本人触发的轮次。');
       const target = nativeMessageId(message_id, '');
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       try {
-        await apiOf(scope).call('deleteMessage', { chat_id: scope.chatId, message_id: target });
+        await apiOf(scope, assertCurrent).call('deleteMessage', { chat_id: scope.chatId, message_id: target });
         return result({ ok: true, message_id: target, deleted: true });
       } catch (err) {
         return failure(err, 'deleteMessage');
@@ -465,8 +637,9 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       inputSchema: TELEGRAM_CALL_API_SCHEMA,
     },
     async ({ method, params }) => {
-      const scope = scopeOf();
-      if (!scope) return noScope();
+      const captured = captureScope();
+      if (!captured) return noScope();
+      const { scope, assertCurrent } = captured;
       if (HARD_BLOCKED_METHODS.has(method)) {
         return denied(`${method} 会干扰 bot 自身的连接, 不开放。`);
       }
@@ -482,17 +655,27 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           return denied(`${key} 只能是当前对话(${scope.chatId}); 要操作别的 chat 请在私聊里由绑定用户发起。`);
         }
       }
+      if (scope.threadId && !scope.requesterIsOwner && /^(send|copy|forward)[A-Z]/.test(method)) {
+        if (input.message_thread_id !== undefined && String(input.message_thread_id) !== scope.threadId) {
+          return denied(`message_thread_id 只能是当前话题(${scope.threadId})。`);
+        }
+        input.message_thread_id = Number(scope.threadId);
+      }
       if (input.chat_id === undefined && method !== 'getMe' && !/^(get|set|delete)My[A-Z]/.test(method)) {
         const target = scope.im.resolveSendTarget(scope.laneUserId);
         input.chat_id = target.chat_id;
-        if (target.message_thread_id !== undefined && /^(send|copy|forward)[A-Z]/.test(method)) {
+        if (
+          target.message_thread_id !== undefined
+          && input.message_thread_id === undefined
+          && /^(send|copy|forward)[A-Z]/.test(method)
+        ) {
           input.message_thread_id = target.message_thread_id;
         }
       }
       try {
-        const api = apiOf(scope);
+        const api = apiOf(scope, assertCurrent);
         const value = await api.call<unknown>(method, input);
-        if (/^(send|copy|forward)[A-Z]/.test(method) && String(input.chat_id) === scope.chatId) {
+        if (stillCurrent(assertCurrent) && /^(send|copy|forward)[A-Z]/.test(method) && String(input.chat_id) === scope.chatId) {
           const text = typeof input.text === 'string' ? input.text : typeof input.caption === 'string' ? input.caption : `[${method}]`;
           if (Array.isArray(value)) {
             for (const item of value) echoOutbound(scope, text, item);
