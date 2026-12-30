@@ -77,10 +77,12 @@ interface MacImportantCapacityNative {
 
 let macImportantCapacityNative: MacImportantCapacityNative | null | undefined;
 let macImportantCapacityNativePath: string | null | undefined;
+let macImportantCapacityQueryWarned = false;
 
-export function configureMacImportantCapacityNativePath(next: string | null): void {
+export function configureMacImportantCapacityNativePath(next: string | null | undefined): void {
   macImportantCapacityNativePath = next;
   macImportantCapacityNative = undefined;
+  macImportantCapacityQueryWarned = false;
 }
 
 function macNativeErrorCode(error: unknown): string | null {
@@ -111,7 +113,6 @@ function macNativeFailureReason(error: unknown, modulePath?: string): string {
 }
 
 function readMacImportantCapacity(pathname: string): number | null {
-  if (process.platform !== 'darwin') return null;
   if (macImportantCapacityNative === undefined) {
     const modulePath = macImportantCapacityNativePath !== undefined
       ? macImportantCapacityNativePath
@@ -147,11 +148,13 @@ function readMacImportantCapacity(pathname: string): number | null {
   try {
     return macImportantCapacityNative?.volumeAvailableCapacityForImportantUsage(pathname) ?? null;
   } catch (error) {
-    macImportantCapacityNative = null;
-    log.warn('macOS disk-space native module fallback', {
-      stage: 'invoke',
-      reason: macNativeFailureReason(error),
-    });
+    if (!macImportantCapacityQueryWarned) {
+      macImportantCapacityQueryWarned = true;
+      log.warn('macOS disk-space native module fallback', {
+        stage: 'invoke',
+        reason: macNativeFailureReason(error),
+      });
+    }
     return null;
   }
 }
