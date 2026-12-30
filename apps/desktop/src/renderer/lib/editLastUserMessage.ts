@@ -2,6 +2,7 @@ import { ApiError } from '@/lib/httpClient';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { rewindCommit as rewindCommitService } from '@/lib/sessionService';
 import { listMessagesFor } from '@/lib/makerTransport';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import {
@@ -234,6 +235,7 @@ export async function commitEditAndResend(
   const attachments = buildRewindDraftAttachments({
     images,
     files: opts.files,
+    deviceId: getStickySessionDeviceId(opts.sessionId),
   });
   if (!opts.text.trim() && attachments.length === 0) {
     throw new Error('edit-last-message: refusing to resend empty message');

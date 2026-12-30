@@ -35,6 +35,7 @@ export interface DesktopRemoteOutboxAttachment {
   annotationCrop?: unknown;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
+  sourceDeviceId?: string;
   remoteTargetDeviceId?: string;
   remoteMediaUrl?: string;
   remoteStagedPath?: string;
@@ -190,6 +191,7 @@ function sanitizeAttachment(raw: unknown): DesktopRemoteOutboxAttachment | null 
     ...(isRecord(raw.annotationCrop) ? { annotationCrop: raw.annotationCrop } : {}),
     ...(raw.cacheUrlShared === true ? { cacheUrlShared: true } : {}),
     ...(raw.stagedPathShared === true ? { stagedPathShared: true } : {}),
+    ...(typeof raw.sourceDeviceId === 'string' ? { sourceDeviceId: raw.sourceDeviceId } : {}),
     ...(typeof raw.remoteTargetDeviceId === 'string'
       ? { remoteTargetDeviceId: raw.remoteTargetDeviceId }
       : {}),

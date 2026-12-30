@@ -79,6 +79,12 @@ export function isRemoteMaterializationValid(
   return true;
 }
 
+export function isAvailableOnTarget(file: AttachedFile, targetRemoteDeviceId?: string | null): boolean {
+  if (isRemoteMaterializationValid(file, targetRemoteDeviceId)) return true;
+  return Boolean(targetRemoteDeviceId) && file.sourceDeviceId === targetRemoteDeviceId &&
+    (file.annotated === true || !file.annotationStrokes?.length);
+}
+
 function fallsBackToLocalImagePath(file: SerializedAttachedFile): boolean {
   return getAgentInputAttachmentBlockType(file.category, file.ext) === 'image' &&
     !/^(?:xdt-image|cindy-media):\/\//.test(file.url ?? '') &&
@@ -116,7 +122,7 @@ export function serializeAttachedFiles(
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
     const deviceId = file.category === 'image' ? imageTargetRemoteDeviceId : targetRemoteDeviceId;
-    const materializedOnTarget = isRemoteMaterializationValid(file, deviceId);
+    const materializedOnTarget = isAvailableOnTarget(file, deviceId);
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)

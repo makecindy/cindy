@@ -250,6 +250,16 @@ describe('buildClaudeUnsentDraft', () => {
     expect(text.indexOf('first')).toBeLessThan(text.indexOf('second'));
     expect(text).toContain('line two');
     expect(draft.attachments).toMatchObject([{ name: 'notes.txt', path: '/work/notes.txt' }]);
+    expect(draft.attachments[0]).not.toHaveProperty('sourceDeviceId');
+  });
+
+  it('remembers which computer holds the attachments, except for a message that never left this one', () => {
+    const files = [{ name: 'notes.txt', path: '/work/notes.txt' }];
+    const { attachments } = buildClaudeUnsentDraft([
+      chat('u1', 'user', 'sent', { files }),
+      chat('u2', 'user', 'held back', { files, blockedByGhost: { ghostId: 'plugin' } as never }),
+    ], 'computer-b');
+    expect(attachments.map((file) => file.sourceDeviceId)).toEqual(['computer-b', undefined]);
   });
 
   it('restores quoted messages and pasted text from every unsent message', () => {

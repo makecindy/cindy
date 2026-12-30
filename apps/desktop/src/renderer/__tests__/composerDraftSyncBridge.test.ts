@@ -2132,6 +2132,19 @@ describe('composerDraftSyncBridge', () => {
     expect(burnedSerialized?.[0]?.remoteMaterializedOnTarget).toBeUndefined();
   });
 
+  it('does not upload an attachment that the other computer already holds', async () => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const file: AttachedFile = {
+      id: 'restored', name: 'report.pdf', path: '/stored-there/report.pdf', ext: '.pdf', size: 0,
+      category: 'pdf', mimeType: 'application/pdf', stagedPathShared: true, sourceDeviceId: 'mac-mini',
+    };
+    const added = () => remoteInvoke.mock.calls.flatMap(([, , args]) =>
+      (args as ComposerDraftMutation[] | undefined)?.flatMap((mutation) => mutation.op === 'addAttachment' ? [mutation.attachment.id] : []) ?? []);
+    await bridge.syncAttachmentDiff('remote-sess-restored', [file, { ...file, id: 'elsewhere', sourceDeviceId: 'another-computer' }]);
+    await vi.waitFor(() => expect(added()).toEqual(['elsewhere']));
+  });
+
   it('rejects stale hydrate response older than an already applied push revision', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());

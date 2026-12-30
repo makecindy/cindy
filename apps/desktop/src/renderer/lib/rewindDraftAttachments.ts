@@ -71,8 +71,10 @@ function fileAttachmentFromRef(file: FileRef): AttachedFile | null {
 export function buildRewindDraftAttachments(input: {
   images?: readonly RewindDraftImage[];
   files?: readonly FileRef[];
+  deviceId?: string;
 }): AttachedFile[] {
   const attachments: AttachedFile[] = [];
+  const source = input.deviceId ? { sourceDeviceId: input.deviceId } : {};
 
   for (const image of input.images ?? []) {
     const name = imageName(image, attachments.length);
@@ -86,6 +88,7 @@ export function buildRewindDraftAttachments(input: {
       category: 'image' as const,
       mimeType: image.mimeType,
       originalName: name,
+      ...('url' in image ? source : {}),
     };
 
     if ('url' in image && image.annotationSourceUrl && image.annotationStrokes?.length) {
@@ -112,7 +115,7 @@ export function buildRewindDraftAttachments(input: {
 
   for (const file of input.files ?? []) {
     const attachment = fileAttachmentFromRef(file);
-    if (attachment) attachments.push(attachment);
+    if (attachment) attachments.push({ ...attachment, ...source });
   }
 
   return attachments;

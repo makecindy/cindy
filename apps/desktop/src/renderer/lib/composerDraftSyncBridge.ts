@@ -44,7 +44,7 @@ import {
 } from '@/lib/composerListDocument';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
-import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
+import { isAvailableOnTarget, isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
@@ -284,7 +284,7 @@ function toHostAttachmentInput(
   const category = toDraftAttachmentCategory(file.category);
   if (target.kind === 'remote') {
     if (!shouldPreuploadComposerDraftAttachment(category, file.size)) return null;
-    if (isRemoteMaterializationValid(file, target.deviceId)) {
+    if (isAvailableOnTarget(file, target.deviceId)) {
       return null;
     }
   }

@@ -84,7 +84,10 @@ export function useClaudeSessionOwnerRecovery({
     () => (active && copySupported ? findClaudeUnsentTurn(messages) : null),
     [active, copySupported, messages],
   );
-  const draft = useMemo(() => buildClaudeUnsentDraft(unsentTurn?.unsent ?? []), [unsentTurn]);
+  const draft = useMemo(
+    () => buildClaudeUnsentDraft(unsentTurn?.unsent ?? [], taskDeviceId ?? undefined),
+    [unsentTurn, taskDeviceId],
+  );
   const confirmation = useMemo(() => ({
     title: t('chat.errorBanner.claudeSessionOwnerCopyConfirmTitle'),
     description: t('chat.errorBanner.claudeSessionOwnerCopyConfirmDescription'),

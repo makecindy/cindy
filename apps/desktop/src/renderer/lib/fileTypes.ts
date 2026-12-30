@@ -56,6 +56,7 @@ export interface AttachedFile {
   annotationCrop?: AnnotationRegion;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
+  sourceDeviceId?: string;
   remoteTargetDeviceId?: string;
   remoteMediaUrl?: string;
   remoteStagedPath?: string;

@@ -1002,7 +1002,9 @@ export function UserMessage({
       const probe = rewindSourceProbeRef.current;
       rewindSourceProbeRef.current = null;
       const draftImages = probe && probe.images === images ? probe.imagesForDraft() : images;
-      const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files });
+      const draftAttachments = buildRewindDraftAttachments({
+        images: draftImages, files, deviceId: getStickySessionDeviceId(sessionId),
+      });
       if (draftText || draftAttachments.length > 0) {
         clearComposerVoiceDictation(sessionId);
         saveComposerDraft(sessionId, {
