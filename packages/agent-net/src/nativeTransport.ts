@@ -600,13 +600,15 @@ export class NativeTransport implements Transport {
     void this.call({ op: 'relayStalled', ...(peerId ? { peer: peerId } : {}) }).catch(() => undefined);
     this.wake();
   }
-  networkChanged(options?: NetworkChangedOptions): void {
-    if (this.closed || !this.enhanced) return;
-    const resetWebRtcBackoff = options?.resetWebRtcBackoff !== false;
-    if (resetWebRtcBackoff) {
+  private notifyWebRtcNetworkChange(resetBackoff: boolean): void {
+    if (resetBackoff) {
       for (const channel of this.channels.values()) channel.markNetworkReset();
     }
-    this.webrtcOverlay?.networkChanged({ resetBackoff: resetWebRtcBackoff });
+    this.webrtcOverlay?.networkChanged({ resetBackoff });
+  }
+  networkChanged(options?: NetworkChangedOptions): void {
+    if (this.closed || !this.enhanced) return;
+    this.notifyWebRtcNetworkChange(options?.resetWebRtcBackoff !== false);
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -653,7 +655,7 @@ export class NativeTransport implements Transport {
         const unique = [...new Set(addresses.map(interfaceAddressKey))];
         this.lastNonemptyLocalAddresses = unique;
         if (previous.length > 0 && (unique.length !== previous.length || unique.some(address => !previous.includes(address)))) {
-          this.webrtcOverlay?.networkChanged();
+          this.notifyWebRtcNetworkChange(true);
         }
       }
       const changed = !sameLocalAddresses(this.localAddresses, addresses);

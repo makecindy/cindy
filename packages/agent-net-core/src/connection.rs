@@ -614,7 +614,7 @@ impl Connection {
         if self.dead || data.is_empty() {
             return 0;
         }
-        let was_runnable = self.next_stream().is_some();
+        let was_runnable = self.has_runnable_payload();
         if !self.has_unacked_data() {
             self.last_heard = now_us;
         }
@@ -662,7 +662,7 @@ impl Connection {
     }
 
     fn reset_stall_clock_on_runnable_transition(&mut self, now_us: u64, was_runnable: bool) {
-        if !was_runnable && self.next_stream().is_some() {
+        if !was_runnable && self.has_runnable_payload() {
             self.reset_stall_clock_when_work_starts(now_us);
         }
     }
@@ -686,7 +686,7 @@ impl Connection {
         for state in self.send_streams.values() {
             queued[state.priority.value() as usize] += state.pending.len() + state.unacked;
         }
-        let transport_waiting = self.has_capped_in_flight() || self.next_stream().is_some();
+        let transport_waiting = self.has_capped_in_flight() || self.has_runnable_payload();
         let stalled_us = if transport_waiting { now_us.saturating_sub(self.progress_at) } else { 0 };
         SendProgress { queued, stalled_us }
     }
@@ -1154,7 +1154,7 @@ impl Connection {
                     self.grant_all = true;
                 }
                 Frame::Credit { stream, end } => {
-                    let was_runnable = self.next_stream().is_some();
+                    let was_runnable = self.has_runnable_payload();
                     let mut runnable = false;
                     if let Some(state) = self.send_streams.get_mut(&stream) {
                         let credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
@@ -1722,13 +1722,21 @@ impl Connection {
         self.send_streams.iter().any(|(&id, stream)| stream.has_data() && !self.peer_allows(id, stream))
     }
 
+    fn has_runnable_payload(&self) -> bool {
+        self.pick_stream(|stream| !stream.pending.is_empty()).is_some()
+    }
+
     fn next_stream(&self) -> Option<u32> {
+        self.pick_stream(SendStream::has_data)
+    }
+
+    fn pick_stream(&self, has_work: impl Fn(&SendStream) -> bool) -> Option<u32> {
         let window = self.send_window_now() as u64;
         let room = (self.snd_una + window).saturating_sub(self.snd_sent);
         let reserve = if self.mixed_traffic { (window / INTERACTIVE_WINDOW_RESERVE).max(1) } else { 0 };
         self.scheduler.pick(&self.send_streams, |id, stream| {
             let allowed = if stream.priority.is_urgent() { room > 0 } else { room > reserve };
-            allowed && stream.has_data() && self.peer_allows(id, stream)
+            allowed && has_work(stream) && self.peer_allows(id, stream)
         })
     }
 
@@ -1751,7 +1759,7 @@ impl Connection {
         if size > room {
             return None;
         }
-        if count == 0 && (!self.bytes_waiting() || (fin && !self.has_capped_in_flight())) {
+        if count == 0 && fin && !self.has_runnable_payload() {
             self.reset_stall_clock_when_work_starts(now_us);
         }
         let mut data = self.take_buffer();
@@ -2388,10 +2396,15 @@ mod tests {
         assert_eq!(connection.send_stream(0, blocked, b"flow controlled"), 15);
         assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
 
-        let runnable = connection.open_stream(Priority::Normal).expect("runnable stream");
-        assert_eq!(connection.send_stream(8_910_000, runnable, b"fresh data"), 10);
-        assert!(connection.next_stream().is_some());
+        let fin = connection.open_stream(Priority::Normal).expect("fin-only stream");
+        assert!(connection.finish_stream(fin));
         assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+        let runnable = connection.open_stream(Priority::Interactive).expect("runnable stream");
+        assert_eq!(connection.send_stream(8_910_000, runnable, b"fresh data"), 10);
+        assert_eq!(connection.next_stream(), Some(runnable));
+        assert_eq!(connection.send_progress(8_910_000).stalled_us, 0);
+        assert!(connection.poll_transmit(8_920_000, &mut [0; 1500]).is_some());
+        assert!(connection.send_streams[&fin].fin_sent);
         assert_eq!(connection.send_progress(8_920_000).stalled_us, 10_000);
 
         let mut stalled = Connection::new(Config::default(), 0);

@@ -290,10 +290,11 @@ it('keeps WebRTC backoff on native recovery hints until the local addresses chan
   }
 });
 
-it('clears the network-reset grace bypass on the first successful UDP observation', async () => {
+it.each(['explicit', 'address change'] as const)('consumes the UDP grace bypass once after a full reset via %s', async mode => {
   vi.useFakeTimers();
   const local = generateIdentity('phone'), remote = generateIdentity('desktop');
   const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let addresses = ['192.0.2.1'];
   let directUdp = true;
   const pathState = () => ({ id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
     remoteKey: remote.transportKey, events: [], data: [], rttUs: 5_000, sent: 0, received: 0, rotations: 0,
@@ -324,7 +325,7 @@ it('clears the network-reset grace bypass on the first successful UDP observatio
       onIncoming: (incoming) => { channel = incoming; },
       webrtcRole: 'initiator',
       webrtcRuntime: runtime,
-    });
+    }, async () => addresses);
     await vi.advanceTimersByTimeAsync(20);
     expect(channel).toBeDefined();
     const nativeChannel = channel as unknown as {
@@ -342,7 +343,9 @@ it('clears the network-reset grace bypass on the first successful UDP observatio
     transport.webrtcOverlay!.onControl(remote.deviceId,
       { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] }, port);
 
-    transport.networkChanged();
+    if (mode === 'address change') addresses = ['192.0.2.2'];
+    transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
+    await Promise.resolve();
     directUdp = true;
     nativeChannel.receive(pathState() as never);
     directUdp = false;
@@ -354,7 +357,9 @@ it('clears the network-reset grace bypass on the first successful UDP observatio
 
     directUdp = true;
     nativeChannel.receive(pathState() as never);
-    transport.networkChanged();
+    if (mode === 'address change') addresses = ['192.0.2.3'];
+    transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
+    await Promise.resolve();
     directUdp = false;
     nativeChannel.receive(pathState() as never);
     await vi.advanceTimersByTimeAsync(0);
