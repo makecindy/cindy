@@ -32,6 +32,67 @@ const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
   rolledBackRelease: null,
 };
 
+type ActivationRollbackStage = 'restore_current_link' | 'restore_upgrade_record';
+
+const SAFE_ROLLBACK_ERROR_CODES = new Set([
+  'EACCES',
+  'EAGAIN',
+  'EBUSY',
+  'EEXIST',
+  'EIO',
+  'EISDIR',
+  'ELOOP',
+  'EMFILE',
+  'ENFILE',
+  'ENOENT',
+  'ENOSPC',
+  'ENOTDIR',
+  'ENOTEMPTY',
+  'EPERM',
+  'EROFS',
+  'EXDEV',
+]);
+const ROLLBACK_WARN_THROTTLE_MS = 60_000;
+const ROLLBACK_WARN_MAX_KEYS = 64;
+const rollbackWarnTimestamps = new Map<string, number>();
+
+function toSafeRollbackErrorCode(error: unknown): string {
+  try {
+    if (error && typeof error === 'object') {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (typeof code === 'string' && SAFE_ROLLBACK_ERROR_CODES.has(code)) {
+        return code;
+      }
+    }
+  } catch {
+  }
+  return 'UNKNOWN';
+}
+
+function warnActivationRollbackFailure(stage: ActivationRollbackStage, error: unknown): void {
+  const code = toSafeRollbackErrorCode(error);
+  const key = `${stage}:${code}`;
+  let now = 0;
+  try {
+    now = Date.now();
+  } catch {
+    now = 0;
+  }
+  const last = rollbackWarnTimestamps.get(key);
+  if (last !== undefined && now >= last && now - last < ROLLBACK_WARN_THROTTLE_MS) {
+    return;
+  }
+  if (rollbackWarnTimestamps.size >= ROLLBACK_WARN_MAX_KEYS && !rollbackWarnTimestamps.has(key)) {
+    const oldestKey = rollbackWarnTimestamps.keys().next().value;
+    if (oldestKey !== undefined) rollbackWarnTimestamps.delete(oldestKey);
+  }
+  rollbackWarnTimestamps.set(key, now);
+  try {
+    console.warn('[cindy-remote-daemon] activation rollback step failed', { stage, code });
+  } catch {
+  }
+}
+
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
   const split = (v: string) => {
     const [core, pre = ''] = v.trim().replace(/^v/i, '').split('-', 2);
@@ -358,10 +419,15 @@ export class VersionedDaemonStore {
           await removeLinkIfExists(this.paths.currentLink);
         }
         linkRestored = true;
-      } catch {
+      } catch (restoreErr) {
+        warnActivationRollbackFailure('restore_current_link', restoreErr);
       }
       if (linkRestored) {
-        await this.writeUpgradeRecord(record).catch(() => {});
+        try {
+          await this.writeUpgradeRecord(record);
+        } catch (recordErr) {
+          warnActivationRollbackFailure('restore_upgrade_record', recordErr);
+        }
       }
       throw err;
     }

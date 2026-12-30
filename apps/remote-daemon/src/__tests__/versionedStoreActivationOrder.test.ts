@@ -575,4 +575,159 @@ describe('VersionedDaemonStore activation write ordering and failure rollback', 
     expect(await readCurrentLinkVersion(storeD)).toBe('1.0.0');
     expect((await storeD.readUpgradeRecord()).pendingCommitVersion).toBe('1.0.0');
   });
+
+  it('logs one sanitized throttled warning per stage/code when activation rollback fails and always rethrows original error', async () => {
+    let clockNow = Date.now() + 600_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clockNow);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const storeLinkFail = new VersionedDaemonStore(path.join(tmpRoot, 'daemon-warn-link-fail'));
+    await seedInstalledVersion(tmpRoot, storeLinkFail, '1.0.0');
+    await stageRelease(tmpRoot, storeLinkFail, '2.0.0', '1.0.0');
+
+    const secretMarker = 'SECRET_USER_PATH_MARKER';
+    const pointerErr = Object.assign(
+      new Error(`EIO writing ${storeLinkFail.paths.currentPointerFile} ${secretMarker}`),
+      { code: 'EIO' },
+    );
+    const restoreLinkErr = Object.assign(
+      new Error(`EPERM restoring ${storeLinkFail.paths.currentLink} ${secretMarker}`),
+      { code: 'EPERM' },
+    );
+    const origRename = fs.rename.bind(fs);
+    const origUnlink = fs.unlink.bind(fs);
+    const origRmdir = fs.rmdir.bind(fs);
+    let pointerFailed = false;
+    let recordRewriteAttempted = false;
+    const renameSpy1 = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dst = String(newPath);
+      if (!pointerFailed && dst === storeLinkFail.paths.currentPointerFile) {
+        pointerFailed = true;
+        throw pointerErr;
+      }
+      if (pointerFailed && dst === storeLinkFail.paths.currentLink) {
+        throw restoreLinkErr;
+      }
+      if (pointerFailed && dst === storeLinkFail.paths.upgradeStateFile) {
+        recordRewriteAttempted = true;
+      }
+      return origRename(oldPath, newPath);
+    });
+    const unlinkSpy1 = vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      if (pointerFailed && String(target) === storeLinkFail.paths.currentLink) throw restoreLinkErr;
+      return origUnlink(target);
+    });
+    const rmdirSpy1 = vi.spyOn(fs, 'rmdir').mockImplementation(async (target) => {
+      if (pointerFailed && String(target) === storeLinkFail.paths.currentLink) throw restoreLinkErr;
+      return origRmdir(target);
+    });
+
+    await expect(storeLinkFail.activateStagedVersion('1.0.0')).rejects.toBe(pointerErr);
+    renameSpy1.mockRestore();
+    unlinkSpy1.mockRestore();
+    rmdirSpy1.mockRestore();
+
+    expect(recordRewriteAttempted).toBe(false);
+    expect((await storeLinkFail.readUpgradeRecord()).pendingCommitVersion).toBe('2.0.0');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[cindy-remote-daemon] activation rollback step failed',
+      { stage: 'restore_current_link', code: 'EPERM' },
+    );
+    const dumpedLinkWarn = JSON.stringify(warnSpy.mock.calls);
+    expect(dumpedLinkWarn).not.toContain(secretMarker);
+    expect(dumpedLinkWarn).not.toContain(tmpRoot);
+    expect(dumpedLinkWarn).not.toContain(storeLinkFail.paths.currentLink);
+    expect(dumpedLinkWarn).not.toContain('Error:');
+
+    clockNow += 1_000;
+    pointerFailed = false;
+    const renameSpy1Repeat = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dst = String(newPath);
+      if (!pointerFailed && dst === storeLinkFail.paths.currentPointerFile) {
+        pointerFailed = true;
+        throw pointerErr;
+      }
+      if (pointerFailed && dst === storeLinkFail.paths.currentLink) throw restoreLinkErr;
+      return origRename(oldPath, newPath);
+    });
+    const unlinkSpy1Repeat = vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      if (pointerFailed && String(target) === storeLinkFail.paths.currentLink) throw restoreLinkErr;
+      return origUnlink(target);
+    });
+    const rmdirSpy1Repeat = vi.spyOn(fs, 'rmdir').mockImplementation(async (target) => {
+      if (pointerFailed && String(target) === storeLinkFail.paths.currentLink) throw restoreLinkErr;
+      return origRmdir(target);
+    });
+    await expect(storeLinkFail.activateStagedVersion('1.0.0')).rejects.toBe(pointerErr);
+    renameSpy1Repeat.mockRestore();
+    unlinkSpy1Repeat.mockRestore();
+    rmdirSpy1Repeat.mockRestore();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    const storeRecFail = new VersionedDaemonStore(path.join(tmpRoot, 'daemon-warn-record-fail'));
+    await seedInstalledVersion(tmpRoot, storeRecFail, '1.0.0');
+    await stageRelease(tmpRoot, storeRecFail, '2.0.0', '1.0.0');
+    const pointerErr2 = Object.assign(new Error(`EIO ${secretMarker}`), { code: 'EIO' });
+    const recordErr = Object.assign(
+      new Error(`ENOSPC writing ${storeRecFail.paths.upgradeStateFile} ${secretMarker}`),
+      { code: 'ENOSPC' },
+    );
+    let pointerFailed2 = false;
+    const renameSpy2 = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dst = String(newPath);
+      if (!pointerFailed2 && dst === storeRecFail.paths.currentPointerFile) {
+        pointerFailed2 = true;
+        throw pointerErr2;
+      }
+      if (pointerFailed2 && dst === storeRecFail.paths.upgradeStateFile) {
+        throw recordErr;
+      }
+      return origRename(oldPath, newPath);
+    });
+
+    await expect(storeRecFail.activateStagedVersion('1.0.0')).rejects.toBe(pointerErr2);
+    renameSpy2.mockRestore();
+
+    expect(await readCurrentLinkVersion(storeRecFail)).toBe('1.0.0');
+    expect((await storeRecFail.readUpgradeRecord()).pendingCommitVersion).toBe('2.0.0');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenNthCalledWith(
+      2,
+      '[cindy-remote-daemon] activation rollback step failed',
+      { stage: 'restore_upgrade_record', code: 'ENOSPC' },
+    );
+    const dumpedRecWarn = JSON.stringify(warnSpy.mock.calls[1]);
+    expect(dumpedRecWarn).not.toContain(secretMarker);
+    expect(dumpedRecWarn).not.toContain(tmpRoot);
+    expect(dumpedRecWarn).not.toContain(storeRecFail.paths.upgradeStateFile);
+
+    clockNow += 120_000;
+    const unknownCodeErr = Object.assign(new Error(`secret ${secretMarker}`), { code: `C:\\leak\\${secretMarker}` });
+    warnSpy.mockImplementationOnce(() => {
+      throw new Error('LOGGER_EXPLODED');
+    });
+    let pointerFailed3 = false;
+    const renameSpy3 = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dst = String(newPath);
+      if (!pointerFailed3 && dst === storeRecFail.paths.currentPointerFile) {
+        pointerFailed3 = true;
+        throw pointerErr2;
+      }
+      if (pointerFailed3 && dst === storeRecFail.paths.upgradeStateFile) {
+        throw unknownCodeErr;
+      }
+      return origRename(oldPath, newPath);
+    });
+
+    await expect(storeRecFail.activateStagedVersion('1.0.0')).rejects.toBe(pointerErr2);
+    renameSpy3.mockRestore();
+    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenNthCalledWith(
+      3,
+      '[cindy-remote-daemon] activation rollback step failed',
+      { stage: 'restore_upgrade_record', code: 'UNKNOWN' },
+    );
+    expect(JSON.stringify(warnSpy.mock.calls[2])).not.toContain(secretMarker);
+  });
 });
