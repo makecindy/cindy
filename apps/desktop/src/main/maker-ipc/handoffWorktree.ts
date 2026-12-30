@@ -99,14 +99,66 @@ function explicitSourceFailureHint(reason: string | undefined): string {
   return '';
 }
 
+function normalizeComparablePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sameRepoPath(a: string, b: string): boolean {
+  return normalizeComparablePath(a) === normalizeComparablePath(b);
+}
+
 function isSamePathOrUnder(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const r = path.resolve(p);
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  const na = norm(a);
-  const nb = norm(b);
+  const na = normalizeComparablePath(a);
+  const nb = normalizeComparablePath(b);
   return na === nb || na.startsWith(nb + path.sep);
+}
+
+export interface TaskWorktreeRequestFingerprint {
+  repoDir?: string;
+  baseRef?: string;
+  sparseProfile?: string;
+}
+
+function normalizeFingerprintRepoDir(repoDir: string | undefined): string | undefined {
+  if (!repoDir) return undefined;
+  const normalized = path.isAbsolute(repoDir) ? path.resolve(repoDir) : repoDir;
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeFingerprintBaseRef(baseRef: string | undefined): string | undefined {
+  if (!baseRef) return undefined;
+  const trimmed = baseRef.trim();
+  return trimmed || baseRef;
+}
+
+export function taskWorktreeRequestFingerprint(input: {
+  repoDir?: string;
+  baseRef?: string;
+  sparseProfile?: string;
+}): TaskWorktreeRequestFingerprint {
+  return {
+    repoDir: normalizeFingerprintRepoDir(input.repoDir),
+    baseRef: normalizeFingerprintBaseRef(input.baseRef),
+    sparseProfile: input.sparseProfile,
+  };
+}
+
+export function sameTaskWorktreeRequest(
+  a: TaskWorktreeRequestFingerprint,
+  b: TaskWorktreeRequestFingerprint,
+): boolean {
+  return a.repoDir === b.repoDir && a.baseRef === b.baseRef && a.sparseProfile === b.sparseProfile;
+}
+
+function matchesExistingSourceBranch(existingSourceBranch: string, requestedBaseRef: string): boolean {
+  return (
+    existingSourceBranch === requestedBaseRef
+    || existingSourceBranch === `refs/remotes/${requestedBaseRef}`
+    || existingSourceBranch === `refs/heads/${requestedBaseRef}`
+    || requestedBaseRef === `refs/remotes/${existingSourceBranch}`
+    || requestedBaseRef === `refs/heads/${existingSourceBranch}`
+  );
 }
 
 async function findHandoffBaseRepo(
@@ -410,18 +462,8 @@ export async function prepareTaskWorktree(
   if (isReviewSessionSource(caller.source)) {
     return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Review tasks are read-only.' };
   }
-  const existing = deps.getForSession(sessionId);
-  if (existing && !sparseProfile) return { ok: true, meta: existing, created: false };
   if (repoDir !== undefined && !path.isAbsolute(repoDir)) {
     return { ok: false, errorCode: 'INVALID_ARGS', message: 'repo_dir must be an absolute path.' };
-  }
-  if (existing) {
-    const target = await resolveHandoffBaseRepo(deps, sessionId, repoDir ?? existing.baseRepo, sparseProfile);
-    if (target.baseRepo === null) return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: target.message };
-    if (existing.sparseProfile !== sparseProfile || path.relative(target.baseRepo, existing.baseRepo) !== '') {
-      return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'The existing worktree does not match the requested repository and sparse_profile.' };
-    }
-    return { ok: true, meta: existing, created: false };
   }
   let baseRef: string | undefined;
   if (input.baseRef !== undefined) {
@@ -430,6 +472,30 @@ export async function prepareTaskWorktree(
       return { ok: false, errorCode: 'INVALID_ARGS', message: `base_ref ${check.message}.` };
     }
     baseRef = check.value;
+  }
+  const existing = deps.getForSession(sessionId);
+  if (existing) {
+    if (repoDir !== undefined || sparseProfile !== undefined) {
+      const target = await resolveHandoffBaseRepo(deps, sessionId, repoDir ?? existing.baseRepo, sparseProfile);
+      if (target.baseRepo === null) return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: target.message };
+      if (!sameRepoPath(target.baseRepo, existing.baseRepo) || (sparseProfile !== undefined && existing.sparseProfile !== sparseProfile)) {
+        return {
+          ok: false,
+          errorCode: 'WORKTREE_UNAVAILABLE',
+          message: sparseProfile !== undefined
+            ? 'The existing worktree does not match the requested repository and sparse_profile.'
+            : 'The existing worktree does not match the requested repository.',
+        };
+      }
+    }
+    if (baseRef !== undefined && !matchesExistingSourceBranch(existing.sourceBranch, baseRef)) {
+      return {
+        ok: false,
+        errorCode: 'WORKTREE_UNAVAILABLE',
+        message: 'The existing worktree does not match the requested base_ref.',
+      };
+    }
+    return { ok: true, meta: existing, created: false };
   }
   const directory = repoDir ?? caller.workingDir;
   if (!directory) {
