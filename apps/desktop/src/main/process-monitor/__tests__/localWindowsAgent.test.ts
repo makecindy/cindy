@@ -37,6 +37,7 @@ import {
 } from '../../agent-process-priority.js';
 import { killPinnedWindowsProcessTreeAsync } from '../../claude-orphan-reaper.js';
 import * as win32NativeProbe from '../../utils/win32NativeProbe.js';
+import * as codexProcessRegistry from '../codex-process-registry.js';
 import {
   buildChildrenByParent,
   parseWindowsProcessTable,
@@ -139,6 +140,15 @@ function removeDirectoryJunction(junctionPath: string): void {
   }
 }
 
+async function waitForProcessIdentity(pid: number, timeoutMs = 5_000, pollMs = 25): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (win32NativeProbe.readWin32ProcessIdentityNative(pid).status === 'ok') return;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  throw new Error(`process identity did not become readable for pid ${pid}`);
+}
+
 async function waitForExit(child: ChildProcess, timeoutMs = 5_000): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return true;
   return await new Promise<boolean>((resolve) => {
@@ -159,8 +169,20 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+const readRegisteredProcessIdentityForHostPlatform = codexProcessRegistry.readRegisteredProcessIdentity;
+
 beforeEach(() => {
   _resetCodexProcessRegistryForTests();
+  vi.spyOn(codexProcessRegistry, 'readRegisteredProcessIdentity').mockImplementation((pid, options) => {
+    if (process.platform === 'win32') return readRegisteredProcessIdentityForHostPlatform(pid, options);
+    const native = win32NativeProbe.readWin32ProcessIdentityNative(pid);
+    if (native.status !== 'ok') return null;
+    return {
+      start: native.creationTimeTicks,
+      executable: win32NativeProbe.normalizeWin32ExecutablePath(native.executablePath),
+      commandHash: createHash('sha256').update(native.commandLine).digest('hex'),
+    };
+  });
 });
 
 afterEach(() => {
@@ -653,8 +675,9 @@ describe('localWindowsAgent junction matching and identity guards', () => {
           windowsHide: true,
         });
         children.push(childV1);
-        await new Promise((resolve) => setTimeout(resolve, 400));
         const pidV1 = childV1.pid!;
+        // real-wait: 轮询等待新启动进程暴露原生身份，可读后立即登记
+        await waitForProcessIdentity(pidV1);
         expect(pidV1).toBeGreaterThan(0);
 
         unregisterV1 = registerAgentProcess(pidV1, 'claude', 'task-host', 'sess-junc-v1');
@@ -674,8 +697,9 @@ describe('localWindowsAgent junction matching and identity guards', () => {
           windowsHide: true,
         });
         children.push(childV2);
-        await new Promise((resolve) => setTimeout(resolve, 400));
         const pidV2 = childV2.pid!;
+        // real-wait: 轮询等待新启动进程暴露原生身份，可读后立即登记
+        await waitForProcessIdentity(pidV2);
         expect(pidV2).toBeGreaterThan(0);
         unregisterV2 = registerAgentProcess(pidV2, 'claude', 'task-host', 'sess-junc-v2');
         const regV2 = resolveAgentProcessRegistration(pidV2);
