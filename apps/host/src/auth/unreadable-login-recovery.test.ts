@@ -653,3 +653,33 @@ test('rollback retains original recovery backup when restoring the old ciphertex
   assert.equal(listBackups(safeStorageDir, AUTH_SESSION_KEY).length, 1);
   assert.deepEqual(listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY), []);
 });
+
+test('transient native-codec helper failure is treated as unavailable even if a subsequent probe succeeds', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const key = Buffer.alloc(16, 0x55);
+  const { sessionRaw } = await seedEncryptedLogin(dir, key, ['owner-a'], 'owner-a');
+  const { createNativeCredentialCodec } = await import('../credentials/native-codec.mjs');
+  let decryptCalls = 0;
+  const nativeCodec = createNativeCredentialCodec({
+    userDataDir: dir,
+    electronBinary: process.execPath,
+    run: (_binary: string, _args: string[], options: { input?: string }) => {
+      const req = JSON.parse(options.input ?? '{}') as { operation: string; value: string };
+      if (req.operation === 'decrypt') {
+        decryptCalls += 1;
+        if (decryptCalls === 1) {
+          return { status: null, error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '' };
+        }
+        return { status: 0, error: undefined, stdout: JSON.stringify({ value: macCodec(key).decrypt(req.value) }) };
+      }
+      return { status: 0, error: undefined, stdout: JSON.stringify({ value: macCodec(key).encrypt(req.value) }) };
+    },
+  });
+  const store = await createCredentialStore({ userDataDir: dir, codec: nativeCodec });
+  assert.throws(
+    () => projectAdoptedSession(store, dir),
+    (error: unknown) => (error as { code?: string })?.code === 'CREDENTIAL_STORE_UNAVAILABLE',
+  );
+  assert.equal(fs.readFileSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`), 'utf8'), sessionRaw);
+  assert.deepEqual(listBackups(safeStorageDir, AUTH_SESSION_KEY), []);
+});

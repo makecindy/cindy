@@ -248,6 +248,9 @@ export async function createCredentialStore(options) {
     try {
       plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
     } catch (error) {
+      if (error && typeof error === 'object' && error.transient === true) {
+        return { status: 'io-error', error };
+      }
       return { status: 'decrypt-failed', ciphertext, error };
     }
     if (cached && cached.ciphertext !== ciphertext) {
