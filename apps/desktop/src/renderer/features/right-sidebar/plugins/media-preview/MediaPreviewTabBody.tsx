@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { freshMediaUrl } from '../../../../../shared/mediaReload';
 import { isRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
@@ -61,8 +62,9 @@ export function MediaPreviewTabBody({
   const [reloaded, setReloaded] = useState<{ src: string; url: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const visible = active && shellVisible;
-  const src = state && reloaded?.src === state.src ? reloaded.url : state?.src;
-  const poster = state?.kind === 'model' && !posterFailed ? state.poster : undefined;
+  const shared = state && withOpenedShareKey(state.src);
+  const src = state && reloaded?.src === state.src ? reloaded.url : shared;
+  const poster = state?.kind === 'model' && !posterFailed && state.poster ? withOpenedShareKey(state.poster) : undefined;
 
   useEffect(() => {
     setPosterFailed(false);
@@ -81,7 +83,7 @@ export function MediaPreviewTabBody({
     const retryControl = state && (
       <Button variant="secondary" size="sm" onClick={() => {
         if (isRemoteMediaUrl(state.src) || state.kind === 'audio' || state.kind === 'video') {
-          setReloaded({ src: state.src, url: freshMediaUrl(state.src) });
+          setReloaded({ src: state.src, url: freshMediaUrl(withOpenedShareKey(state.src)) });
         }
         setFailed(false);
       }}>

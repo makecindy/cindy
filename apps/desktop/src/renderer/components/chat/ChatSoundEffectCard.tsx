@@ -15,8 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import type { ToolAudioTrack } from './AgentActionRow';
-import { useAudioPlayback } from '@/hooks/useAudioPlayback';
-import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useToolAudioPlayback } from '@/hooks/useToolAudioPlayback';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { useSessionFileOrigin } from './ChatSessionFileContext';
 
@@ -46,9 +45,8 @@ function getLocalAudioPath(audioUrl: string): string | null {
 
 export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardProps) {
   const { t } = useTranslation();
-  const displayAudioUrl = useRemoteMediaUrl(track.audioUrl, sessionId);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const playback = useAudioPlayback(audioRef, displayAudioUrl);
+  const { displayUrl: displayAudioUrl, src, playback } = useToolAudioPlayback(track.audioUrl, sessionId, audioRef);
   const [currentTime, setCurrentTime] = useState(0);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [duration, setDuration] = useState(track.durationSeconds || 0);
@@ -164,7 +162,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
 
       <audio
         ref={audioRef}
-        src={displayAudioUrl}
+        src={src}
         preload="metadata"
         className="hidden"
       />
