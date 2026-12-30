@@ -6219,6 +6219,7 @@ function upsertToolResultMessage(
   content: string,
   toolUseId: string | undefined,
   toolResultIsError?: boolean,
+  createdAt?: string,
 ): SessionChatState {
   const idx = state.messages.findIndex((m) => m.clientId === persistId && m.role === 'tool_result');
   if (idx >= 0) {
@@ -6245,7 +6246,7 @@ function upsertToolResultMessage(
         toolUseId,
         ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         isStreaming: false,
-        createdAt: new Date().toISOString(),
+        createdAt: createdAt ?? new Date().toISOString(),
       },
     ],
   };
@@ -6781,7 +6782,7 @@ export function handleStreamEvent(
             role: 'assistant',
             content,
             isStreaming: !isFinal || (existing?.isStreaming === true && !isFullText),
-            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? new Date().toISOString(),
+            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
             ...getAssistantMetaFields(),
           };
           return {
@@ -6867,7 +6868,7 @@ export function handleStreamEvent(
               role: 'assistant',
               content: text,
               isStreaming: false,
-              createdAt: new Date().toISOString(),
+              createdAt: resolveRemoteLiveCreatedAt(event.sessionId, textState.messages),
               ...assistantMetaFields,
             }),
           };
@@ -6917,7 +6918,7 @@ export function handleStreamEvent(
             role: 'assistant',
             content: text,
             isStreaming: true,
-            createdAt: snapshot?.createdAt ?? new Date().toISOString(),
+            createdAt: snapshot?.createdAt ?? resolveRemoteLiveCreatedAt(event.sessionId, textState.messages),
             ...getAssistantMetaFields(),
           }),
         };
@@ -6964,7 +6965,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: true,
             thinkingStartedAt: data.startedAt,
-            createdAt: isoFromEpochMs(data.startedAt),
+            createdAt: isoFromEpochMs(data.startedAt, resolveRemoteLiveCreatedAtMs(event.sessionId, state.messages)),
             ...getAssistantMetaFields(),
           }),
         };
@@ -6994,6 +6995,7 @@ export function handleStreamEvent(
           if (isOmittedThinkingPlaceholder(data.text, data.durationMs)) {
             return state;
           }
+          const thinkingCreatedAtMs = resolveRemoteLiveCreatedAtMs(event.sessionId, state.messages);
           return {
             ...state,
             messages: appendMessage(state.messages, {
@@ -7002,8 +7004,8 @@ export function handleStreamEvent(
               content: data.text,
               isStreaming: false,
               thinkingDurationMs: data.durationMs,
-              thinkingStartedAt: Date.now() - data.durationMs,
-              createdAt: new Date().toISOString(),
+              thinkingStartedAt: thinkingCreatedAtMs - data.durationMs,
+              createdAt: new Date(thinkingCreatedAtMs).toISOString(),
               ...assistantMetaFields,
             }),
           };
@@ -7192,7 +7194,7 @@ export function handleStreamEvent(
           ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
           ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
           isStreaming: false,
-          createdAt: new Date().toISOString(),
+          createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
           ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
             ? { model: incomingMeta.model }
             : {}),
@@ -7215,6 +7217,7 @@ export function handleStreamEvent(
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         primaryToolUseId,
         typeof event.toolResultIsError === 'boolean' ? event.toolResultIsError : undefined,
+        resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
       );
     }
 
@@ -7230,6 +7233,7 @@ export function handleStreamEvent(
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
         toolResultIsError,
+        resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
       );
     }
 
@@ -7791,7 +7795,7 @@ export function handleStreamEvent(
                 askUserRequestId: data.requestId,
                 askUserReply: null,
                 askUserQuestions: data.questions,
-                createdAt: new Date().toISOString(),
+                createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
               },
             ];
 
@@ -7852,7 +7856,7 @@ export function handleStreamEvent(
                 planReviewRequestId: data.requestId,
                 planReviewPlan: pendingPlan.plan,
                 planReviewFilePath: pendingPlan.planFilePath,
-                createdAt: new Date().toISOString(),
+                createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
               },
             ];
 
@@ -7948,13 +7952,10 @@ function hostTimestampMsForCompactBoundary(row: ChatMessage): number {
   return row.id ? messageTime(row.createdAt) : Number.NaN;
 }
 
-function resolveCompactBoundaryCreatedAt(
+function latestRemoteHostMs(
   sessionId: string,
   messages: readonly ChatMessage[],
-): string {
-  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
-    return new Date().toISOString();
-  }
+): number {
   let latestHostMs = 0;
   const snapshot = getRemoteHistoryView(sessionId)?.getSnapshot();
   if (snapshot?.ready) {
@@ -7969,6 +7970,43 @@ function resolveCompactBoundaryCreatedAt(
       latestHostMs = hostTimestampMs;
     }
   }
+  return latestHostMs;
+}
+
+function resolveRemoteLiveCreatedAtMs(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+  nowMs = Date.now(),
+): number {
+  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
+    return nowMs;
+  }
+  let floorMs = latestRemoteHostMs(sessionId, messages);
+  for (const row of messages) {
+    const rowMs = messageTime(row.createdAt);
+    if (Number.isFinite(rowMs) && rowMs > floorMs) {
+      floorMs = rowMs;
+    }
+  }
+  return floorMs > 0 ? Math.max(nowMs, floorMs + 1) : nowMs;
+}
+
+function resolveRemoteLiveCreatedAt(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+  nowMs = Date.now(),
+): string {
+  return new Date(resolveRemoteLiveCreatedAtMs(sessionId, messages, nowMs)).toISOString();
+}
+
+function resolveCompactBoundaryCreatedAt(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+): string {
+  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
+    return new Date().toISOString();
+  }
+  const latestHostMs = latestRemoteHostMs(sessionId, messages);
   if (latestHostMs <= 0) return new Date().toISOString();
   let trailingUnpersistedMs = Number.NaN;
   for (let index = messages.length - 1; index >= 0; index--) {
