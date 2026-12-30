@@ -93,6 +93,28 @@ export function classifyBackgroundCommand(command: string | null | undefined): B
   return isLongLivedCommand(command.slice(0, MAX_SCAN_CHARS), 0) ? 'service' : 'work';
 }
 
+const PLUGIN_ENGINE_DAEMON_FLAG_KEY = /^is_?daemon$/i;
+const PLUGIN_ENGINE_COMMAND_KEYS: ReadonlySet<string> = new Set([
+  'command',
+  'commandline',
+  'command_line',
+  'cmd',
+  'script',
+]);
+
+export function isLongRunningPluginEngineTool(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const fields = input as Record<string, unknown>;
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === true && PLUGIN_ENGINE_DAEMON_FLAG_KEY.test(key)) return true;
+  }
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value !== 'string' || !PLUGIN_ENGINE_COMMAND_KEYS.has(key.toLowerCase())) continue;
+    if (classifyBackgroundCommand(value) === 'service') return true;
+  }
+  return false;
+}
+
 function isLongLivedCommand(command: string, depth: number): boolean {
   const segments = splitCommandSegments(command);
   if (!segments || segments.some((segment) => startsUnparsedStructure(tokenize(segment)[0]))) {

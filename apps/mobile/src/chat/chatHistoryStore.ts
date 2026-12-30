@@ -31,6 +31,9 @@ let clearing: Promise<void> | undefined;
 const disk = () => io ??= import('@/session/historyDiskStoreExpo')
   .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache', skipIdenticalWrites: false }))
   .catch(error => { io = undefined; throw error; });
+export function prefetchChatHistoryDisk(): void {
+  void disk().catch(() => undefined);
+}
 let crypto: Promise<typeof import('expo-crypto')> | undefined;
 async function digestStateJson(stateJson: string): Promise<string | null> {
   try {

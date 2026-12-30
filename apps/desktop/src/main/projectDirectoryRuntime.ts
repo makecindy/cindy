@@ -1,6 +1,10 @@
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { validateProjectDirectories } from './projectDirectoryValidation.js';
+import {
+  validateProjectDirectoriesForRuntime,
+  type SkippedProjectDirectory,
+} from './projectDirectoryValidation.js';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { eq } from 'drizzle-orm';
 import { LIBRARY_READ_ROOT, LOCAL_AGENT_CLIENT, type CreateSessionOptions, type Session } from '@cindy/maker-core';
@@ -10,15 +14,62 @@ import { sessions } from './localDb/schema.js';
 import { readProjectDirectories } from './projectDirectoryStore.js';
 import { getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending } from './appSessionState.js';
 import {
+  libraryRootFromSlot,
   libraryRootForRuntime,
   directoryGrantsForRuntime,
   excludeDirectoryGrantConflictsWithSlots,
 } from './maker-ipc/extraDirsValidator.js';
+import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 type LocalTurnWrites = { activeDirs: string[]; projectDirs: Set<string> };
+type DroppedLegacyWriteDiagnostic = { dir: string; code: string };
+const log = createLogger('project-directories');
 const inheritedStartOwners = new WeakMap<Readonly<CreateSessionOptions>, number>();
 const inheritedSessions = new WeakMap<Session, LocalTurnWrites | null>();
+const reportedSkippedBySession = new WeakMap<Session, string>();
+const reportedDroppedLegacyWritesBySession = new WeakMap<Session, string>();
+
+function maskDirectoryPath(dir: string): string {
+  const sep = dir.includes('\\') ? '\\' : '/';
+  const parts = dir.split(sep).filter((segment) => segment.length > 0);
+  if (parts.length <= 2) return dir;
+  return `...${sep}${parts.slice(-2).join(sep)}`;
+}
+
+function skippedDirectoriesSignature(skipped: readonly SkippedProjectDirectory[]): string {
+  return skipped
+    .map((item) => `${item.access}:${item.code}:${item.path}`)
+    .sort()
+    .join('\0');
+}
+
+function summarizeSkippedDirectories(skipped: readonly SkippedProjectDirectory[]) {
+  return skipped.map((item) => ({
+    path: maskDirectoryPath(item.path),
+    access: item.access,
+    code: item.code,
+  }));
+}
+
+function controlledLegacyWriteErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code)) return code;
+  }
+  return 'UNKNOWN';
+}
+
+function droppedLegacyWritesSignature(dropped: readonly DroppedLegacyWriteDiagnostic[]): string {
+  return dropped
+    .map((item) => `${item.code}:${item.dir}`)
+    .sort()
+    .join('\0');
+}
+
+function summarizeDroppedLegacyWriteCodes(dropped: readonly DroppedLegacyWriteDiagnostic[]): string[] {
+  return [...new Set(dropped.map((item) => item.code))].sort();
+}
 
 export function createTaskWritableDirsUpdater(session: Session) {
   let turn: LocalTurnWrites | null | undefined;
@@ -87,7 +138,11 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
       )
     : undefined;
   if (!defaults && !inherited) return;
-  const projectDefaults = await validateProjectDirectories(key, row.workspaceKind === 'project' ? (defaults ?? []) : []);
+  const { directories: projectDefaults, skipped: skippedProjectDefaults } =
+    await validateProjectDirectoriesForRuntime(
+      key,
+      row.workspaceKind === 'project' ? (defaults ?? []) : [],
+    );
   const legacyRead = parseLegacy(row.extraDirs);
   const legacyWrite = parseLegacy(row.writableDirs);
   if (start && (!isDeepStrictEqual(directoryGrantsForRuntime(legacyRead).extraDirs, start.extraDirs ?? [])
@@ -99,11 +154,35 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
       ...projectDefaults.filter((item) => item.access === 'read').map((item) => item.path),
     ]),
   ];
+  const skippedReadPaths = skippedProjectDefaults
+    .filter((item) => item.access === 'read')
+    .map((item) => item.path);
+  const blockedForWrite = skippedReadPaths.length
+    ? [...new Set([...read, ...skippedReadPaths])]
+    : read;
   const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
+  const droppedLegacyWriteErrors: DroppedLegacyWriteDiagnostic[] = [];
+  const localLegacyWrite = !row.remoteHostId && skippedReadPaths.length
+    ? (
+        await Promise.all(
+          [...new Set(legacyWrite)].map(async (dir) => {
+            try {
+              await fs.realpath(libraryRootFromSlot(dir));
+              return dir;
+            } catch (error) {
+              const code = controlledLegacyWriteErrorCode(error);
+              if (code !== 'ENOENT' && code !== 'ENOTDIR')
+                droppedLegacyWriteErrors.push({ dir, code });
+              return null;
+            }
+          }),
+        )
+      ).filter((dir): dir is string => dir !== null)
+    : [...new Set(legacyWrite)];
   const write = row.remoteHostId
     ? [...new Set([...legacyWrite, ...projectWrites])].filter(
         (item) =>
-          !read.some((blocked) => {
+          !blockedForWrite.some((blocked) => {
             const within = (parent: string, child: string) => {
               const relative = path.posix.relative(parent, child);
               return (
@@ -116,7 +195,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
             return within(item, blocked) || within(blocked, item);
           }),
       )
-    : await excludeDirectoryGrantConflictsWithSlots([...new Set(legacyWrite)], read, [...projectWrites]);
+    : await excludeDirectoryGrantConflictsWithSlots(localLegacyWrite, blockedForWrite, [...projectWrites]);
   const assertCurrent = () => {
     const current = getActiveDataOwnerPushStamp();
     if (
@@ -126,7 +205,16 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     )
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
-  return { row, read, write, projectDefaults, projectWrites, assertCurrent };
+  return {
+    row,
+    read,
+    write,
+    projectDefaults,
+    skippedProjectDefaults,
+    droppedLegacyWriteErrors,
+    projectWrites,
+    assertCurrent,
+  };
 }
 
 export async function prepareClaudeWorkerProjectDirectories(sessionId: string, start: CreateSessionOptions) {
@@ -137,7 +225,26 @@ export async function prepareClaudeWorkerProjectDirectories(sessionId: string, s
     || start.imProjectQuery || start.botRuntimeProfile || start[LOCAL_AGENT_CLIENT]
     || start.vendorOptions?.forkSession || start.vendorOptions?.resumeSessionAt) return;
   const grants = await resolveSessionDirectories(sessionId, false, start);
-  if (!grants?.projectDefaults.length) return;
+  if (grants?.skippedProjectDefaults.length) {
+    log.warn('Skipping missing project directories for session startup', {
+      sessionId,
+      remote: false,
+      skippedCount: grants.skippedProjectDefaults.length,
+      skipped: summarizeSkippedDirectories(grants.skippedProjectDefaults),
+    });
+  }
+  if (grants?.droppedLegacyWriteErrors.length) {
+    log.warn('Dropping unresolvable legacy writable directories for session startup', {
+      sessionId,
+      droppedCount: grants.droppedLegacyWriteErrors.length,
+      codes: summarizeDroppedLegacyWriteCodes(grants.droppedLegacyWriteErrors),
+    });
+  }
+  if (
+    !grants ||
+    (!grants.projectDefaults.length && isDeepStrictEqual(grants.write, start.writableDirs ?? []))
+  )
+    return;
   grants.assertCurrent();
   Object.assign(start, directoryGrantsForRuntime(grants.read), { writableDirs: grants.write });
   inheritedStartOwners.set(start, getDataOwnerLifetime());
@@ -155,8 +262,49 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
     || grants.row.workingDir !== session.workDir))
     throwIpcError('PRECONDITION_FAILED', 'Project session changed');
   if (!grants) return;
-  const { row, read, write, projectDefaults, projectWrites, assertCurrent } = grants;
+  const {
+    row,
+    read,
+    write,
+    projectDefaults,
+    skippedProjectDefaults,
+    droppedLegacyWriteErrors,
+    projectWrites,
+    assertCurrent,
+  } = grants;
   assertCurrent();
+  if (skippedProjectDefaults.length > 0) {
+    const signature = skippedDirectoriesSignature(skippedProjectDefaults);
+    if (reportedSkippedBySession.get(session) !== signature) {
+      reportedSkippedBySession.set(session, signature);
+      log.warn('Skipping missing project directories for session turn', {
+        sessionId: session.id,
+        remote: Boolean(row.remoteHostId),
+        skippedCount: skippedProjectDefaults.length,
+        skipped: summarizeSkippedDirectories(skippedProjectDefaults),
+      });
+    }
+  } else if (reportedSkippedBySession.delete(session)) {
+    log.info('Previously missing project directories restored for session turn', {
+      sessionId: session.id,
+      remote: Boolean(row.remoteHostId),
+    });
+  }
+  if (droppedLegacyWriteErrors.length > 0) {
+    const signature = droppedLegacyWritesSignature(droppedLegacyWriteErrors);
+    if (reportedDroppedLegacyWritesBySession.get(session) !== signature) {
+      reportedDroppedLegacyWritesBySession.set(session, signature);
+      log.warn('Dropping unresolvable legacy writable directories for session turn', {
+        sessionId: session.id,
+        droppedCount: droppedLegacyWriteErrors.length,
+        codes: summarizeDroppedLegacyWriteCodes(droppedLegacyWriteErrors),
+      });
+    }
+  } else if (reportedDroppedLegacyWritesBySession.delete(session)) {
+    log.info('Previously unresolvable legacy writable directories recovered for session turn', {
+      sessionId: session.id,
+    });
+  }
   const runtime = directoryGrantsForRuntime(read);
   if (session.capabilities.writableDirs?.supported)
     await session.setWritableDirs(write, row.remoteHostId ? {
@@ -170,8 +318,13 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
       directories: read.filter(dir => projectDefaults.some(item => item.access === 'read' && item.path === dir)),
     } : undefined);
   assertCurrent();
-  inheritedSessions.set(session, !row.remoteHostId && projectDefaults.length > 0 ? {
-    activeDirs: write,
-    projectDirs: projectWrites,
-  } : null);
+  inheritedSessions.set(
+    session,
+    !row.remoteHostId && (projectDefaults.length > 0 || skippedProjectDefaults.length > 0)
+      ? {
+          activeDirs: write,
+          projectDirs: projectWrites,
+        }
+      : null,
+  );
 }

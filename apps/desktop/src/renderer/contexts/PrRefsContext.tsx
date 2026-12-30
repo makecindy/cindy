@@ -767,7 +767,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void load();
 
     const unsubscribe = window.electronAPI.gitContext.onPrRefsChanged((data) => {
-      if (cancelled || gate.isScoped(data.sessionId)) return;
+      if (data.pluginTaskPrOnly || cancelled || gate.isScoped(data.sessionId)) return;
       if (bulkLoadInFlight) {
         dirtyDuringBulkLoad.add(data.sessionId);
       }

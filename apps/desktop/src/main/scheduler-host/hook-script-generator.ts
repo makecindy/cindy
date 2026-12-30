@@ -387,11 +387,14 @@ export type HookScriptSelfTest = PreRunHookRunResult;
 export interface InstallHookScriptInput extends Omit<GenerateHookScriptInput, 'description'> {
   description?: string;
   script?: string;
+  timeoutMs?: number;
 }
 
 export interface InstallHookScriptResult extends GenerateHookScriptResult {
   test: HookScriptSelfTest;
 }
+
+const DEFAULT_SELF_TEST_TIMEOUT_MS = 30_000;
 
 export async function installHookScript(
   deps: HookScriptGeneratorDeps,
@@ -411,10 +414,14 @@ export async function installHookScript(
   }
 
   const { executePreRunHook } = await import('./pre-run-hook.js');
+  const selfTestTimeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? Math.floor(input.timeoutMs)
+      : DEFAULT_SELF_TEST_TIMEOUT_MS;
   const test = await executePreRunHook({
     command: written.command,
     assertCurrent: deps.assertCurrent,
-    timeoutMs: 30_000,
+    timeoutMs: selfTestTimeoutMs,
     cwd: input.workingDir,
     stdinPayload: {
       event: 'schedule-pre-run',

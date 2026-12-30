@@ -43,11 +43,20 @@ function records(): Index | null {
   if (index && index.owner === owner && index.dir === dir && index.mtimeMs === mtimeMs)
     return index;
   const bySession = new Map<string, MigrationRecord & { kind: 'outgoing' }>();
+  let complete = true;
   for (const name of fs.readdirSync(dir)) {
     if (!name.endsWith('.json')) continue;
+    let raw: string | null;
+    try {
+      raw = readAtomicFileSync(path.join(dir, name));
+    } catch {
+      complete = false;
+      continue;
+    }
+    if (raw === null) continue;
     let record: MigrationRecord;
     try {
-      record = JSON.parse(readAtomicFileSync(path.join(dir, name)) ?? 'null') as MigrationRecord;
+      record = JSON.parse(raw) as MigrationRecord;
     } catch {
       continue;
     }
@@ -55,8 +64,9 @@ function records(): Index | null {
     bySession.set(record.sessionId, record);
     for (const worker of record.workers ?? []) bySession.set(worker.sessionId, record);
   }
-  index = { owner, dir, mtimeMs, bySession };
-  return index;
+  const snapshot = { owner, dir, mtimeMs, bySession };
+  index = complete ? snapshot : null;
+  return snapshot;
 }
 
 export function fenceOf(
