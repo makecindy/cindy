@@ -233,3 +233,8 @@ it('saves through a supplied persistence without touching this computer or its c
   expect(persistence.create).not.toHaveBeenCalled();
   for (const local of [api.read, api.create, api.update]) expect(local).not.toHaveBeenCalled();
 });
+
+it('offers OAuth with a non-authorization header', async () => {
+  render(<McpServerDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(await screen.findByText('settings.mcp.oauthSave')).toBeTruthy();
+});

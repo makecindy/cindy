@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_RULE } from '@cindy/maker-shared/session-identity';
 export interface OrcaInitialWorkerRef {
   workerId: string;
   sessionId: string;
@@ -102,6 +103,7 @@ export function renderOrcaWorkerSystemPrompt(meta: OrcaWorkerPromptMeta): string
     '5. Do not poll read_lead/lead_status. Wait for the lead to send_to_worker when it has a response.',
     '6. If critical context is missing for destructive or broad changes, ask the lead via send_to_lead before proceeding.',
     '7. When you need a response from the lead, explicitly include "please reply via send_to_worker" in your send_to_lead message. Otherwise the lead may not know to reply.',
+    ORCA_WORKER_USER_QUESTION_RULE,
     '8. Do not commit changes unless the lead explicitly asks you to. Leave diffs for lead/user review.',
     '9. When first created, wait for the lead to assign a task. Do not proactively message the lead.',
     '10. If the user asks for a "subagent" / "子代理", use your own native subagent mechanism (for example Codex spawn_agent, or the Claude Code Agent/Task tool) to handle it yourself — do NOT escalate to the lead for it, and do NOT call start_team / create_worker (you cannot create Orca workers). An Orca Worker is never a substitute for a subagent.',

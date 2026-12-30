@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT } from '@cindy/maker-shared/session-identity';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import fsp from 'node:fs/promises';
 import {
@@ -22,6 +23,8 @@ import type {
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
+  ManualCompactReading,
+  ModelCompactionPolicy,
   SendOptions,
   UsageSnapshot,
   UserMessage,
@@ -29,6 +32,7 @@ import type {
 
 import { isClaudeLiveAccountRejection } from '../subscriptionAccountRejection';
 import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
+import { markUndeliveredSend } from '../undeliveredSend';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
@@ -60,6 +64,7 @@ export interface RemoteStartedInfo {
   writableDirs?: string[];
   virtualWorkspace?: boolean;
   imessageSendContext?: boolean;
+  cindySendContext?: boolean;
   methods: string[];
   state: Record<string, unknown>;
   requestSessionId?: string;
@@ -81,6 +86,7 @@ export function parseStartedInfo(value: Record<string, unknown>, kind: EngineKin
     shadowDir: str(value.shadowDir) ?? '',
     virtualWorkspace: value.virtualWorkspace === true,
     imessageSendContext: value.imessageSendContext === true,
+    cindySendContext: value.cindySendContext === true,
     ...(str(value.mirrorRoot) ? { mirrorRoot: str(value.mirrorRoot) } : {}),
     previousMirrorRoots: Array.isArray(value.previousMirrorRoots) ? value.previousMirrorRoots.filter((item): item is string => typeof item === 'string') : [],
     extraDirs: Array.isArray(value.extraDirs) ? value.extraDirs.filter((item): item is string => typeof item === 'string') : [],
@@ -260,6 +266,7 @@ export interface RemoteHandleDeps {
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
+  isOrcaWorker?(): boolean;
   link?: RemoteAgentLink;
   client?: RemoteAgentRunClient;
   started: RemoteStartedInfo;
@@ -276,7 +283,7 @@ export interface RemoteHandleDeps {
   onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
   onVendorOptions?: (patch: Record<string, unknown>) => void;
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;
@@ -302,8 +309,8 @@ export interface RemoteAgentHandleController {
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
-  onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onClosed(reason: string, message?: string, runId?: string, errorCode?: string): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' | 'unclaimed' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
@@ -364,6 +371,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let runEpoch = 0;
   let activeRunScope = normalizeRunScope(deps.runId) ?? normalizeRunScope(deps.client?.runId) ?? 'epoch-0';
   let imessageSendContext = started.imessageSendContext === true;
+  let cindySendContext = started.cindySendContext === true;
   const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
   const queue = new EventQueue();
   const projection = new RemoteEventProjection(deps.workspace);
@@ -556,6 +564,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     try {
       client = await link.ensure();
     } catch (error) {
+      if (method === 'send') markUndeliveredSend(error);
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
       rememberRemoteSendRejection(deps.sendDiagnosticHop, 'link-ensure', error);
@@ -568,6 +577,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       throw new RemoteAgentRemoteError({
         code: 'REMOTE_AGENT_PEER_TOO_OLD',
         message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve iMessage permissions.',
+      });
+    }
+    if (!cindySendContext && origins.some(origin => origin?.kind === 'im' && origin.channel === 'cindy')) {
+      throw new RemoteAgentRemoteError({
+        code: 'REMOTE_AGENT_PEER_TOO_OLD',
+        message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve Cindy message permissions.',
       });
     }
     const callId = deps.newId();
@@ -608,19 +623,27 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       terminalEventDelivered = false;
       activeTurn = true;
     }
+    let handedToTransport = false;
     try {
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
-        evidence && (() => {
-          evidence.assertBeforeWrite?.();
+        () => {
+          evidence?.assertBeforeWrite?.();
+          handedToTransport = true;
+          if (!evidence) return;
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        }, undefined, evidence?.captureLiveQuota === 'replacement',
         method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
       }
     } catch (error) {
+      const linkError = error instanceof Error ? error.cause : undefined;
+      const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
+      const mayBeInFlight = [error, linkError].some(failure =>
+        (failure as { inFlight?: unknown } | undefined)?.inFlight === true);
+      if (method === 'send' && !mayBeInFlight && (!handedToTransport || notWritten)) markUndeliveredSend(error);
       const rejectedByHost = error instanceof RemoteAgentRemoteError && error.phase !== 'start';
       const quotaRejected = rejectedByHost && (claude ? isClaudeLiveAccountRejection(error.info)
         : error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE')
@@ -636,8 +659,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const rejected = quotaRejected || (error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED');
       if (evidence?.handedToTransport
         && (evidence.captureLiveQuota !== 'initial' || quotaRejected || !rejectedByHost)) {
-        const linkError = error instanceof Error ? error.cause : undefined;
-        const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
         evidence.failure = { kind: rejected ? 'rejected' : notWritten ? 'not-written' : 'unconfirmed', error };
       }
       if (method !== 'send' || beforeInterruption === interruption) {
@@ -654,9 +675,17 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
-              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+              diagnostic: (error instanceof RemoteAgentRemoteError ? error.info.dispatchDiagnostic : undefined)
+                ?? sharedTurnRejectionDiagnostic(error.message),
             });
           }
+        } else if (error instanceof RemoteAgentRemoteError
+          && error.info.code === 'TURN_DISPATCH_REJECTED'
+          && error.info.dispatchDiagnostic === 'acp-image-prompt-too-large') {
+          throw new TurnDispatchRejectedError(error.message, {
+            cause: error,
+            diagnostic: error.info.dispatchDiagnostic,
+          });
         }
         throw error;
       }
@@ -804,8 +833,41 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
       await call('resumeBackgroundTask', taskId, message, childId);
     },
-    compactSession: (async (instructions?: string) =>
-      call('compactSession', instructions)) as AgentSessionHandle['compactSession'],
+    compactSession: (async (instructions?: string,
+      beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void },
+      reading?: ManualCompactReading) => {
+      if (started.agentKind !== 'acp') return call('compactSession', instructions);
+      const end = link.begin();
+      const nativeId = handle.id;
+      try {
+        const client = await link.ensure();
+        if (!supported.has('compactSession')) {
+          throw Object.assign(new Error('The other computer does not support native compaction'),
+            { code: 'UNSUPPORTED_CAPABILITY' });
+        }
+        let refusal: { error: unknown } | undefined;
+        const assertCurrent = () => {
+          try {
+            beforeDispatch?.assertCurrent?.();
+            if (handle.id !== nativeId) {
+              throw Object.assign(new Error('The native session changed during compaction'), { code: 'PRECONDITION_FAILED' });
+            }
+          } catch (error) {
+            refusal = { error };
+            throw error;
+          }
+        };
+        try {
+          return await client.callWithId(deps.newId(), 'compactSession',
+            reading ? [instructions, reading] : [instructions], undefined,
+            assertCurrent, undefined, false, undefined, beforeDispatch);
+        } catch (error) {
+          throw refusal ? refusal.error : error;
+        }
+      } finally {
+        end();
+      }
+    }) as AgentSessionHandle['compactSession'],
     getContextUsage: (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage'],
     getCodexContextWindowInfo: (async () =>
       call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo'],
@@ -976,6 +1038,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   }
 
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
+    if (request.kind === 'ask_user_question' && deps.isOrcaWorker?.()) {
+      return { type: 'error', error: { code: ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, message: ORCA_WORKER_USER_QUESTION_HINT } };
+    }
     if (!resolver) {
       const decision: InteractionDecision = request.kind === 'ask_user_question'
         ? { kind: 'ask_user_question', answers: {}, dismissed: true }
@@ -1068,6 +1133,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
       imessageSendContext = next.imessageSendContext === true;
+      cindySendContext = next.cindySendContext === true;
       const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
       const previousCapabilities = state.negotiatedCapabilities;
@@ -1185,7 +1251,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: endedRun === 'manual'
+          message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
           reason: interruptionReason, isTerminal: true,
@@ -1194,9 +1260,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
     },
-    onClosed(reason, message, runId = deps.client?.runId) {
+    onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
-      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
+      const recoveryReason = errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+        ? REMOTE_RUN_MANUAL_RECOVERY_REASON : undefined;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}), recoveryReason };
       const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed
         ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
       for (const projected of projection.flush()) queue.push(projected);
@@ -1223,8 +1291,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               remoteCloseReason: reason,
               ...(runId ? { remoteRunId: runId } : {}),
               sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
-              reason: reason === 'controller-disconnected' ? 'user-revoked'
-                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
+              reason: recoveryReason ?? (reason === 'controller-disconnected' ? 'user-revoked'
+                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
             },
             source: eventSource,
           });

@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::System;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::args::{CliArgs, ThemeArg};
-use crate::{logger, pid_wait};
+use crate::{host_stop, logger, pid_wait};
 
 #[cfg(test)]
 #[path = "retry_tests.rs"]
@@ -70,6 +70,7 @@ struct AttemptState {
     app_stopped: bool,
     rollback_failed: bool,
     invalid_archive: bool,
+    host_unconfirmed: bool,
     lock_written: bool,
 }
 
@@ -94,8 +95,16 @@ pub(crate) fn retry_args(args: &CliArgs) -> CliArgs {
 
 pub(crate) fn ensure_retry_processes_closed(args: &CliArgs) -> Result<(), String> {
     let mut sys = System::new();
-    let processes = collect_appdir_processes(&mut sys, &args.app_dir, std::process::id());
+    let mut processes = collect_appdir_processes(&mut sys, &args.app_dir, std::process::id());
     ensure_no_other_updater(args, &sys)?;
+    if background_host_running(&args.app_dir) {
+        let host = collect_appdir_processes(
+            &mut sys,
+            &host_stop::host_root(&args.app_dir),
+            std::process::id(),
+        );
+        processes.retain(|process| !host.contains(process));
+    }
     if processes.is_empty() {
         Ok(())
     } else {
@@ -113,7 +122,7 @@ fn ensure_no_other_updater(args: &CliArgs, sys: &System) -> Result<(), String> {
                 current_exe.as_deref(),
             )
     });
-    if args.lock.exists() || another_updater {
+    if (args.lock.exists() && !holds_update_lock(args)) || another_updater {
         Err("updater_busy".into())
     } else {
         Ok(())
@@ -184,7 +193,7 @@ fn finish_failed_attempt(args: &CliArgs, attempt: &AttemptState) -> bool {
     if !attempt.rollback_failed {
         let _ = fs::remove_dir_all(&backup_dir);
     }
-    if !attempt.rollback_failed && !attempt.invalid_archive {
+    if !attempt.rollback_failed && !attempt.invalid_archive && !attempt.host_unconfirmed {
         match prepare_retry_archive(args) {
             Ok(()) if retry_available(&retry_archive(args)) => return true,
             Ok(()) => {}
@@ -225,85 +234,45 @@ fn abandon_retry_with(
     Ok(())
 }
 
-fn run_inner<F: FnMut(InstallerEvent)>(
-    args: &CliArgs,
-    attempt: &mut AttemptState,
-    emit: &mut F,
-) -> anyhow::Result<()> {
-    logger::info(format!(
-        "[installer] zip={} app_dir={} exe_name={} pid={}",
-        args.zip.display(),
-        args.app_dir.display(),
-        args.exe_name,
-        args.pid
-    ));
-
-    emit(InstallerEvent::Phase(
-        Phase::Waiting,
-        format!("等待 PID {} 退出…", args.pid),
-    ));
-    let is_retry = args.zip == retry_archive(args);
-    let exited = is_retry || pid_wait::wait_for_exit(args.pid, PID_WAIT_TIMEOUT);
-    if !exited {
-        anyhow::bail!("主程序在 60 秒内没有退出，更新中止");
-    }
-    attempt.app_stopped = true;
-    std::thread::sleep(FS_SETTLE_DELAY);
-
-    if is_retry {
-        if let Err(error) = ensure_retry_processes_closed(args) {
-            attempt.app_stopped = false;
-            return Err(anyhow::Error::msg(error));
-        }
-    } else {
-        terminate_appdir_processes(&args.app_dir, emit)?;
-    }
-
-    match needs_elevation(&args.app_dir) {
-        Ok(true) if !args.elevated => {
-            logger::info(format!(
-                "[elevate] app_dir {} not user-writable, requesting UAC elevation",
-                args.app_dir.display()
-            ));
-            emit(InstallerEvent::Phase(
-                Phase::RequestingElevation,
-                "需要管理员权限，请在弹出的 UAC 提示中点击「是」…".into(),
-            ));
-            match self_elevate(args) {
-                Ok(()) => {
-                    logger::info("[elevate] elevated child spawned, exiting original updater");
-                    std::process::exit(0);
-                }
-                Err(ElevateError::UserCancelled) => {
-                    anyhow::bail!("用户取消了管理员授权，更新已取消");
-                }
-                Err(ElevateError::Other(e)) => {
-                    anyhow::bail!("请求管理员权限失败：{}", e);
-                }
-            }
-        }
-        Ok(true) => {
-            anyhow::bail!(
-                "无法写入安装目录 {} (已使用管理员权限)。可能被杀软或其他进程锁定，请将该目录加入杀软白名单后重试",
-                args.app_dir.display()
-            );
-        }
-        Ok(false) => {
-        }
-        Err(e) => {
-            logger::warn(format!(
-                "[elevate] probe inconclusive ({}); proceeding without elevation",
-                e
-            ));
-        }
-    }
-
+fn write_update_lock(args: &CliArgs, attempt: &mut AttemptState) -> io::Result<()> {
     if let Some(parent) = args.lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&args.lock, b"updating")?;
+    fs::write(&args.lock, lock_holder(std::process::id()))?;
     attempt.lock_written = true;
+    Ok(())
+}
 
+fn lock_holder(pid: u32) -> String {
+    format!("updating {pid}")
+}
+
+fn holds_update_lock(args: &CliArgs) -> bool {
+    fs::read_to_string(&args.lock).is_ok_and(|holder| holder == lock_holder(std::process::id()))
+}
+
+fn hand_lock_to_elevated_copy(
+    args: &CliArgs,
+    attempt: &AttemptState,
+    elevate: impl FnOnce(&CliArgs) -> Result<Option<u32>, ElevateError>,
+) -> Result<(), ElevateError> {
+    let elevated_pid = elevate(args)?;
+    if attempt.lock_written {
+        let handed_over =
+            elevated_pid.is_some_and(|pid| fs::write(&args.lock, lock_holder(pid)).is_ok());
+        if !handed_over {
+            logger::warn("[elevate] update lock not handed over");
+            let _ = fs::remove_file(&args.lock);
+        }
+    }
+    Ok(())
+}
+
+fn stage_update<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
     let (extract_dir, backup_dir) = staging_dirs(args);
     remove_staging_dir(&extract_dir)?;
     remove_staging_dir(&backup_dir)?;
@@ -350,6 +319,95 @@ fn run_inner<F: FnMut(InstallerEvent)>(
             pct,
         ));
     })?;
+    Ok((extract_dir, backup_dir))
+}
+
+fn run_inner<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<()> {
+    logger::info(format!(
+        "[installer] zip={} app_dir={} exe_name={} pid={}",
+        args.zip.display(),
+        args.app_dir.display(),
+        args.exe_name,
+        args.pid
+    ));
+
+    emit(InstallerEvent::Phase(
+        Phase::Waiting,
+        format!("等待 PID {} 退出…", args.pid),
+    ));
+    let is_retry = args.zip == retry_archive(args);
+    let exited = is_retry || pid_wait::wait_for_exit(args.pid, PID_WAIT_TIMEOUT);
+    if !exited {
+        anyhow::bail!("主程序在 60 秒内没有退出，更新中止");
+    }
+    attempt.app_stopped = true;
+    std::thread::sleep(FS_SETTLE_DELAY);
+
+    attempt.lock_written = holds_update_lock(args);
+    if is_retry {
+        if let Err(error) = ensure_retry_processes_closed(args) {
+            attempt.app_stopped = false;
+            return Err(anyhow::Error::msg(error));
+        }
+    }
+    let mut staged = None;
+    if !args.elevated && background_host_running(&args.app_dir) {
+        write_update_lock(args, attempt)?;
+        staged = Some(stage_update(args, attempt, emit)?);
+    }
+    let host_stopped = stop_background_host(args, attempt, emit)?;
+    if !is_retry || host_stopped {
+        terminate_appdir_processes(&args.app_dir, emit)?;
+    }
+
+    match needs_elevation(&args.app_dir) {
+        Ok(true) if !args.elevated => {
+            logger::info(format!(
+                "[elevate] app_dir {} not user-writable, requesting UAC elevation",
+                args.app_dir.display()
+            ));
+            emit(InstallerEvent::Phase(
+                Phase::RequestingElevation,
+                "需要管理员权限，请在弹出的 UAC 提示中点击「是」…".into(),
+            ));
+            match hand_lock_to_elevated_copy(args, attempt, self_elevate) {
+                Ok(()) => {
+                    logger::info("[elevate] elevated child spawned, exiting original updater");
+                    std::process::exit(0);
+                }
+                Err(ElevateError::UserCancelled) => {
+                    anyhow::bail!("用户取消了管理员授权，更新已取消");
+                }
+                Err(ElevateError::Other(e)) => {
+                    anyhow::bail!("请求管理员权限失败：{}", e);
+                }
+            }
+        }
+        Ok(true) => {
+            anyhow::bail!(
+                "无法写入安装目录 {} (已使用管理员权限)。可能被杀软或其他进程锁定，请将该目录加入杀软白名单后重试",
+                args.app_dir.display()
+            );
+        }
+        Ok(false) => {
+        }
+        Err(e) => {
+            logger::warn(format!(
+                "[elevate] probe inconclusive ({}); proceeding without elevation",
+                e
+            ));
+        }
+    }
+
+    write_update_lock(args, attempt)?;
+    let (extract_dir, backup_dir) = match staged {
+        Some(directories) => directories,
+        None => stage_update(args, attempt, emit)?,
+    };
 
     replace_and_launch(args, &extract_dir, &backup_dir, attempt, emit, |exe_path| {
         launch_detached(exe_path)?;
@@ -376,6 +434,9 @@ where
     F: FnMut(InstallerEvent),
     L: FnOnce(&Path) -> anyhow::Result<()>,
 {
+    if background_host_running(&args.app_dir) || host_stop::program_locked(&args.app_dir) {
+        anyhow::bail!(host_stop::STILL_IN_USE);
+    }
     let install_result: anyhow::Result<()> = (|| {
         copy_tree(&extract_dir, &args.app_dir, |done, total| {
             let pct = if total == 0 {
@@ -717,6 +778,47 @@ fn collect_appdir_processes(sys: &mut System, app_dir: &Path, self_pid: u32) -> 
         .collect()
 }
 
+fn background_host_running(app_dir: &Path) -> bool {
+    let mut sys = System::new();
+    let programs = host_stop::host_program_dir(app_dir);
+    let pids: Vec<_> = collect_appdir_processes(&mut sys, &programs, std::process::id())
+        .into_iter()
+        .map(|(pid, _)| Pid::from_u32(pid))
+        .collect();
+    if pids.is_empty() {
+        return false;
+    }
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+    );
+    pids.iter()
+        .filter_map(|pid| sys.process(*pid))
+        .any(|process| host_stop::is_host_command(process.cmd()))
+}
+
+fn stop_background_host<F: FnMut(InstallerEvent)>(
+    args: &CliArgs,
+    attempt: &mut AttemptState,
+    emit: &mut F,
+) -> anyhow::Result<bool> {
+    host_stop::clear_running_host(
+        args.elevated,
+        || background_host_running(&args.app_dir),
+        || {
+            emit(InstallerEvent::Phase(Phase::Waiting, "stopHost".into()));
+            let code = host_stop::request_stop(&args.app_dir);
+            logger::info(format!("[host-stop] stop command finished: {code:?}"));
+            code
+        },
+    )
+    .map_err(|code| {
+        attempt.host_unconfirmed = code == host_stop::RESTART_REQUIRED;
+        anyhow::Error::msg(code)
+    })
+}
+
 fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
     app_dir: &Path,
     emit: &mut F,
@@ -748,6 +850,9 @@ fn terminate_appdir_processes<F: FnMut(InstallerEvent)>(
         return Ok(());
     }
 
+    if background_host_running(app_dir) {
+        anyhow::bail!(host_stop::STILL_IN_USE);
+    }
     emit(InstallerEvent::Phase(
         Phase::Waiting,
         "stopProcesses".into(),
@@ -892,10 +997,11 @@ impl std::fmt::Display for ElevateError {
 }
 
 #[cfg(target_os = "windows")]
-fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
+fn self_elevate(args: &CliArgs) -> Result<Option<u32>, ElevateError> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::GetProcessId;
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
@@ -937,10 +1043,12 @@ fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
 
     let ok = unsafe { ShellExecuteExW(&mut info) };
     if ok != 0 {
-        if !info.hProcess.is_null() {
-            unsafe { CloseHandle(info.hProcess) };
+        if info.hProcess.is_null() {
+            return Ok(None);
         }
-        Ok(())
+        let pid = unsafe { GetProcessId(info.hProcess) };
+        unsafe { CloseHandle(info.hProcess) };
+        Ok((pid != 0).then_some(pid))
     } else {
         let err = unsafe { GetLastError() };
         if err == ERROR_CANCELLED {
@@ -955,7 +1063,7 @@ fn self_elevate(args: &CliArgs) -> Result<(), ElevateError> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn self_elevate(_args: &CliArgs) -> Result<(), ElevateError> {
+fn self_elevate(_args: &CliArgs) -> Result<Option<u32>, ElevateError> {
     Err(ElevateError::Other(
         "self-elevation is only supported on Windows".into(),
     ))

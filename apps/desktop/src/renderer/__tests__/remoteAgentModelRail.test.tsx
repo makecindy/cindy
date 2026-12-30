@@ -170,3 +170,33 @@ describe('route cells in the rail', () => {
     expect(screen.getByRole('button', { name: 'openai' }).querySelector('[data-route-source-mark]')).toBeNull();
   });
 });
+
+describe('blocked sources in the rail', () => {
+  it('dims a blocked cell, names the reason, and still opens it so the reason can be read', () => {
+    const onSelect = vi.fn();
+    const blocked = { kind: 'remote-provider', deviceId: 'office', providerId: 'openai' } as const;
+    render(
+      <UnifiedModelRail
+        items={[{ kind: 'all' }, { kind: 'provider', providerId: 'anthropic' }, blocked]}
+        active={{ kind: 'all' }}
+        onSelect={onSelect}
+        providers={[provider('anthropic', 'Anthropic')]}
+        providerLabel={(id) => id}
+        blockedNoteOf={(item) => item.kind === 'remote-provider' ? 'hostClient.remoteTarget.device' : undefined}
+        remoteSources={{
+          localProviders: [provider('anthropic', 'Anthropic')],
+          localProviderLabel: (id) => `local ${id}`,
+          providersOf: () => [provider('openai')],
+          labelOf: (_deviceId, providerId) => `${providerId} · Office Mac`,
+        }}
+      />,
+    );
+    const cell = screen.getByRole('button', { name: 'openai · Office Mac' });
+    expect(cell.getAttribute('data-blocked')).toBe('true');
+    expect(cell.getAttribute('aria-description')).toContain('hostClient.remoteTarget.device');
+    expect((cell as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'local anthropic' }).hasAttribute('data-blocked')).toBe(false);
+    fireEvent.click(cell);
+    expect(onSelect).toHaveBeenCalledWith(blocked);
+  });
+});

@@ -35,6 +35,7 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
     runtimeActionSeqRef: useRef(0), deviceProviders, deviceProvidersRef: useRef(deviceProviders),
     catalogReadyRef: useRef(deviceProviders.ready), capabilities: null, modelRows: flattenProviderSections(modelSections.sections),
     modelSections,
+    prePlanPermissionModeRef: useRef(null), carryPermissionToPluginEngine: () => {},
     flatModelsForUnsupportedHost: () => undefined, targetAgentHasFast: () => false,
     draftMemory: {
       getFast: () => false, getEffort: () => undefined, setFast: () => {}, setEffort: () => {},
@@ -83,7 +84,7 @@ function mount(deviceId = 'desktop', agentKind: NewSessionAgentKind = 'codex', f
     providers, selectedDeviceId: deviceId, deviceLinkStatus: 'online', selectedDeviceRef: { current: deviceId },
     outboxOwner: getMobileAuthOwner(), remoteAgentChoice: null,
     draft: { ...DEFAULT_NEW_SESSION_DRAFT, agentKind, model: 'chosen', providerId: 'provider', effort: 'high', fastMode: false },
-    maker: { getNewMakerDefaults: vi.fn((agent?: string) => agent === failedAgent ? Promise.reject(new Error('read failed')) : pendingReads.get(agent as NewSessionAgentKind)?.promise ?? read.promise), applyNewMakerDraftPref: vi.fn(async () => {}) },
+    maker: { getNewMakerDefaults: vi.fn((agent?: string) => agent === failedAgent ? Promise.reject(new Error('read failed')) : pendingReads.get(agent as NewSessionAgentKind)?.promise ?? read.promise), applyNewMakerDraftPref: vi.fn(async (_pref?: unknown) => {}) },
     openLink: vi.fn(async () => {}),
     preferences: storedAgent ? { agentKind: storedAgent, permissionModeByAgent: {}, device: null, workspaceKind: null, workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {} } : null,
   };
@@ -371,3 +372,70 @@ it.each([{ type: 'route', id: 'route-current' } as const, null])(
     expect(nextHostModelGroupSyncKey(localKey, deviceId, pushed!, true)).toBe(appliedKey);
   },
 );
+
+it('preserves expanded source routes from host defaults and does not overwrite them with null when attaching after a concrete pick', async () => {
+  const deviceId = 'expanded-route-host';
+  const page = mount(deviceId, 'claude-code');
+  const expanded = { type: 'route' as const, id: 'src:merged:opus' };
+  await act(async () => page.read.resolve({ ...defaults('claude-opus-5-6'), selectedModelGroup: expanded }));
+  expect(page.state.liveModelGroup).toEqual({ deviceId, selection: expanded });
+  expect(getNewSessionHostDefaults(deviceId)?.selectedModelGroup).toEqual(expanded);
+
+  page.bindings.maker.applyNewMakerDraftPref.mockClear();
+  act(() => {
+    page.state.choose(true);
+    page.state.writeModelGroup('src:merged:opus');
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const concreteCall = page.bindings.maker.applyNewMakerDraftPref.mock.calls.find(
+    ([pref]) => (pref as { agent?: string }).agent === 'claude-code',
+  );
+  expect(concreteCall).toBeDefined();
+  expect(concreteCall?.[0]).not.toHaveProperty('modelGroup');
+  expect(page.bindings.maker.applyNewMakerDraftPref.mock.calls.at(-1)?.[0]).toEqual({
+    active: true,
+    modelGroup: expanded,
+  });
+  expect(getNewSessionHostDefaults(deviceId)?.selectedModelGroup).toEqual(expanded);
+});
+
+it('drops a stale follow-up expanded model-group write when a newer selection supersedes it before the concrete write resolves', async () => {
+  const deviceId = 'expanded-route-race-host';
+  const page = mount(deviceId, 'claude-code');
+  const expandedA = { type: 'route' as const, id: 'src:merged:opus' };
+  const routeB = { type: 'route' as const, id: 'route-b' };
+  await act(async () => page.read.resolve({ ...defaults('claude-opus-5-6'), selectedModelGroup: expandedA }));
+
+  const slowConcrete = deferred<void>();
+  page.bindings.maker.applyNewMakerDraftPref.mockReset();
+  page.bindings.maker.applyNewMakerDraftPref.mockImplementation((pref?: unknown) => {
+    if (pref && typeof pref === 'object' && 'agent' in pref) return slowConcrete.promise;
+    return Promise.resolve();
+  });
+
+  act(() => {
+    page.state.choose(true);
+    page.state.writeModelGroup(expandedA.id);
+  });
+  act(() => {
+    page.state.writeModelGroup(routeB.id);
+  });
+  await act(async () => {
+    slowConcrete.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(page.bindings.maker.applyNewMakerDraftPref.mock.calls.at(-1)?.[0]).toEqual({
+    active: true,
+    modelGroup: routeB,
+  });
+  expect(
+    page.bindings.maker.applyNewMakerDraftPref.mock.calls.filter(
+      ([pref]) => (pref as { modelGroup?: { id?: string } })?.modelGroup?.id === expandedA.id,
+    ),
+  ).toHaveLength(1);
+});

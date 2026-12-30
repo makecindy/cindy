@@ -92,7 +92,8 @@ async function inspectJob(job: MacJob) {
     if (match) fields.set(match[1]!, match[2]!);
   }
   const runs = Number(fields.get('runs'));
-  const failed = /^[1-9]\d*$/.test(fields.get('last exit code') ?? '') || fields.has('last terminating signal');
+  const exitCode = /^([1-9]\d*)(?=$|:)/.exec(fields.get('last exit code') ?? '')?.[1];
+  const failed = exitCode !== undefined || fields.has('last terminating signal');
   if (fields.get('path') !== job.spec.unitPath || (fields.get('program') !== job.executable &&
       (!job.legacyExecutable || fields.get('program') !== job.legacyExecutable))) {
     return { state: 'unknown' } as const;
@@ -104,7 +105,23 @@ async function inspectJob(job: MacJob) {
   }
   if (fields.get('state') !== 'spawn scheduled' || fields.has('pid') || !failed ||
       !Number.isSafeInteger(runs) || runs < 1) return { state: 'loaded', nodeJob } as const;
-  return { state: 'failed', nodeJob, runs, legacy: fields.get('minimum runtime') === '2' } as const;
+  return {
+    state: 'failed', nodeJob, runs, legacy: fields.get('minimum runtime') === '2',
+    configError: exitCode === '78',
+  } as const;
+}
+
+export type MacStandbyStateCode =
+  | 'running'
+  | 'loaded'
+  | 'failed-legacy-node'
+  | 'failed-supervisor'
+  | 'missing'
+  | 'unknown';
+
+export interface MacStandbyStateDiagnostic {
+  stage: 'standby-state';
+  code: MacStandbyStateCode;
 }
 
 export class MacStandbyRecovery {
@@ -112,6 +129,18 @@ export class MacStandbyRecovery {
   private failure?: { version: string; runs: number };
   private nextInstall?: { version: string | null; at: number };
   private nextFileCheck?: { version: string; at: number };
+  private lastState?: MacStandbyStateCode;
+
+  constructor(private readonly onState?: (diagnostic: MacStandbyStateDiagnostic) => void) {}
+
+  private reportState(status: Awaited<ReturnType<typeof inspectJob>>) {
+    const code: MacStandbyStateCode = status.state === 'failed'
+      ? status.nodeJob ? 'failed-legacy-node' : 'failed-supervisor'
+      : status.state;
+    if (code === this.lastState) return;
+    this.lastState = code;
+    this.onState?.({ stage: 'standby-state', code });
+  }
 
   get needsNodeRuntime() {
     return this.nodeJob;
@@ -128,10 +157,17 @@ export class MacStandbyRecovery {
     const previous = this.failure;
     this.failure = undefined;
     const status = await inspectJob(job);
+    this.reportState(status);
     this.nodeJob = status.nodeJob === true;
     if (status.state === 'unknown') return 'observe';
     if (status.state === 'loaded' || status.state === 'running') return 'wait';
     if (status.state === 'failed') {
+      if (status.configError && job.version) {
+        if (this.nextInstall?.version === job.version && performance.now() < this.nextInstall.at) return 'scheduled';
+        this.failure = { version: job.version, runs: status.runs };
+        this.nextInstall = { version: job.version, at: performance.now() + MAC_RESTART_INTERVAL_SECONDS * 1000 };
+        return 'migrate';
+      }
       if (!status.legacy || !job.version) return 'scheduled';
       this.failure = { version: job.version, runs: status.runs };
       if (previous?.version !== job.version || previous.runs >= status.runs) return 'scheduled';
@@ -145,8 +181,8 @@ export class MacStandbyRecovery {
 
   async stillFailing(job: MacJob) {
     const status = await inspectJob(job);
-    return status.state === 'failed' && status.legacy && this.failure?.version === job.version &&
-      status.runs === this.failure.runs;
+    return status.state === 'failed' && (status.legacy || status.configError) &&
+      this.failure?.version === job.version && status.runs === this.failure.runs;
   }
 }
 
@@ -162,6 +198,20 @@ async function readyInstance(paths: RemoteDaemonPaths, versionDir: string) {
   } catch {
     return;
   }
+}
+
+export async function bootstrapAfterMacBootout({ runCommand, domain, spec }: MacJob, authorized: () => boolean) {
+  for (const backoff of [0, 100, 300, 600, 1000]) {
+    if (backoff) await delay(backoff);
+    if (!authorized()) return false;
+    try {
+      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
+      return true;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
+    }
+  }
+  return false;
 }
 
 export async function migrateMacStandby(options: {
@@ -187,19 +237,7 @@ export async function migrateMacStandby(options: {
   if (!authorized()) return 'retry';
   const status = await inspectJob(job);
   if (status.state !== 'running') return 'retry';
-  const bootstrap = async () => {
-    for (const backoff of [0, 100, 300, 600, 1000]) {
-      if (backoff) await delay(backoff);
-      if (!authorized()) return false;
-      try {
-        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
-        return true;
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 5) || backoff === 1000) throw error;
-      }
-    }
-    return false;
-  };
+  const bootstrap = () => bootstrapAfterMacBootout(job, authorized);
   if (!status.nodeJob) {
     if (await hasPermissionIcon(path.join(paths.stateDir, BUNDLE)) ||
         !await hasPermissionIcon(path.join(paths.currentLink, BUNDLE))) return 'current';

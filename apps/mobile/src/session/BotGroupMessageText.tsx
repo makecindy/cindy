@@ -2,7 +2,7 @@ import { useWindowFontScale, useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import { parseBotGroupAttachmentLinkHref, parseBotGroupSelectionQuotes, type BotGroupAuthorKind, type BotGroupSelectionQuote } from '@cindy/maker-shared/botGroupChat';
-import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
@@ -16,7 +16,7 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
-import { HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
+import { HorizontalSwipeClaimContext, HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
@@ -37,6 +37,8 @@ import type { MessagePayload } from './messagePayload';
 import { ChatFilePathContext } from './chatFilePathContext';
 import { SessionQuickSendProvider, useSessionQuickSend } from './SessionQuickSendContext';
 import { MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { SidebarTextRun } from './SidebarTextRun';
+import { useSidebarTextRuns } from './useSidebarReadingPosition';
 import { presentNativeActionMenu } from './nativeModalPresentation';
 
 type Styles = ReturnType<typeof makeStyles>;
@@ -50,6 +52,7 @@ type BodyOptions = {
   onOpenDiagram?: (source: string) => void;
   onChildLongPress?: () => void;
   onLinkLongPress?: (url: string) => void;
+  measureRun?: ReturnType<typeof useSidebarTextRuns>;
 };
 
 
@@ -281,10 +284,12 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
     [wallpaper, colors, mode, paperAppearance],
   );
+  const claimsHorizontalSwipe = useContext(HorizontalSwipeClaimContext) !== null;
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setAvailableWidth(event.nativeEvent.layout.width);
-  }, []);
+    const width = event.nativeEvent.layout.width;
+    setAvailableWidth(claimsHorizontalSwipe ? Math.max(0, width - StyleSheet.hairlineWidth * 2) : width);
+  }, [claimsHorizontalSwipe]);
   const measured = useMemo(() => {
     const measureCells = (cells: readonly MobileMarkdownInline[][]) => cells.map(cell => cell.map(
       (inline): MobileMarkdownInline => inline.type === 'image'
@@ -346,17 +351,26 @@ function renderBlock(
   renderSvgSource?: (text: string) => ReactNode,
 ): ReactNode {
   const selectable = options.selectable !== false;
+  const { measureRun } = options;
+  const textRun = <Block extends Extract<MobileMarkdownBlock, { inlines: unknown }>>(source: Block, style: StyleProp<TextStyle>, inlines: (source: Block) => ReactNode) => {
+    const text = (run: Block, props?: Pick<ComponentProps<typeof MarkdownSelectableText>, 'onLayout' | 'style'>) =>
+      <MarkdownSelectableText key={run.key} onLayout={props?.onLayout} selectable={selectable} allowIosUITextView={selectable}
+        style={props?.style ? [style, props.style] : style}>{inlines(run)}</MarkdownSelectableText>;
+    return measureRun ? <SidebarTextRun key={source.key} id={source.key} blocks={[source]} measure={measureRun}>
+      {([run], props) => run ? text(run, props) : null}
+    </SidebarTextRun> : text(source);
+  };
   switch (block.type) {
     case 'heading':
-      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context, typeScale.bodyLarge, styles.heading)}</MarkdownSelectableText>;
+      return textRun(block, [styles.text, styles.heading], run => renderInlines(run.inlines, styles, options, context, typeScale.bodyLarge, styles.heading));
     case 'blockquote':
       return <View key={block.key} style={styles.quote}>
-        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context && { ...context, emphasize: false })}</MarkdownSelectableText>
+        {textRun(block, [styles.text, styles.quoteText], run => renderInlines(run.inlines, styles, options, context && { ...context, emphasize: false }))}
       </View>;
     case 'list_item':
       return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * styles.text.fontSize }]}>
         <Text style={styles.text}>{mobileMarkdownListMarkerText(block).trim()}</Text>
-        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.listText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
+        {textRun(block, [styles.text, styles.listText], run => renderInlines(run.inlines, styles, options, context))}
       </View>;
     case 'code':
       return renderCodeBlock(block, styles, options);
@@ -387,7 +401,7 @@ function renderBlock(
         </View>
       );
     default:
-      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={styles.text}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
+      return textRun(block, styles.text, run => renderInlines(run.inlines, styles, options, context));
   }
 }
 
@@ -449,9 +463,10 @@ function SelectionQuotes({ quotes, styles, selectable, followed }: { quotes: rea
   </View>;
 }
 
-export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false, onRichSend }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
+  onRichSend?: (text: string) => Promise<boolean>;
 } & BodyOptions) {
   const { quotes, body: content } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
@@ -515,6 +530,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
   const blocks = useMemo(() => rich ? [] : authorKind === 'user' ? parseHumanGroupBody(content) : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
     ? parseMobileMarkdown(part.content).map(block => ({ ...block, key: `${index}:${block.key}` }))
     : [{ type: 'paragraph', key: String(index), inlines: [{ type: 'text', text: part.content }] }]), [content, authorKind, rich]);
+  const measureRun = useSidebarTextRuns(authorKind !== 'user' && blocks.length ? messageKey : undefined);
   const handleRichLinkLongPress = useCallback((url: string) => {
     suppressMessageLongPress();
     playHaptic('selection');
@@ -526,7 +542,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
   );
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
-      <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
+      <SessionQuickSendProvider value={readOnly || !interactive ? null : onRichSend && sender ? onRichSend : sender}>
         <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
@@ -553,6 +569,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
       context={touch.context} richContent={richContent} interactive={interactive} selectable={selectable}
       inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={onOpenInlineAttachment}
       renderSvgSource={block.type === 'svg' || block.type === 'carousel' ? renderSvgSource : undefined}
+      measureRun={measureRun}
       onChildLongPress={suppressMessageLongPress}
       onLinkLongPress={openLinkActionSheet}
       active={block.type === 'mermaid' || block.type === 'math' ? active : undefined}

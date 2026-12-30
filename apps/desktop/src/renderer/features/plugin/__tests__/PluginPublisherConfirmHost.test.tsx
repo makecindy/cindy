@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
@@ -66,6 +67,70 @@ function deliver(payload: PluginPublisherConfirmPayload) {
 }
 
 describe('PluginPublisherConfirmHost', () => {
+  describe('发布确认框弹出时不默认选中按钮', () => {
+    const newPlugin: PluginPublisherConfirmPayload['audience'] = {
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],
+    };
+    const departmentPlugin: PluginPublisherConfirmPayload['audience'] = {
+      kind: 'editable', isNew: false, current: { type: 'matchAny', departmentIds: ['d-tech'] },
+      initial: { type: 'matchAny', departmentIds: ['d-tech'] }, members: [], unresolved: [],
+    };
+
+    async function deliverWhileTyping(audienceContext: PluginPublisherConfirmPayload['audience']) {
+      const user = userEvent.setup();
+      render(<><textarea aria-label="composer" /><PluginPublisherConfirmHost /></>);
+      const composer = screen.getByRole('textbox', { name: 'composer' });
+      await user.click(composer);
+      await user.keyboard('ni');
+      const dialog = deliver(request(audienceContext));
+      return { user, dialog };
+    }
+
+    it.each([
+      ['新插件按空格', newPlugin, ' '],
+      ['新插件按回车', newPlugin, '{Enter}'],
+      ['限定部门的插件按空格', departmentPlugin, ' '],
+      ['限定部门的插件按回车', departmentPlugin, '{Enter}'],
+      ['沿用原范围的插件按回车', { kind: 'locked' }, '{Enter}'],
+      ['不按键', newPlugin, ''],
+    ] as const)('%s：继续等待选择', async (_name, audienceContext, key) => {
+      const { user, dialog } = await deliverWhileTyping(audienceContext as PluginPublisherConfirmPayload['audience']);
+      if (key) await user.keyboard(key + key);
+      expect(resolveConfirm).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog', { name: 'settings.ghosts.publish.confirmTitle' })).toBe(dialog);
+      expect(document.activeElement).toBe(dialog);
+    });
+
+    it.each([
+      ['settings.ghosts.publish.confirm', true, { type: 'all' }],
+      ['settings.ghosts.publish.cancel', false, undefined],
+    ] as const)('用 Tab 选中 %s 再按回车仍然有效', async (name, confirmed, chosen) => {
+      const { user, dialog } = await deliverWhileTyping(newPlugin);
+      const button = within(dialog).getByRole('button', { name });
+      for (let step = 0; step < 10 && document.activeElement !== button; step += 1) await user.tab();
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Enter}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', confirmed, chosen);
+    });
+
+    it('按 Esc 仍然取消', async () => {
+      const { user } = await deliverWhileTyping(newPlugin);
+      await user.keyboard('{Escape}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', false, undefined);
+    });
+
+    it('排队的下一个确认框也不默认选中按钮', async () => {
+      const { user, dialog } = await deliverWhileTyping(newPlugin);
+      act(() => push?.(request(newPlugin, 'request-2')));
+      await user.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
+      await waitFor(() => expect(screen.getByRole('dialog')).not.toBe(dialog));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      expect(document.activeElement).toBe(screen.getByRole('dialog'));
+      await user.keyboard(' {Enter}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', true, { type: 'all' });
+    });
+  });
+
   it('dismisses the matching dialog when a phone has already answered', () => {
     render(<PluginPublisherConfirmHost />);
     deliver(request({ kind: 'locked' }));
@@ -191,6 +256,34 @@ describe('PluginPublisherConfirmHost', () => {
     dialog = await waitFor(() => deliver(request({ kind: 'blocked', reason: 'legacyRoles' }, 'request-2')));
     expect(within(dialog).getByRole('alert').textContent).toContain(`${audience}.blockedLegacyRoles`);
     expect(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
+  });
+
+  it('keeps the email preview local until accepted and publishes the combined selection only on confirmation', async () => {
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: false, current: { type: 'matchAny', departmentIds: ['d-tech'] },
+      initial: { type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test'] }, members: [], unresolved: [],
+    }));
+    fireEvent.click(within(dialog).getByRole('button', { name: `${audience}.add` }));
+    const button = (name: string) => screen.getByRole('button', { name: `${audience}.picker.${name}` });
+    fireEvent.click(button('importEmails'));
+    const input = () => screen.getByRole('textbox', { name: `${audience}.picker.pasteEmails` });
+    fireEvent.change(input(), { target: { value: 'discard@example.test' } });
+    fireEvent.click(button('cancel'));
+    fireEvent.click(button('importEmails'));
+    expect(input()).toHaveProperty('value', '');
+    const list = Array.from({ length: 500 }, (_, i) => `m${i}@example.test`).join('\n');
+    fireEvent.change(input(), { target: { value: list } });
+    expect(button('addEmails')).toHaveProperty('disabled', true);
+    fireEvent.change(input(), { target: { value: 'OLD@example.test\nNew@example.test\nbroken@' } });
+    expect(screen.getByRole('alert').textContent).toContain('broken@');
+    fireEvent.click(button('addEmails'));
+    fireEvent.click(button('confirm'));
+    expect(resolveConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
+      type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test', 'new@example.test'],
+    }));
   });
 
   it('picks departments, shows included members and adds an email from the picker', async () => {

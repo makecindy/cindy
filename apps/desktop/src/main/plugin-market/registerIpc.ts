@@ -35,7 +35,7 @@ import {
 } from './service.desktop.js';
 import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
-import { preparePluginShare } from './sharing.js';
+import { preparePluginShare, readPublicPluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
 
 const log = createLogger('plugin-market-ipc');
@@ -247,6 +247,11 @@ export interface PluginMarketIpcOptions {
 export const HOST_SERVED_REVIEW_CHANNELS = [
   'plugin-market:review-target',
   'plugin-market:reviews',
+  'plugin-market:reviews:v2',
+  'plugin-market:reviews:v3',
+  'plugin-market:reviews:v4',
+  'plugin-market:feedback',
+  'plugin-market:feedback-write',
   'plugin-market:my-review',
 ] as const;
 
@@ -298,6 +303,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   ipcMain.handle('plugin-market:recommendations', scoped((event, pluginIds?: unknown) => {
     return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   }));
+  ipcMain.handle('plugin-market:organization-previews', scoped((_event, ids: string[]) =>
+    invokePluginMarket(() => service().organizationPreviews(ids))));
   ipcMain.handle('plugin-market:lookup', scoped((event, ghostIds: unknown) => {
     if (!Array.isArray(ghostIds)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin identities');
     return invokePluginMarket(() => service().lookup(ghostIds));
@@ -317,6 +324,13 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       }),
     );
   }));
+  ipcMain.handle('plugin-market:author-installations', (event, pluginId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:author-installations');
+    return withMarketDocument(event, admission, () => {
+      return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
+    });
+  });
   ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
@@ -340,6 +354,55 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
     });
   });
+  ipcMain.handle('plugin-market:reviews:v2', (event, target: unknown, cursor: unknown, textOnly: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews:v2');
+    return withMarketDocument(event, admission, () => {
+      if (typeof textOnly !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid textOnly');
+      return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor'), textOnly));
+    });
+  });
+  ipcMain.handle('plugin-market:reviews:v3', (event, target: unknown, cursor: unknown, textOnly: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews:v3');
+    return withMarketDocument(event, admission, () => {
+      if (typeof textOnly !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid textOnly');
+      return invokePluginMarket(() => service().reviewsV3(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor'), textOnly));
+    });
+  });
+  ipcMain.handle('plugin-market:reviews:v4', (event, target: unknown, cursor: unknown, options: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews:v4');
+    return withMarketDocument(event, admission, () => {
+      const raw = options == null ? {} : requireObject(options);
+      const parsed: { textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity' } = {};
+      if (raw.textOnly !== undefined) {
+        if (typeof raw.textOnly !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid textOnly');
+        parsed.textOnly = raw.textOnly;
+      }
+      if (raw.unreplied !== undefined) {
+        if (typeof raw.unreplied !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid unreplied');
+        parsed.unreplied = raw.unreplied;
+      }
+      if (raw.sort !== undefined) {
+        if (raw.sort !== 'latest' && raw.sort !== 'activity') throwIpcError('INVALID_PARAMS', 'Invalid sort');
+        parsed.sort = raw.sort;
+      }
+      return invokePluginMarket(() => service().reviewsV4(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor'), parsed));
+    });
+  });
+  ipcMain.handle('plugin-market:feedback', (event, target: unknown, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:feedback');
+    return withMarketDocument(event, admission, () =>
+      invokePluginMarket(() => service().feedback(target === null ? null : reviewTarget(target), ids, page)));
+  });
+  ipcMain.handle('plugin-market:feedback-write', (event, target: unknown, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:feedback-write');
+    return withMarketDocument(event, admission, () =>
+      invokePluginMarket(() => service().writeFeedback(target === null ? null : reviewTarget(target), input)));
+  });
   ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (hostAttached) return unsupportedOnAttachedHost('plugin-market:my-review');
@@ -360,6 +423,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
+  ipcMain.handle('plugin-market:public-share-preview', scoped((_event, url: unknown) =>
+    readPublicPluginShare(requireString(url, 'url')).catch(() => null)));
   ipcMain.handle('plugin-market:prepare-share', scoped((event, pluginId: unknown, options: unknown) => {
     return preparePluginShare(pluginId, options);
   }));

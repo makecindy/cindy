@@ -4,7 +4,7 @@ import { importBotIdentity, readImportSourceBot, readImportSourceBotIdentity, ty
 import { resolveSourceCli } from './takeover.js';
 import { importedProcessEnvironment, runImportedProcess } from './process.js';
 import { CompanionImportError, object, string, type ImportItem, type ImportSource } from './types.js';
-import type { ImportedImBotTarget } from './imBotConnections.js';
+import type { ImportedImBotTarget } from './imBotConnectionsCore.js';
 
 export interface ImportBotRecord {
   phase: 'stopping' | 'stopped' | 'restoring' | 'connected';
@@ -167,7 +167,11 @@ export async function takeOverImportedBot(input: BotTakeoverInput): Promise<stri
     if ((await readImportSourceBot(source, bot)).enabled) return 'IMPORT_IM_BOT_SOURCE_STOP_UNCONFIRMED';
     const issue = await target.connect(); assertOwner();
     if (!issue) { await save({ ...record!, phase: 'connected' }); return undefined; }
-    if (issue === 'IMPORT_IM_BOT_IN_USE') await save(undefined); else await restore();
+    if (issue === 'IMPORT_IM_BOT_IN_USE') await save(undefined);
+    else {
+      if (target.existing() === 'self') throw new CompanionImportError('IMPORT_IM_UNAVAILABLE');
+      await restore();
+    }
     return issue;
   } catch (error) {
     if (error instanceof CompanionImportError && error.code === 'SOURCE_COMMAND_UNAVAILABLE') {

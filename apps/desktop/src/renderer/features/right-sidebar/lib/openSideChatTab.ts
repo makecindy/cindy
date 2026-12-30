@@ -1,4 +1,4 @@
-import { makerApiForSticky } from '@/lib/makerTransport';
+import { makerApiForDevice, makerApiForSticky } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -36,10 +36,16 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { getActiveGlobalTabId, getActiveSidebarSessionId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
+import {
+  canOpenSideChat,
+  sideChatRestoreUnavailableKey,
+  sideChatUnavailableKey,
+  type SideChatUnavailableKey,
+} from './sideChatEligibility';
 import {
   buildPreviewSideChatSession,
   cancelPendingSideChat,
@@ -63,10 +69,13 @@ const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
 
+function makerApiForSideChatOrigin(deviceId: string | null) {
+  return deviceId ? makerApiForDevice(deviceId) : window.electronAPI.maker;
+}
+
 function resolveLocalParentSession(sessionId: string, deviceId: string | null): Session | null {
   if (deviceId) {
-    const remote = remoteProjectsStore.getDeviceSessions?.(deviceId)?.find(row => row.id === sessionId);
-    if (remote) return remote;
+    return remoteProjectsStore.getDeviceSessions?.(deviceId)?.find(row => row.id === sessionId) ?? null;
   }
   return sessionsStore.findById?.(sessionId) ?? null;
 }
@@ -203,33 +212,17 @@ export function retryPendingSideChatCreation(parentSessionId: string, tabId: str
   markPendingSideChatRetrying(tabId);
   const creationPromise = pending.childSession
     ? Promise.resolve(pending.childSession)
-    : makerApiForSticky(parentSessionId).createSideChat(parentSessionId);
+    : makerApiForSideChatOrigin(pending.deviceId).createSideChat(parentSessionId);
   settlePendingSideChatCreation(parentSessionId, tabId, pending.draftKey, pending.deviceId, owner, creationPromise);
   return true;
 }
 
-export type SideChatUnavailableKey =
-  | 'chat.sideChat.sharedTaskUnavailable'
-  | 'chat.sideChat.mainTaskOnly'
-  | 'chat.sideChat.archivedTask'
-  | 'chat.sideChat.failed';
-
-export function sideChatUnavailableKey(
-  session: Session | null | undefined,
-  deviceId?: string | null,
-): SideChatUnavailableKey | null {
-  if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
-    return 'chat.sideChat.sharedTaskUnavailable';
-  }
-  if (!session) return 'chat.sideChat.failed';
-  if (['side-chat', 'bot', 'review'].includes(session.source ?? '')) return 'chat.sideChat.mainTaskOnly';
-  if (session.status === 'archived') return 'chat.sideChat.archivedTask';
-  return session.status === 'active' ? null : 'chat.sideChat.failed';
-}
-
-export function canOpenSideChat(session: Session | null | undefined): boolean {
-  return sideChatUnavailableKey(session) === null;
-}
+export {
+  canOpenSideChat,
+  sideChatRestoreUnavailableKey,
+  sideChatUnavailableKey,
+  type SideChatUnavailableKey,
+};
 
 export function restoreSideChatTabs(sessionId: string, isActive: () => boolean = () => true): Promise<void> {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
@@ -250,6 +243,8 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
     await ensureHydrated(sessionId);
     if (!valid()) return;
+    const parent = resolveLocalParentSession(sessionId, deviceId);
+    if (sideChatRestoreUnavailableKey(parent, deviceId) === 'chat.sideChat.mainTaskOnly') return;
     const previousTabs = getBucket(sessionId).tabs.filter(tab => tab.kind === 'side-chat');
     const children = await makerApiForSticky(sessionId).listSideChats(sessionId);
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
@@ -374,23 +369,77 @@ export async function reopenLinkedSideChat(
   await ensureHydrated(parentId);
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const existing = findLinkedSideChatTab(parentId, childId, deviceId);
-  if (existing) await setActiveTab(parentId, existing.id);
-  else await addTab(parentId, 'side-chat', { sessionId: childId, deviceId });
+  let tabId: string;
+  if (existing) {
+    await setActiveTab(parentId, existing.id);
+    tabId = existing.id;
+  } else {
+    tabId = (await addTab(parentId, 'side-chat', { sessionId: childId, deviceId })).id;
+  }
   if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (!isTabPoppedOut(tabId)) {
+    const groupId = getTabGroup(tabId);
+    setGroupActiveTabId(groupId, parentId, tabId);
+    const globalTabId = getActiveGlobalTabId();
+    if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+      setActiveGlobalTabId(null);
+    }
+    requestRevealSessionTab(parentId, tabId);
+  }
   requestRightSidebarVisibility('open', { sessionId: parentId, userInitiated: false });
   navigate(standardSessionRoute(parentId, deviceId));
 }
 
 export async function openSideChatTab(
   sessionId: string,
-  options: { prompt?: string; attachments?: AttachedFile[]; quote?: string; placement?: SideChatTabPlacement } = {},
+  options: {
+    prompt?: string;
+    attachments?: AttachedFile[];
+    quote?: string;
+    placement?: SideChatTabPlacement;
+    deviceId?: string | null;
+    parentSession?: Session;
+    activateTargetSession?: boolean;
+  } = {},
 ): Promise<boolean> {
-  const deviceId = getStickySessionDeviceId(sessionId) ?? null;
+  const deviceId = options.deviceId !== undefined
+    ? options.deviceId
+    : (getStickySessionDeviceId(sessionId) ?? null);
+  const owner = getDataOwnerGeneration();
+  const globalTabAtRequest = getActiveGlobalTabId();
   if (isSharedTaskPeer(deviceId ?? '')) {
     toast.info(i18n.t('chat.sideChat.sharedTaskUnavailable'));
     return false;
   }
-  const parentSession = resolveLocalParentSession(sessionId, deviceId);
+  if (deviceId && getStickySessionDeviceId(sessionId) === undefined) {
+    try {
+      await ensureHydrated(sessionId);
+    } catch (error) {
+      toast.error(formatSideChatOpenError(error));
+      return false;
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+  }
+  const knownDeviceId = getStickySessionDeviceId(sessionId);
+  if (options.deviceId !== undefined && knownDeviceId !== undefined && knownDeviceId !== deviceId) {
+    toast.info(i18n.t('chat.sideChat.failed'));
+    return false;
+  }
+  if (
+    deviceId &&
+    knownDeviceId === undefined &&
+    (getActiveSidebarSessionId() === sessionId || getBucket(sessionId).tabs.length > 0)
+  ) {
+    toast.info(i18n.t('chat.sideChat.failed'));
+    return false;
+  }
+  if (deviceId) {
+    remoteProjectsStore.pinSessionOrigin(deviceId, sessionId);
+  }
+  const parentSession = options.parentSession?.id === sessionId
+    && (options.parentSession.deviceLinkDeviceId ?? null) === deviceId
+    ? options.parentSession
+    : resolveLocalParentSession(sessionId, deviceId);
   if (parentSession) {
     const unavailableKey = sideChatUnavailableKey(parentSession, deviceId);
     if (unavailableKey) {
@@ -402,7 +451,6 @@ export async function openSideChatTab(
       return false;
     }
   }
-  const owner = getDataOwnerGeneration();
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
   let registeredTabId: string | null = null;
@@ -460,7 +508,7 @@ export async function openSideChatTab(
       });
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
-    creationPromise = makerApiForSticky(sessionId).createSideChat(sessionId);
+    creationPromise = makerApiForSideChatOrigin(deviceId).createSideChat(sessionId);
     void creationPromise.catch(() => undefined);
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;
@@ -479,7 +527,6 @@ export async function openSideChatTab(
       });
     };
     const initialGroupId = options.placement?.groupId ?? DEFAULT_TAB_GROUP;
-    const initialGlobalTabId = getActiveGlobalTabId();
     const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
     const revealForTab = (tabId: string) => {
       pendingReveal.tabId = tabId;
@@ -489,8 +536,9 @@ export async function openSideChatTab(
       setGroupActiveTabId(groupId, sessionId, tabId);
       const globalTabId = getActiveGlobalTabId();
       if (
-        isSidebarSessionActive(sessionId) &&
+        (options.activateTargetSession ?? isSidebarSessionActive(sessionId)) &&
         globalTabId &&
+        globalTabId === globalTabAtRequest &&
         getTabGroup(globalTabId) === groupId &&
         !isTabPoppedOut(globalTabId)
       ) {
@@ -511,7 +559,7 @@ export async function openSideChatTab(
     if (!pendingReveal.tabId) {
       const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
       if (
-        getActiveGlobalTabId() === initialGlobalTabId &&
+        getActiveGlobalTabId() === globalTabAtRequest &&
         getGroupActiveTabId(groupId, sessionId) === initialGroupActiveTabId
       ) {
         revealForTab(tab.id);

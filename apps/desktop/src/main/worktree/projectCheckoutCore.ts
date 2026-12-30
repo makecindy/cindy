@@ -10,8 +10,18 @@ import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
+import { formatWorktreeError } from './errorClassifier.js';
+import type { WorktreeError } from './types.js';
 
-export async function prepareProjectCheckout(id: string, opts: CreateSessionOptions, assertWritable: () => void): Promise<void> {
+const INCOMPLETE_CHECKOUT_NOTICE = '隔离工作区未完整检出，请勿在该目录继续修改代码。';
+
+function formatIncompleteCheckoutError(error: WorktreeError): string {
+  return `${INCOMPLETE_CHECKOUT_NOTICE}${formatWorktreeError(error)}`;
+}
+
+export async function prepareProjectCheckout(
+  id: string, opts: CreateSessionOptions, assertWritable: () => void, onCheckout?: (sessionId: string) => void,
+): Promise<void> {
   if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
   const meta = getForRead(id);
   if (!meta?.pendingCommit) return;
@@ -42,7 +52,7 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
         throw new ReservationConflictError();
       }
       if (!result.ok || result.meta.path !== meta.path || result.meta.pendingCommit) {
-        throw new Error(result.ok ? 'Unexpected checkout location' : result.error.message);
+        throw new Error(result.ok ? 'Unexpected checkout location' : formatIncompleteCheckoutError(result.error));
       }
     } catch (error) {
       await restoreReservation(meta, guard).catch(() => {
@@ -50,6 +60,7 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
       });
       throw error;
     }
+    onCheckout?.(id);
     signal.throwIfAborted();
   };
   if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||

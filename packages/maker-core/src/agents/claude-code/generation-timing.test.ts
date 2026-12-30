@@ -438,11 +438,11 @@ describe('claude generation pause boundaries', () => {
   });
 
   it.each([
-    { fields: {}, create: 60, oneHour: 40 },
-    { fields: { cache_creation_input_tokens: 0 }, create: 0, oneHour: 0 },
-    { fields: { cache_creation_input_tokens: 20 }, create: 20, oneHour: 20 },
-    { fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, create: 50, oneHour: 0 },
-  ])('reconciles only supplied cache-write buckets ($create/$oneHour)', ({ fields, create, oneHour }) => {
+    { fields: {}, create: 60, oneHour: 40, contextTokens: 60 },
+    { fields: { cache_creation_input_tokens: 0 }, create: 0, oneHour: 0, contextTokens: 560 },
+    { fields: { cache_creation_input_tokens: 20 }, create: 20, oneHour: 20, contextTokens: 20 },
+    { fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, create: 50, oneHour: 0, contextTokens: 50 },
+  ])('reconciles only supplied cache-write buckets ($create/$oneHour)', ({ fields, create, oneHour, contextTokens }) => {
     const ctx = createTranslatorCtx();
     const queue = createAsyncQueue<AgentEvent>();
     const send = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
@@ -450,7 +450,7 @@ describe('claude generation pause boundaries', () => {
       input_tokens: 500, cache_creation_input_tokens: 60, cache_creation: { ephemeral_1h_input_tokens: 40 },
     } } });
     send({ type: 'message_delta', usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 0, ...fields } });
-    expect(ctx.tracker.snapshot().contextTokens).toBe(create);
+    expect(ctx.tracker.snapshot().contextTokens).toBe(contextTokens);
     expect(ctx.tracker.getTurnUsageSegments()[0]).toMatchObject({ cacheCreateTokens: create, cacheCreate1hTokens: oneHour });
     ctx.tracker.endTurn();
     expect(ctx.tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 0, cacheCreateTokens: create });

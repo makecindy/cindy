@@ -64,6 +64,7 @@
                 "scheme": "cindycn",
                 "host": "auth"
               },
+              { "scheme": "cindycn", "host": "relay", "path": "join" },
               { "scheme": "cindycn", "host": "shared-task", "path": "join" },
               { "scheme": "cindycn", "host": "shared-session" }
             ]

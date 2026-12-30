@@ -62,6 +62,10 @@ export interface WorkerTeamCanvas {
     name: string;
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
+    providerId?: string | null;
+    modelId?: string;
+    agentDeviceId?: string | null;
+    modelGroup?: string | null;
     modelLabel?: string;
     computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };
@@ -104,11 +108,15 @@ function companionModelRoute(companion: SelectableCompanion): WorkerSavedModelRo
   const agentDeviceId = primary?.agentDeviceId ?? capabilities?.agentDeviceId ?? null;
   const effort = primary?.effort ?? capabilities?.effort ?? '';
   const modelGroup = primary?.modelGroup ?? undefined;
-  if (agent === 'acp' && providerId) return { agent, providerId, model, effort, agentDeviceId, modelGroup };
+  const routeEffort = modelGroup ? { routeTaskEffort: null } : {};
+  const fast = primary?.fastMode ?? capabilities?.fastMode ?? false;
+  if (agent === 'acp' && providerId) {
+    return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort, ...(fast ? { fast } : {}) };
+  }
   if (agent === 'claude-code' || agent === 'codex' || agent === 'pi') {
     return {
-      agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup,
-      fast: primary?.fastMode ?? capabilities?.fastMode ?? false,
+      agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup, ...routeEffort,
+      fast,
     };
   }
 }
@@ -164,7 +172,7 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
     ...(config.modelGroup ? { modelGroup: config.modelGroup, routeTaskEffort: config.routeTaskEffort } : {}),
   };
   const model = agent === 'acp'
-    ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })
+    ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId!, ...(config.fast ? { fast: config.fast } : {}) })
     : workerDraftFromSavedModel({ ...route, agent, providerId, fast: config.fast ?? false });
   const values = createWorkerDraft(false);
   return {

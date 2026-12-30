@@ -5,10 +5,10 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-export function ComposerPalettePanel({ children, emptyText, failed, loading, onRetry, maxHeight, testID }: {
+export function ComposerPalettePanel({ children, emptyText, failure, loading, onRetry, maxHeight, testID }: {
   children: ReactNode;
   emptyText: string;
-  failed: boolean;
+  failure: 'retryable' | 'unregistered' | null;
   loading: boolean;
   onRetry(): void;
   maxHeight?: number;
@@ -21,13 +21,15 @@ export function ComposerPalettePanel({ children, emptyText, failed, loading, onR
   return (
     <View style={[styles.panel, maxHeight !== undefined && { maxHeight, marginHorizontal: spacing.md, marginTop: spacing.sm }]} testID={testID}>
       <ScrollView contentContainerStyle={styles.rows} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-        {loading || failed ? (
+        {loading || failure ? (
           <View style={[styles.status, hasRows && styles.divider]} accessibilityLiveRegion="polite">
             {loading ? <ActivityIndicator color={colors.textSecondary} /> : null}
             <Text style={styles.hint}>
-              {loading ? t('session.common.paletteLoading') : t(hasRows ? 'session.recovery.partial' : 'session.recovery.listFailed')}
+              {loading ? t('session.common.paletteLoading')
+                : failure === 'unregistered' ? t('session.recovery.projectFolderRequired')
+                : t(hasRows ? 'session.recovery.partial' : 'session.recovery.listFailed')}
             </Text>
-            {!loading ? (
+            {!loading && failure === 'retryable' ? (
               <Pressable accessibilityRole="button" onPress={onRetry} testID={testID + '.retry'}
                 style={({ pressed }) => [styles.retry, pressed && mobileInteractionStyles.pressed]}>
                 <Text style={styles.action}>{t('session.screen.retry')}</Text>
@@ -35,7 +37,7 @@ export function ComposerPalettePanel({ children, emptyText, failed, loading, onR
             ) : null}
           </View>
         ) : null}
-        {hasRows ? children : !loading && !failed ? <Text style={styles.empty}>{emptyText}</Text> : null}
+        {hasRows ? children : !loading && !failure ? <Text style={styles.empty}>{emptyText}</Text> : null}
       </ScrollView>
     </View>
   );

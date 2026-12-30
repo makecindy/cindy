@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { MessageListVisibility } from '@/session/messageListVisibility';
+import { measuredMessageRowVisible, MessageListVisibility } from '@/session/messageListVisibility';
 import { setMobileDebugSink } from './mobileDebugLog';
 import { observeSessionTail, sessionOpenFor, startSessionOpen } from './sessionOpen';
 
@@ -127,4 +127,124 @@ it('includes oversized tails in timing without admitting the entire row for heav
     vi.unstubAllGlobals();
     setMobileDebugSink(undefined);
   }
+});
+
+it('rechecks real row exposure without a list token, and never counts a covered or recycled row', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => {
+    if (event === 'session open') events.push(fields);
+  });
+  const visibility = new MessageListVisibility(() => ({ top: 0, bottom: 951 }));
+  const target = { deviceId: 'private-host', sessionId: 'private-session' };
+  const rect = { top: 620, bottom: 790 };
+  const state = { data: [{ key: 'tail' }], elementAtIndex: () => ({ getBoundingClientRect: () => rect }) };
+  let bottomInset = 444;
+  const measure = vi.fn((key: string) =>
+    measuredMessageRowVisible(state, key, 0, visibility.viewport?.(), 82, bottomInset, 5));
+  let dispose: (() => void) | undefined;
+  try {
+    startSessionOpen(target);
+    const trace = sessionOpenFor(target.deviceId, target.sessionId)!;
+    const receipt = {};
+    trace.request()!.response();
+    trace.published(receipt);
+    visibility.update([{ key: 'tail', isViewable: true }]);
+    dispose = observeSessionTail(target.deviceId, target.sessionId, 'tail', receipt, visibility, { measure });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events).toHaveLength(1);
+    visibility.update([]);
+    bottomInset = 153;
+    state.data[0].key = 'recycled';
+    visibility.viewportChanged();
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events).toHaveLength(1);
+    state.data[0].key = 'tail';
+    for (let i = 0; i < 10; i++) visibility.viewportChanged();
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events.at(-1)).toMatchObject({ stage: 'latest', elapsedMs: 48, measuredWithoutToken: true });
+    expect(measure).toHaveBeenCalledTimes(3);
+    expect(visibility.isVisible('tail')).toBe(false);
+    expect(JSON.stringify(events)).not.toContain('private');
+    visibility.viewportChanged();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(measure).toHaveBeenCalledTimes(3);
+  } finally {
+    dispose?.();
+    sessionOpenFor(target.deviceId, target.sessionId)?.leave();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setMobileDebugSink(undefined);
+  }
+});
+
+it('keeps the visible opening of a split reply separate from the final row and clears it on a newer receipt', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => {
+    if (event === 'session open') events.push(fields);
+  });
+  const visibility = new MessageListVisibility();
+  let dispose: (() => void) | undefined;
+  try {
+    for (const replace of [false, true]) {
+      events.length = 0;
+      startSessionOpen({ deviceId: 'a', sessionId: 's' });
+      const trace = sessionOpenFor('a', 's')!;
+      const receipt = {};
+      trace.request()!.response();
+      trace.published(receipt);
+      dispose = observeSessionTail('a', 's', 'end', receipt, visibility, {
+        openingKey: 'opening', measure: () => undefined,
+      });
+      visibility.update([{ key: 'opening', isViewable: true }]);
+      await vi.advanceTimersByTimeAsync(16);
+      expect(events).toHaveLength(1);
+      if (replace) {
+        const other = {};
+        trace.request()!.response();
+        trace.published(other);
+        dispose?.();
+        dispose = observeSessionTail('a', 's', 'end', other, visibility);
+      }
+      await vi.advanceTimersByTimeAsync(18_000);
+      visibility.update([{ key: 'end', isViewable: true }]);
+      await vi.advanceTimersByTimeAsync(16);
+      expect(events.at(-1)).toMatchObject({ stage: 'latest', elapsedMs: 18_032 });
+      if (replace) expect(events.at(-1)).not.toHaveProperty('replyOpeningAtMs');
+      else expect(events.at(-1)).toHaveProperty('replyOpeningAtMs', 16);
+      dispose?.();
+      visibility.update([]);
+    }
+  } finally {
+    dispose?.();
+    sessionOpenFor('a', 's')?.leave();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setMobileDebugSink(undefined);
+  }
+});
+
+it('rejects stale rows before falling back to a token when native measurement is unavailable', () => {
+  const viewport = { top: 50, bottom: 1001 };
+  const state = { data: [{ key: 'new' }], elementAtIndex: () => undefined };
+  expect(measuredMessageRowVisible(undefined, 'old', 0, viewport, 82, 153, 5)).toBeUndefined();
+  expect(measuredMessageRowVisible(state, 'old', 0, undefined, 82, 153, 5)).toBe(false);
+  expect(measuredMessageRowVisible(state, 'new', 0, undefined, 82, 153, 5)).toBe(false);
+  expect(measuredMessageRowVisible({ data: state.data }, 'new', 0, viewport, 82, 153, 5)).toBeUndefined();
+  expect(measuredMessageRowVisible({ ...state, elementAtIndex: () => ({}) }, 'new', 0, viewport, 82, 153, 5)).toBeUndefined();
+});
+
+it('uses both insets and a viewport-relative minimum for very tall reply rows', () => {
+  const viewport = { top: 50, bottom: 1001 };
+  const rect = { top: -30000, bottom: 1001 };
+  const state = { data: [{ key: 'reply' }], elementAtIndex: () => ({ getBoundingClientRect: () => rect }) };
+  expect(measuredMessageRowVisible(state, 'reply', 0, viewport, 82, 835, 5)).toBe(false);
+  expect(measuredMessageRowVisible(state, 'reply', 0, viewport, 82, 444, 5)).toBe(true);
+  rect.bottom = 132;
+  expect(measuredMessageRowVisible(state, 'reply', 0, viewport, 82, 153, 5)).toBe(false);
 });

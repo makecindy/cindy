@@ -15,6 +15,7 @@ import { readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { DaemonApiChannel } from '../../../remote-daemon/src/bridgeAuth.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../../../remote-daemon/src/edge/edgeManager.js';
 import { createHostAccountSwitcher } from '../auth/account-switch.js';
@@ -208,18 +209,20 @@ test('cleanup retry requires the same Host boundary and same physical intent at 
 for (const timeout of [false, true]) {
   test('lost revoke response with timeout=' + timeout + ' retries only the same request', async t => {
     const f = await fixture(t);
-    const request = globalThis.fetch;
+    const channel = DaemonApiChannel.prototype;
+    const { request, settle } = channel;
     let calls = 0;
     const started = Date.now();
-    globalThis.fetch = async (input, init) => {
-      const response = await request(input, init);
-      if (!String(input).endsWith('/api/edge/revoke') || ++calls !== 1) return response;
-      await response.arrayBuffer();
-      if (timeout && !init?.signal?.aborted) await once(init!.signal!, 'abort');
+    channel.request = async function (route, options) {
+      const lost = route === '/api/edge/revoke' && ++calls === 1;
+      const response = request.call(this, route, options);
+      if (!lost) return response;
+      if (timeout) channel.settle = () => { channel.settle = settle; };
+      await response;
       throw new Error('response unavailable');
     };
     try { assert.equal((await f.retire()).status, 'pending_reconcile'); }
-    finally { globalThis.fetch = request; }
+    finally { Object.assign(channel, { request, settle }); }
     if (timeout) assert(Date.now() - started >= 1900);
     assert.equal(calls, 2);
     assert.equal(f.clears, 1);
@@ -441,6 +444,8 @@ async function createAccountSwitchDaemonHarness(
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
+    cloudGuestCommands: { stop: () => {} },
+    startCloudGuestCommands: () => {},
     endAuthRefreshes: () => {},
     beginHostOwnerHandoff: async () => beginAppSessionBoundary(),
     runOwnerBoundary,

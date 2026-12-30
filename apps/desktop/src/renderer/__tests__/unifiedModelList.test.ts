@@ -513,6 +513,15 @@ it('groups a managed media-only directory without adding chat models', () => {
   expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
 });
 
+it('projects a switched-off managed media model as a disabled row', () => {
+  const media = ['img', 'clip'].map(name => ({ id: `byok-team/${name}`, name, mode: 'image_generation' as const, nativeApi: 'tokenhub-si-image',
+    modalities: { input: ['text'], output: ['image'] } }));
+  const catalog = { ...BUNDLED_CATALOG, providers: [{ ...provider, id: 'byok-team', source: 'organization' as const, agents: [], models: {}, byokMediaModels: media }] };
+  const [view] = buildRegistry(catalog, { 'byok-team': true }, {}, { disabledModels: { 'byok-team:byok-team/img': true }, disabledProviders: {} });
+  expect(buildUnionRows(view).map(row => [row.id, isRowDisabled(row)])).toEqual([['byok-team/img', true], ['byok-team/clip', false]]);
+  expect(media[0]).not.toHaveProperty('disabled');
+});
+
 it('leaves a paused managed media model out of the model list', () => {
   const rows = buildUnionRows({ ...provider, source: 'organization', agents: [], models: {},
     byokMediaModels: [

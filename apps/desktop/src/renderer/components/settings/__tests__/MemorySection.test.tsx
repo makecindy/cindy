@@ -6,7 +6,8 @@ import { toast } from '@/lib/toast';
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, options?: { resetAt?: string }) => options?.resetAt ? `${key}: ${options.resetAt}` : key,
+    t: (key: string, options?: { resetAt?: string; start?: string; end?: string }) => options?.resetAt ? `${key}: ${options.resetAt}`
+      : options?.start ? `${key}: ${options.start} / ${options.end}` : key,
     i18n: { language: 'en', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -79,5 +80,91 @@ describe('MemorySection', () => {
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(expected));
     expect(window.electronAPI.maker.memoryTidyRun).toHaveBeenCalledTimes(1);
+  });
+
+  const tidyStatus = {
+    cadence: 'weekly' as const, isCustomCadence: false, running: false, lastRunAt: null, lastOutcome: null,
+    lastSummary: '', lastTouchedBots: [], nextEligibleAt: null,
+  };
+  const historyKey = 'settings.memory.tidy.history';
+
+  it('shows recent tidy runs and refreshes them after a manual run', async () => {
+    const first = { trigger: 'scheduled' as const, startedAt: resetAt, finishedAt: resetAt + 60_000, outcome: 'error' as const, reason: 'timeout' as const };
+    const second = { trigger: 'manual' as const, startedAt: resetAt + 120_000, finishedAt: resetAt + 180_000, outcome: 'updated' as const };
+    const readStatus = vi.fn(async () => ({ ...tidyStatus, recentRuns: [first] as Array<typeof first | typeof second> }));
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    render(<MemorySection openEntries={vi.fn()} />);
+
+    const toggle = await screen.findByRole('button', { name: `${historyKey}.title` });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('listitem')).toBeNull();
+    fireEvent.click(toggle);
+    const row = await screen.findByRole('listitem');
+    const format = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(row.textContent).toContain(`${historyKey}.triggers.scheduled · ${historyKey}.outcomes.error`);
+    expect(row.textContent).toContain(`${format.format(first.startedAt)} / ${format.format(first.finishedAt)}`);
+    expect(row.textContent).toContain(`${historyKey}.reasons.timeout`);
+
+    readStatus.mockResolvedValue({ ...tidyStatus, recentRuns: [second, first] });
+    vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'updated', summary: '', touchedBots: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.memory.tidy.runNow' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(`${historyKey}.triggers.manual · ${historyKey}.outcomes.updated`);
+  });
+
+  it('shows the matching scheduled summary as plain text and replaces it after a manual update', async () => {
+    const scheduled = { trigger: 'scheduled', startedAt: resetAt, finishedAt: resetAt + 1000, outcome: 'updated' } as const;
+    const manual = { trigger: 'manual', startedAt: resetAt + 2000, finishedAt: resetAt + 3000, outcome: 'updated' } as const;
+    const readStatus = vi.fn<typeof window.electronAPI.maker.memoryTidyStatus>().mockResolvedValue({
+      ...tidyStatus, lastRunAt: scheduled.finishedAt, lastOutcome: 'updated', recentRuns: [scheduled],
+      lastSummary: '合并了报告偏好：先写结论。\n<b>周报</b> token=example-value',
+    });
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    const row = await screen.findByRole('listitem');
+    expect(row.textContent).toContain('合并了报告偏好：先写结论。\n<b>周报</b>');
+    expect(row.textContent).not.toContain('example-value');
+
+    const summary = '更新了周报格式。';
+    readStatus.mockResolvedValue({
+      ...tidyStatus, lastRunAt: manual.finishedAt, lastOutcome: 'updated', lastSummary: summary, recentRuns: [manual, scheduled],
+    });
+    vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'updated', summary, touchedBots: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.memory.tidy.runNow' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    const [latest, older] = screen.getAllByRole('listitem');
+    expect(latest!.textContent).toContain(summary);
+    expect(older!.textContent).not.toContain(summary);
+    expect(older!.textContent).not.toContain('合并了报告偏好');
+  });
+
+  it.each(['error', 'updated'] as const)('does not attach unrelated %s output to an earlier update', async (lastOutcome) => {
+    const updated = { trigger: 'scheduled', startedAt: resetAt, finishedAt: resetAt + 1000, outcome: 'updated' } as const;
+    const failed = { trigger: 'manual', startedAt: resetAt + 2000, finishedAt: resetAt + 3000, outcome: 'error' } as const;
+    window.electronAPI.maker.memoryTidyStatus = vi.fn(async () => ({
+      ...tidyStatus, lastOutcome, lastSummary: 'unrelated output',
+      lastRunAt: lastOutcome === 'error' ? updated.finishedAt : resetAt + 4000,
+      recentRuns: lastOutcome === 'error' ? [failed, updated] : [updated],
+    }));
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    expect((await screen.findByRole('list')).textContent).not.toContain('unrelated output');
+  });
+
+  it('hides run history when the connected Host does not provide it and explains an empty history', async () => {
+    const readStatus = vi.fn(async () => ({ ...tidyStatus }));
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    const legacy = render(<MemorySection openEntries={vi.fn()} />);
+    await screen.findByRole('button', { name: 'settings.memory.tidy.runNow' });
+    await waitFor(() => expect(readStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: `${historyKey}.title` })).toBeNull();
+    legacy.unmount();
+
+    window.electronAPI.maker.memoryTidyStatus = vi.fn(async () => ({ ...tidyStatus, recentRuns: [] }));
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    expect(await screen.findByText(`${historyKey}.empty`)).toBeTruthy();
   });
 });

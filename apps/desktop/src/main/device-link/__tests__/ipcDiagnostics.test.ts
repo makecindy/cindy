@@ -265,6 +265,23 @@ describe('device-link IPC diagnostics', () => {
     expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
   });
 
+  it('keeps registered resource collections out of other on failures', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] resource unavailable' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    await observed.invoke('peer', 'maker:remote-resources:get', [{ ref: { collectionId: 'mail-messages', kind: 'message', id: 'm1' } }]);
+    await observed.invoke('peer', 'maker:remote-resources:get', [{ ref: { collectionId: 'plugin-identities', kind: 'plugin', id: 'p1' } }]);
+    await observed.invoke('peer', 'maker:remote-resources:list', [{ collectionId: 'session-import' }]);
+    expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual([
+      'mail-messages', 'plugin-identities', 'session-import',
+    ]);
+    diagnostics.flush();
+  });
+
   it('keeps successful collection reads from crowding out the next failure report', async () => {
     const onFailure = vi.fn();
     const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
@@ -323,5 +340,31 @@ describe('device-link IPC diagnostics', () => {
     invoke.mockRejectedValueOnce(error);
     await expect(diagnostics.forWindow(deps, 4).invoke('peer', CHANNEL, [])).rejects.toBe(error);
     diagnostics.flush();
+  });
+
+  it('attaches dial evidence only to unconnected failures and survives a failing lookup', async () => {
+    const onFailure = vi.fn();
+    const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 3, relay: 'udp', otherPeerLinked: true } as const;
+    const lookup = vi.fn().mockReturnValueOnce(dial).mockImplementation(() => { throw new Error('lookup failed'); });
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, lookup);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 5);
+    const error = new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet');
+    invoke.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    await expect(observed.invoke('peer-a', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-b', CHANNEL, [])).rejects.toBe(error);
+    await expect(observed.invoke('peer-c', CHANNEL, [])).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    diagnostics.flush();
+    expect(lookup.mock.calls).toEqual([['peer-a'], ['peer-b']]);
+    expect(emit.mock.calls.filter(([event]) => event === 'dial evidence unavailable'))
+      .toEqual([['dial evidence unavailable', { code: 'NOT_CONNECTED' }]]);
+    expect(onFailure).toHaveBeenCalledTimes(3);
+    expect(onFailure.mock.calls[0]?.[0]).toMatchObject({ dial });
+    expect(onFailure.mock.calls[1]?.[0]).not.toHaveProperty('dial');
+    expect(onFailure.mock.calls[2]?.[0]).not.toHaveProperty('dial');
+    expect(JSON.stringify(onFailure.mock.calls)).not.toMatch(/peer-[abc]/);
   });
 });

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import JSZip from 'jszip';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,9 @@ const workingDir = path.join(tmpRoot, 'proj');
 
 const sessionRowRef: { row: Record<string, unknown> | null } = { row: null };
 const messagesRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
+const messageQueryRef: {
+  handler: ((sql: string, params: unknown[]) => Array<Record<string, unknown>>) | null;
+} = { handler: null };
 const activeTeamRef: { row: Record<string, unknown> | null } = { row: null };
 const getActiveTeamByLeadMock = vi.fn(async () => activeTeamRef.row);
 const workerRowsRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
@@ -33,6 +37,7 @@ vi.mock('../../localDb/client/current.js', () => ({
     },
     query: async (sql: string, params: unknown[]) => {
       if (typeof sql === 'string' && sql.includes('FROM orca_workers')) return workerRowsRef.rows;
+      if (messageQueryRef.handler) return messageQueryRef.handler(sql, params);
       const sessionId = params?.[0];
       if (typeof sessionId === 'string' && workerMessagesBySession.has(sessionId)) {
         return workerMessagesBySession.get(sessionId);
@@ -197,6 +202,52 @@ describe('exportSessionShare', () => {
     rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it('orders same-millisecond messages by rowid and preserves session and clear boundaries', async () => {
+    const db = new DatabaseSync(':memory:');
+    const sentinel = new Error('stop after message query');
+    let actual: string[] = [];
+    let actualParams: unknown[] = [];
+    try {
+      db.exec(`CREATE TABLE messages (
+        id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        client_id TEXT,
+        role TEXT,
+        content TEXT,
+        tool_use_id TEXT,
+        agent_meta TEXT,
+        agent_kind TEXT,
+        created_at INTEGER NOT NULL,
+        rewind_at INTEGER
+      )`);
+      const insert = db.prepare('INSERT INTO messages (id, session_id, created_at) VALUES (?, ?, ?)');
+      insert.run('before-clear', 'xdt-session-1', 999);
+      insert.run('at-clear', 'xdt-session-1', 1000);
+      insert.run('z-first', 'xdt-session-1', 1001);
+      insert.run('a-second', 'xdt-session-1', 1001);
+      insert.run('later', 'xdt-session-1', 1002);
+      insert.run('other-session', 'other-session', 1001);
+
+      sessionRowRef.row = { ...baseSession(), clearedAt: 1000 };
+      messageQueryRef.handler = (sql, params) => {
+        actualParams = params;
+        actual = (db.prepare(sql).all(...(params as Array<string | number | null>)) as Array<{ id: string }>)
+          .map((row) => row.id);
+        throw sentinel;
+      };
+
+      await expect(exportSessionShare({
+        sessionId: 'xdt-session-1',
+        targetPath: path.join(tmpRoot, 'must-not-be-written.xdtshare'),
+      })).rejects.toBe(sentinel);
+      expect(actualParams).toEqual(['xdt-session-1', 1000]);
+      expect(actual).toEqual(['z-first', 'a-second', 'later']);
+    } finally {
+      messageQueryRef.handler = null;
+      db.close();
+    }
+  });
+
   it.each([false, true])('cc full export: transcripts + media + manifest roundtrip (encrypted, secondary=%s)', async (secondary) => {
     if (secondary) {
       readBoundClaudeConfigDirMock.mockReturnValue(path.join(tmpRoot, 'claude-home'));
@@ -279,6 +330,67 @@ describe('exportSessionShare', () => {
     expect(zip.file('transcripts/codex/rollout-1-thread-1.jsonl')).toBeTruthy();
     const state = JSON.parse(await zip.file('codex-state/thread.json')!.async('string'));
     expect(state.threads[0].id).toBe('thread-1');
+  });
+
+  it.each([false, true])('exports to a volume that renumbers a file once it has content, leaving no copy behind (write fails: %s)', async (fails) => {
+    const folder = path.join(tmpRoot, `renumbered-${fails}`);
+    await fsp.mkdir(folder);
+    const open = fsp.open.bind(fsp);
+    const spy = vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (!String(args[0]).startsWith(folder)) return handle;
+      const stat = handle.stat.bind(handle);
+      const write = handle.writeFile.bind(handle);
+      let written = false;
+      handle.stat = (async () => {
+        const result = await stat({ bigint: true });
+        return written ? result : Object.assign(result, { ino: result.ino + 1n });
+      }) as unknown as typeof handle.stat;
+      handle.writeFile = async (...data) => {
+        await write(...data);
+        written = true;
+        if (fails) throw new Error('disk full');
+      };
+      return handle;
+    });
+    try {
+      const outcome = exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(folder, 'task.xdtshare') });
+      if (fails) await expect(outcome).rejects.toThrow('disk full');
+      else expect((await outcome).status).toBe('ok');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fsp.readdir(folder)).toEqual(fails ? [] : ['task.xdtshare']);
+  });
+
+  it('leaves no task content behind when the chosen folder is moved while the file is being written', async () => {
+    const folder = path.join(tmpRoot, 'moved-while-writing');
+    await fsp.mkdir(folder);
+    const open = fsp.open.bind(fsp);
+    let moved = false;
+    const spy = vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (!String(args[0]).startsWith(folder)) return handle;
+      const write = handle.writeFile.bind(handle);
+      handle.writeFile = async (...data) => {
+        await write(...data);
+        moved = await fsp.rename(folder, `${folder}-moved`).then(() => true, () => false);
+      };
+      return handle;
+    });
+    let status: string;
+    try {
+      status = await exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(folder, 'task.xdtshare') })
+        .then(outcome => outcome.status, () => 'failed');
+    } finally {
+      spy.mockRestore();
+    }
+    if (process.platform !== 'win32') expect(moved).toBe(true);
+    expect(status).toBe(moved ? 'failed' : 'ok');
+    const left = moved ? `${folder}-moved` : folder;
+    const sizes = await Promise.all((await fsp.readdir(left)).map(async name => (await fsp.stat(path.join(left, name))).size));
+    if (moved) expect(sizes.filter(size => size > 0)).toEqual([]);
+    else expect(await fsp.readdir(left)).toEqual(['task.xdtshare']);
   });
 
   it('codex export reads multi-account history from the thread location index', async () => {
@@ -586,6 +698,46 @@ describe('exportSessionShare', () => {
     const messagesJsonl = await zip.file('messages.jsonl')!.async('string');
     expect(messagesJsonl.split('\n')).toHaveLength(1);
     expect(messagesJsonl).not.toContain('sid-a');
+  });
+
+  it('bundles a generated image referenced from a JSON-escaped tool result', async () => {
+    const bytes = Buffer.from('native-generated-image');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const blobUrl = `cindy-media://blobs/${hash}.png`;
+    const blobPath = path.join(tmpRoot, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}.png`);
+    await fsp.mkdir(path.dirname(blobPath), { recursive: true });
+    await fsp.writeFile(blobPath, bytes);
+    messagesRef.rows = [
+      {
+        ...baseMessages()[1],
+        id: 'm2',
+        clientId: 'c2',
+        role: 'tool_result',
+        toolUseId: 'imagegen-1',
+        content: JSON.stringify(JSON.stringify({
+          ok: true,
+          kind: 'generation',
+          xdt_image_url: blobUrl,
+          filename: `${hash}.png`,
+        })),
+      },
+    ];
+    const target = path.join(tmpRoot, 'out-escaped-media.xdtshare');
+    const outcome = await exportSessionShare({ sessionId: 'xdt-session-1', targetPath: target });
+    expect(outcome.status).toBe('ok');
+    if (outcome.status !== 'ok') return;
+    const zip = await unzipOf(target);
+    const manifest = validateManifest(JSON.parse(await zip.file('manifest.json')!.async('string')));
+    expect(manifest.counts.media).toBe(1);
+    const mediaMap = JSON.parse(await zip.file('media-map.json')!.async('string')) as {
+      entries: Array<{ url: string; kind: string; zipPath: string | null }>;
+    };
+    expect(mediaMap.entries).toContainEqual(expect.objectContaining({
+      url: blobUrl,
+      kind: 'blob',
+      zipPath: `media/blobs/1-${hash}.png`,
+    }));
+    expect(await zip.file(`media/blobs/1-${hash}.png`)!.async('nodebuffer')).toEqual(bytes);
   });
 
   it('missing media file is recorded as missing, export still succeeds', async () => {

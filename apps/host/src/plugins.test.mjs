@@ -21,6 +21,7 @@ import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
+import { ghostOauthReconnectHintsFor } from '../../desktop/src/main/cindy-brain/ghostOauthReconnectHints.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../desktop/src/shared/pluginAccountReuse.ts';
@@ -254,7 +255,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const noop = () => {};
   const imports = new Proxy({
     createHostPluginAgentRequests: agentRequestsStub,
-    GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
+    GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, ghostOauthReconnectHintsFor, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
     createPluginTaskOrigins,
@@ -329,6 +330,7 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
+    createHostPluginWindowApps: () => ({ environment: () => undefined, downloadFile: async () => ({}), invoke: async () => ({}) }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
     createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
     extractIpcError, throwIpcError,
@@ -717,11 +719,16 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   const ready = new Promise(resolve => { readyResolve = resolve; });
   const echo = new Promise(resolve => { echoResolve = resolve; });
   const terminalExits = new Map();
+  const waitForTerminalExit = pid => {
+    const pty = [...terminalExits.keys()].find(item => item.pid === pid);
+    assert.ok(pty);
+    return terminalExits.get(pty);
+  };
   const terminals = new HostTerminalService({ spawn: (...args) => {
     const pty = defaultPtySpawn(...args);
     let text = '';
     pty.onData(chunk => { text += chunk; if (text.includes('managed-ready')) readyResolve(); if (text.includes('"filtered":true')) echoResolve(); });
-    terminalExits.set(pty.pid, new Promise(resolve => pty.onExit(resolve)));
+    terminalExits.set(pty, new Promise(resolve => pty.onExit(resolve)));
     return pty;
   } });
   const owner = () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
@@ -838,13 +845,13 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.match(resumed.chunks.map(chunk => chunk.data).join(''), /"filtered":true/);
     assert.equal((await terminalCall('terminal_list')).jobs[0].id, terminal.job.id);
     await terminalCall('terminal_stop', { id: terminal.job.id });
-    await terminalExits.get(terminal.job.pid);
+    await waitForTerminalExit(terminal.job.pid);
     assert.equal((await terminalCall('terminal_list')).jobs[0].status, 'exited');
     await terminalCall('terminal_forget', { id: terminal.job.id });
     assert.deepEqual((await terminalCall('terminal_list')).jobs, []);
     const background = await terminalCall('terminal_start', { program: { command: process.execPath, args: [path.join(dir, 'terminal.cjs')] } });
     await broker.stopAndWait('test-node');
-    await terminalExits.get(background.job.pid);
+    await waitForTerminalExit(background.job.pid);
     assert.equal(terminals.manager.has(background.job.id), false);
     assert.throws(() => process.kill(first.result.pid, 0), { code: 'ESRCH' });
     ghost.enabled = false;

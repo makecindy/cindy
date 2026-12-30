@@ -408,8 +408,9 @@ export function useReviewSource(
     partialReasons: [],
     lastTurnOutsideWorkspace:
       descriptor.kind === 'last-turn' &&
-      lastTurnFilter.paths.size === 0 &&
-      Boolean(lastTurnFilter.outsideWorkspace),
+      Boolean(lastTurnFilter.outsideWorkspace) &&
+      rawLastTurnDiffs.length === 0 &&
+      lastTurnCappedEntries.length === 0,
     rawDiffCount,
     lastTurnCount:
       lastTurnCapped?.stats.fileCount ??

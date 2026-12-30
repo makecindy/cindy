@@ -76,6 +76,11 @@ const readersReply = z.object({
   messageId: id, eligibleCount: z.number().int().min(0),
   readCount: z.number().int().min(0).optional(), listed: z.boolean().optional(),
   readers: z.array(z.object({ actorId: id, readAt: z.string().nullable() })),
+  relevant: z.object({
+    readers: z.array(z.object({ actorId: id, readAt: z.string().nullable() })),
+    unread: z.array(z.object({ actorId: id })),
+    truncated: z.boolean().optional(),
+  }).optional(),
 });
 const reactorRows = z.array(z.object({ actor_id: id }).passthrough());
 
@@ -319,11 +324,23 @@ export function createMessageReaders(ports: MessageReadersPorts) {
     const key = `${room}:${i.messageId}`;
     const known = cache.get(key);
     if (known && now() - known.at < MESSAGE_READERS_TTL_MS) return { readers: known.value };
-    await ports.refresh(room);
+    const refreshed = await ports.refresh(room) as { members?: Member[] } | null | undefined;
     const started = epoch;
     const reply = inviteResponse(readersReply, await ports.api(`/conversations/${room}/messages/${i.messageId}/readers`));
-    const members = await ports.api<Member[]>(`/conversations/${room}/members`);
-    const nameOf = (actorId: string) => { const member = members.find(m => m.id === actorId); return member ? ports.memberName(member, members) : null; };
+    const neededActorIds = reply.listed !== false
+      ? reply.readers.map(entry => entry.actorId)
+      : reply.relevant
+        ? [...reply.relevant.readers.map(entry => entry.actorId), ...reply.relevant.unread.map(entry => entry.actorId)]
+        : [];
+    const cachedMembers = refreshed?.members;
+    const covered = cachedMembers ? new Set(cachedMembers.map(member => member.id)) : undefined;
+    const members = neededActorIds.length === 0
+      ? []
+      : cachedMembers && neededActorIds.every(actorId => covered!.has(actorId))
+        ? cachedMembers
+        : await ports.api<Member[]>(`/conversations/${room}/members`);
+    const memberById = new Map(members.map(member => [member.id, member]));
+    const nameOf = (actorId: string) => { const member = memberById.get(actorId); return member ? ports.memberName(member, members) : null; };
     const value = projectMessageReaders(reply, members, nameOf);
     ports.checkAccess(room);
     if (ports.canCache(room)) {
@@ -340,57 +357,114 @@ export function createMessageReaders(ports: MessageReadersPorts) {
   };
 }
 
+const THREAD_FAILURE_SOURCE_CACHE_LIMIT = 2048;
+
 export function createThreadFailureCache(now: () => number = Date.now) {
-  const settled = new Map<string, { room: string; at: number; value: BotGroupExecutionFailureView[] }>();
-  const inFlight = new Map<string, Promise<BotGroupExecutionFailureView[]>>();
+  const settledBySource = new Map<string, { room: string; at: number; value: BotGroupExecutionFailureView[] }>();
+  const inFlightBySource = new Map<string, Promise<BotGroupExecutionFailureView[]>>();
   const roomEpochs = new Map<string, number>();
   let globalEpoch = 0;
+  const sourceKey = (room: string, revision: string, sourceId: string) => `${room}\0${revision}\0${sourceId}`;
+  const isFresh = (entry: { at: number } | undefined) => Boolean(entry && now() - entry.at < THREAD_FAILURES_TTL_MS);
   function read(
     room: string,
     revision: string | undefined,
     sourceIds: readonly string[],
-    fetch: () => Promise<BotGroupExecutionFailureView[]>,
+    fetch: (missingIds: readonly string[]) => Promise<BotGroupExecutionFailureView[]>,
   ): Promise<BotGroupExecutionFailureView[]> {
-    if (!revision) return fetch();
-    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
-    const known = settled.get(key);
-    if (known && now() - known.at < THREAD_FAILURES_TTL_MS) {
-      settled.delete(key);
-      settled.set(key, known);
-      return Promise.resolve(known.value);
-    }
-    const existing = inFlight.get(key);
-    if (existing) return existing;
-    const startedGlobal = globalEpoch;
-    const startedRoom = roomEpochs.get(room) ?? 0;
-    const pending = fetch().then(value => {
-      if (inFlight.get(key) === pending) inFlight.delete(key);
-      if (startedGlobal === globalEpoch && startedRoom === (roomEpochs.get(room) ?? 0)) {
-        settled.delete(key);
-        settled.set(key, { room, at: now(), value });
-        while (settled.size > THREAD_FAILURES_CACHE_LIMIT) settled.delete(settled.keys().next().value!);
+    const unique = [...new Set(sourceIds)];
+    if (!unique.length) return Promise.resolve([]);
+    if (!revision) return fetch(unique);
+    const cached: BotGroupExecutionFailureView[] = [];
+    const waiting = new Map<Promise<BotGroupExecutionFailureView[]>, string[]>();
+    const missing: string[] = [];
+    for (const id of unique) {
+      const key = sourceKey(room, revision, id);
+      const known = settledBySource.get(key);
+      if (isFresh(known)) {
+        settledBySource.delete(key);
+        settledBySource.set(key, known!);
+        cached.push(...known!.value);
+        continue;
       }
-      return value;
-    }, error => {
-      if (inFlight.get(key) === pending) inFlight.delete(key);
-      throw error;
+      const existing = inFlightBySource.get(key);
+      if (existing) {
+        const list = waiting.get(existing) ?? [];
+        list.push(id);
+        waiting.set(existing, list);
+        continue;
+      }
+      missing.push(id);
+    }
+    if (!missing.length && !waiting.size) return Promise.resolve(cached);
+    let pending: Promise<BotGroupExecutionFailureView[]> | undefined;
+    if (missing.length) {
+      const startedGlobal = globalEpoch;
+      const startedRoom = roomEpochs.get(room) ?? 0;
+      const missingSet = new Set(missing);
+      pending = fetch(missing).then(value => {
+        const grouped = new Map<string, BotGroupExecutionFailureView[]>();
+        for (const id of missing) grouped.set(id, []);
+        for (const failure of value) {
+          if (!missingSet.has(failure.sourceMessageId)) continue;
+          const bucket = grouped.get(failure.sourceMessageId);
+          if (bucket) bucket.push(failure);
+        }
+        const at = now();
+        const stillCurrent = startedGlobal === globalEpoch && startedRoom === (roomEpochs.get(room) ?? 0);
+        for (const id of missing) {
+          const key = sourceKey(room, revision, id);
+          if (inFlightBySource.get(key) === pending) inFlightBySource.delete(key);
+          if (stillCurrent) {
+            settledBySource.delete(key);
+            settledBySource.set(key, { room, at, value: grouped.get(id) ?? [] });
+          }
+        }
+        while (settledBySource.size > THREAD_FAILURE_SOURCE_CACHE_LIMIT) {
+          settledBySource.delete(settledBySource.keys().next().value!);
+        }
+        return value;
+      }, error => {
+        for (const id of missing) {
+          const key = sourceKey(room, revision, id);
+          if (inFlightBySource.get(key) === pending) inFlightBySource.delete(key);
+        }
+        throw error;
+      });
+      for (const id of missing) inFlightBySource.set(sourceKey(room, revision, id), pending);
+    }
+    const promises = [...waiting.keys(), ...(pending ? [pending] : [])];
+    return Promise.all(promises).then(results => {
+      const collected = [...cached];
+      for (const [index, ids] of [...waiting.values()].entries()) {
+        const allowed = new Set(ids);
+        for (const failure of results[index]!) {
+          if (allowed.has(failure.sourceMessageId)) collected.push(failure);
+        }
+      }
+      if (pending) collected.push(...results[results.length - 1]!);
+      return collected;
     });
-    inFlight.set(key, pending);
-    return pending;
   }
   function peek(room: string, revision: string | undefined, sourceIds: readonly string[]): BotGroupExecutionFailureView[] | undefined {
     if (!revision) return undefined;
-    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
-    const known = settled.get(key);
-    return known && now() - known.at < THREAD_FAILURES_TTL_MS ? known.value : undefined;
+    const unique = [...new Set(sourceIds)];
+    if (!unique.length) return [];
+    const collected: BotGroupExecutionFailureView[] = [];
+    for (const id of unique) {
+      const known = settledBySource.get(sourceKey(room, revision, id));
+      if (!isFresh(known)) return undefined;
+      collected.push(...known!.value);
+    }
+    return collected;
   }
   function forget(room: string) {
     roomEpochs.set(room, (roomEpochs.get(room) ?? 0) + 1);
-    for (const [key, entry] of settled) if (entry.room === room) settled.delete(key);
-    const prefix = `${JSON.stringify([room]).slice(0, -1)},`;
-    for (const key of inFlight.keys()) if (key.startsWith(prefix)) inFlight.delete(key);
+    for (const [key, entry] of settledBySource) if (entry.room === room) settledBySource.delete(key);
+    const prefix = `${room}\0`;
+    for (const key of inFlightBySource.keys()) if (key.startsWith(prefix)) inFlightBySource.delete(key);
   }
-  const reset = () => { globalEpoch++; roomEpochs.clear(); settled.clear(); inFlight.clear(); };
+  const reset = () => { globalEpoch++; roomEpochs.clear(); settledBySource.clear(); inFlightBySource.clear(); };
   return {
     read,
     peek,

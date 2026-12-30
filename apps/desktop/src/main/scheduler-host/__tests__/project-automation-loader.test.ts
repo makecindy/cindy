@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
+import { resolveSystemTimezone, Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
   __testing,
@@ -11,6 +11,7 @@ import {
   schedulesDiffer,
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
+import { maskPath } from '../../logger';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
 import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
@@ -86,8 +87,19 @@ describe('project automation persistent task binding', () => {
   });
 });
 
+async function linkDirectory(target: string, link: string): Promise<boolean> {
+  try {
+    await fs.symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code && ['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code)) return false;
+    throw error;
+  }
+}
+
 describe('project automation working dir aliases', () => {
-  it('keeps an aliased spelling on the same project instead of asking again', async () => {
+  it('keeps an aliased spelling on the same project instead of asking again', async ({ skip }) => {
     const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
     const alias = `${real}-alias`;
     try {
@@ -95,12 +107,7 @@ describe('project automation working dir aliases', () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
       await fs.writeFile(file, content);
-      try {
-        await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
-      } catch (err) {
-        if ((err as { code?: string }).code === 'EPERM') return;
-        throw err;
-      }
+      if (!await linkDirectory(real, alias)) return skip();
 
       type Row = Parameters<typeof scheduleToCamel>[0];
       const rows = new Map<string, Row>();
@@ -160,6 +167,7 @@ async function withConcurrentProject(
     files: Map<string, string>;
     fileKey: (file: string) => string;
   }) => Promise<void>,
+  { realFiles = false } = {},
 ): Promise<void> {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-concurrency-'));
   const fileKey = (file: string) => process.platform === 'win32'
@@ -217,7 +225,10 @@ async function withConcurrentProject(
     getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir)
       ? deleted ? 'deleted' as const : 'active' as const : null,
   });
+  const fixture = { dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+    setDeleted: () => { deleted = true; }, files, fileKey };
   try {
+    if (realFiles) return await run(fixture);
     vi.spyOn(fs, 'stat').mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
     vi.spyOn(fs, 'readFile').mockImplementation(async (file) => {
       const content = files.get(fileKey(String(file)));
@@ -231,13 +242,66 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
-      setDeleted: () => { deleted = true; }, files, fileKey });
+    await run(fixture);
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+for (const order of ['saved', 'discovered'] as const) {
+  it(`keeps separate manifests when the ${order} path ends in a directory link and ..`, async ({ skip }) => {
+    await withConcurrentProject(async ({ dir, loader, stored, sessionDirs }) => {
+      const first = path.join(dir, 'first');
+      const second = path.join(dir, 'second');
+      const child = path.join(second, 'child');
+      const link = path.join(first, 'link');
+      await fs.mkdir(first);
+      await fs.mkdir(child, { recursive: true });
+      if (!await linkDirectory(child, link)) return skip();
+      const viaParent = link + path.sep + '..';
+      const resolutions = vi.spyOn(fs, 'realpath');
+      const [saved, discovered] = order === 'saved' ? [viaParent, second] : [second, viaParent];
+      const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+      for (const project of [first, second]) {
+        const file = path.join(project, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, content);
+      }
+      const hash = loader.computeHash(content);
+      sessionDirs.push(saved, discovered);
+      expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([saved, discovered]);
+      expect((await loader.reconcile(saved, hash)).inserted).toBe(1);
+      expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([discovered]);
+      expect((await loader.reconcile(discovered, hash)).inserted).toBe(1);
+      expect(stored.size).toBe(2);
+      expect(await loader.listPendingImports()).toEqual([]);
+      expect(resolutions).not.toHaveBeenCalledWith(viaParent);
+    }, { realFiles: true });
+  });
+}
+
+it('checks the manifest root for managed worktrees before following a link and ..', async () => {
+  await withConcurrentProject(async ({ dir, loader, sessionDirs, files, fileKey }) => {
+    const project = path.join(dir, 'ordinary');
+    const worktree = path.join(project, '.cindy-worktrees', 'task');
+    const projectPath = path.join(project, 'link') + path.sep + '..';
+    const managedAlias = path.join(dir, 'managed-alias');
+    const managedPath = path.join(managedAlias, 'link') + path.sep + '..';
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+    for (const cwd of [project, managedAlias]) {
+      files.set(fileKey(path.join(cwd, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    }
+    vi.spyOn(fs, 'realpath').mockImplementation(async cwd => {
+      if (String(cwd) === projectPath) return worktree;
+      if (String(cwd) === managedPath) return project;
+      return String(cwd) === managedAlias ? worktree : String(cwd);
+    });
+    sessionDirs.push(projectPath, managedPath);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([projectPath]);
+    expect((await loader.reconcile(managedPath, loader.computeHash(content))).inserted).toBe(0);
+  });
+});
 
 it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
   await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
@@ -599,7 +663,7 @@ function projectSchedule(notify: Schedule['notify']): Schedule {
     projectConfigId: 'daily',
     kind: 'cron',
     cronExpr: '0 9 * * *',
-    timezone: 'Asia/Shanghai',
+    timezone: resolveSystemTimezone(),
     recurring: true,
     manual: false,
     agentKind: 'claude-code',
@@ -873,6 +937,309 @@ describe('project automation explicit Harness reconciliation', () => {
       expect(await loader.loadProjectSchedules(dir)).toEqual(valid ? [config] : null);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+it('defaults project automations without a timezone to the system timezone', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-timezone-'));
+  const originalResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  const resolvedOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+    function (this: Intl.DateTimeFormat) {
+      return { ...originalResolvedOptions.call(this), timeZone: 'America/New_York' };
+    },
+  );
+  try {
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
+    await fs.writeFile(file, content);
+    const create = vi.fn(async (input: CreateScheduleInput) => ({
+      ...projectSchedule({ desktop: true, feishu: false }),
+      ...input,
+      id: 'schedule-timezone',
+    }));
+    const loader = new ProjectAutomationLoader({
+      scheduler: {
+        create,
+        update: vi.fn(),
+        delete: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      getTeammateProjectState: async () => 'active',
+    });
+
+    expect(await loader.reconcile(dir, loader.computeHash(content))).toMatchObject({ inserted: 1 });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ timezone: 'America/New_York' }));
+  } finally {
+    resolvedOptions.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('project automation read cache and atomic write boundaries', () => {
+  function createSimpleLoader(stored: Schedule[] = [], logger = { warn: vi.fn(), debug: vi.fn() }) {
+    const create = vi.fn(async (input: CreateScheduleInput) => {
+      const saved = { ...projectSchedule({ desktop: true, feishu: false }), ...input, id: `schedule-${stored.length}` } as Schedule;
+      stored.push(saved);
+      return saved;
+    });
+    const update = vi.fn(async (id: string, patch: Partial<Schedule>) => {
+      const current = stored.find((s) => s.id === id)!;
+      Object.assign(current, patch);
+      return current;
+    });
+    const remove = vi.fn(async (id: string) => {
+      const index = stored.findIndex((s) => s.id === id);
+      if (index >= 0) stored.splice(index, 1);
+    });
+    const loader = new ProjectAutomationLoader({
+      scheduler: { create, update, delete: remove } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => stored } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger,
+    });
+    return { loader, logger, stored };
+  }
+
+  it('does not reuse or cache a stale in-flight read across a concurrent upsertSchedule', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-concurrent-rw-'));
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader } = createSimpleLoader();
+    const realReadFile = fs.readFile.bind(fs);
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let pausedFirst = false;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target, options) => {
+      if (!pausedFirst && path.resolve(String(target)) === path.resolve(file)) {
+        pausedFirst = true;
+        readStarted.resolve();
+        await releaseRead.promise;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+      return realReadFile(target, options as never);
+    }) as typeof fs.readFile);
+    try {
+      const staleRead = loader.loadProjectSchedules(dir);
+      await readStarted.promise;
+
+      const added = projectConfig({ id: 'fresh-task', name: 'Fresh' });
+      await loader.upsertSchedule(dir, added, { keepUnreadable: true });
+
+      const immediateRead = await loader.loadProjectSchedules(dir);
+      expect(immediateRead?.map((item) => item.id)).toEqual(['fresh-task']);
+
+      releaseRead.resolve();
+      expect(await staleRead).toBeNull();
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['fresh-task']);
+    } finally {
+      releaseRead.resolve();
+      readSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not let an older normal read overwrite the cache after a forced reconcile read', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-force-race-'));
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader } = createSimpleLoader();
+    const v1 = projectConfig({ id: 'v1', name: 'Version 1' });
+    const v2 = projectConfig({ id: 'v2', name: 'Version 2' });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [v1] }), 'utf8');
+
+    const realReadFile = fs.readFile.bind(fs);
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let pausedFirst = false;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target, options) => {
+      if (!pausedFirst && path.resolve(String(target)) === path.resolve(file)) {
+        pausedFirst = true;
+        const snapshot = await realReadFile(target, options as never);
+        readStarted.resolve();
+        await releaseRead.promise;
+        return snapshot;
+      }
+      return realReadFile(target, options as never);
+    }) as typeof fs.readFile);
+    try {
+      const slowRead = loader.loadProjectSchedules(dir);
+      await readStarted.promise;
+
+      await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [v2] }), 'utf8');
+      const reconciled = await loader.reconcile(dir);
+      expect(reconciled.pendingImport?.schedules.map((item) => item.id)).toEqual(['v2']);
+
+      releaseRead.resolve();
+      expect((await slowRead)?.map((item) => item.id)).toEqual(['v1']);
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['v2']);
+    } finally {
+      releaseRead.resolve();
+      readSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces concurrent loadProjectSchedules onto an in-flight non-scoped forced reconcile read', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-force-first-'));
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader } = createSimpleLoader();
+    const v2 = projectConfig({ id: 'v2', name: 'Version 2' });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [v2] }), 'utf8');
+
+    const realReadFile = fs.readFile.bind(fs);
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let reads = 0;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target, options) => {
+      if (path.resolve(String(target)) === path.resolve(file)) {
+        reads += 1;
+        if (reads === 1) {
+          readStarted.resolve();
+          await releaseRead.promise;
+        }
+      }
+      return realReadFile(target, options as never);
+    }) as typeof fs.readFile);
+    try {
+      const reconciling = loader.reconcile(dir);
+      await readStarted.promise;
+
+      const concurrentRead = loader.loadProjectSchedules(dir);
+      releaseRead.resolve();
+
+      const [reconciled, loaded] = await Promise.all([reconciling, concurrentRead]);
+      expect(reconciled.pendingImport?.schedules.map((item) => item.id)).toEqual(['v2']);
+      expect(loaded?.map((item) => item.id)).toEqual(['v2']);
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['v2']);
+      expect(reads).toBe(1);
+    } finally {
+      releaseRead.resolve();
+      readSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers immediately after a transient unreadable file or corrupt JSON without caching the failure', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-transient-read-'));
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader } = createSimpleLoader();
+    const valid = projectConfig({ id: 'recovered', name: 'Recovered' });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [valid] }), 'utf8');
+    const readSpy = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(
+      Object.assign(new Error('temporarily locked'), { code: 'EBUSY' }),
+    );
+    try {
+      expect(await loader.loadProjectSchedules(dir)).toBeNull();
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['recovered']);
+
+      await fs.writeFile(file, '{"version":1,"schedules":[', 'utf8');
+      await loader.reconcile(dir);
+      await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [valid] }), 'utf8');
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['recovered']);
+    } finally {
+      readSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates cached reads across path casing variants on Windows', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-case-cache-'));
+    const altDir = process.platform === 'win32'
+      ? path.join(path.dirname(dir), path.basename(dir).toUpperCase())
+      : `${dir}${path.sep}`;
+    const { loader } = createSimpleLoader();
+    try {
+      expect(await loader.loadProjectSchedules(dir)).toBeNull();
+      await loader.upsertSchedule(altDir, projectConfig({ id: 'after-case-write' }), { keepUnreadable: true });
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['after-case-write']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up partial temp files and preserves the primary write error on atomic save failure', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-atomic-fail-'));
+    const dir = path.join(root, 'workspace', 'project');
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader, logger } = createSimpleLoader();
+    const realWriteFile = fs.writeFile.bind(fs);
+    const realRename = fs.rename.bind(fs);
+    const realRm = fs.rm.bind(fs);
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (target, data, options) => {
+        await realWriteFile(target, String(data).slice(0, 8), options as never);
+        throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+      }) as typeof fs.writeFile);
+      await expect(loader.upsertSchedule(dir, projectConfig({ id: 'disk-full' }), { keepUnreadable: true }))
+        .rejects.toMatchObject({ code: 'ENOSPC' });
+      writeSpy.mockRestore();
+      expect((await fs.readdir(path.dirname(file))).filter((name) => name.includes('.tmp.'))).toEqual([]);
+
+      const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(
+        Object.assign(new Error('rename blocked'), { code: 'EPERM' }),
+      );
+      let leakedTempPath = '';
+      const rmFailSpy = vi.spyOn(fs, 'rm').mockImplementationOnce(async (target) => {
+        leakedTempPath = String(target);
+        const inner = new AggregateError(
+          [Object.assign(new Error("handle locked on '/Users/alice/private/lock.db'"), { code: 'EACCES' })],
+          'unlink failed',
+        );
+        throw Object.assign(
+          new Error(`cleanup busy, unlink '${leakedTempPath}'\nsecond line`, { cause: inner }),
+          { code: 'EBUSY' },
+        );
+      });
+      await expect(loader.upsertSchedule(dir, projectConfig({ id: 'rename-fail' }), { keepUnreadable: true }))
+        .rejects.toMatchObject({ code: 'EPERM' });
+      renameSpy.mockRestore();
+      rmFailSpy.mockRestore();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[project-automation] write temp cleanup failed',
+        expect.objectContaining({
+          workingDir: maskPath(dir),
+          error: expect.stringMatching(/cleanup busy, unlink '\.\.\.[\\/].*second line \(EBUSY\).*handle locked.*\(EACCES\)/),
+        }),
+      );
+      const cleanupMeta = logger.warn.mock.calls.find(
+        (call) => call[0] === '[project-automation] write temp cleanup failed',
+      )?.[1] as { workingDir?: string; error?: string } | undefined;
+      expect(cleanupMeta?.workingDir).toBe(maskPath(dir));
+      expect(cleanupMeta?.workingDir).not.toBe(dir);
+      expect(cleanupMeta?.error).not.toContain('\n');
+      expect(cleanupMeta?.error).not.toContain(dir);
+      expect(cleanupMeta?.error).not.toContain(leakedTempPath);
+      expect(cleanupMeta?.error).not.toContain('/Users/alice');
+
+      const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+        if (String(target).includes('.tmp.')) {
+          throw Object.assign(new Error('unexpected post-rename rm'), { code: 'EACCES' });
+        }
+        return realRm(target, options);
+      });
+      const renamePassSpy = vi.spyOn(fs, 'rename').mockImplementation((from, to) => realRename(from, to));
+      try {
+        await expect(loader.upsertSchedule(dir, projectConfig({ id: 'committed-ok' }), { keepUnreadable: true }))
+          .resolves.toMatchObject({ inserted: 1 });
+      } finally {
+        renamePassSpy.mockRestore();
+        rmSpy.mockRestore();
+      }
+    } finally {
+      vi.restoreAllMocks();
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

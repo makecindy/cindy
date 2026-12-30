@@ -33,6 +33,11 @@ it('excludes exact public speech identities from chat probes without guessing un
   expect(firstProviderChatModel([speech, unknown])).toBe(unknown);
   expect(firstProviderChatModel([{ ...unknown, mode: 'audio_speech' }])).toBeUndefined();
   expect(firstProviderChatModel([{ ...speech, mode: 'chat' }])?.id).toBe(speech.id);
+  const mimoSpeech = ['mimo-v2.5-tts', 'mimo-v2.5-tts-voiceclone', 'mimo-v2.5-tts-voicedesign']
+    .map(id => ({ id }));
+  expect(firstProviderChatModel(mimoSpeech)).toBeUndefined();
+  expect(firstProviderChatModel([...mimoSpeech, { id: 'mimo-v2.5-tts-v2' }])?.id)
+    .toBe('mimo-v2.5-tts-v2');
 });
 
 describe('active catalog modes in connection probes', () => {
@@ -525,6 +530,11 @@ describe('connectionTestCanUseSaved', () => {
       ),
     ).toBe(false);
     expect(connectionTestCanUseSaved(connForm, headerAuthBaseline, 'apiKey')).toBe(false);
+  });
+
+  it('does not use saved headers after only the models URL changes', () => {
+    const baseline = { ...headerAuthBaseline, authMode: 'apiKey' as const };
+    expect(connectionTestCanUseSaved({ ...connForm, modelsUrl: 'https://other.example/models' }, baseline, 'apiKey')).toBe(false);
   });
 
   it('falls back to adhoc when the user changed the api key so the new key is what gets tested', () => {

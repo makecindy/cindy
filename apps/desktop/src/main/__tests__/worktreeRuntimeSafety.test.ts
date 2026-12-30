@@ -6,12 +6,14 @@ import path from 'node:path';
 const state = vi.hoisted(() => ({ root: '', userData: '' }));
 const notify = vi.hoisted(() => vi.fn());
 const readIdentity = vi.hoisted(() => vi.fn());
+const isAbsent = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
 vi.mock('../worktree/recycleEvents', () => ({ notifyWorktreeRecycleOpportunity: notify }));
 vi.mock('../desktopProcessIdentity', async (importOriginal) => ({
   ...await importOriginal<typeof import('../desktopProcessIdentity')>(),
   readDesktopProcessIdentity: readIdentity,
+  isDesktopProcessAbsent: isAbsent,
 }));
 vi.mock('../worktree/gitExec', () => ({
   isGitProcessTreeAlive: vi.fn(async (pid: number) => pid === process.pid),
@@ -49,6 +51,7 @@ describe('worktree runtime evidence and physical locks', () => {
     await fs.mkdir(path.join(state.root, '.dev-instances'));
     notify.mockClear();
     readIdentity.mockReset().mockResolvedValue(null);
+    isAbsent.mockReset().mockReturnValue(false);
   });
   afterEach(async () => {
     Object.defineProperty(process, 'platform', platformDescriptor);
@@ -453,6 +456,23 @@ describe('worktree runtime evidence and physical locks', () => {
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
       await ownedBy(lease, 4242, hourMs + 3_000);
       readIdentity.mockResolvedValueOnce({ startedAtMs: Date.now(), executablePath: path.join(state.root, 'node.exe') });
+      expect(await readWorktreeRuntimePaths()).toEqual(new Set());
+    });
+
+    it('releases a registered lease from before this boot only when the system lists no such process', async () => {
+      const uptime = vi.spyOn(os, 'uptime').mockReturnValue(60);
+      const lease = (await acquireWorktreeRuntimeLease('one', worktree))!;
+      vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); });
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
+        JSON.stringify({ pid: 4242, worktreeLeaseProtocol: 1, startedAtMs: Date.now() - 2 * hourMs }));
+      const protectedPath = new Set([await physicalWorktreeKey(worktree)]);
+      await ownedBy(lease, 4242, hourMs);
+      expect(await readWorktreeRuntimePaths()).toEqual(protectedPath);
+
+      isAbsent.mockReturnValue(true);
+      uptime.mockReturnValue(30 * 24 * 60 * 60);
+      expect(await readWorktreeRuntimePaths()).toEqual(protectedPath);
+      uptime.mockReturnValue(60);
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
     });
 

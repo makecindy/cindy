@@ -82,7 +82,7 @@ export function createScheduledModelBaselineParser(
         ...(priorTaskAccounts !== undefined ? { priorTaskAccounts } : {}),
         agentKind,
         effort,
-        fastMode: agentKind === 'acp' ? false : parsed.fastMode,
+        fastMode: parsed.fastMode,
       };
     } catch {
       return null;

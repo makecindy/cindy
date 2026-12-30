@@ -1,3 +1,15 @@
+export function centeredScrollOffset(root: HTMLElement, target: HTMLElement): number {
+  const rect = target.getBoundingClientRect();
+  const container = root.getBoundingClientRect();
+  const style = getComputedStyle(target);
+  const rootStyle = getComputedStyle(root);
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const targetCenter = (rect.top + rect.bottom + px(style.scrollMarginBottom) - px(style.scrollMarginTop)) / 2;
+  const viewportCenter = container.top + root.clientTop +
+    (root.clientHeight + px(rootStyle.scrollPaddingTop) - px(rootStyle.scrollPaddingBottom)) / 2;
+  return targetCenter - viewportCenter;
+}
+
 export function animateFocusScroll({
   root, getTarget, reconcile, onFinish,
 }: {
@@ -6,19 +18,8 @@ export function animateFocusScroll({
   reconcile: () => void;
   onFinish: () => void;
 }): () => void {
-  const centeredOffset = (target: HTMLElement) => {
-    const rect = target.getBoundingClientRect();
-    const container = root.getBoundingClientRect();
-    const style = getComputedStyle(target);
-    const rootStyle = getComputedStyle(root);
-    const px = (value: string) => Number.parseFloat(value) || 0;
-    const targetCenter = (rect.top + rect.bottom + px(style.scrollMarginBottom) - px(style.scrollMarginTop)) / 2;
-    const viewportCenter = container.top + root.clientTop +
-      (root.clientHeight + px(rootStyle.scrollPaddingTop) - px(rootStyle.scrollPaddingBottom)) / 2;
-    return targetCenter - viewportCenter;
-  };
   const target = getTarget();
-  const initialOffset = target ? centeredOffset(target) : 0;
+  const initialOffset = target ? centeredScrollOffset(root, target) : 0;
   const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ? 0 : Math.min(800, Math.max(200, Math.sqrt(Math.abs(initialOffset)) * 8));
   let frame = 0;
@@ -32,7 +33,7 @@ export function animateFocusScroll({
     for (let pass = 0; pass < 3; pass++) {
       const current = getTarget();
       if (!current) break;
-      const delta = centeredOffset(current) - remaining;
+      const delta = centeredScrollOffset(root, current) - remaining;
       if (Math.abs(delta) <= 0.5) break;
       const before = root.scrollTop;
       root.scrollTo({ top: before + delta, behavior: 'instant' });

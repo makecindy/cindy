@@ -171,6 +171,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const [recordingFormat, setRecordingFormat] = useState<'video' | 'gif'>('video');
   const [recordingAudio, setRecordingAudio] = useState({ system: false, microphone: false });
   const liveRef = useRef(false);
+  liveRef.current = live !== null;
   const [longResult, setLongResult] = useState<{ image: RegionScreenshotBitmap; selection: RegionRect } | null>(null);
   const longResultRef = useRef(longResult);
   longResultRef.current = longResult;
@@ -917,14 +918,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (liveRef.current) {
-        if (event.key === 'Escape' && !event.isComposing) {
-          event.preventDefault();
-          const token = state.current.session?.token;
-          if (token) bridge.cancel(token);
-        }
-        return;
-      }
+      if (liveRef.current) return;
       const s = state.current;
       if (!s.session && event.key === 'Escape') {
         bridge.abandon();
@@ -1151,7 +1145,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     try {
       const begin = await bridge.startLive(session.token, mode, selection);
       if (state.current.session?.token !== session.token) return;
-      if (begin) { liveRef.current = true; setLive(begin); }
+      if (begin) setLive(begin);
       else setLiveError(true);
     } catch { setLiveError(true); }
     finally { busyRef.current = false; }

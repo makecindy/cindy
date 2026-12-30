@@ -32,6 +32,16 @@ export function normalize(raw: unknown): AnalyticsSettings {
   };
 }
 
+export const ANALYTICS_DEV_REPORTING_ENV = 'XDT_TAPDB_DEV';
+
+export function isAnalyticsReportingBuild(packaged: boolean, env: Readonly<Record<string, string | undefined>>): boolean {
+  return packaged === true || env[ANALYTICS_DEV_REPORTING_ENV] === '1';
+}
+
+export function analyticsConsentGranted(settings: Pick<AnalyticsSettings, 'privacyConsentAccepted' | 'analyticsEnabled'>): boolean {
+  return settings.privacyConsentAccepted === true && settings.analyticsEnabled === true;
+}
+
 export function createAnalyticsPreferenceStore(settingsFilePath: () => string, log: Parameters<typeof createOverrideSettingsFile>[0]['log']) {
   return createOverrideSettingsFile<AnalyticsSettings>({
     preserveUnreadableFile: 'until-write',

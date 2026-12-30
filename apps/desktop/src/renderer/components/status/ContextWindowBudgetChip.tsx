@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import type * as React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,12 +13,13 @@ import { toast } from '@/lib/toast';
 import {
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   type StatusBarCardHandle,
 } from '@/lib/statusBarCards';
 
 import { cn } from '@/lib/utils';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
@@ -27,7 +28,7 @@ import {
   normalizeContextWindowBudget,
   resolveContextWindowBudgetTiers,
 } from '../../../shared/sessionContextWindowBudget';
-import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../../shared/sessionContextWindow';
 import {
   normalizeSessionContextWindowBounds,
   type SessionContextWindowBounds,
@@ -36,9 +37,14 @@ import type { MakerAgentKindWire } from '../../../shared/agentKindConversion';
 import { getModelPriceQuote } from '../../../shared/modelPriceQuote';
 import type { Catalog } from '@cindy/model-providers';
 import type { ModelPriceQuote } from '../../../shared/regionalMoney';
+import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import { PROVIDER_SHARE_RECEIVED_PARAM } from '@/features/provider-share/providerShareNavigation';
 
 export interface ContextWindowBudgetChipProps {
-  children: React.ReactNode;
+  children: React.ReactNode | ((sharedWindow: number | null) => {
+    ringContent: React.ReactNode;
+    details: React.ReactNode;
+  });
   details?: React.ReactNode;
   onInspect?: () => void;
   onCompact?: () => void;
@@ -51,6 +57,7 @@ export interface ContextWindowBudgetChipProps {
   deviceId?: string;
   agentDeviceId?: string;
   disabled?: boolean;
+  visible?: boolean;
 }
 
 function inputPriceAtTokens(quote: ModelPriceQuote | undefined, tokens: number): string | null {
@@ -66,7 +73,7 @@ function inputPriceAtTokens(quote: ModelPriceQuote | undefined, tokens: number):
 
 export function ContextWindowBudgetChip({
   children,
-  details,
+  details: staticDetails,
   onInspect,
   onCompact,
   sessionId,
@@ -78,6 +85,7 @@ export function ContextWindowBudgetChip({
   deviceId,
   agentDeviceId,
   disabled = false,
+  visible = true,
 }: ContextWindowBudgetChipProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -89,13 +97,17 @@ export function ContextWindowBudgetChip({
     setRemoteUnsupported(false);
   }, [deviceId]);
   const [cardOpen, setCardOpen] = useState(false);
-  const [cardPortalHost, setCardPortalHost] = useState<HTMLDivElement | null>(null);
+  const [inRightSidebar, setInRightSidebar] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const cardOpenTimerRef = useRef<number | null>(null);
   const cardCloseTimerRef = useRef<number | null>(null);
   const openedByPointerRef = useRef(false);
   const refreshIfStaleRef = useRef<(() => void) | null>(null);
   const cardPointerInsideRef = useRef(false);
   const cardOpenSourceRef = useRef<'hover' | 'focus'>('hover');
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const cardHandleRef = useRef<StatusBarCardHandle | null>(null);
   const tierRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [tierTabStopIndex, setTierTabStopIndex] = useState(0);
@@ -111,6 +123,7 @@ export function ContextWindowBudgetChip({
   }, []);
   useEffect(() => clearCardTimers, [clearCardTimers]);
   const openCard = useCallback((source: 'hover' | 'focus') => {
+    if (!visibleRef.current) return;
     clearCardTimers();
     cardOpenSourceRef.current = source;
     refreshIfStaleRef.current?.();
@@ -124,6 +137,7 @@ export function ContextWindowBudgetChip({
     setCardOpen(false);
   }, [clearCardTimers]);
   const scheduleCardOpen = useCallback(() => {
+    if (!visibleRef.current) return;
     clearCardTimers();
     cardOpenTimerRef.current = window.setTimeout(() => {
       cardOpenTimerRef.current = null;
@@ -144,6 +158,16 @@ export function ContextWindowBudgetChip({
     }
   }, []);
   useEffect(() => {
+    if (visible) return;
+    cardPointerInsideRef.current = false;
+    closeCard();
+  }, [visible, closeCard]);
+  useLayoutEffect(() => {
+    if (visible && cardOpen) {
+      setInRightSidebar(isInRightSidebarTerritory(triggerRef.current));
+    }
+  }, [visible, cardOpen]);
+  useEffect(() => {
     const handle = registerStatusBarCard('context-window', () => {
       clearCardTimers();
       setCardOpen(false);
@@ -163,11 +187,16 @@ export function ContextWindowBudgetChip({
     () => agentDeviceId ? undefined : getModelsForVendor(agentKind, deviceId).find((entry) => entry.id === model),
     [agentKind, agentDeviceId, deviceId, model],
   );
+  const routeWindowSource = providerShareIdOfAgentDeviceId(agentDeviceId)
+    ? 'share'
+    : agentDeviceId
+      ? 'remote'
+      : 'catalog';
   const catalogBounds = useMemo(
     () => (providers && (agentDeviceId || !deviceId)
-      ? resolveRouteContextWindowBounds(providers, makerAgent, providerId, model, agentDeviceId ? 'remote' : 'catalog')
+      ? resolveRouteContextWindowBounds(providers, makerAgent, providerId, model, routeWindowSource)
       : null),
-    [providers, agentDeviceId, deviceId, makerAgent, providerId, model],
+    [providers, agentDeviceId, deviceId, makerAgent, providerId, model, routeWindowSource],
   );
   const {
     bounds: taskBounds,
@@ -189,14 +218,25 @@ export function ContextWindowBudgetChip({
       ? modelEntry.contextWindow
       : null);
   const maxWindow = authoritativeBounds?.maxWindow ?? catalogBounds?.maxWindow ?? null;
+  const sharedProviderId = !deviceId ? providerShareIdOfAgentDeviceId(agentDeviceId) : null;
   const limitProviderId = authoritativeBounds?.providerId
     ?? catalogBounds?.providerId
     ?? (remoteModel ? null : providerId ?? null);
+  const canReadLocalScopeLimit = Boolean(model && limitProviderId && !deviceId && (!agentDeviceId || sharedProviderId));
   const modelLimitView = useModelContextLimit(
-    model && limitProviderId && !remoteModel
-      ? { agent: makerAgent, providerId: limitProviderId, modelId: model }
+    canReadLocalScopeLimit
+      ? {
+          agent: makerAgent,
+          providerId: limitProviderId!,
+          modelId: model,
+          ...(sharedProviderId && agentDeviceId ? { agentDeviceId } : {}),
+        }
       : null,
   );
+  const clientRemoteLimit = sharedProviderId
+    && typeof modelLimitView.limit === 'number' && modelLimitView.limit > 0
+    ? modelLimitView.limit
+    : null;
   const modelLimit = authoritativeBounds
     ? (authoritativeBounds.modelLimit ?? null)
     : (!remoteModel && typeof modelLimitView.limit === 'number' && modelLimitView.limit > 0
@@ -230,14 +270,14 @@ export function ContextWindowBudgetChip({
     options,
     selectedTokens,
   } = useMemo(() => resolveContextWindowBudgetTiers({
-    defaultWindow,
+    defaultWindow: resolveShareClientDefaultWindow(clientRemoteLimit, defaultWindow, maxWindow),
     maxWindow,
     modelLimit,
     effectiveWindowsReported,
     maxEffectiveWindow: authoritativeBounds?.maxEffectiveWindow ?? null,
     defaultEffectiveWindow: authoritativeBounds?.defaultEffectiveWindow ?? null,
     storedBudget,
-  }), [defaultWindow, maxWindow, modelLimit, effectiveWindowsReported,
+  }), [clientRemoteLimit, defaultWindow, maxWindow, modelLimit, effectiveWindowsReported,
     authoritativeBounds?.maxEffectiveWindow, authoritativeBounds?.defaultEffectiveWindow, storedBudget]);
 
   useEffect(() => {
@@ -323,15 +363,17 @@ export function ContextWindowBudgetChip({
   };
 
   const isDisabled = disabled || committing || remoteUnsupported;
-
-
+  const { ringContent, details } = typeof children === 'function'
+    ? children(sharedProviderId ? selectedTokens : null)
+    : { ringContent: children, details: staticDetails };
 
   return (
     <Popover
       modal={false}
-      open={cardOpen}
+      open={visible && cardOpen}
       onOpenChange={(open) => {
         if (open) {
+          if (!visibleRef.current) return;
           if (!cardPointerInsideRef.current) cardOpenSourceRef.current = 'focus';
           refreshBoundsIfStale();
           onInspect?.();
@@ -344,11 +386,18 @@ export function ContextWindowBudgetChip({
     >
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-disabled={isDisabled || undefined}
           data-context-window-budget-chip
           onPointerDown={() => { openedByPointerRef.current = true; }}
-          onKeyDown={() => { openedByPointerRef.current = false; }}
+          onKeyDown={(event) => {
+            openedByPointerRef.current = false;
+            if (event.key === 'Tab' && handOffTabIntoCard(contentRef.current, event)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
           onClick={(event) => {
             event.preventDefault();
             openCard(openedByPointerRef.current ? 'hover' : 'focus');
@@ -371,21 +420,21 @@ export function ContextWindowBudgetChip({
             isDisabled && 'cursor-default opacity-50',
           )}
         >
-          {children}
+          {ringContent}
         </button>
       </PopoverTrigger>
-      <div ref={setCardPortalHost} className="contents" />
       <PopoverContent
+        ref={contentRef}
+        data-rsb-territory={inRightSidebar ? '' : undefined}
         align="end"
         side="top"
         sideOffset={8}
-        portalContainer={cardPortalHost}
         className="max-h-[var(--radix-popover-content-available-height)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto p-4"
         onKeyDownCapture={(event) => {
           if (event.key !== 'Tab') return;
           const cardRoot = event.currentTarget;
           if (!(cardRoot instanceof HTMLElement)) return;
-          if (handOffTabFromCard(cardRoot, event)) {
+          if (handOffTabFromCard(cardRoot, event, triggerRef.current)) {
             event.preventDefault();
             event.stopPropagation();
           }
@@ -394,7 +443,7 @@ export function ContextWindowBudgetChip({
           if (cardOpenSourceRef.current === 'hover') event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
-          if (cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
+          if (!visibleRef.current || cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
             event.preventDefault();
           }
         }}
@@ -503,7 +552,7 @@ export function ContextWindowBudgetChip({
             )}
             {!disabled && limitProviderId && (
               <div className="mt-3 border-t border-[var(--border-default)] pt-3">
-                {remoteModel ? (
+                {remoteModel && !sharedProviderId ? (
                   <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
                     {t('ccAgent.contextRingPanel.remoteModelSettings')}
                   </p>
@@ -512,12 +561,17 @@ export function ContextWindowBudgetChip({
                     <button
                       type="button"
                       onClick={() => {
-                        const params = new URLSearchParams({
-                          tab: 'providers',
-                          connect: limitProviderId,
-                          model,
-                          agent: makerAgent,
-                        });
+                        const params = sharedProviderId
+                          ? new URLSearchParams({
+                              tab: 'providers',
+                              [PROVIDER_SHARE_RECEIVED_PARAM]: sharedProviderId,
+                            })
+                          : new URLSearchParams({
+                              tab: 'providers',
+                              connect: limitProviderId,
+                              model,
+                              agent: makerAgent,
+                            });
                         closeCard();
                         navigate(`/settings?${params.toString()}`);
                       }}

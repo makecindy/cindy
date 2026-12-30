@@ -44,6 +44,7 @@ import {
   resolveMobileNearBottomOnScroll,
   resolveSessionContentBottomInset,
   shouldAnimateMobileFocusScroll,
+  shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
   shouldUnpinMobileFollowOnDrag,
 } from '@/session/messageScroll';
@@ -127,6 +128,90 @@ describe('messageScroll', () => {
       offsetY: 0,
       viewportHeight: 700,
     })).toBe(0);
+  });
+
+  it('keeps the history reading offset stable while the inline composer grows, then repins at the measured end', () => {
+    const viewportHeight = 800;
+    const bodyHeight = 2400;
+    const singleLineComposerHeight = 120;
+    const multilineComposerHeight = singleLineComposerHeight + 22 * 4;
+    const metricsFor = (composerHeight: number, offsetY: number) => {
+      const inset = resolveSessionContentBottomInset({
+        bottomOverlayHeight: composerHeight,
+        companionInlineInteraction: false,
+        inlineFeedbackInteraction: false,
+        shareSelectionActive: false,
+        composerSlot: 'editable',
+        nativeComposerFrameAvailable: true,
+        inlineGap: 12,
+      });
+      const padding = mobileMessageListBottomPadding(composerHeight, inset);
+      return { padding, metrics: { contentHeight: bodyHeight + padding, viewportHeight, offsetY } };
+    };
+
+    const singleLineEnd = mobileMessageListEndOffset(metricsFor(singleLineComposerHeight, 0).metrics);
+    let nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: true,
+      metrics: metricsFor(singleLineComposerHeight, singleLineEnd).metrics,
+      scrollDelta: 0,
+      bottomOverlayHeight: singleLineComposerHeight,
+    });
+    expect(nearBottom).toBe(true);
+
+    const historyOffsetY = 900;
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: metricsFor(singleLineComposerHeight, historyOffsetY).metrics,
+      scrollDelta: historyOffsetY - singleLineEnd,
+      bottomOverlayHeight: singleLineComposerHeight,
+    });
+    expect(nearBottom).toBe(false);
+    expect(shouldPreserveMobileHistoryBrowseIntent({
+      historyBrowseIntent: true, userControllingScroll: false,
+    })).toBe(true);
+
+    const grown = metricsFor(multilineComposerHeight, historyOffsetY);
+    expect(grown.padding).toBe(multilineComposerHeight);
+    expect(grown.metrics.contentHeight - metricsFor(singleLineComposerHeight, historyOffsetY).metrics.contentHeight)
+      .toBe(multilineComposerHeight - singleLineComposerHeight);
+    expect(mobileMessageListEndOffset(grown.metrics) - historyOffsetY)
+      .toBe(singleLineEnd - historyOffsetY + (multilineComposerHeight - singleLineComposerHeight));
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: grown.metrics,
+      scrollDelta: 0,
+      bottomOverlayHeight: multilineComposerHeight,
+    });
+    expect(nearBottom).toBe(false);
+    expect(evaluateMobileAnchorVerify({
+      attempts: 0,
+      listVisible: true,
+      preserveVisibleContentPosition: false,
+      stickToLatest: nearBottom,
+      userControllingScroll: false,
+      waitRounds: 0,
+      metrics: grown.metrics,
+    })).toBe('settled');
+
+    const grownEnd = mobileMessageListEndOffset(grown.metrics);
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: metricsFor(multilineComposerHeight, grownEnd).metrics,
+      scrollDelta: grownEnd - historyOffsetY,
+      bottomOverlayHeight: multilineComposerHeight,
+    });
+    expect(nearBottom).toBe(true);
+    expect(grown.metrics.contentHeight - grown.padding - grownEnd)
+      .toBe(viewportHeight - multilineComposerHeight);
+    expect(evaluateMobileAnchorVerify({
+      attempts: 0,
+      listVisible: true,
+      preserveVisibleContentPosition: false,
+      stickToLatest: nearBottom,
+      userControllingScroll: false,
+      waitRounds: 0,
+      metrics: metricsFor(multilineComposerHeight, grownEnd).metrics,
+    })).toBe('settled');
   });
 
   it('reserves composer height plus inline gap whenever a companion inline card coexists with a visible composer', async () => {

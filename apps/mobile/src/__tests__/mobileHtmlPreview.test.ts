@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { File } from 'expo-file-system';
+import { createHash } from 'node:crypto';
+import { startStaticHtmlPreview } from '@/session/staticHtmlPreview';
+import { prepareSnapshotFile } from '@/session/htmlSnapshotFile';
+import { withSnapshotHtmlCsp } from '@/session/htmlPreviewCsp';
 
 const mocks = vi.hoisted(() => ({
   contents: new Map<string, Uint8Array>(),
+  read: vi.fn(),
+  close: vi.fn(),
+  whole: vi.fn(),
   removed: [] as string[],
   released: [] as string[],
   remote: vi.fn(),
@@ -63,7 +71,32 @@ vi.mock("expo-file-system", () => {
     get size() {
       return mocks.contents.get(this.uri)?.byteLength ?? 0;
     }
+    get parentDirectory() { return new Directory(this.uri.slice(0, this.uri.lastIndexOf('/'))); }
+    get name() { return this.uri.split('/').pop(); }
+    async move(target: File) {
+      mocks.contents.set(target.uri, mocks.contents.get(this.uri)!);
+      mocks.contents.delete(this.uri);
+    }
+    delete() { mocks.contents.delete(this.uri); }
+    open() {
+      const file = this;
+      return {
+        offset: 0, close: mocks.close,
+        async readBytes(size: number) {
+          mocks.read(this.offset, size);
+          return mocks.contents.get(file.uri)!.slice(this.offset, this.offset + size);
+        },
+        async writeBytes(bytes: Uint8Array) {
+          const old = mocks.contents.get(file.uri) ?? new Uint8Array();
+          const next = new Uint8Array(old.length + bytes.length);
+          next.set(old);
+          next.set(bytes, old.length);
+          mocks.contents.set(file.uri, next);
+        },
+      };
+    }
     async bytes() {
+      mocks.whole();
       return mocks.contents.get(this.uri);
     }
     async copy(target: { uri: string }) {
@@ -79,7 +112,7 @@ vi.mock("expo-file-system", () => {
       );
     }
   }
-  return { Directory, File, Paths: { cache: "file:///cache", availableDiskSpace: 8 * 1024 * 1024 * 1024 } };
+  return { Directory, File, FileMode: { ReadOnly: 'r', WriteOnly: 'w' }, Paths: { cache: "file:///cache", availableDiskSpace: 8 * 1024 * 1024 * 1024 } };
 });
 vi.mock("expo-file-system/legacy", () => ({
   createDownloadResumable: (url: string, destination: string, _options: unknown, progress: unknown) => ({
@@ -144,6 +177,68 @@ beforeEach(() => {
   mocks.download.mockImplementation(async (_url, destination) => {
     mocks.contents.set(destination, bytes);
     return { status: 200 };
+  });
+});
+
+describe('large private HTML documents', () => {
+  it('validates partial UTF-8 sequences and places policy before content without reading the entire HTML', async () => {
+    const file = new File('file:///cache/plain');
+    const text = 'a'.repeat(128 * 1024 - 4) + '💡' + '字'.repeat(370000) + '<b>end</b>';
+    const input = new TextEncoder().encode('\uFEFF' + text);
+    mocks.contents.set(file.uri, input);
+    const cache = vi.fn(async () => { expect(mocks.contents.get(file.uri)).toBe(input); });
+    const digest = await prepareSnapshotFile(file, 'text/html', new AbortController().signal, cache);
+    expect(digest).toBe(createHash('sha256').update(input).digest('hex'));
+    expect(cache).toHaveBeenCalledOnce();
+    expect(mocks.whole).not.toHaveBeenCalled();
+    expect(mocks.read.mock.calls.every(([, length]) => length <= 128 * 1024)).toBe(true);
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(new TextDecoder().decode(mocks.contents.get(file.uri)) === withSnapshotHtmlCsp(text)).toBe(true);
+    expect([...mocks.contents.keys()]).toEqual([file.uri]);
+  });
+
+  it.each(['invalid', 'cancelled'])('closes and discards unfinished %s HTML without publishing it', async reason => {
+    const file = new File('file:///cache/plain');
+    const input = new Uint8Array(1024 * 1024 + 2).fill(97);
+    const controller = new AbortController();
+    const cache = vi.fn();
+    if (reason === 'invalid') input[input.length - 1] = 0xf0;
+    else mocks.read.mockImplementationOnce(() => controller.abort());
+    mocks.contents.set(file.uri, input);
+    await expect(prepareSnapshotFile(file, 'text/html', controller.signal, cache)).rejects.toThrow();
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(mocks.contents.get(file.uri)).toBe(input);
+    expect([...mocks.contents.keys()]).toEqual([file.uri]);
+    expect(cache).not.toHaveBeenCalled();
+  });
+
+  it('publishes only the selected attachment with scripts and network disabled and deletes its private copy on close', async () => {
+    const file = new File('file:///cache/attachment.html');
+    const controller = new AbortController();
+    mocks.contents.set(file.uri, bytes);
+    const url = await startStaticHtmlPreview(file, controller.signal);
+    expect(url).toBe('http://127.0.0.1:43123/__cindy/token');
+    const [root, entryName, token, policy, manifest] = mocks.start.mock.calls[0]!;
+    expect(root).toBe('/cache/html-previews/' + token);
+    expect(entryName).toBe('index.html');
+    expect(policy).toContain("script-src 'none'");
+    expect(policy).toContain("connect-src 'none'");
+    expect(manifest).toEqual([['index.html', '0', 'text/html']]);
+    expect(mocks.contents.get('file://' + root + '/0')).toBe(bytes);
+    controller.abort();
+    await vi.waitFor(() => expect(mocks.removed).toContain('file://' + root));
+    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith(token);
+    expect([...mocks.contents.keys()]).toEqual([file.uri]);
+  });
+
+  it('stops a late attachment server and removes its copy even if the user closed it during startup', async () => {
+    const file = new File('file:///cache/attachment.html');
+    const controller = new AbortController();
+    mocks.contents.set(file.uri, bytes);
+    mocks.start.mockImplementationOnce(async () => { controller.abort(); return 'http://127.0.0.1/'; });
+    await expect(startStaticHtmlPreview(file, controller.signal)).rejects.toThrow('PREVIEW_CANCELLED');
+    expect(mocks.stop).toHaveBeenCalledOnce();
+    expect([...mocks.contents.keys()]).toEqual([file.uri]);
   });
 });
 

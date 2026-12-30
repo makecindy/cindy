@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { Transform } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createResponsesCustomToolFunctionAdapter } from '@cindy/model-compat';
 import {
   createAnthropicCompatProxy,
   isFetchBlockedPort,
@@ -50,10 +51,11 @@ const TEST_PI_BINARY = path.join(
 
 function startFakeUpstream(
   handler: (reqIndex: number, body: string, res: ServerResponse) => void,
-): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; paths: string[]; close: () => Promise<void> }> {
+): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; rawHeaders: string[][]; paths: string[]; close: () => Promise<void> }> {
   const bodies: string[] = [];
   const rawBodies: Buffer[] = [];
   const headers: Array<Record<string, string>> = [];
+  const rawHeaders: string[][] = [];
   const paths: string[] = [];
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -67,6 +69,7 @@ function startFakeUpstream(
       const flat: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) flat[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
       headers.push(flat);
+      rawHeaders.push([...req.rawHeaders]);
       paths.push(req.url ?? '');
       handler(idx, body, res);
     });
@@ -76,6 +79,7 @@ function startFakeUpstream(
     bodies,
     rawBodies,
     headers,
+    rawHeaders,
     paths,
     close: () => new Promise<void>((r) => server.close(() => r())),
   }));
@@ -337,7 +341,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(json.error.message).toMatch(/local proxy or an SSH tunnel/);
   });
 
-  it('logs size, timing and connection reuse when the upstream drops the connection mid-upload', async () => {
+  it.each([false, true])('logs upstream upload failures safely (debug: %s)', async (debug) => {
     const server = createServer((req) => {
       req.once('data', () => req.socket.destroy());
     });
@@ -347,7 +351,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: `http://127.0.0.1:${port}/base?key=secret-in-query`,
       transformRequest: [],
-      logger: { error: (msg, ctx) => errors.push({ msg, ctx }) },
+      logger: { isDebugEnabled: () => debug, error: (msg, ctx) => errors.push({ msg, ctx }) },
     });
 
     const payload = { model: 'test-model', input: 'x'.repeat(4 * 1024 * 1024) };
@@ -356,6 +360,10 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(result.status).toBe(502);
     expect(JSON.parse(result.text).error.message).toMatch(/^upstream unreachable: /);
     const failure = errors.find((e) => e.msg === 'upstream request failed');
+    if (!debug) {
+      expect(errors).toEqual([{ msg: 'upstream request failed', ctx: { reason: 'request-error' } }]);
+      return;
+    }
     expect(failure?.ctx).toMatchObject({
       upstreamOrigin: `http://127.0.0.1:${port}`,
       bodyBytes: Buffer.byteLength(JSON.stringify(payload)),
@@ -2593,6 +2601,107 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(gateway.headers.at(-1)?.['anthropic-beta']).toBe('oauth-2025-04-20');
   });
 
+  it('replaces inbound headers case-insensitively on headerOverride without emitting duplicate wire headers while preserving post-merge headerDelete', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+          'User-Agent': 'codex_cli_rs/0.118.0',
+          'Anthropic-Beta': 'must-still-delete',
+          Host: 'spoofed.invalid',
+          'Content-Length': '999999',
+          'Transfer-Encoding': 'chunked',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=5',
+        },
+        headerDelete: ['anthropic-beta'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'anthropic-beta': 'oauth-2025-04-20',
+      },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+    expect(wireEntries('user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+    expect(wireEntries('anthropic-beta')).toEqual([]);
+    expect(wireEntries('transfer-encoding')).toEqual([]);
+    expect(wireEntries('keep-alive')).toEqual([]);
+    expect(wireEntries('host')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.host).not.toBe('spoofed.invalid');
+    expect(wireEntries('content-length')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.['content-length']).toBe(String(gateway.rawBodies.at(-1)!.length));
+  });
+
+  it('keeps requestGuard accept-encoding=identity even when headerOverride or headerDelete targets Accept-Encoding', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      requestGuard: () => ({
+        transformBody: (body) => body,
+        response: () => new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } }),
+      }),
+      routingTransform: () => ({
+        headerOverride: {
+          'Accept-Encoding': 'gzip, br',
+          Originator: 'codex_cli_rs',
+        },
+        headerDelete: ['Accept-Encoding'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'accept-encoding': 'gzip' },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    expect(wireEntries('accept-encoding')).toEqual(['accept-encoding:identity']);
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+  });
+
   it('routes by the ORIGINAL body even when a transform rewrites model', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
     const chatgpt = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
@@ -2685,6 +2794,71 @@ describe('anthropic-compat-proxy routingTransform', () => {
     debugs.length = 0;
     await post(proxy.url, { model: 'claude-opus-4-8', input: [] });
     expect(debugs.find((d) => d.msg.includes('inbound request'))?.ctx?.upstreamBase).toBe(gateway.url);
+  });
+
+  it.each([
+    ['limit', false], ['echo', false], ['text', false],
+    ['limit', true], ['echo', true], ['text', true],
+  ] as const)('logs safe default HTTP diagnostics (%s, buffered: %s)', async (kind, buffered) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': kind === 'text' ? 'text/plain; fixture=private' : 'application/json' });
+      res.end(kind === 'text' ? 'private echo' : JSON.stringify({ error: {
+        type: 'private-type', code: 'private-code',
+        message: kind === 'limit' ? 'Invalid input: Maximum of 2048 items allowed in input.' : 'private echo',
+      } }));
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const r = await post(proxy.url, { model: 'codex/gpt-5.5', input: ['private input'] });
+
+    expect(r.status).toBe(400);
+    expect(warns).toEqual([
+      ['anthropic passthrough upstream response rejected', {
+        status: 400, reason: kind === 'limit' ? 'input-item-limit' : 'unknown', inputItemCount: 1,
+      }],
+    ]);
+  });
+
+  const itemLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const parameterLimit = 'The parameter `input` specified in the request are not valid: ' + itemLimit;
+  const gatewayLimit = 'Gateway - ' + JSON.stringify({ error: { message: itemLimit } });
+  const limitCases = [
+    { name: 'parameter prefix', error: { type: 'invalid_request_error', message: 'InvalidParameter: ' + parameterLimit } },
+    { name: 'gateway message', message: gatewayLimit },
+    { name: 'nested gateway message', error: { message: gatewayLimit } },
+    { name: 'short message', message: itemLimit },
+    { name: 'parameter message without code', message: parameterLimit },
+    { name: 'short message with code', code: 'InvalidParameter', message: itemLimit },
+    { name: 'no final period', error: { message: parameterLimit.slice(0, -1) } },
+    { name: 'detail', detail: parameterLimit },
+  ].flatMap(({ name, ...payload }) => [false, true].map(buffered => ({ name, buffered, payload })));
+  it.each(limitCases)('recognizes an input limit in $name without logging it (buffered: $buffered)', async ({ buffered, payload }) => {
+    const body = JSON.stringify({ ...payload, request_id: 'private-id' });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const response = await fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'tongyi/deepseek-v4.1-flash-1214', messages: [{ role: 'user', content: 'hello' }] }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe(body);
+    expect(warns).toEqual([['anthropic passthrough upstream response rejected', { status: 400, reason: 'input-item-limit' }]]);
   });
 
   it('decodes a gzip-encoded non-2xx error body for errorType + debug dump', async () => {
@@ -4111,24 +4285,65 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
 });
 
 describe('anthropic-compat-proxy 客户端中断传播', () => {
+  it('客户端在上游响应前取消时记录零字节和空的末块时间', async () => {
+    const controller = new AbortController();
+    let sawClose!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => { sawClose = resolve; });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.once('close', sawClose);
+      controller.abort();
+    });
+    upstreamClose = upstream.close;
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    await expect(fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    await upstreamClosed;
+    expect(disconnects).toEqual([expect.objectContaining({
+      bytes: 0, lastChunkBytes: 0, lastChunkAt: null, elapsedMs: expect.any(Number),
+    })]);
+  });
+
   it('客户端在流式响应中途断开时,同步掐掉上游请求(费用泄漏止血)', async () => {
     let sawAbort!: () => void;
     const upstreamAborted = new Promise<void>((r) => { sawAbort = r; });
     const errorLogs: string[] = [];
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    const first = 'event: message_start\ndata: {"text":"示例"}\n\n';
+    const second = ':';
+    let sendSecond!: () => void;
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write('event: message_start\ndata: {}\n\n');
+      sendSecond = () => res.write(second);
+      res.write(first);
       res.on('close', () => sawAbort());
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
       transformRequest: [],
-      logger: { error: (msg) => { errorLogs.push(msg); } },
+      logger: {
+        error: (msg) => { errorLogs.push(msg); },
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
     });
 
     const controller = new AbortController();
-    const res = await fetch(`${proxy.url}/v1/messages`, {
+    const res = await fetch(`${proxy.url}/v1/messages?source=private`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'test-model' }),
@@ -4136,10 +4351,120 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     });
     expect(res.status).toBe(200);
     const reader = (res.body as ReadableStream<Uint8Array>).getReader();
-    await reader.read();
+    let readBytes = 0;
+    while (readBytes < Buffer.byteLength(first)) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      readBytes += value.byteLength;
+    }
+    expect(readBytes).toBe(Buffer.byteLength(first));
+    const beforeSecond = Date.now();
+    sendSecond();
+    expect((await reader.read()).value?.byteLength).toBe(Buffer.byteLength(second));
     controller.abort();
     await upstreamAborted;
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
+    expect(disconnects).toEqual([{
+      reqId: expect.anything(),
+      method: 'POST',
+      path: '/v1/messages',
+      bytes: Buffer.byteLength(first + second),
+      lastChunkBytes: Buffer.byteLength(second),
+      lastChunkAt: expect.any(Number),
+      elapsedMs: expect.any(Number),
+    }]);
+    expect(disconnects[0]?.lastChunkAt).toBeGreaterThanOrEqual(beforeSecond);
+    expect(disconnects[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it.each([
+    { mode: 'arguments' as const, label: '持续发参数 delta' },
+    { mode: 'keepalive' as const, label: '只发保活' },
+    { mode: 'silent' as const, label: '完全停发' },
+  ])('断开日志报出 exec 参数是否仍在产出 ($label)', async ({ mode }) => {
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    let sawAbort!: () => void;
+    const upstreamAborted = new Promise<void>((resolve) => { sawAbort = resolve; });
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const created = 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp-1"}}\n\n';
+    const delta = '{"input":"text(1)"}';
+    let added = '';
+    let extra = '';
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const request = JSON.parse(body) as { tools?: Array<{ name?: string }> };
+      const name = request.tools?.[0]?.name ?? '';
+      added = `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { id: 'fc_exec_1', type: 'function_call', call_id: 'call-1', name, arguments: '' },
+      })}\n\n`;
+      if (mode === 'arguments') {
+        extra = `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+          type: 'response.function_call_arguments.delta',
+          output_index: 0,
+          item_id: 'fc_exec_1',
+          delta,
+        })}\n\n`;
+      } else if (mode === 'keepalive') {
+        extra = 'event: ping\ndata: {"type":"ping"}\n\n';
+      }
+      res.write(created);
+      res.write(added);
+      if (extra) res.write(extra);
+      res.on('close', () => sawAbort());
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [(body, ctx) => adapter.adaptRequest(body, ctx.reqId)],
+      transformResponse: (ctx) => adapter.createResponseTransform(ctx.reqId, {
+        contentType: ctx.responseHeaders['content-type'] ?? '',
+        contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+      }),
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const res = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'test-model',
+        tools: [{ type: 'custom', name: 'exec' }],
+        input: [],
+      }),
+      signal: controller.signal,
+    });
+    expect(res.status).toBe(200);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    let received = '';
+    const marker = mode === 'arguments' ? 'text(1)' : mode === 'keepalive' ? '"ping"' : '';
+    const deadline = AbortSignal.timeout(2_000);
+    const deadlineReached = new Promise<null>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(null));
+    });
+    while (!received.includes('response.output_item.added') || (marker && !received.includes(marker))) {
+      const next = await Promise.race([reader.read(), deadlineReached]);
+      if (!next || next.done) break;
+      received += Buffer.from(next.value).toString('utf8');
+    }
+    controller.abort();
+    await upstreamAborted;
+
+    const disconnect = disconnects[0];
+    expect(disconnect).toBeDefined();
+    if (mode === 'arguments') {
+      expect(disconnect?.execArgumentBytes).toBe(Buffer.byteLength(delta, 'utf8'));
+      expect(disconnect?.lastExecArgumentDeltaAt).toEqual(expect.any(Number));
+    } else {
+      expect(disconnect?.execArgumentBytes).toBe(0);
+      expect(disconnect?.lastExecArgumentDeltaAt).toBeNull();
+    }
   });
 
   it.each([
@@ -4216,7 +4541,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(disconnectLogs);
   });
 
-  it('透明重试后的上游 2xx SSE 中断时,立即收口且旧 listener 不误报客户端断开', async () => {
+  it.each([false, true])('透明重试后的上游 2xx SSE 中断时立即收口 (debug: %s)', async (debug) => {
     const errorLogs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
     const infoLogs: string[] = [];
     const observerErrors: string[] = [];
@@ -4237,6 +4562,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       transformRequest: [],
       recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true })],
       logger: {
+        isDebugEnabled: () => debug,
         info: (msg) => infoLogs.push(msg),
         error: (msg, ctx) => errorLogs.push({ msg, ctx }),
       },
@@ -4281,19 +4607,26 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(0);
     const responseFailures = errorLogs.filter((entry) => entry.msg === 'upstream response stream error');
     expect(responseFailures).toHaveLength(1);
-    expect(responseFailures[0].ctx).toMatchObject({
-      status: 200,
-      reason: expect.stringMatching(/^(error|aborted|close)$/),
-      bytes: expect.any(Number),
-      lastChunkBytes: expect.any(Number),
-      lastChunkAt: expect.any(Number),
-    });
-    expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
-    expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
-    expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
-    expect(responseFailures[0].ctx).not.toHaveProperty('body');
-    expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
-    expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    if (debug) {
+      expect(responseFailures[0].ctx).toMatchObject({
+        status: 200,
+        reason: expect.stringMatching(/^(error|aborted|close)$/),
+        bytes: expect.any(Number),
+        lastChunkBytes: expect.any(Number),
+        lastChunkAt: expect.any(Number),
+      });
+      expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
+      expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
+      expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
+      expect(responseFailures[0].ctx).not.toHaveProperty('body');
+      expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
+      expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    } else {
+      expect(errorLogs).toEqual([{
+        msg: 'upstream response stream error',
+        ctx: { reason: expect.stringMatching(/^(error|aborted|close)$/) },
+      }]);
+    }
     expect(observerErrors).toHaveLength(1);
     expect(observerEnds).toBe(0);
   });
@@ -4676,6 +5009,62 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     expect(r2).toMatch(/Bash_210_dup\d+/);
   });
 
+  it('非 Kimi 请求历史仅含 call_42 时不入线程缓存, 回退后上游重铸 call_42 原样透传', async () => {
+    const callSse =
+      'event: content_block_start\n' +
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_42","name":"Bash","input":{}}}\n\n';
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(callSse);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [] });
+
+    const r1 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: {} }] },
+      ],
+    });
+    expect(r1).toBe(callSse);
+
+    const r2 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [{ role: 'user', content: '继续分析' }],
+    });
+    expect(r2).toBe(callSse);
+    expect(r2).not.toContain('call_42_dup2');
+  });
+
+  it.each([
+    ['kimi-k2', undefined],
+    ['future-catalog-model', ['kimi-tool-ids-v1']],
+  ] as const)('Kimi 请求(%s, profile=%s)历史仅含 call_42 时仍改名防重铸', async (model, profiles) => {
+    const callSse =
+      'event: content_block_start\n' +
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_42","name":"Bash","input":{}}}\n\n';
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(callSse);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      ...(profiles
+        ? { routingTransform: () => ({ upstreamOverride: upstream.url, compatibilityProfiles: [...profiles] }) }
+        : {}),
+    });
+
+    const r1 = await postAs('sess-kimi-call', {
+      model,
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: {} }] },
+      ],
+    });
+    expect(r1).toContain('"id":"call_42_dup2"');
+  });
+
   it('不同 session 的缓存互不串扰', async () => {
     await setupSingleProxy();
     await postAs('sess-A', {
@@ -4842,10 +5231,44 @@ describe('streaming response validity gate (#2242)', () => {
   });
 
   it.each([
+    { kind: 'declared', headers: SSE_HEADERS, splitAt: 3 },
+    { kind: 'inferred', headers: undefined, splitAt: 1 },
+    { kind: 'inferred', headers: undefined, splitAt: 2 },
+  ])('forwards $kind SSE when the first chunk ends at UTF-8 BOM byte $splitAt', async ({ headers, splitAt }) => {
+    const body = Buffer.from('\uFEFFdata: {"type":"response.completed"}\n\n');
+    const firstChunk = Promise.withResolvers<void>();
+    const upstream = await startFakeUpstream(async (_idx, _body, res) => {
+      res.writeHead(200, headers);
+      res.write(body.subarray(0, splitAt));
+      await firstChunk.promise;
+      res.end(body.subarray(splitAt));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      responseObserver: () => ({ onData: () => firstChunk.resolve() }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test-model', stream: true }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(headers?.['content-type'] ?? 'text/event-stream');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  });
+
+  it.each([
     { name: 'JSON without MIME', body: '{"ok":true}', headers: {} },
+    { name: 'two leading BOMs', body: '\uFEFF\uFEFFdata: {}\n\n', headers: {} },
     { name: 'HTML containing an SSE line', body: '<html>\ndata: fake\n</html>', headers: {} },
     { name: 'explicit HTML MIME with SSE bytes', body: SSE_BODY, headers: { 'content-type': 'text/html' } },
     { name: 'comment-only body without MIME', body: ': keepalive\n\n', headers: {} },
+    { name: 'metadata without data', body: 'retry: 3000\n\nid: 42\n\n', headers: {} },
+    { name: 'invalid retry before data', body: 'retry: later\ndata: {}\n\n', headers: {} },
+    { name: 'an ID containing a null byte', body: 'id: a\0b\ndata: {}\n\n', headers: {} },
+    { name: 'an ID before unfinished data', body: 'id: 42\ndata: {}\n', headers: {} },
     { name: 'truncated data field', body: 'data: upstream timeout', headers: {} },
     { name: 'data line without event boundary', body: 'data: upstream timeout\n', headers: {} },
     { name: 'event-only block', body: 'event: response.created\n\n', headers: {} },
@@ -4864,8 +5287,12 @@ describe('streaming response validity gate (#2242)', () => {
     expect(transformResponse).not.toHaveBeenCalled();
   });
 
-  it.each(['\n', '\r\n'])('infers a complete data event across chunk boundaries (%j)', async (newline) => {
-    const body = `: keepalive${newline}${newline}event: response.created${newline}data: {}${newline}${newline}`;
+  it.each([
+    { name: 'LF', body: ': keepalive\n\nevent: response.created\ndata: {}\n\n' },
+    { name: 'CRLF', body: ': keepalive\r\n\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+    { name: 'leading ID', body: 'id: 42\ndata: {}\n\n' },
+    { name: 'retry block', body: 'retry: 3000\r\n\r\n: ping\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+  ])('infers a complete data event across chunk boundaries ($name)', async ({ body }) => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200);
       const chunks = [...Buffer.from(body)];

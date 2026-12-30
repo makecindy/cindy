@@ -110,7 +110,7 @@ const mocks = vi.hoisted(() => {
   };
   const listenerOptions: {
     onKeys?: (keys: string[]) => void;
-    onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
+    onTrigger?: (phase: 'tap' | 'start' | 'end' | 'cancel') => void;
     onRestartLimitReached?: () => void;
   } = {};
   const windowsListenerOptions: {
@@ -424,9 +424,9 @@ vi.mock('../MacModifierShortcutListener.js', () => ({
     .mockImplementation(
       (options: {
         onKeys?: (keys: string[]) => void;
-        onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
+        onTrigger?: (phase: 'tap' | 'start' | 'end' | 'cancel') => void;
       }) => {
-        mocks.listenerOptions.onKeys = options?.onKeys;
+        if (options?.onKeys) mocks.listenerOptions.onKeys = options.onKeys;
         mocks.listenerOptions.onTrigger = options?.onTrigger;
         mocks.listenerOptions.onRestartLimitReached = (
           options as { onRestartLimitReached?: () => void }
@@ -605,8 +605,9 @@ describe('voice input global shortcut registration', () => {
     const candidate: VoiceInputShortcut = { ...previous, code: 'KeyK', key: 'k' };
     mocks.setStoredShortcut(previous);
     await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous);
-    const callback = mocks.registeredShortcuts.get('Ctrl+Shift+L');
-    expect(callback).toBeTypeOf('function');
+    expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(previous);
+    mocks.modifierSetShortcut.mockClear();
+    mocks.modifierStop.mockClear();
     mocks.shortcutOverrides = { 'away-guard': { code: 'KeyK', meta: false, ctrl: true, alt: false, shift: true } };
     mocks.registerShortcut.mockClear();
     const changed = vi.fn();
@@ -616,8 +617,8 @@ describe('voice input global shortcut registration', () => {
       expect(mocks.getSettings().shortcut).toEqual(previous);
       expect(mocks.updateSettings).not.toHaveBeenCalled();
       expect(mocks.registerShortcut).not.toHaveBeenCalled();
-      expect(mocks.registeredShortcuts.size).toBe(1);
-      expect(mocks.registeredShortcuts.get('Ctrl+Shift+L')).toBe(callback);
+      expect(mocks.modifierSetShortcut).not.toHaveBeenCalled();
+      expect(mocks.modifierStop).not.toHaveBeenCalled();
       expect(changed).not.toHaveBeenCalled();
     } finally { unsubscribe(); }
   });
@@ -642,7 +643,8 @@ describe('voice input global shortcut registration', () => {
       const result = await update?.({}, shortcut);
       expect(result).toEqual({ ok: true, settings: { shortcut } });
       expect(mocks.getSettings().shortcut).toEqual(shortcut);
-      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).not.toBe(originalCallback);
+      expect(mocks.registeredShortcuts.has('Ctrl+Command+L')).toBe(false);
+      expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(shortcut);
       expect(activate).not.toHaveBeenCalled();
     } finally { dispose(); }
   });
@@ -660,7 +662,7 @@ describe('voice input global shortcut registration', () => {
       const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
       const update = mocks.handlers.get('voice-input:settings:update-shortcut');
       if (failure === 'registration') {
-        mocks.registerShortcut.mockReturnValueOnce(false);
+        mocks.modifierSetShortcut.mockResolvedValueOnce({ ok: false, error: 'Hotkey already in use.' });
         expect(await update?.({}, shortcut)).toMatchObject({ ok: false });
         expect(mocks.updateSettings).not.toHaveBeenCalled();
       } else {
@@ -685,7 +687,8 @@ describe('voice input global shortcut registration', () => {
     const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
     mocks.setStoredShortcut(shortcut);
     await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
-    const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
+    expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(shortcut);
+    mocks.modifierSetShortcut.mockClear();
     const activate = vi.fn(async () => {});
     const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
     try {
@@ -693,7 +696,8 @@ describe('voice input global shortcut registration', () => {
       await expect(mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, null)).rejects.toThrow('disk full');
       await Promise.resolve();
       expect(mocks.getSettings().shortcut).toEqual(shortcut);
-      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).toBe(originalCallback);
+      expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(shortcut);
+      expect(mocks.registeredShortcuts.has('Ctrl+Command+L')).toBe(false);
       expect(activate).not.toHaveBeenCalled();
     } finally { dispose(); }
   });
@@ -707,13 +711,15 @@ describe('voice input global shortcut registration', () => {
     const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, shift: false, alt: false, fn: false } };
     mocks.setStoredShortcut(shortcut);
     await setShortcut?.({}, shortcut);
-    expect(mocks.registeredShortcuts.size).toBe(1);
-    const released = vi.fn(() => expect(mocks.registeredShortcuts.size).toBe(0));
+    expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(shortcut);
+    mocks.modifierStop.mockClear();
+    const released = vi.fn(() => mocks.modifierStop.mock.calls.length);
     const unsubscribe = onVoiceShortcutRegistrationChanged(released);
     try {
       mocks.setStoredShortcut(null);
       await setShortcut?.({}, null);
       expect(released).toHaveBeenCalledTimes(1);
+      expect(released.mock.results[0].value).toBeGreaterThan(0);
     } finally { unsubscribe(); }
   });
 
@@ -755,25 +761,28 @@ describe('voice input global shortcut registration', () => {
     );
   });
 
-  it('uses the Windows low-level listener for F16 and Electron only to reserve the key', async () => {
+  it.each([
+    ['F16', 'F16', false],
+    ['Space', 'Ctrl+Shift+Space', true],
+  ] as const)('routes Windows %s through the native listener', async (code, accelerator, modified) => {
     setPlatform('win32');
     const { registerGlobalVoiceInputIpc } = await import('../global.js');
     registerGlobalVoiceInputIpc(mocks.ipcDeps);
     const setShortcut = mocks.handlers.get('voice-input:global-shortcut:set');
-    const f16Shortcut: VoiceInputShortcut = {
+    const shortcut: VoiceInputShortcut = {
       trigger: 'keyboard',
-      code: 'F16',
-      key: 'F16',
-      modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      code,
+      key: code,
+      modifiers: { meta: false, ctrl: modified, alt: false, shift: modified, fn: false },
     };
 
-    mocks.setStoredShortcut(f16Shortcut);
-    await setShortcut?.({}, f16Shortcut);
+    mocks.setStoredShortcut(shortcut);
+    await setShortcut?.({}, shortcut);
 
-    expect(mocks.windowsSetShortcut).toHaveBeenCalledWith(f16Shortcut);
-    expect(mocks.registeredShortcuts.has('F16')).toBe(true);
+    expect(mocks.windowsSetShortcut).toHaveBeenCalledWith(shortcut);
+    expect(mocks.registeredShortcuts.has(accelerator)).toBe(true);
 
-    mocks.registeredShortcuts.get('F16')?.();
+    mocks.registeredShortcuts.get(accelerator)?.();
     expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
 
     mocks.windowsListenerOptions.onTrigger?.('start');
@@ -781,6 +790,60 @@ describe('voice input global shortcut registration', () => {
       'voice-input:global-shortcut-trigger',
       expect.objectContaining({ id: expect.any(String), phase: 'start' }),
     );
+  });
+
+  it('finishes Windows chord dictation in the overlay after release in another app', async () => {
+    setPlatform('win32');
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+    const { BrowserWindow } = await import('electron');
+    const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+    const previousFocus = getFocusedWindow.getMockImplementation();
+    try {
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      getFocusedWindow.mockReturnValue(null);
+      const shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+      };
+      mocks.setStoredShortcut(shortcut);
+      await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
+      mocks.windowsListenerOptions.onTrigger?.('start');
+      await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+      const overlay = mocks.createdOverlayWindows[0] as {
+        webContents: { send: ReturnType<typeof vi.fn> };
+      };
+      mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+      mocks.windowsListenerOptions.onTrigger?.('end');
+      expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'submit',
+      });
+    } finally {
+      if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['Space', true, false],
+    ['F4', false, true],
+  ] as const)('rejects reserved Windows chords before claiming %s', async (code, ctrl, alt) => {
+    setPlatform('win32');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const shortcut: VoiceInputShortcut = {
+      trigger: 'keyboard',
+      code,
+      key: code,
+      modifiers: { ctrl, alt, shift: false, meta: false, fn: false },
+    };
+    mocks.setStoredShortcut(shortcut);
+    const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('conflicts') });
+    expect(mocks.registerShortcut).not.toHaveBeenCalled();
+    expect(mocks.windowsSetShortcut).not.toHaveBeenCalled();
   });
 
   it('rejects a Windows F-key that another app already owns', async () => {
@@ -900,6 +963,53 @@ describe('voice input global shortcut registration', () => {
     await setShortcut?.({}, fnShortcut);
 
     expect(mocks.modifierSetShortcut).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an unmapped macOS key without replacing the release-aware voice shortcut', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+    const previous: VoiceInputShortcut = {
+      code: 'Space', key: ' ', modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+    };
+    mocks.setStoredShortcut(previous);
+    await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous)).resolves.toEqual({ ok: true });
+    mocks.modifierStop.mockClear();
+    await expect(update?.({}, { ...previous, code: 'Numpad1', key: '1' })).resolves.toMatchObject({ ok: false });
+    expect(mocks.getSettings().shortcut).toEqual(previous);
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    expect(mocks.modifierStop).not.toHaveBeenCalled();
+    expect(mocks.registeredShortcuts.size).toBe(0);
+  });
+
+  it('retains the previous macOS hotkey when a replacement chord is already registered', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const setShortcut = mocks.handlers.get('voice-input:global-shortcut:set');
+    const first: VoiceInputShortcut = {
+      trigger: 'keyboard', code: 'Space', key: ' ',
+      modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+    };
+    mocks.setStoredShortcut(first);
+    mocks.modifierIsReady.mockReturnValue(true);
+    await expect(setShortcut?.({}, first)).resolves.toEqual({ ok: true });
+    const currentTrigger = mocks.listenerOptions.onTrigger;
+    mocks.modifierStop.mockClear();
+    mocks.modifierSetShortcut.mockResolvedValueOnce({ ok: false, error: 'Hotkey already in use.' });
+    const replacement = { ...first, modifiers: { ...first.modifiers, shift: true } };
+    mocks.setStoredShortcut(replacement);
+    await expect(setShortcut?.({}, replacement)).resolves.toMatchObject({ ok: false });
+    expect(mocks.modifierStop).toHaveBeenCalledTimes(1);
+    mocks.setStoredShortcut(first);
+    mocks.modifierSetShortcut.mockClear();
+    await expect(setShortcut?.({}, first)).resolves.toEqual({ ok: true });
+    expect(mocks.modifierSetShortcut).not.toHaveBeenCalled();
+    currentTrigger?.('start');
+    expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+      'voice-input:global-shortcut-trigger', expect.objectContaining({ phase: 'start' }),
+    );
   });
 
   it('keeps the previous Electron shortcut registered when the replacement is rejected', async () => {
@@ -1674,6 +1784,7 @@ describe('voice input global shortcut registration', () => {
 
         await focusWindow();
 
+        mocks.modifierSetShortcut.mockResolvedValue({ ok: true });
         const update = await mocks.handlers.get('voice-input:settings:update-shortcut')?.(
           {},
           {
@@ -2502,7 +2613,10 @@ describe('voice input global shortcut registration', () => {
       };
       mocks.setStoredShortcut(combo);
       await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, combo);
-      mocks.registeredShortcuts.get('Alt+Space')?.();
+      expect(mocks.registeredShortcuts.has('Alt+Space')).toBe(false);
+      expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(combo);
+      mocks.listenerOptions.onTrigger?.('start');
+      mocks.listenerOptions.onTrigger?.('tap');
 
       const overlay = mocks.createdOverlayWindows[0] as {
         webContents: { id: number; send: ReturnType<typeof vi.fn>; once: ReturnType<typeof vi.fn> };
@@ -2559,7 +2673,10 @@ describe('voice input global shortcut registration', () => {
       };
       mocks.setStoredShortcut(combo);
       await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, combo);
-      mocks.registeredShortcuts.get('Alt+Space')?.();
+      expect(mocks.registeredShortcuts.has('Alt+Space')).toBe(false);
+      expect(mocks.modifierSetShortcut).toHaveBeenCalledWith(combo);
+      mocks.listenerOptions.onTrigger?.('start');
+      mocks.listenerOptions.onTrigger?.('tap');
 
       const overlay = mocks.createdOverlayWindows[0] as {
         webContents: { id: number; send: ReturnType<typeof vi.fn> };
@@ -2628,6 +2745,41 @@ describe('voice input global shortcut registration', () => {
       key: ' ',
       modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
     };
+
+    it('saves the foreground shortcut on Wayland without claiming a global binding', async () => {
+      setPlatform('linux');
+      process.env.XDG_SESSION_TYPE = 'wayland';
+      process.env.WAYLAND_DISPLAY = 'wayland-0';
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      const result = await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, ctrlShiftSpace);
+
+      expect(result).toMatchObject({ ok: true });
+      expect(mocks.updateSettings).toHaveBeenCalledWith({ shortcut: ctrlShiftSpace });
+      expect(mocks.registeredShortcuts.size).toBe(0);
+    });
+
+    it.each([
+      { ...ctrlShiftSpace, trigger: 'modifier' as const, code: 'AltRight', key: 'Alt' },
+      { ...ctrlShiftSpace, modifiers: { ...ctrlShiftSpace.modifiers, fn: true } },
+      ...['Tab', 'F4', 'Escape', 'Delete'].map(code => ({
+        ...ctrlShiftSpace, code, key: code,
+        modifiers: { ...ctrlShiftSpace.modifiers, ctrl: code === 'Delete', shift: false, alt: true },
+      })),
+    ])('preserves the Wayland shortcut when the input field cannot match $code', async (shortcut) => {
+      setPlatform('linux');
+      process.env.XDG_SESSION_TYPE = 'wayland';
+      mocks.setStoredShortcut(ctrlShiftSpace);
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      const result = await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, shortcut);
+
+      expect(result).toMatchObject({ ok: false });
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+      expect(mocks.registeredShortcuts.size).toBe(0);
+    });
 
     it('registers Electron globalShortcut on Linux X11 sessions', async () => {
       setPlatform('linux');
@@ -2790,10 +2942,31 @@ describe('voice input global shortcut registration', () => {
 
       setPlatform('linux');
       mocks.linuxX11IsReady.mockReturnValue(false);
+      const { voiceShortcutRegistration } = await import('../voiceShortcutRegistration.js');
+      const released = vi.spyOn(voiceShortcutRegistration, 'emit');
+      mocks.linuxX11SetShortcut.mockResolvedValueOnce({ ok: false, error: 'helper failed' });
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toMatchObject({ ok: false });
+      const { linuxTextInsertionClient } = await import('../linuxTextInsertion.js');
+      const keyState = vi.spyOn(linuxTextInsertionClient, 'shortcutState')
+        .mockResolvedValue({ pressed: false, targetDown: false, extraKeyDown: false });
+      try {
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.registeredShortcuts.get('F5')?.();
+        expect(keyState).toHaveBeenCalledWith('F5');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+        await Promise.resolve();
+      } finally {
+        keyState.mockRestore();
+      }
       await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
         ok: true,
       });
       expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+      expect(released).not.toHaveBeenCalledWith('released', 'F5');
+      released.mockRestore();
 
       mocks.focusedWindow.webContents.send.mockClear();
       mocks.registeredShortcuts.get('F5')?.();
@@ -3216,7 +3389,7 @@ describe('voice input global shortcut registration', () => {
       }
     });
 
-    it('ignores repeated Activated signals during GNOME hold-to-talk and recovers on session-closed, suspend/lock, watchdog, and overlay close', async () => {
+    it('ignores repeated Activated signals during GNOME hold-to-talk and recovers on session-closed, suspend/lock, a lost release, and overlay close', async () => {
       vi.useFakeTimers();
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
@@ -3286,7 +3459,15 @@ describe('voice input global shortcut registration', () => {
 
         mocks.focusedWindow.webContents.send.mockClear();
         mocks.waylandPortalClearActive.mockClear();
-        vi.advanceTimersByTime(121_000);
+        vi.advanceTimersByTime(3 * 60 * 60 * 1000);
+        expect(mocks.waylandPortalClearActive).not.toHaveBeenCalled();
+        expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.anything(),
+        );
+
+        mocks.waylandPortalHandlers.onActivated?.(150_000);
+        mocks.waylandPortalHandlers.onDeactivated?.(150_100);
         expect(mocks.waylandPortalClearActive).toHaveBeenCalled();
         expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
           'voice-input:global-shortcut-trigger',
@@ -3469,6 +3650,434 @@ describe('voice input global shortcut registration', () => {
         vi.useRealTimers();
         vi.unstubAllEnvs();
       }
+    });
+
+    it('preserves the original clipboard across consecutive Hyprland auto-pastes within the restore window', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', 'sig123');
+      setPlatform('linux');
+      mocks.hyprlandPasteVerified.mockReset();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandClipboardCaptureSnapshot.mockReset();
+      mocks.waylandClipboardRestoreSnapshot.mockReset();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第一句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(400);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第一句' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第二句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP' } },
+          '第二句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-2' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第三句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第三句' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'target_changed',
+          reason: 'hyprland_target_changed',
+          commandIssued: false,
+        });
+        expect(await pasteHandler?.({}, { text: '第四句' })).toMatchObject({
+          ok: false,
+          errorCode: 'unavailable',
+        });
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP-2' } },
+          '第四句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-3' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第五句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'USER-NEW-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第六句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'USER-NEW-CLIP' } },
+          '第六句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-4' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第七句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第七句', html: '<b>第七句</b>' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第八句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: '第七句', html: '<b>第七句</b>' } },
+          '第八句',
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  describe('single-modifier shortcut chord cancel', () => {
+    it('cancels an active global overlay start instead of submitting, and drops pending overlay starts', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        getFocusedWindow.mockReturnValue(null);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+        const overlay = mocks.createdOverlayWindows[0] as {
+          isVisible: ReturnType<typeof vi.fn>;
+          webContents: { send: ReturnType<typeof vi.fn> };
+        };
+
+        mocks.listenerOptions.onTrigger?.('cancel');
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+        expect(overlay.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-overlay-command',
+          { type: 'start' },
+        );
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'start',
+        });
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'cancel',
+          restorePasteTarget: false,
+        });
+        expect(overlay.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-overlay-command',
+          { type: 'submit' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('keeps hands-free overlay submission intact when the second modifier press turns into a chord cancel', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        getFocusedWindow.mockReturnValue(null);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+        const overlay = mocks.createdOverlayWindows[0] as {
+          isVisible: ReturnType<typeof vi.fn>;
+          webContents: { send: ReturnType<typeof vi.fn> };
+        };
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+        overlay.isVisible.mockReturnValue(true);
+        mocks.listenerOptions.onTrigger?.('tap');
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'submit',
+        });
+
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(overlay.webContents.send).not.toHaveBeenCalled();
+
+        overlay.isVisible.mockReturnValue(false);
+        await mocks.handlers.get('voice-input:global-overlay-close')?.({}, {});
+        overlay.webContents.send.mockClear();
+
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'start',
+        });
+        overlay.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('end');
+        expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+          type: 'submit',
+        });
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('cancels a pending focused-window claim without opening the overlay', async () => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      vi.useFakeTimers();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ id: expect.any(String), phase: 'start' }),
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+
+        await vi.advanceTimersByTimeAsync(250);
+        expect(mocks.createdOverlayWindows).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('forwards cancel to an active inline voice input without restoring window focus', async () => {
+      setPlatform('darwin');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        mocks.listenerOptions.onTrigger?.('start');
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+      }
+    });
+
+    it('delivers cancel to the original claimed window when focus leaves before inline recording registers', async () => {
+      setPlatform('darwin');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        const startCall = mocks.focusedWindow.webContents.send.mock.calls.find(
+          ([channel]) => channel === 'voice-input:global-shortcut-trigger',
+        );
+        const startPayload = startCall?.[1] as { id?: string; phase?: string } | undefined;
+        expect(startPayload?.id).toEqual(expect.any(String));
+
+        mocks.onHandlers.get('voice-input:global-shortcut-claim')?.(
+          { sender: mocks.focusedWindow.webContents },
+          { id: startPayload?.id },
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+
+        getFocusedWindow.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
+        mocks.listenerOptions.onTrigger?.('start');
+        const secondStartCall = mocks.focusedWindow.webContents.send.mock.calls.find(
+          ([channel]) => channel === 'voice-input:global-shortcut-trigger',
+        );
+        const secondStartPayload = secondStartCall?.[1] as { id?: string; phase?: string } | undefined;
+        mocks.onHandlers.get('voice-input:global-shortcut-claim')?.(
+          { sender: mocks.focusedWindow.webContents },
+          { id: secondStartPayload?.id },
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('end');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'end' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+      }
+    });
+
+    it('preserves restorePasteTarget false through global overlay close options while keeping Esc default restore', async () => {
+      const { normalizeGlobalOverlayCloseOptions, shouldRestoreOverlayPasteTarget } = await import('../global.js');
+
+      expect(
+        shouldRestoreOverlayPasteTarget(
+          normalizeGlobalOverlayCloseOptions({ restorePasteTarget: false }),
+          'darwin',
+        ),
+      ).toBe(false);
+      expect(
+        shouldRestoreOverlayPasteTarget(
+          normalizeGlobalOverlayCloseOptions(undefined),
+          'darwin',
+        ),
+      ).toBe(true);
     });
   });
 });

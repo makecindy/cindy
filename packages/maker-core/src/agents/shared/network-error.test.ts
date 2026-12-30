@@ -6,6 +6,12 @@ import {
 } from './network-error.js';
 
 describe('isNetworkishErrorMessage', () => {
+  it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND'])('does not interpret a classified MCP setup label as a network failure (%s)', (label) => {
+    const diagnostic = `ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "${label}" could not initialize or sync tools, so this task did not start.`;
+    expect(isNetworkishErrorMessage(diagnostic)).toBe(false);
+    expect(isNetworkishErrorMessage(`LAZY_CREATE_FAILED: ${diagnostic}`)).toBe(false);
+  });
+
   it.each([
     'Error Code null: Service temporarily unavailable. The model\'s availability is currently degraded.',
     'SERVICE TEMPORARILY UNAVAILABLE',

@@ -86,6 +86,7 @@ import {
   collectQueuedAttachmentRefs,
 } from '../maker-ipc/normalizeAttachments.desktop';
 import { QueuedAttachmentOwnershipRegistry } from '../maker-ipc/queuedAttachmentOwnership';
+import { agentNetMediaBackendError } from '../device-link/agentNetMediaFailure.js';
 import { buildAttachmentOssRef, buildLegacyAttachmentOssRef } from '../../shared/attachmentOssRef';
 import { buildPeerAttachmentRef } from '@cindy/device-link';
 import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment';
@@ -255,6 +256,80 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
     await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject(failure);
     expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it('limits media backend warnings per reason across attachment send paths', async () => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    const file = { type: 'file', path: ref };
+    const message = { type: 'user', content: [file] };
+    const failure = {
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (media_backend_unavailable)',
+    };
+    const send = () => materializeDirectSendOssAttachments('sess-1', message, undefined);
+    const backendWarnings = () => warn.mock.calls.filter(([event]) => event === 'media_backend_unavailable');
+    const identityWarning = ['media_backend_unavailable', 'identity_unavailable'];
+    const certWarning = ['media_backend_unavailable', 'cert_expired'];
+
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      downloadToFile.mockRejectedValue(agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'identity_unavailable'));
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning]);
+
+      vi.advanceTimersByTime(59_999);
+      await expect(materializeQueuedOssAttachmentsDeferred('sess-2', { files: [file] })).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning]);
+
+      downloadToFile.mockRejectedValueOnce(agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'cert_expired'));
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning, certWarning]);
+
+      vi.advanceTimersByTime(1);
+      await expect(send()).rejects.toMatchObject(failure);
+      expect(backendWarnings()).toEqual([identityWarning, certWarning, identityWarning]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['undici network failure', Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    }), 'download_failed'],
+    ['request timeout', Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    }), 'download_timeout'],
+    ['presign service unavailable', Object.assign(new Error('请求失败 (503)'), {
+      code: 'UNAVAILABLE', statusCode: 503,
+    }), 'download_http_503'],
+    ['presign network error', Object.assign(new Error('Network Error'), {
+      code: 'NETWORK_ERROR', statusCode: 0,
+    }), 'download_failed'],
+    ['media backend request failure', Object.assign(new Error('MEDIA_STORAGE_READ_FAILED'), {
+      code: 'MEDIA_STORAGE_READ_FAILED', status: 404,
+    }), 'download_http_404'],
+    ['local disk permission failure', Object.assign(new Error('EACCES: permission denied'), {
+      code: 'EACCES',
+    }), 'local_storage_failed'],
+    ['windows file lock failure', Object.assign(new Error('EBUSY: resource busy or locked'), {
+      code: 'EBUSY',
+    }), 'local_storage_failed'],
+    ['offline computer', Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }), 'peer_unavailable'],
+    ['computer that is not reached yet', Object.assign(new Error('not reached'), { code: 'NOT_CONNECTED' }), 'peer_unavailable'],
+  ] as const)('classifies %s as %s on both send paths', async (_label, error, reason) => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    downloadToFile.mockRejectedValue(error);
+    const file = { type: 'file', path: ref };
+    await expect(normalizeUserMessage('sess-1', { type: 'user', content: [file] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+    expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
   });
 
   it.each([

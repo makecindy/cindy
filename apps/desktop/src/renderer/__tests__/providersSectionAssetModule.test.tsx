@@ -39,7 +39,7 @@ const {
     unlimited: false,
     usage: null as import('../hooks/useClaudeAccountUsage').ClaudeAccountUsageSnapshot | null,
   },
-  creditUsageState: { available: null as string | null },
+  creditUsageState: { available: null as string | null, debtCredits: undefined as string | undefined },
   modelAccessState: {
     state: 'ok' as 'ok' | 'failed' | 'unsupported' | 'idle' | 'syncing' | 'disabled',
     source: 'server' as string | null,
@@ -87,7 +87,7 @@ vi.mock('@/hooks/useModelAccessCreditUsage', () => ({
   useModelAccessCreditUsageResult: (enabled: boolean) => ({
     usage:
       enabled && creditUsageState.available !== null
-        ? { available: creditUsageState.available }
+        ? { ...creditUsageState }
         : null,
     loading: false,
     refresh: vi.fn(),
@@ -172,7 +172,8 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
   AddProviderWizard: () => React.createElement('div', { 'data-testid': 'wizard-stub' }),
 }));
 
-vi.mock('@/features/billing/money', () => ({
+vi.mock('@/features/billing/money', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/billing/money')>()),
   BILLING_CURRENCY: 'cny',
   formatBillingAmount: (amount: string, currency: string) => `${currency}:${amount}`,
 }));
@@ -233,6 +234,7 @@ beforeEach(() => {
   authState.user = { membershipKind: 'personal' };
   authState.dataOwnerId = 'account-1';
   creditUsageState.available = '18.42';
+  creditUsageState.debtCredits = undefined;
   quotaState.usage = null;
   quotaState.unlimited = false;
   modelAccessState.state = 'ok';
@@ -804,6 +806,16 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     renderSection();
     await screen.findAllByText('settings.providers.xd.title');
     expect(screen.queryByTestId('cindy-ai-free-tier-badge')).toBeNull();
+  });
+
+  it('个人账户欠费时可用余额显示为负数', async () => {
+    creditUsageState.available = '0';
+    creditUsageState.debtCredits = '7.14596';
+    renderSection();
+    const card = within(await screen.findByTestId('cindy-ai-asset-module'));
+    expect(card.getByText('billing.balance.title')).toBeTruthy();
+    expect(card.getByText(/^-.+7[.]15$/)).toBeTruthy();
+    expect(card.queryByText('cny:0')).toBeNull();
   });
 
   it('非套餐用户:查看用量始终在,右边购买套餐,不显示充值', async () => {

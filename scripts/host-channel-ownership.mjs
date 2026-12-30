@@ -114,8 +114,8 @@ const deviceInvokes = [
 
 const twoPhaseInvokes = [
   ['maker:redeem-composer-attachment-drag',
-    '与 maker:mcp-apps:v1 同属 registerMcpAppsIpc；发起窗凭 renderer:event.sender.id 兑换进程内 ComposerDragTickets 临时票据并经 rendererAction 与 webContents 推回输入框，数据半段校验会话并写临时缓存与图片媒体库，拒绝跨设备调用。',
-    'apps/desktop/src/main/mcp-apps/ipc.ts:134-176、210-224、apps/desktop/src/main/mcp-apps/host.ts:1436-1446、apps/desktop/src/main/mcp-apps/composerDrag.ts:11-46、apps/desktop/src/main/mcp-apps/hostUi.ts:80-83',
+    '与 maker:mcp-apps:v1 同属 registerMcpAppsIpc；发起窗凭 renderer:event.sender.id 兑换进程内 ComposerDragTickets 临时票据并经 rendererAction 与 webContents 推回输入框，数据半段校验会话并写临时缓存与图片媒体库，拒绝跨设备调用；接 Host 时桌面核对发起窗后经 plugin-ui:views 兑换，票据由 Host 签发。',
+    'apps/desktop/src/main/mcp-apps/ipc.ts:103-150、209-223、apps/desktop/src/main/mcp-apps/composerAttachmentCore.ts:15-49、apps/desktop/src/main/mcp-apps/host.ts:1461-1471、apps/desktop/src/main/mcp-apps/composerDrag.ts:11-46、apps/desktop/src/main/mcp-apps/hostPluginViews.ts:155-164',
     { onlyModule: 'mcp-apps/ipc.ts' }],
 ];
 

@@ -721,9 +721,11 @@ test('source serve keeps health responsive and refreshes an empty native profile
   const profile = path.join(root, 'profile');
   const launches = path.join(root, 'child-launches');
   writeFileSync(launches, '');
+  const noTsxCacheBacklogAfterListening = { TSX_DISABLE_CACHE: '1' };
   const env = isolatedServeEnv(root, path.join(root, 'bin'), {
     CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: '0', XDT_DEVICE_ID_OVERRIDE: 'synthetic-host',
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost',
+    ...noTsxCacheBacklogAfterListening,
   });
   const preload = path.join(host, 'monitor.mjs');
   writeFileSync(path.join(host, 'warm.ts'), 'export const n: number = 1;');

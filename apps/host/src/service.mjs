@@ -1,8 +1,9 @@
 import { routeHostTerminal } from './ipc-bindings/terminal.ts';
-import { holdError } from './agent/profile-hold.ts';
+import { holdError, runHostRequest } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
+import { webRoster } from './plugins/web-roster.ts';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { isDeviceInputSource, stampLocalRendererInput } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { assertPluginInstallAlwaysAllowDecisionOrigin } from '../../desktop/src/main/maker-ipc/interactionResolveOrigin.ts';
@@ -54,6 +55,11 @@ function inputOptions({ item, options }, context) {
 }
 
 export function createHostService(deps) {
+  const invoke = createServiceInvoke(deps);
+  return (...request) => runHostRequest(() => invoke(...request));
+}
+
+function createServiceInvoke(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
     const url = { pathname };
     const held = deps.profileHold?.();
@@ -364,7 +370,8 @@ export function createHostService(deps) {
         }
     }
     if (url.pathname === '/api/ghosts') {
-        return { status: 200, body: await deps.ghosts() };
+        const ghosts = await deps.ghosts();
+        return { status: 200, body: context.trustedNativeClient === true ? ghosts : webRoster(ghosts) };
     }
     if (url.pathname === '/api/ghosts/roster-changed') {
         if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');

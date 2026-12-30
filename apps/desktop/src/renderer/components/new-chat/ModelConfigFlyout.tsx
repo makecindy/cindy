@@ -225,6 +225,9 @@ export function ModelConfigFlyout({
           <p className="text-11 leading-[1.45] text-[var(--text-secondary)]">
             {t('newChat.modelSelector.effortStatus.unknown')}
           </p>
+          <p className="text-11 leading-[1.45] text-[var(--text-secondary)]">
+            {t('newChat.modelSelector.effortStatus.unknownManual')}
+          </p>
         </div>
       )}
       {effortStatusKind === 'none' && (

@@ -27,7 +27,7 @@ interface Active {
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
   registered?: string;
-  authFailedCertificateSignature?: string;
+  authFailure?: { certificateSignature: string; error: unknown };
 }
 
 function buildTrustSnapshot(
@@ -102,7 +102,7 @@ export function clearMobileAgentNetNotifications(): void {
 export function clearMobileAgentNetNotificationDelivery(): void {
   deliveryEpoch++; deliveryAbort.abort(); deliveryAbort = new AbortController();
   const ticket = agentNetNative?.beginNotificationScope?.() ?? '';
-  if (active) { active.ticket = ticket; active.persisted = undefined; active.registered = undefined; }
+  if (active) { active.ticket = ticket; active.persisted = undefined; active.registered = undefined; active.authFailure = undefined; }
 }
 export async function refreshMobileAgentNetNotificationPreferences(): Promise<void> {
   if (!active) return;
@@ -166,7 +166,7 @@ export function updateMobileAgentNetNotificationTrust(
       return;
     }
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
-    if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
+    if (value.authFailure?.certificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -226,7 +226,9 @@ export async function mutateMobileAgentNetNotificationRegistration(method: 'PUT'
     apnsEnv: body.apnsEnv ?? null, notificationKey: { ...plain, signature } };
   const fingerprint = JSON.stringify(registration);
   if (value.registered === fingerprint) return;
-  if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
+  if (value.authFailure?.certificateSignature === value.identity.api.certificate.signature) {
+    throw value.authFailure.error;
+  }
   let result: { deliveryConfigured: boolean; notificationKeys: boolean };
   try {
     result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
@@ -234,12 +236,12 @@ export async function mutateMobileAgentNetNotificationRegistration(method: 'PUT'
     const status = (error as { status?: unknown } | null)?.status;
     const code = (error as { code?: unknown } | null)?.code;
     if (status === 401 && (code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_REVOKED' || code === 'DEVICE_UNKNOWN')) {
-      value.authFailedCertificateSignature = value.identity.api.certificate.signature;
+      value.authFailure = { certificateSignature: value.identity.api.certificate.signature, error };
     }
     throw error;
   }
   guard();
-  value.authFailedCertificateSignature = undefined;
+  value.authFailure = undefined;
   if (!result.notificationKeys) throw new Error('AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED');
   if (!result.deliveryConfigured) throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
   value.registered = fingerprint;

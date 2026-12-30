@@ -178,6 +178,9 @@ export async function syncVoiceInputGlobalShortcut(
 ): Promise<{ ok: boolean; error?: string; errorCode?: VoiceInputGlobalErrorCode }> {
   let setGlobalShortcut: typeof window.electronAPI.voiceInput.setGlobalShortcut | undefined;
   try {
+    if (shortcut && window.electronAPI?.platform === 'linux' && window.electronAPI.voiceInput?.supportsGlobalShortcut === false) {
+      return { ok: true };
+    }
     setGlobalShortcut = window.electronAPI?.voiceInput?.setGlobalShortcut;
   } catch {
     return { ok: false, error: 'Voice input bridge unavailable' };

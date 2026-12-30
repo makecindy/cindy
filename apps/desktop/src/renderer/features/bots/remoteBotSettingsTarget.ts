@@ -266,8 +266,11 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
   };
   let wechatRead: { at: number; value: Promise<{ state: WechatBotState; channelSettings: WechatChannelSettingsState }> } | null = null;
   const readWechat = () => {
-    if (!wechatRead || Date.now() - wechatRead.at > 1_000)
-      wechatRead = { at: Date.now(), value: call2('channels.wechat.get') };
+    if (!wechatRead || Date.now() - wechatRead.at > 1_000) {
+      const read: NonNullable<typeof wechatRead> = { at: Date.now(), value: call2('channels.wechat.get') };
+      wechatRead = read;
+      read.value.catch(() => { if (wechatRead === read) wechatRead = null; });
+    }
     return wechatRead.value;
   };
   const wechat: BotSettingsTarget['channels']['wechat'] = {

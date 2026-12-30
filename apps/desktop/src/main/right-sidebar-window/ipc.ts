@@ -23,6 +23,7 @@ import {
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
+import { parseSidebarMediaPreview } from '../../shared/sidebarMediaPreview.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
@@ -97,12 +98,16 @@ function parsePluginResource(r: Record<string, unknown>) {
     ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
 }
 
+const MAX_PREVIEW_PAGE_URL_CHARS = 8192;
+
 export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
   const preview = requireObject(raw, 'pluginPreview');
   if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
       (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
       (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
       (preview.reload !== undefined && preview.reload !== true) ||
+      (preview.pauseWhenHidden !== undefined && preview.pauseWhenHidden !== true) ||
+      (preview.pageUrl !== undefined && (typeof preview.pageUrl !== 'string' || preview.pageUrl.length > MAX_PREVIEW_PAGE_URL_CHARS)) ||
       (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
   }
@@ -113,7 +118,9 @@ export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
     ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
     ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
     ...(preview.reload === true ? { reload: true } : {}),
+    ...(preview.pauseWhenHidden === true ? { pauseWhenHidden: true } : {}),
     ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
+    ...(typeof preview.pageUrl === 'string' ? { pageUrl: preview.pageUrl } : {}),
   };
 }
 
@@ -136,6 +143,11 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   }
   if (r.type === 'toggle-review-tab') {
     return { type: 'toggle-review-tab', sessionId: r.sessionId };
+  }
+  if (r.type === 'open-media-preview') {
+    const preview = parseSidebarMediaPreview(r.preview);
+    if (!preview) throwIpcError('INVALID_PARAMS', 'Invalid media preview');
+    return { type: r.type, sessionId: r.sessionId, preview };
   }
   if (r.type === 'open-web-browser' || r.type === 'open-mail-preview') {
     if (typeof r.url !== 'string' || r.url.length === 0) {

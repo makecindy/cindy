@@ -477,6 +477,72 @@ describe('BotGroupMessageEdit', () => {
     expect(screen.getByTestId('bot-group-bubble').className).not.toContain('chat-own-bubble');
   });
 
+  it('reserves inline read-receipt space inside attachments without an extra trailing row unless edited', () => {
+    const attachment = {
+      id: 'att-img-1',
+      name: 'shot.png',
+      category: 'image' as const,
+      mimeType: 'image/png',
+      size: 1024,
+      url: 'cindy-media://blobs/shot.png',
+      path: null,
+    };
+    const withAttachment = makeMessage({
+      id: '50000000-0000-4000-8000-000000000031',
+      content: 'Caption above the screenshot',
+      attachments: [attachment],
+      readByOthers: true,
+    });
+    const editedWithAttachment = makeMessage({
+      id: '50000000-0000-4000-8000-000000000032',
+      content: 'Edited caption',
+      attachments: [attachment],
+      edited: true,
+      revision: 2,
+      readByOthers: true,
+    });
+    const { container } = render(
+      <>
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={withAttachment}
+          continued={false}
+          authorName="Me"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={editedWithAttachment}
+          continued={false}
+          authorName="Me"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+      </>,
+    );
+
+    const plainBubble = container.querySelector(`[data-bot-group-message-id="${withAttachment.id}"] [data-testid="bot-group-self-bubble"]`)!;
+    const plainAttachments = plainBubble.querySelector('[data-testid="bot-group-message-attachments"]')!;
+    expect(plainAttachments.querySelectorAll('[data-read-tail]')).toHaveLength(1);
+    expect(plainBubble.querySelector(':scope > div[aria-hidden="true"]')).toBeNull();
+
+    const editedBubble = container.querySelector(`[data-bot-group-message-id="${editedWithAttachment.id}"] [data-testid="bot-group-self-bubble"]`)!;
+    const editedAttachments = editedBubble.querySelector('[data-testid="bot-group-message-attachments"]')!;
+    expect(editedAttachments.querySelectorAll('[data-read-tail]')).toHaveLength(0);
+    expect(editedBubble.querySelector('[data-testid="bot-group-edited-mark"]')).not.toBeNull();
+  });
+
   it('respects explicit ownBubble=false on projected user bubbles', () => {
     const projected = makeMessage({
       id: '50000000-0000-4000-8000-000000000003',
@@ -498,6 +564,69 @@ describe('BotGroupMessageEdit', () => {
       />,
     );
     expect(screen.getByTestId('bot-group-self-bubble').className).not.toContain('chat-own-bubble');
+  });
+
+  it('places peer main-chat hover actions outside ChatBubble inside the reaction anchor and marks author headers', () => {
+    const first = makeMessage({
+      id: '50000000-0000-4000-8000-000000000011',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'user-2',
+      authorName: 'Alice',
+      content: 'First peer message',
+    });
+    const continued = makeMessage({
+      id: '50000000-0000-4000-8000-000000000012',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'user-2',
+      authorName: 'Alice',
+      content: 'Continued peer message',
+    });
+    const { container } = render(
+      <>
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={first}
+          continued={false}
+          authorName="Alice"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={continued}
+          continued
+          authorName="Alice"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+      </>,
+    );
+
+    const firstRow = container.querySelector(`[data-bot-group-message-id="${first.id}"]`)!;
+    const firstBubble = firstRow.querySelector('[data-testid="bot-group-bubble"]')!;
+    const firstActions = firstRow.querySelector('[data-bot-group-message-actions]')!;
+    expect(firstBubble.contains(firstActions)).toBe(false);
+    expect(firstActions.closest('[data-reaction-anchor]')?.contains(firstBubble)).toBe(true);
+    expect(firstRow.querySelector('.chat-bubble-author')).not.toBeNull();
+
+    const continuedRow = container.querySelector(`[data-bot-group-message-id="${continued.id}"]`)!;
+    const continuedBubble = continuedRow.querySelector('[data-testid="bot-group-bubble"]')!;
+    const continuedActions = continuedRow.querySelector('[data-bot-group-message-actions]')!;
+    expect(continuedBubble.contains(continuedActions)).toBe(false);
+    expect(continuedActions.closest('[data-reaction-anchor]')?.contains(continuedBubble)).toBe(true);
+    expect(continuedRow.querySelector('.chat-bubble-author')).toBeNull();
   });
 
   it('re-checks remote edits and deletions that arrive while a save is in flight and then fails', async () => {

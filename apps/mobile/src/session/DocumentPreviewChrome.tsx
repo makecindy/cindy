@@ -19,6 +19,7 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
         name={p.title}
         detail={p.meta}
         onClose={p.onClose}
+        onMenuOpenChange={p.onMenuOpenChange}
         actions={[
           ...(p.onToggleSource
             ? [

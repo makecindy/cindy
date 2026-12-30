@@ -18,7 +18,7 @@ import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscript
 import { nextCodexBucketStaleAtMs } from '@cindy/maker-shared/codex-usage-buckets';
 import { parsePluginQuotaWindowLabel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { sharedQuotaMembers, type SharedQuotaAccounts } from './mobileSharedQuota';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import {
   MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX,
   type HostExpandedRoute,
@@ -103,13 +103,7 @@ function filterSourcesForExpanded(
 }
 
 function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
-  const id = model.id?.trim() ?? '';
-  if (id) {
-    const brand = modelBrand({ id });
-    if (brand) return brand.key === 'google';
-    if (/^gemini(?:-|$)/i.test(id)) return true;
-  }
-  return /\bgemini\b/i.test(model.displayName ?? '');
+  return isGeminiModel(model);
 }
 
 function geminiModelsFromWindows(

@@ -72,6 +72,14 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it('reserves saved header references for connection test v2', () => {
+    const channel = 'maker:provider:test-connection';
+    const args = [{ kind: 'adhoc', savedProviderId: 'fixture',
+      spec: { agent: 'codex', authMethod: 'apiKey', baseUrl: 'https://example.test', modelId: 'm' } }];
+    expect(checkHostIpcArgs(findHostIpcEntry(channel)!, args)).not.toBeNull();
+    expect(checkHostIpcArgs(findHostIpcEntry(channel + ':v2')!, args)).toBeNull();
+  });
+
   it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
     const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
       ? { candidates: [], reason: 'matched', catalog } : catalog);
@@ -222,6 +230,27 @@ describe('host IPC registry', () => {
       .toMatch(/value\.days\[0\]\.total/);
     expect(checkHostIpcValue(result, { ...usage, dailyAverage: { ...dailyAverage, total: hidden } }))
       .toMatch(/value\.dailyAverage\.total/);
+  });
+
+  it('only exposes daily operation counts on the author channel', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-installations')!;
+    const counts = { installs: 0, updates: 3, uninstalls: 1 };
+    const day = { date: '2026-01-01', counts };
+    const usage = { schemaVersion: 2, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day] };
+    const sources = { home: 0, browse: 0, search: 0, share: 0, proactive: 0, chat: 0 };
+    const extended = { ...usage, days: [{ ...day, counts: { ...counts, sources } }] };
+    expect(checkHostIpcValue(result, extended)).toMatch(/sources/);
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['installs', 'updates'],
+      days: [{ ...day, counts: { ...counts, uninstalls: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['deviceCount'] })).toBeTruthy();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: { ...counts, installs: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: null }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: {} }] })).toMatch(/installs/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: {} })).toMatch(/dailyAverage/);
+    expect(checkHostIpcValue(result, { ...usage, days: Array(15).fill(day) })).toBeTruthy();
   });
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {

@@ -194,4 +194,10 @@ describe('fuzzyMatch — multi-script word boundary', () => {
     const withoutSep = fuzzyMatch('프로젝트', '젝')!;
     expect(withSep.score).toBeGreaterThan(withoutSep.score);
   });
+
+  it('Greek final sigma folds identically across Σ, σ, and ς with exact offsets', () => {
+    expect(fuzzyMatch('ΟΣΑ', 'ΟΣ')?.indices).toEqual([0, 1]);
+    expect(fuzzyMatch('οδος', 'ΟΔΟΣ')?.indices).toEqual([0, 1, 2, 3]);
+    expect(fuzzyMatch('ΟΔΟΣ', 'οδοσ')?.indices).toEqual([0, 1, 2, 3]);
+  });
 });

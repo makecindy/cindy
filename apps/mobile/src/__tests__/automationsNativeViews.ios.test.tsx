@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
   stackOptions: null as any,
   toolbarButtons: [] as any[],
+  sheetStaysWhileClosing: false,
+  alert: vi.fn(),
   searchBarCommands: {
     clearText: vi.fn(),
     blur: vi.fn(),
@@ -30,6 +32,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
+  Alert: { alert: h.alert },
   Platform: { OS: 'ios', select: (v: Record<string, unknown>) => v.ios ?? v.default },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
@@ -169,7 +172,9 @@ vi.mock('@expo/ui/swift-ui', async () => {
     Host: capture('Host'),
     BottomSheet: (p: any) => {
       h.props.set('bottomSheet', p);
-      return p.isPresented ? createElement('div', { 'data-native': 'BottomSheet' }, p.children) : null;
+      return p.isPresented || h.sheetStaysWhileClosing
+        ? createElement('div', { 'data-native': 'BottomSheet' }, p.children)
+        : null;
     },
     Button: (p: any) => {
       if (p.testID) h.props.set(p.testID, p);
@@ -305,6 +310,7 @@ describe('iOS native automations views', () => {
     h.props.clear();
     h.stackOptions = null;
     h.toolbarButtons = [];
+    h.sheetStaysWhileClosing = false;
     vi.clearAllMocks();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -540,6 +546,169 @@ describe('iOS native automations views', () => {
     expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
+  describe('closing the automation form', () => {
+    const field = (id: string) => h.props.get(`automations.form.${id}`);
+    const sheet = () => h.props.get('bottomSheet');
+    const swipeLocked = () => sheet().children.props.modifiers.some(
+      (item: { interactiveDismissDisabled?: boolean }) => item.interactiveDismissDisabled,
+    );
+
+    async function open(mode: 'create' | 'edit', schedule: RemoteSchedule = optionsSchedule) {
+      const close = vi.fn();
+      const submit = vi.fn().mockResolvedValue(undefined);
+      await act(async () => root.render(
+        <AutomationFormSheet
+          visible
+          mode={mode}
+          initialDeviceId="mac-1"
+          initialSchedule={mode === 'edit' ? schedule : undefined}
+          targets={[
+            { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
+            { deviceId: 'mac-2', deviceName: 'Mac mini', online: true },
+          ]}
+          onSubmit={submit}
+          onClose={close}
+        />,
+      ));
+      return { close, submit };
+    }
+
+    it.each(['create', 'edit'] as const)('reads live native text before the React change event in %s', async (mode) => {
+      const { close, submit } = await open(mode);
+      const prompt = '比较本周与上周的进度并标出风险。'.repeat(50);
+      field('prompt').text.set(prompt);
+      await act(async () => field('cancel').onPress());
+      expect(close).not.toHaveBeenCalled();
+      expect(h.alert).toHaveBeenCalledWith('automations.form.unsavedTitle', 'automations.form.unsavedBody', [
+        expect.objectContaining({ text: 'automations.form.keepEditing', style: 'cancel' }),
+        expect.objectContaining({ text: 'automations.form.discard', style: 'destructive' }),
+      ]);
+      const [, , buttons] = h.alert.mock.calls[0];
+      await act(async () => buttons[0].onPress?.());
+      expect(field('prompt').text.get()).toBe(prompt);
+      expect(swipeLocked()).toBe(true);
+      expect(close).not.toHaveBeenCalled();
+      await act(async () => field('cancel').onPress());
+      await act(async () => h.alert.mock.calls[1][2][1].onPress());
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('protects a computer change and ignores an old discard after switching forms', async () => {
+      const create = await open('create');
+      await act(async () => field('deviceDropdown').onSelectionChange('mac-2'));
+      expect(swipeLocked()).toBe(true);
+      await act(async () => field('cancel').onPress());
+      const discard = h.alert.mock.calls[0][2][1].onPress;
+      const edit = await open('edit');
+      await act(async () => discard());
+      expect(create.close).not.toHaveBeenCalled();
+      expect(edit.close).not.toHaveBeenCalled();
+      await act(async () => field('cancel').onPress());
+      expect(edit.close).toHaveBeenCalledTimes(1);
+      expect(h.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it('locks swiping until a name change is reverted and then allows a clean dismissal', async () => {
+      const { close } = await open('edit');
+      expect(swipeLocked()).toBe(false);
+      const rename = (value: string) => act(async () => {
+        field('name').text.set(value);
+        field('name').onTextChange(value);
+      });
+      await rename('Weekly report');
+      expect(swipeLocked()).toBe(true);
+      await rename(optionsSchedule.name);
+      expect(swipeLocked()).toBe(false);
+      await act(async () => sheet().onIsPresentedChange(false));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(h.alert).not.toHaveBeenCalled();
+    });
+
+    it.each(['before', 'after'])('reopens with live text when onDismiss arrives %s the visibility event', async (order) => {
+      const { close } = await open('create');
+      const original = container.querySelector('[data-native="BottomSheet"]');
+      const previous = sheet();
+      field('prompt').text.set('Prepare weekly report');
+      if (order === 'before') await act(async () => previous.onDismiss());
+      await act(async () => previous.onIsPresentedChange(false));
+      if (order === 'after') await act(async () => previous.onDismiss());
+      expect(close).not.toHaveBeenCalled();
+      expect(sheet().isPresented).toBe(true);
+      expect(container.querySelector('[data-native="BottomSheet"]')).not.toBe(original);
+      expect(field('prompt').text.get()).toBe('Prepare weekly report');
+      expect(swipeLocked()).toBe(true);
+    });
+
+    it('keeps input while presenting the model picker and closes directly on save', async () => {
+      const { close, submit } = await open('edit');
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          field('name').text.set('Evening report');
+          field('name').onTextChange('Evening report');
+        });
+        await act(async () => field('model').onPress());
+        await act(async () => sheet().onIsPresentedChange(false));
+        await act(async () => sheet().onDismiss());
+        await act(async () => vi.advanceTimersByTime(260));
+        await act(async () => field('modelSheet').onClose());
+        await act(async () => vi.advanceTimersByTime(350));
+        expect(field('name').text.get()).toBe('Evening report');
+        expect(swipeLocked()).toBe(true);
+        expect(close).not.toHaveBeenCalled();
+        await act(async () => field('submit').onPress());
+        expect(submit).toHaveBeenCalledWith('mac-1', expect.objectContaining({ name: 'Evening report' }));
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(h.alert).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['cancel', 'swipe', 'save'] as const)('marks a retained native cron edit as cadence-touched on %s', async (trigger) => {
+      const intervalSchedule: RemoteSchedule = {
+        ...optionsSchedule,
+        intervalMs: 90_000,
+        cronExpr: '0 9 * * *',
+      };
+      const { close, submit } = await open('edit', intervalSchedule);
+      field('cron').text.set('*/5 * * * *');
+      if (trigger === 'cancel') {
+        await act(async () => field('cancel').onPress());
+        await act(async () => h.alert.mock.calls[0][2][0].onPress?.());
+        await act(async () => field('cron').onTextChange('*/5 * * * *'));
+      } else if (trigger === 'swipe') {
+        await act(async () => sheet().onIsPresentedChange(false));
+        await act(async () => field('cron').onTextChange('*/5 * * * *'));
+      }
+      await act(async () => field('submit').onPress());
+      expect(submit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+        cronExpr: '*/5 * * * *',
+        intervalMs: null,
+      }));
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves intervalMs when retaining a non-cron edit on a custom-interval schedule', async () => {
+      const intervalSchedule: RemoteSchedule = {
+        ...optionsSchedule,
+        intervalMs: 90_000,
+        cronExpr: '0 9 * * *',
+      };
+      const { close, submit } = await open('edit', intervalSchedule);
+      field('name').text.set('Renamed interval job');
+      await act(async () => field('cancel').onPress());
+      await act(async () => h.alert.mock.calls[0][2][0].onPress?.());
+      await act(async () => field('submit').onPress());
+      expect(submit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+        name: 'Renamed interval job',
+        intervalMs: 90_000,
+      }));
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.each([
     { executionMode: 'script' as const, shown: false },
     { executionMode: 'agent' as const, shown: true },
@@ -679,6 +848,136 @@ describe('iOS native automations views', () => {
     }
   });
 
+  it('clears an explicit model route when switching to follow task in the native iOS form', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const configured = {
+        id: 'sched-ios-model',
+        name: 'Bound model check',
+        prompt: 'Check status',
+        kind: 'cron',
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        targetSessionId: 'sess-1',
+        modelAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        modelAgentDeviceId: '',
+        workspaceKind: 'dialogue',
+        status: 'active',
+      } as RemoteSchedule;
+      await act(async () => {
+        root.render(
+          <AutomationFormSheet
+            visible
+            mode="edit"
+            initialDeviceId="mac-1"
+            initialSchedule={configured}
+            targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+            onSubmit={onSubmit}
+            onClose={vi.fn()}
+          />,
+        );
+      });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => h.props.get('automations.form.model').onPress());
+      await act(async () => vi.advanceTimersByTime(260));
+      await act(async () => {
+        const sheet = h.props.get('automations.form.modelSheet');
+        sheet.onChange({
+          model: '',
+          providerId: '',
+          effort: '',
+          fastMode: false,
+          modelGroup: null,
+          modelAgentKind: undefined,
+          modelAgentDeviceId: '',
+        });
+        sheet.onClose();
+      });
+      await act(async () => vi.advanceTimersByTime(350));
+      await act(async () => {
+        h.props.get('automations.form.submit').onPress();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+      expect(wire).toMatchObject({
+        targetSessionId: 'sess-1',
+        modelAgentKind: null,
+        model: null,
+        providerId: null,
+        effort: null,
+        modelAgentDeviceId: null,
+        fastMode: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a script automation model route when renaming in the native iOS form', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const configured = {
+      id: 'sched-ios-script',
+      name: 'Dispatch',
+      prompt: '',
+      executionMode: 'script',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelGroup: 'group-worker',
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      status: 'active',
+    } as RemoteSchedule;
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="edit"
+          initialDeviceId="mac-1"
+          initialSchedule={configured}
+          targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      const nameField = h.props.get('automations.form.name');
+      nameField.text.set('Renamed dispatch');
+      nameField.onTextChange('Renamed dispatch');
+    });
+    await act(async () => {
+      h.props.get('automations.form.submit').onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+    expect(wire).toMatchObject({ name: 'Renamed dispatch' });
+    expect(wire).not.toHaveProperty('modelGroup');
+    for (const key of ['model', 'providerId', 'modelAgentKind', 'effort', 'fastMode', 'modelAgentDeviceId']) {
+      expect(wire).not.toHaveProperty(key);
+    }
+  });
+
   describe('form computer selection', () => {
     const mac = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
     const pc = { deviceId: 'pc-2', deviceName: 'Office PC', online: true };
@@ -761,6 +1060,14 @@ describe('iOS native automations views', () => {
       await renderForm(false, 'pc-2', [mac, pc]);
       await renderForm(true, 'pc-2', [mac, pc]);
       expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it.each(['create', 'edit'] as const)('ignores a save tap while the %s form is closing', async (mode) => {
+      h.sheetStaysWhileClosing = true;
+      await renderForm(true, 'mac-1', [mac, pc], mode);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      expect(await submitTargets(false)).toEqual([]);
     });
 
     it('keeps an edit on its own computer while that computer is offline', async () => {

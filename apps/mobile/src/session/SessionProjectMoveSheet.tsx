@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type { RemoteDirectoryListResult } from '@/device-link/mobileMakerTransport';
+import { useHomePopupState } from './homePopupState';
 import { NewTaskSelectionSheet } from './NewTaskSelectionSheet';
 import { filterRemoteDirectoryEntries, normalizeRemoteDirectoryDrives, shouldRetryRemoteBrowseDrives } from './newSession';
 import { remoteSessionStore, resolveSessionWriteDevices } from './remoteSessionStore';
@@ -23,7 +24,7 @@ export function sessionAllowsProjectMove(session?: RemoteSession | null): boolea
 
 export function useSessionProjectMoveSheet() {
   const pending = useRef<{ session: RemoteSession; deviceId?: string; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
-  const [target, setTarget] = useState<typeof pending.current>(null);
+  const [target, setTarget] = useHomePopupState<typeof pending.current>(null);
   const open = useCallback((session: RemoteSession, closeMenu: () => void, deviceId?: string) => {
     if (!sessionAllowsProjectMove(session)) return;
     pending.current = { session, deviceId, owner: getMobileAuthOwner() };

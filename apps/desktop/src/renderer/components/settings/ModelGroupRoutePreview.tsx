@@ -15,6 +15,7 @@ import { toast } from '@/lib/toast';
 
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupRoute } from '../../../shared/modelGroups';
+import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
 import { useProvidersPageApi } from './providersPageApi';
 
 const log = createLogger('ModelGroupRoutePreview');
@@ -95,8 +96,10 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
           )}
           {orderedTrace.map((entry) => {
             const Icon = entry.state === 'picked' ? Check : entry.state === 'standby' ? CornerDownRight : Minus;
+            const ownerOf = (item: Pick<typeof entry, 'providerId' | 'agentDeviceId'>) =>
+              (!item.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(item.providerId) : null) ?? item.providerId;
             const sameSource = !!picked
-              && entry.providerId === picked.providerId
+              && ownerOf(entry) === ownerOf(picked)
               && (entry.agentDeviceId ?? null) === (picked.agentDeviceId ?? null)
               && (entry.accountId ?? null) === (picked.accountId ?? null);
             const sameQuota = entry.state === 'standby' && sameSource && !!picked?.quota && !!entry.quota
@@ -107,7 +110,7 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
                 key={modelGroupCandidateKey(entry)}
                 data-model-group-trace={entry.state}
                 lead={<Icon size={15} aria-hidden className={entry.state === 'picked' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'} />}
-                title={[names.modelName, names.sourceLabel, modelGroupHarnessLabel(entry.agentKind)].filter(Boolean).join(' · ')}
+                title={[names.modelName, names.sourceLabel, names.harnessName ?? modelGroupHarnessLabel(entry.agentKind)].filter(Boolean).join(' · ')}
                 tag={t(`modelGroups.settings.try.${entry.state}`)}
                 hint={modelGroupWhyText(sameQuota ? { ...entry, quota: null } : entry, t, locale, picked)}
               />

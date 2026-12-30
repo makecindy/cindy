@@ -107,6 +107,7 @@
     "harness": "Harness",
     "restoreRecommended": "推奨設定に戻す",
     "saveFailed": "保存できませんでした。再試行してください。",
+    "computerUnresponsive": "「{{device}}」から応答がないため、設定は変更されていません。オンラインか確認して、もう一度お試しください。",
     "configure": "設定",
     "syncFailed": "お気に入りを同期できません。選択画面を開き直してください。リモートのパソコンの Cindy を更新する必要がある場合があります。",
     "timeUnit": {
@@ -175,6 +176,7 @@
       "off": "このルートではオフ",
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
+      "limitedUntil": "クォータを使い切りました。{{reset}} に回復",
       "belowReserve": "最低保留クォータに達しました",
       "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",

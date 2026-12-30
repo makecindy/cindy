@@ -294,6 +294,41 @@ function GhostCardCanvas({
   const incoming = Object.fromEntries((formFields ?? []).map(field => [field.name, field.value]));
   const formState = useRef({ key: formKey, values: incoming, base: incoming, busy: false });
   const [formBusy, setFormBusy] = useState(false);
+  const [formInvalid, setFormInvalid] = useState(false);
+  const formInvalidRef = useRef(false);
+  const applyFormInvalidVisual = useCallback((doc: Document | null | undefined, invalid: boolean) => {
+    if (!doc?.body) return;
+    for (const el of doc.querySelectorAll<HTMLElement>('[data-ghost-submit="true"]')) {
+      const button = el as HTMLButtonElement;
+      if (invalid) {
+        if (!button.disabled || el.dataset.xdtFormInvalidDisabled === '1') {
+          el.dataset.xdtFormInvalidDisabled = '1';
+          if ('disabled' in el) button.disabled = true;
+          el.setAttribute('aria-disabled', 'true');
+          el.style.opacity = '0.5';
+          el.style.cursor = 'not-allowed';
+        }
+      } else if (el.dataset.xdtFormInvalidDisabled === '1') {
+        delete el.dataset.xdtFormInvalidDisabled;
+        if ('disabled' in el) button.disabled = false;
+        if (!busyRef.current) {
+          el.removeAttribute('aria-disabled');
+          el.style.opacity = '';
+          el.style.cursor = 'pointer';
+        }
+      }
+    }
+  }, []);
+  const handleFormValidationChange = useCallback((invalid: boolean) => {
+    formInvalidRef.current = invalid;
+    setFormInvalid(invalid);
+    if (!busyRef.current) applyFormInvalidVisual(iframeRef.current?.contentDocument, invalid);
+  }, [applyFormInvalidVisual]);
+  useEffect(() => {
+    formInvalidRef.current = false;
+    setFormInvalid(false);
+    if (!busyRef.current) applyFormInvalidVisual(iframeRef.current?.contentDocument, false);
+  }, [formKey, applyFormInvalidVisual]);
   const formDelivery = useRef(Promise.resolve(true));
   const formDeliveryOwner = useRef(getDataOwnerGeneration());
   const mountedRef = useRef(true);
@@ -447,7 +482,7 @@ function GhostCardCanvas({
   const [imgMenu, setImgMenu] = useState<{ x: number; y: number; src: string } | null>(null);
   const [audioMenu, setAudioMenu] = useState<{ x: number; y: number; url: string } | null>(null);
   const audioMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
-  const audioBindsRef = useRef<Map<string, () => void>>(new Map());
+  const audioBindsRef = useRef<Map<HTMLElement, { url: string; unbind: () => void }>>(new Map());
   const audioUnregsRef = useRef<(() => void)[]>([]);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const settledOnceRef = useRef(false);
@@ -553,6 +588,12 @@ function GhostCardCanvas({
 
   const bindAudioSlot = useCallback(
     (slot: HTMLElement, url: string) => {
+      const existingBinding = audioBindsRef.current.get(slot);
+      if (existingBinding?.url === url) {
+        slot.dataset.xdtAudioBridged = '1';
+        return;
+      }
+      existingBinding?.unbind();
       let audio = audioMapRef.current.get(url);
       if (!audio) {
         audio = new Audio();
@@ -562,7 +603,6 @@ function GhostCardCanvas({
         audioUnregsRef.current.push(registerMedia(audio));
       }
       const a = audio;
-      audioBindsRef.current.get(url)?.();
 
       const declared = Number(slot.dataset.ghostAudioDuration ?? '');
       const initialDur = Number.isFinite(a.duration) && a.duration > 0
@@ -601,23 +641,34 @@ function GhostCardCanvas({
       const evs = ['timeupdate', 'loadedmetadata', 'play', 'pause'] as const;
       for (const ev of evs) a.addEventListener(ev, render);
       a.addEventListener('ended', onEnded);
-      audioBindsRef.current.set(url, () => {
-        for (const ev of evs) a.removeEventListener(ev, render);
-        a.removeEventListener('ended', onEnded);
-        queueMicrotask(() => scrubberRoot.unmount());
-      });
-
-      btn.addEventListener('click', () => {
+      const onPlayClick = (): void => {
         if (a.paused) void a.play().catch(() => undefined);
         else a.pause();
-      });
-      slot.addEventListener('contextmenu', (e) => {
+      };
+      const onContextMenu = (e: MouseEvent): void => {
         e.preventDefault();
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
         setAudioMenu({ x: f.left + e.clientX, y: f.top + e.clientY, url });
-      });
+      };
+      btn.addEventListener('click', onPlayClick);
+      slot.addEventListener('contextmenu', onContextMenu);
+      let binding: { url: string; unbind: () => void } | null = null;
+      const unbind = (): void => {
+        for (const ev of evs) a.removeEventListener(ev, render);
+        a.removeEventListener('ended', onEnded);
+        btn.removeEventListener('click', onPlayClick);
+        slot.removeEventListener('contextmenu', onContextMenu);
+        queueMicrotask(() => scrubberRoot.unmount());
+        if (binding && audioBindsRef.current.get(slot) === binding) {
+          audioBindsRef.current.delete(slot);
+          delete slot.dataset.xdtAudioBridged;
+        }
+      };
+      binding = { url, unbind };
+      audioBindsRef.current.set(slot, binding);
+      slot.dataset.xdtAudioBridged = '1';
       render();
     },
     [t],
@@ -625,7 +676,7 @@ function GhostCardCanvas({
 
   useEffect(
     () => () => {
-      audioBindsRef.current.forEach((unbind) => unbind());
+      audioBindsRef.current.forEach((binding) => binding.unbind());
       audioBindsRef.current.clear();
       audioUnregsRef.current.forEach((unreg) => unreg());
       audioUnregsRef.current = [];
@@ -670,7 +721,7 @@ function GhostCardCanvas({
     const click = beginLocalClick(el, actionId);
     const mailCard = !!readMailCard(htmlRef.current);
     const owner = getDataOwnerGeneration();
-    const result = await dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: !mailCard });
+    const result = await dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: true });
     if (result.ok) deliveredLocalClick(click);
     else {
       endLocalClick(click);
@@ -743,22 +794,20 @@ function GhostCardCanvas({
     });
     const audioSlots = doc.querySelectorAll<HTMLElement>('div[data-ghost-audio]');
     const presentAudioUrls = new Set<string>();
+    const presentAudioSlots = new Map<HTMLElement, string>();
     audioSlots.forEach((slot) => {
       const url = slot.dataset.ghostAudio ?? '';
       if (!url.startsWith('cindy-media://')) return;
       presentAudioUrls.add(url);
-      if (slot.dataset.xdtAudioBridged === '1') return;
-      slot.dataset.xdtAudioBridged = '1';
+      presentAudioSlots.set(slot, url);
       bindAudioSlot(slot, url);
+    });
+    audioBindsRef.current.forEach((binding, slot) => {
+      if (presentAudioSlots.get(slot) !== binding.url) binding.unbind();
     });
     audioMapRef.current.forEach((a, url) => {
       if (!presentAudioUrls.has(url)) {
         if (!a.paused) a.pause();
-        const unbind = audioBindsRef.current.get(url);
-        if (unbind) {
-          unbind();
-          audioBindsRef.current.delete(url);
-        }
       }
     });
     const actionEls = doc.querySelectorAll<HTMLElement>('[data-ghost-action]');
@@ -766,7 +815,7 @@ function GhostCardCanvas({
       if (allowExternalLinks && ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')) return;
       const actionId = el.dataset.ghostAction ?? '';
       if (!actionId) return;
-      if (!(el as HTMLButtonElement).disabled) el.style.cursor = 'pointer';
+      if (!(el as HTMLButtonElement).disabled && !(formInvalidRef.current && el.dataset.ghostSubmit === 'true')) el.style.cursor = 'pointer';
       if (el.dataset.xdtActionBridged === '1') return;
       el.dataset.xdtActionBridged = '1';
       el.addEventListener('click', (e) => {
@@ -776,7 +825,7 @@ function GhostCardCanvas({
         const activeCallId = callIdRef.current;
         const activeHtml = htmlRef.current;
         if (el.dataset.ghostSubmit === 'true') {
-          if (!readGhostCardForm(activeHtml) || formState.current.busy) return;
+          if (!readGhostCardForm(activeHtml) || formState.current.busy || formInvalidRef.current) return;
           formState.current.busy = true;
           setFormBusy(true);
           const mailSubmit = !!readMailCard(activeHtml);
@@ -792,23 +841,24 @@ function GhostCardCanvas({
           const delivery = formDelivery.current;
           const ignoreFailedEdit = mailSubmit
             || (!isDataOwnerGenerationCurrent(formDeliveryOwner.current) && isDataOwnerIdCurrent(formDeliveryOwner.current));
-          void delivery.then(async ok => {
+          void delivery.then(async (ok): Promise<{ ok: boolean; pending?: true; blocked?: true }> => {
             if (!ignoreFailedEdit && !ok) return { ok: false };
             if (sessionId && await pendingGhostCardFormDelivery(sessionId, ignoreFailedEdit ? deliveryKey : undefined) === false) return { ok: false };
             if (!isFormOwnerCurrent(owner)) return { ok: false };
+            if (formInvalidRef.current) return { ok: false, blocked: true };
             const entry = getGhostCardSnapshot().byCallId.get(activeCallId);
             const latest = entry?.status === 'ready' ? readGhostCardForm(entry.html) : null;
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
               ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
               : formState.current.values;
-            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: !mailSubmit });
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: true });
             if (ignoreFailedEdit && result.ok && !ok && formDelivery.current === delivery) {
               formDelivery.current = Promise.resolve(true);
               if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
             }
             return result;
           }).then(result => {
-            if (!result.ok && !result.pending && canReportForm(owner))
+            if (!result.ok && !result.pending && !result.blocked && canReportForm(owner))
               toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(result.ok);
           }).catch(() => {
@@ -976,15 +1026,17 @@ function GhostCardCanvas({
     if (current) {
       applyGhostCardBusyVisual(doc, current);
       appliedBusyActionRef.current = current.actionId;
+    } else if (formInvalidRef.current) {
+      applyFormInvalidVisual(doc, true);
     }
-  }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge]);
+  }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge, applyFormInvalidVisual]);
   useLayoutEffect(() => {
     syncCardDocument(false);
   }, [syncCardDocument]);
   useLayoutEffect(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
-    if (appliedBusyActionRef.current && appliedBusyActionRef.current !== busyRef.current?.actionId) {
+    if (appliedBusyActionRef.current && (appliedBusyActionRef.current !== busyRef.current?.actionId || !busyRef.current?.label)) {
       syncCardDocument(false, true);
       measureHeight();
     } else if (busyRef.current) {
@@ -993,6 +1045,11 @@ function GhostCardCanvas({
       measureHeight();
     }
   }, [busyKey, syncCardDocument, measureHeight]);
+  useLayoutEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body || busyRef.current) return;
+    applyFormInvalidVisual(doc, formInvalid);
+  }, [formInvalid, busyKey, applyFormInvalidVisual]);
 
   useEffect(() => {
     attachClickBridge();
@@ -1048,7 +1105,7 @@ function GhostCardCanvas({
       if (result.retryAfter) await result.retryAfter;
       setPromptAsk(current => {
         if (current !== submitted) return current;
-        if (!result.retryAfter || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
+        if ((!result.retryAfter && !result.pending) || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
         return { ...submitted, phase: 'retry' };
       });
     });
@@ -1058,11 +1115,13 @@ function GhostCardCanvas({
     <div ref={anchorRef} className={formFields && !mailPanel ? 'relative rounded-xl border border-border bg-[var(--surface-elevated)]' : 'relative'}>
       {formFields ? <GhostCardForm key={formKey} fields={formFields} disabled={formBusy || busy !== null || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '')}
         expanded={mailPanel}
+        onValidationChange={handleFormValidationChange}
         onEnlarge={mail && sessionId && !mailPanel ? () => { void openMailCard(sessionId, callId).catch(() => toast.error(t('chat.ghostCall.formSyncFailed'))); } : undefined}
         readOnly={['sent', 'deleted'].includes(readMailCard(html)?.state ?? '')}
         images={readMailCard(html)?.images}
         mediaUrl={remoteMailImage ?? undefined}
         onAttach={readMailCard(html) && (!remote || remote.mailUpload) ? inline => {
+          if (formInvalidRef.current) return;
           const mail = readMailCard(html)!;
           const remoteSource = remoteRef.current;
           if (remoteSource && inline) return;
@@ -1073,8 +1132,9 @@ function GhostCardCanvas({
             if (!remoteSource) return dispatchGhostCardAction(callId,
               `mail:${inline ? 'image' : 'attach'}:${mail.key}`, { formValues: formState.current.values }).then(r => r.ok);
             const picked = await window.electronAPI.ghosts.uploadRemoteMailAttachment(remoteSource.deviceId);
-            if (!picked.ok || !isFormOwnerCurrent(owner)) return false;
+            if (!picked.ok) return false;
             if (!picked.attachment) return true;
+            if (!isFormOwnerCurrent(owner)) return false;
             return dispatchGhostCardAction(callId, `mail:attach:${mail.key}`,
               { formValues: formState.current.values, mailAttachment: picked.attachment }).then(r => r.ok);
           });

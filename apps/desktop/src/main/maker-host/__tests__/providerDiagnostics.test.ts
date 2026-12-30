@@ -50,7 +50,7 @@ import {
   setOpenAiGroupAccountChangedListener,
   testOpenAiGroupApiAccount,
 } from '../../provider-group/localOpenAiAccounts.js';
-import { setCustomProviderKeyReader } from '../provider-route.js';
+import { setCustomProviderKeyReader, setProviderOAuthTokenReader } from '../provider-route.js';
 import {
   buildProbeRequest,
   runProviderProbe,
@@ -845,6 +845,35 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
   }
 }, 10_000);
 
+describe('ordinary Responses connection probes', () => {
+  it.each([
+    { name: 'invalid call', body: { error: { code: 'invalid_tool_call', message: 'private fixture detail' } }, ok: false },
+    { name: 'incomplete call', body: { error: { code: 'incomplete_tool_call', message: 'private fixture detail' } }, ok: false },
+    { name: 'failed Response', body: { object: 'response', status: 'failed', output: [], error: null }, ok: false },
+    { name: 'completed Response', body: { object: 'response', status: 'completed', error: null, output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'ok' }] },
+    ] }, ok: true },
+    { name: 'nested errors are not provider failures', body: { metadata: { error: { message: 'private fixture detail' } } }, ok: true },
+    { name: 'legacy empty response', body: {}, ok: true },
+  ])('checks $name after a JSON keepalive', async ({ body, ok }) => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('http://127.0.0.1:38383/v1/responses');
+      expect(JSON.parse(String(init?.body))).toMatchObject({ input: 'ping', stream: false });
+      return new Response(' \r\n' + JSON.stringify(body), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    });
+    const result = await testProviderConnection({ kind: 'adhoc', spec: {
+      agent: 'codex', baseUrl: 'http://127.0.0.1:38383/v1', modelId: 'probe-model',
+      wireProtocol: 'openai-responses', authMethod: 'none',
+    } }, fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok, modelId: 'probe-model',
+      ...(!ok ? { code: 'UPSTREAM_ERROR', status: 200 } : {}) });
+    expect(JSON.stringify([result, probeLog.warn.mock.calls])).not.toContain('private fixture detail');
+  });
+});
+
 describe('runProviderProbe（注入 fetch，不联网）', () => {
   it.each([
     ['budget_exceeded', 'insufficient_quota'],
@@ -1118,6 +1147,19 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
         }),
     );
     expect(r).toMatchObject({ ok: false, code: 'UPSTREAM_ERROR', status: 200 });
+  });
+
+  it.each([
+    { type: 'rate_limit_error', message: 'all accounts are cooling down' },
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+  ])('reports a rate limit from the first SSE error frame ($type)', async error => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k', wireProtocol: 'openai-chat' },
+      async () => new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'RATE_LIMITED', status: 200 });
   });
 
   it('openai-chat 探测:200 SSE 无 data 帧 → WIRE_INCOMPATIBLE', async () => {
@@ -1816,6 +1858,50 @@ describe('native SDK connection probes', () => {
 });
 
 
+it.each([
+  ['claude-code', 'anthropic-messages'],
+  ['codex', 'openai-responses'],
+  ['pi', 'openai-chat'],
+] as const)('sends Copilot IDE headers for an unlisted %s model on the assigned account endpoint', async (agent, wireProtocol) => {
+  const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.headers?.['Editor-Version'])!.execution.pi.headers!;
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-discovered', name: 'Copilot',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { [agent]: {
+      baseUrl: 'https://api.individual.githubcopilot.com', catalogPresetId: 'github-copilot', wireProtocol,
+      headers: { 'eDiToR-PlUgIn-VeRsIoN': 'custom/1', 'X-Api-Key': 'stale' },
+      models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  const token = 'fixture;proxy-ep=proxy.business.githubcopilot.com;';
+  setDiagnosticsOAuthTokenReader(() => token);
+  const spec = await resolveSavedProbeSpec('copilot-discovered', agent);
+  const { url, init } = buildProbeRequest(spec);
+  expect(new URL(url).hostname).toBe('api.business.githubcopilot.com');
+  const headers = new Headers(init.headers);
+  expect(headers.get('editor-version')).toBe(defaults['Editor-Version']);
+  expect(headers.get('copilot-integration-id')).toBe(defaults['Copilot-Integration-Id']);
+  expect(headers.get('editor-plugin-version')).toBe('custom/1');
+  expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+  expect(headers.has('x-api-key')).toBe(false);
+});
+
+it('omits Copilot IDE headers when a saved Copilot preset points at a custom proxy', async () => {
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-proxy', name: 'Copilot proxy',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { codex: {
+      baseUrl: 'https://api.individual.githubcopilot.com.example.org', catalogPresetId: 'github-copilot',
+      wireProtocol: 'openai-responses', models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  setDiagnosticsOAuthTokenReader(() => 'fixture');
+  const { init } = buildProbeRequest(await resolveSavedProbeSpec('copilot-proxy', 'codex'));
+  const headers = new Headers(init.headers);
+  expect(headers.has('editor-version')).toBe(false);
+  expect(headers.has('copilot-integration-id')).toBe(false);
+});
+
 it('keeps the Copilot SDK identity but uses the assigned enterprise host for connection tests', async () => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
   setCustomProviders([buildUserProvider({ id: 'copilot-probe', name: 'Copilot',
@@ -2003,6 +2089,27 @@ describe('automatic Pi protocol connection test', () => {
   });
 
   it.each([
+    ['https://open.bigmodel.cn/api/paas/v4', undefined, 'QUOTA_EXCEEDED'],
+    ['https://open.bigmodel.cn/api/paas/v4', 'https://relay.example/api/chat/completions', 'RATE_LIMITED'],
+    ['https://relay.example/v1', undefined, 'RATE_LIMITED'],
+  ] as const)('classifies business code 1113 from automatic protocol probe on %s (final %s) as %s', async (baseUrl, finalUrl, code) => {
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const response = new Response(
+        JSON.stringify({ error: { code: '1113', message: 'fixture' } }), { status: 429 },
+      );
+      if (finalUrl) Object.defineProperty(response, 'url', { value: finalUrl });
+      return response;
+    });
+    const result = await testProviderConnection({
+      kind: 'adhoc',
+      requestId: 'zhipu-quota-probe',
+      spec: { ...spec, baseUrl },
+    }, fetcher);
+    expect(result).toMatchObject({ ok: false, decision: 'blocked', code });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     () => new Response('not found', { status: 404 }),
     () => new Response('unexpected stream_options parameter', { status: 400 }),
     () => new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } }),
@@ -2137,6 +2244,61 @@ describe('automatic Pi protocol connection test', () => {
     const result = await probeProviderProtocols({ ...spec, apiKey: secret }, true, fetcher);
     expect(result).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
     expect(JSON.stringify(result)).not.toContain(secret);
+  });
+});
+
+describe('saved Grok subscription probes', () => {
+  const account = buildUserProvider({
+    id: 'xai-probe', name: 'Grok probe', auth: { method: 'oauth', native: 'xai' }, runtimes: {},
+  });
+
+  afterEach(() => setProviderOAuthTokenReader(() => null));
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('uses the selected account and the xAI Responses endpoint on %s', async agent => {
+    setCustomProviders([account]);
+    const readToken = vi.fn(async () => 'fixture-grok');
+    setProviderOAuthTokenReader(readToken);
+    const readKey = vi.fn(() => 'unrelated-key');
+    setDiagnosticsKeyReader(readKey);
+    const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
+    }));
+    const result = await testProviderConnection({ kind: 'saved', providerId: account.id, agent }, send);
+    expect(readToken).toHaveBeenCalledWith(account.id, agent, undefined);
+    expect(readKey).not.toHaveBeenCalled();
+    expect(result.ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, init] = send.mock.calls[0]!;
+    expect(String(url)).toBe('https://api.x.ai/v1/responses');
+    expect(init?.redirect).toBe('error');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer fixture-grok');
+    expect(headers.has('x-api-key')).toBe(false);
+    expect(JSON.parse(String(init?.body)).model).toMatch(/^grok-/);
+  });
+
+  it('preserves a real upstream Grok authentication failure', async () => {
+    setCustomProviders([account]);
+    setProviderOAuthTokenReader(() => 'fixture-rejected');
+    const result = await testProviderConnection(
+      { kind: 'saved', providerId: account.id, agent: 'codex' },
+      async () => new Response('Unauthorized', { status: 401 }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'AUTH_INVALID', status: 401 });
+  });
+
+  it('stops before sending when Grok authorization is missing or the account changed', async () => {
+    const send = vi.fn<typeof fetch>();
+    const input = { kind: 'saved', providerId: account.id, agent: 'codex' } as const;
+    setCustomProviders([account]);
+    setProviderOAuthTokenReader(() => null);
+    expect(await testProviderConnection(input, send)).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
+    setProviderOAuthTokenReader(async () => {
+      setCustomProviders([]);
+      return 'fixture-stale';
+    });
+    expect(await testProviderConnection(input, send)).toMatchObject({ ok: false, code: 'AUTH_INVALID' });
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

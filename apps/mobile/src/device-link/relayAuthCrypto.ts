@@ -6,6 +6,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex } from '@noble/hashes/utils';
 import { getRandomBytes } from 'expo-crypto';
 import type { RelayAuthCrypto } from '@cindy/device-link';
+import { timedStallWork } from '@/debug/stallWork';
 
 const verifiedSignatures = new Map<string, true>();
 const VERIFIED_SIGNATURES_LIMIT = 512;
@@ -31,8 +32,8 @@ export const mobileRelayAuthCrypto = {
   sha256: (data) => sha256(data),
   hmacSha256: (key, data) => hmac(sha256, key, data),
   ed25519PublicKey: (seed) => ed25519.getPublicKey(seed),
-  ed25519Sign: (seed, message) => ed25519.sign(message, seed),
-  ed25519Verify(publicKey, message, signature) {
+  ed25519Sign: timedStallWork('cryptoMs', (seed: Uint8Array, message: Uint8Array) => ed25519.sign(message, seed)),
+  ed25519Verify: timedStallWork('cryptoMs', (publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => {
     if (publicKey.length !== 32 || signature.length !== 64) return false;
     const key = signatureKey(publicKey, message, signature);
     if (verifiedSignatures.delete(key)) { verifiedSignatures.set(key, true); return true; }
@@ -43,8 +44,8 @@ export const mobileRelayAuthCrypto = {
     } catch {
       return false;
     }
-  },
-  ed25519VerifyFrame(publicKey, message, signature) {
+  }),
+  ed25519VerifyFrame: timedStallWork('cryptoMs', (publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => {
     try {
       let verify = relayFrameVerifiers.get(publicKey);
       if (!verify) {
@@ -63,6 +64,6 @@ export const mobileRelayAuthCrypto = {
     } catch {
       return false;
     }
-  },
+  }),
   randomBytes: (size) => getRandomBytes(size),
 } satisfies RelayAuthCrypto;

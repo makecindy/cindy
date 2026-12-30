@@ -188,7 +188,7 @@ it('keeps the local page on a refused exit and navigates with returnTo only afte
   const exit = vi.fn().mockRejectedValueOnce(Error('Window retired')).mockRejectedValueOnce(Error('Exit refused')).mockResolvedValueOnce(signedOut);
   Object.assign(window.electronAPI, { authExitLocal: exit });
   route.exitLocalMode.mockImplementation(() => service.exitLocalMode());
-  let click!: () => Promise<void>;
+  let click!: () => Promise<unknown>;
   function SignIn() { click = useSignInToCindy('/plugins'); return null; }
   renderToStaticMarkup(createElement(SignIn));
   await expect(click()).rejects.toThrow('Window retired');

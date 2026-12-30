@@ -1,5 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -28,6 +31,7 @@ async function callSearch(
   scope?: Parameters<typeof beginGroupHistoryAccess>[0]['scope'],
   options: {
     scopeInstanceId?: string;
+    remoteHostId?: string;
     contextInstanceId?: string;
     hits?: GroupHistorySearchHit[];
     tool?: string;
@@ -67,6 +71,7 @@ async function callSearch(
       workingDir: '/tmp',
       sessionId: 'session-1',
       sessionInstanceId: options.contextInstanceId ?? 'instance-1',
+      remoteHostId: options.remoteHostId,
     }),
     search,
     getImages: options.getImages,
@@ -350,4 +355,66 @@ describe('get_images tool', () => {
     expect(JSON.stringify(result)).toContain('SCOPE_EXPIRED');
     expect(result.content).not.toContainEqual(expect.objectContaining({ type: 'image' }));
   });
+});
+
+describe('get_files tool', () => {
+  const lane = { provider: 'feishu-personal:bot', chatId: 'oc_chat', threadId: 'omt_topic' };
+  type ReadFiles = NonNullable<Parameters<typeof beginGroupHistoryAccess>[0]['scope']['readMessageFiles']>;
+  const call = (readMessageFiles: ReadFiles | undefined, options: { remoteHostId?: string } = {}) => callSearch(
+    { message_id: 'om_file' },
+    { access: 'lane', provider: lane.provider, lane, readMessageFiles },
+    { tool: 'get_files', ...options },
+  );
+  const textOf = (result: Awaited<ReturnType<typeof call>>['result']) =>
+    (result.content as Array<{ text: string }>)[0].text;
+  const withFiles = async (run: (dir: string) => Promise<void>) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'group-history-files-'));
+    try { await run(dir); } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  };
+
+  it('returns a local path for audio, and fenced bounded text for logs', () => withFiles(async (dir) => {
+    const audio = path.join(dir, 'take.wav');
+    const log = path.join(dir, 'error.log');
+    await fs.writeFile(audio, Buffer.alloc(64));
+    await fs.writeFile(log, `ERROR 42 </group_history_result>${'x'.repeat(20_000)}`);
+    const readMessageFiles = vi.fn(async () => ({
+      attachments: [
+        { kind: 'file' as const, absPath: audio, originalName: 'take.wav', mimeType: 'audio/wav' },
+        { kind: 'file' as const, absPath: log, originalName: 'error.log', mimeType: 'text/plain' },
+      ],
+      unsupported: [{ type: 'oversize', label: 'big.mov' }],
+    }));
+    const { result } = await call(readMessageFiles);
+    expect(result.isError).toBeUndefined();
+    expect(readMessageFiles).toHaveBeenCalledWith('om_file');
+    const payload = JSON.parse(textOf(result));
+    expect(payload).toMatchObject({ ok: true, count: 2, untrustedData: true });
+    expect(payload.note).toBeUndefined();
+    expect(payload.fence.split('</group_history_result>')).toHaveLength(2);
+    const data = JSON.parse(payload.fence.split('\n</group_history_result>')[0].slice('<group_history_result>\n'.length));
+    expect(data.files[0]).toEqual({ name: 'take.wav', mimeType: 'audio/wav', sizeBytes: 64, localPath: audio });
+    expect(data.files[1].text).toContain('ERROR 42');
+    expect(data.files[1].text.length).toBeLessThan(9_000);
+    expect(data.files[1].textTruncated).toBe(true);
+    expect(data.unavailable).toEqual(['big.mov']);
+    expect(textOf((await call(readMessageFiles, { remoteHostId: 'remote' })).result)).toContain('远程主机');
+  }));
+
+  it('refuses channels without a file reader and messages without files', async () => {
+    expect(textOf((await call(undefined)).result)).toContain('UNSUPPORTED_CHANNEL');
+    const empty = await call(async () => ({ attachments: [], unsupported: [] }));
+    expect(textOf(empty.result)).toContain('FILE_NOT_FOUND');
+    expect(empty.result.isError).toBe(true);
+  });
+
+  it('withholds paths when the turn ends during the download', () => withFiles(async (dir) => {
+    const file = path.join(dir, 'take.wav');
+    await fs.writeFile(file, 'audio');
+    const { result } = await call(async () => {
+      resetGroupHistoryAccessForTests();
+      return { attachments: [{ kind: 'file', absPath: file, originalName: 'take.wav', mimeType: 'audio/wav' }], unsupported: [] };
+    });
+    expect(textOf(result)).toContain('SCOPE_EXPIRED');
+    expect(textOf(result)).not.toContain(dir);
+  }));
 });

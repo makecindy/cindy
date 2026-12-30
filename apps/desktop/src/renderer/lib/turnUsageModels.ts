@@ -1,8 +1,8 @@
+import { ORG_BYOK_PREFIX } from '@cindy/model-providers/model-identity';
 import { groupUsageCostRows, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { TFunction } from 'i18next';
 import { SUBSCRIPTION_DIRECT_MODEL_PREFIXES } from '../../shared/subscriptionModels';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
-import { BYOK_PREFIX } from '../../shared/usageModelIdentity';
 import { usageModelSelection } from '../../shared/usageModelLabel';
 import { formatItemizedUsageModelLabel, formatTurnCostMoney } from './usageFormat';
 
@@ -10,7 +10,7 @@ function costModelKey(raw: string): string {
   const model = raw.trim();
   return JSON.stringify([
     usageModelSelection(model).usageId || model,
-    model.match(BYOK_PREFIX)?.[0] ?? SUBSCRIPTION_DIRECT_MODEL_PREFIXES.find(prefix => model.startsWith(prefix)),
+    model.match(ORG_BYOK_PREFIX)?.[0] ?? SUBSCRIPTION_DIRECT_MODEL_PREFIXES.find(prefix => model.startsWith(prefix)),
     model.match(/#billing=(?:api|subscription)$/)?.[0],
   ]);
 }

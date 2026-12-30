@@ -180,6 +180,20 @@ it('reuses the persistent crypto engine for uploads and only marks broken on eng
   expect(fake.release).toHaveBeenLastCalledWith(true);
 });
 
+it('forwards upload byte progress from the native media writer', async () => {
+  fake.peer = { certificate: { transportKey: 'K'.repeat(43) } };
+  const progress = vi.fn();
+  fake.upload.mockImplementationOnce(async (
+    _api: unknown, _engine: unknown, _recipient: string, _key: string, _size: number,
+    _read: unknown, options: { onProgress?: (loaded: number, total: number) => void },
+  ) => {
+    options.onProgress?.(1, 3);
+    return { id: '33333333-3333-4333-8333-333333333333', sha256: 'b'.repeat(64), headerSha256: 'c'.repeat(64) };
+  });
+  await uploadMobileAgentNetMedia('peer-1', 3, 'image/png', async () => new Uint8Array([1, 2, 3]), { onProgress: progress });
+  expect(progress).toHaveBeenCalledExactlyOnceWith(1, 3);
+});
+
 it('refreshes to a renewed matching-scope identity before acquiring a cache-miss lease and rejects mismatched root keys', async () => {
   fake.allowStaging = true;
   const imageKey = buildAgentNetMediaKey({

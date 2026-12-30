@@ -12,6 +12,7 @@ export const IM_COLD_SETTING_READS = [
   'maker:group-bot-settings:get',
   'maker:group-bot-settings:list',
   'maker:im-chat-settings:list',
+  'maker:im-existing-tasks:list',
 ] as const;
 
 export const IM_COLD_SETTING_WRITES = [
@@ -34,6 +35,7 @@ export const IM_COLD_SETTING_WRITES = [
   'maker:group-bot-settings:resume-guests',
   'maker:im-chat-settings:set',
   'maker:im-chat-settings:resume-members',
+  'maker:im-existing-tasks:follow-default',
 ] as const;
 
 export const IM_SETTING_MIGRATING = 'IM_SETTING_MIGRATING';

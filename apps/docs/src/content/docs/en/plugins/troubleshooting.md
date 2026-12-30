@@ -14,5 +14,6 @@ First check whether you installed a Cindy plugin, an engine-native plugin or a S
 1. Note the engine, execution device and working directory of the original task. Check installation and enablement in that environment.
 2. After changing a native extension or Skill, open a new task in the same folder with the same engine and try its command again.
 3. If it still fails, record the extension name, install source, expected command, actual message and the result from the new task.
+If a Cindy plugin shows **Enabled but currently unavailable** after an update or a disable attempt, quit and restart Cindy before trying again.
 
 [Native plugin and Skill troubleshooting guide (Chinese)](https://github.com/makecindy/cindy/blob/main/docs/native-plugins-troubleshooting.md)

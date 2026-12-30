@@ -52,7 +52,7 @@ export interface UseGroupAttachmentDropOptions {
   attachmentsCount: number;
   getAttachmentsCount?: () => number;
   addFiles: (files: readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void> | void;
-  onBeforeAttach?: () => void;
+  clearRejections?: () => void;
 }
 
 export interface UseGroupAttachmentDropReturn {
@@ -60,6 +60,7 @@ export interface UseGroupAttachmentDropReturn {
   dropHandlers: GroupAttachmentDropHandlers;
   dropRejections: AttachmentRejection[];
   dismissDropRejection: (id: string) => void;
+  clearDropRejections: () => void;
 }
 
 const pendingDropSlotsByScope = new Map<string, number>();
@@ -118,7 +119,7 @@ export function useGroupAttachmentDrop({
   attachmentsCount,
   getAttachmentsCount,
   addFiles,
-  onBeforeAttach,
+  clearRejections,
 }: UseGroupAttachmentDropOptions): UseGroupAttachmentDropReturn {
   const { t } = useTranslation();
   const [dragOver, setDragOver] = useState(false);
@@ -131,7 +132,7 @@ export function useGroupAttachmentDrop({
   const attachmentsCountRef = useRef(attachmentsCount);
   const getAttachmentsCountRef = useRef(getAttachmentsCount);
   const addFilesRef = useRef(addFiles);
-  const onBeforeAttachRef = useRef(onBeforeAttach);
+  const clearRejectionsRef = useRef(clearRejections);
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
@@ -144,7 +145,7 @@ export function useGroupAttachmentDrop({
   attachmentsCountRef.current = attachmentsCount;
   getAttachmentsCountRef.current = getAttachmentsCount;
   addFilesRef.current = addFiles;
-  onBeforeAttachRef.current = onBeforeAttach;
+  clearRejectionsRef.current = clearRejections;
 
   const resetDrag = useCallback(() => {
     dragCounterRef.current = 0;
@@ -187,6 +188,10 @@ export function useGroupAttachmentDrop({
 
   const dismissDropRejection = useCallback((id: string) => {
     setDropRejections((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const clearDropRejections = useCallback(() => {
+    setDropRejections([]);
   }, []);
 
   const onDragEnter: DragEventHandler<HTMLElement> = useCallback((event) => {
@@ -235,6 +240,7 @@ export function useGroupAttachmentDrop({
       && isDataOwnerGenerationCurrent(dropOwner)
       && isDraftDiscardTokenCurrent(dropDraftToken);
 
+    clearRejectionsRef.current?.();
     const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
     if (ghostMediaUri) {
       setDropRejections([]);
@@ -248,13 +254,12 @@ export function useGroupAttachmentDrop({
         ]);
         return;
       }
-      runWithReservedDropSlots(pendingScopeKey, 1, (onBeforeCommit) => {
-        onBeforeAttachRef.current?.();
-        return attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, {
+      runWithReservedDropSlots(pendingScopeKey, 1, (onBeforeCommit) =>
+        attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, {
           isCurrent,
           onBeforeCommit,
-        });
-      });
+        }),
+      );
       return;
     }
 
@@ -310,9 +315,6 @@ export function useGroupAttachmentDrop({
     };
 
     const dropped = getDroppedFileItems(event.dataTransfer);
-    if (dropped.files.length > 0 || dropped.unclassified.length > 0) {
-      onBeforeAttachRef.current?.();
-    }
     attach(dropped);
     if (dropped.unclassified.length > 0) {
       const classifyPath = window.electronAPI?.localDb?.sessionShare?.classifyPath;
@@ -337,5 +339,6 @@ export function useGroupAttachmentDrop({
     },
     dropRejections,
     dismissDropRejection,
+    clearDropRejections,
   };
 }
