@@ -12,6 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/feishu/voice.ts"
+  - "packages/lizi-im/src/feishu/wsClient.ts"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
@@ -37,6 +39,16 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ## 在飞书私聊中分开讨论多个问题
 
 在飞书 / Lark 连接的回复设置中打开「私聊话题」。在私聊主界面分别发送两个问题，机器人会在各自的话题下回复。要继续追问，请在对应话题里回复。此开关默认关闭，不影响群聊。
+
+## 如何在飞书或 Lark 私聊中发送语音？
+
+先绑定机器人。在运行 Cindy 桌面端的电脑上，准备一个装有 `faster-whisper` 的 Python 环境和包含分词器的本地 CTranslate2 Whisper 模型。启动 Cindy 前设置以下环境变量：
+
+- 将 `CINDY_FEISHU_VOICE_ENABLED` 设为 `1`。
+- 将 `CINDY_FEISHU_VOICE_PYTHON` 设为该环境中 Python 可执行文件的绝对路径。
+- 将 `CINDY_FEISHU_VOICE_MODEL` 设为本地模型目录的绝对路径。
+
+在私聊中直接录音发送。Cindy 在本机转写语音，沿用原对话处理文字。识别失败时，请重发不超过 60 秒、大小在 2 MiB 以内的清晰语音，或改发文字。控制命令请用文字发送，审批请用原有按钮。要关闭转写，移除启用变量并重启 Cindy。
 
 ## 给自建飞书 / Lark 机器人开通卡片
 

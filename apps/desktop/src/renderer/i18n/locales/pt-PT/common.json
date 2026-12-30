@@ -18865,6 +18865,8 @@
           "stopIdle": "🤷 Não há nada em execução neste momento, por isso `!stop` não teve nada para parar. Quando houver algo para parar, é só chamar~",
           "scheduledTaskHeader": "🤖 Automatização",
           "scheduledTaskHeaderNamed": "🤖 Automatização “{{name}}”",
+          "voiceFailed": "Não foi possível transcrever o áudio. Envie até 60 segundos de voz clara ou escreva a mensagem.",
+          "voiceCommand": "Escreva os comandos de controlo.",
           "unsupportedOnly": "🙏 Não é possível processar esta mensagem:\n{{items}}\n\nFormatos suportados: texto, imagens (jpg/png/gif/webp), PDF e ficheiros de texto de código ou configuração.",
           "unsupportedNotice": "ℹ️ Não é possível processar o seguinte, por isso ficou de parte:\n{{items}}\n\nO resto foi recebido e já está a ser tratado~",
           "companionUnavailable": "⏸ O amigo não pode receber mensagens neste momento: {{reason}}",

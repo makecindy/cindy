@@ -18605,6 +18605,8 @@
           "stopIdle": "🤷 Tidak ada yang sedang berjalan, jadi `!stop` tidak menghentikan apa pun. Panggil lagi kalau ada yang perlu dihentikan~",
           "scheduledTaskHeader": "🤖 Otomasi",
           "scheduledTaskHeaderNamed": "🤖 Otomasi “{{name}}”",
+          "voiceFailed": "Pesan suara gagal ditranskripsikan. Kirim suara yang jelas hingga 60 detik atau ketik pesan.",
+          "voiceCommand": "Ketik perintah kontrol sebagai teks.",
           "unsupportedOnly": "🙏 Pesan ini tidak bisa diproses:\n{{items}}\n\nYang bisa diproses: teks, gambar (jpg/png/gif/webp), PDF, serta berkas teks seperti kode dan konfigurasi.",
           "unsupportedNotice": "ℹ️ Bagian berikut tidak bisa diproses, jadi disisihkan dulu:\n{{items}}\n\nSisanya sudah diterima — sedang diproses~",
           "companionUnavailable": "⏸ Rekan belum bisa menerima pesan sekarang: {{reason}}",

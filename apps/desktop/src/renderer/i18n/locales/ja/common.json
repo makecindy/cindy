@@ -18534,6 +18534,8 @@
           "stopIdle": "🤷 いま実行中の処理はないので、`!stop` は空振りでした。止めたいものがあるときにまた呼んでください〜",
           "scheduledTaskHeader": "🤖 自動化",
           "scheduledTaskHeaderNamed": "🤖 自動化「{{name}}」",
+          "voiceFailed": "音声を認識できませんでした。60 秒以内の明瞭な音声を再送するか、文字で入力してください。",
+          "voiceCommand": "操作コマンドは文字で入力してください。",
           "unsupportedOnly": "🙏 このメッセージは受け取れませんでした:\n{{items}}\n\n対応しているのは、テキスト、画像（jpg/png/gif/webp）、PDF、コードや設定ファイルなどのテキストファイルです。",
           "unsupportedNotice": "ℹ️ 以下の内容は処理できないため、いったん除外しました:\n{{items}}\n\nほかの部分は受け取りました。処理中です〜",
           "companionUnavailable": "⏸ 仲間はいまメッセージを受け付けられません: {{reason}}",

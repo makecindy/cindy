@@ -18534,6 +18534,8 @@
           "stopIdle": "🤷 지금 실행 중인 작업이 없어서 `!stop`이 헛걸음했어요. 멈출 게 생기면 다시 불러 주세요~",
           "scheduledTaskHeader": "🤖 자동화",
           "scheduledTaskHeaderNamed": "🤖 자동화 “{{name}}”",
+          "voiceFailed": "음성을 인식하지 못했습니다. 60초 이내의 또렷한 음성을 다시 보내거나 글로 입력해 주세요.",
+          "voiceCommand": "제어 명령은 문자로 입력해 주세요.",
           "unsupportedOnly": "🙏 이 메시지는 처리할 수 없어요:\n{{items}}\n\n처리할 수 있는 것: 텍스트, 이미지(jpg/png/gif/webp), PDF, 코드·설정 등 텍스트 파일.",
           "unsupportedNotice": "ℹ️ 아래 내용은 처리할 수 없어서 일단 제외했어요:\n{{items}}\n\n나머지는 잘 받았어요. 처리하는 중이에요~",
           "companionUnavailable": "⏸ 동반자가 지금은 메시지를 받을 수 없어요: {{reason}}",

@@ -5,6 +5,7 @@ import { routePersonalImCall } from './clientImControl.js';
 import path from 'node:path';
 import { botProfiles } from '../localDb/schema';
 import { eq } from 'drizzle-orm';
+import { createFeishuVoiceTranscriber } from './feishu/voice';
 import { personalFeishuReply } from './shared/botImConnectionStore';
 import { app, ipcMain, BrowserWindow, net, shell } from 'electron';
 import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
@@ -126,6 +127,7 @@ export async function getJson(
 }
 
 const host: IMHost = {
+  transcribeFeishuVoice: createFeishuVoiceTranscriber(process.env),
   accountScope: imHostAccountScope,
   paths: {
     feishuMediaDir: path.join(app.getPath('userData'), 'cc-agent', 'feishu-media'),

@@ -18534,6 +18534,8 @@
           "stopIdle": "🤷 今無方行之事，`!stop` 落空矣。待有事須止，再喚吾~",
           "scheduledTaskHeader": "🤖 自運",
           "scheduledTaskHeaderNamed": "🤖 自運「{{name}}」",
+          "voiceFailed": "語音未辨，請重錄清晰之聲，限六十秒，或書之。",
+          "voiceCommand": "控制之令，請書之。",
           "unsupportedOnly": "🙏 此訊吾不能納：\n{{items}}\n\n吾所能納者：文字、圖（jpg/png/gif/webp）、PDF、程式碼與設定類文字檔。",
           "unsupportedNotice": "ℹ️ 下列諸物吾不能納，暫置之：\n{{items}}\n\n餘者已收，方理之~",
           "companionUnavailable": "⏸ 同伴今不能受訊：{{reason}}",

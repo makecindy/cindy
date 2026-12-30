@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFeishuSdk } from '../sdk.js';
 
+import { Readable } from 'node:stream';
+import { getScope } from '../moduleScope.js';
+import type { IMHost } from '../../types.js';
 import { feishuEvents } from '../events.js';
 import type { IMMessageEvent } from '../../types.js';
 
@@ -12,7 +15,7 @@ const mocks = {
   close: vi.fn(),
   bindClient: vi.fn(),
   unbindClient: vi.fn(),
-  getBoundClient: vi.fn(() => null),
+  getBoundClient: vi.fn<() => unknown>(() => null),
   sendText: vi.fn(async () => ({ messageId: 'om_sent' })),
   replyText: vi.fn(async () => ({ messageId: 'om_reply' })),
   openThread: vi.fn<() => Promise<{ messageId: string; threadId: string } | null>>(async () => ({
@@ -147,12 +150,15 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.getBoundClient.mockReset();
+  getScope().host = { transcribeFeishuVoice: vi.fn() } as unknown as IMHost;
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
 });
 
 afterEach(async () => {
+  getScope().host = null;
   await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
   feishuEvents.removeAllListeners('message');
 });
@@ -171,6 +177,81 @@ afterAll(() => {
 });
 
 describe('feishu inbound message dedupe', () => {
+  function audio(id: string, sender = OWNER, chat = 'p2p', duration = 5000) {
+    return mocks.eventHandlers['im.message.receive_v1']({
+      sender: { sender_id: { open_id: sender }, sender_type: 'user' },
+      message: {
+        message_id: id, chat_id: 'oc_dm', chat_type: chat, message_type: 'audio',
+        content: JSON.stringify({ file_key: 'file_v3_test', duration }),
+        mentions: [{ key: '@_user_1', id: { open_id: BOT } }],
+      },
+    });
+  }
+
+  it('preserves unsupported audio without a host transcriber', async () => {
+    const events = collectMessages();
+    getScope().host = null;
+    await connect();
+    mocks.getBoundClient.mockClear();
+    await audio('om_disabled');
+    expect(events[0].feishuVoice).toBeUndefined();
+    expect(events[0].unsupported).toEqual([{ type: 'audio', label: '语音消息' }]);
+    expect(mocks.getBoundClient).not.toHaveBeenCalled();
+  });
+
+  it('delivers a bound DM voice once with the same routing as text', async () => {
+    const events = collectMessages();
+    await connect();
+    const get = vi.fn(async () => ({ getReadableStream: () => Readable.from([Buffer.from('audio')]) }));
+    mocks.getBoundClient.mockReturnValue({ im: { v1: { messageResource: { get } } } });
+    await Promise.all([audio('om_voice'), audio('om_voice')]);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ senderId: OWNER, contextId: credentials.appId, chatId: 'oc_dm',
+      messageId: 'om_voice', text: '', attachments: [], unsupported: [] });
+    expect(mocks.tryClaimOwner).not.toHaveBeenCalled();
+    expect(events[0].feishuVoice?.current()).toBe(true);
+    expect(await events[0].feishuVoice?.read()).toEqual(Buffer.from('audio'));
+    expect(get).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_voice', file_key: 'file_v3_test' }, params: { type: 'file' },
+    });
+    await mocks.eventHandlers['im.message.receive_v1'](p2pMessage('继续', 'om_continue'));
+    expect(events[1]).toMatchObject({ senderId: OWNER, contextId: credentials.appId, chatId: 'oc_dm', text: '继续' });
+    expect(events[1].feishuVoice).toBeUndefined();
+    await wsClient.stop({ announceOffline: false, reason: 'test' });
+    expect(events[0].feishuVoice?.current()).toBe(false);
+  });
+
+  it('never binds through voice or downloads group or stranger audio', async () => {
+    const events = collectMessages();
+    await connect();
+    mocks.getBoundClient.mockClear();
+    await audio('om_stranger', 'ou_other');
+    mocks.checkOwner.mockReturnValue(false);
+    mocks.firstAllowed.mockReturnValue(null);
+    await audio('om_unbound');
+    expect(events).toHaveLength(0);
+    expect(mocks.tryClaimOwner).not.toHaveBeenCalled();
+    mocks.checkOwner.mockReturnValue(true);
+    mocks.firstAllowed.mockReturnValue(OWNER);
+    await audio('om_group', OWNER, 'group');
+    expect(events.every(e => !e.feishuVoice)).toBe(true);
+    expect(mocks.getBoundClient).not.toHaveBeenCalled();
+  });
+
+  it('rejects excess duration before download and stops an oversized stream', async () => {
+    const events = collectMessages();
+    await connect();
+    const stream = Readable.from([Buffer.alloc(2 * 1024 * 1024), Buffer.alloc(1)]);
+    const get = vi.fn(async () => ({ getReadableStream: () => stream }));
+    mocks.getBoundClient.mockReturnValue({ im: { v1: { messageResource: { get } } } });
+    await audio('om_long', OWNER, 'p2p', 60001);
+    await expect(events[0].feishuVoice!.read()).rejects.toThrow();
+    expect(get).not.toHaveBeenCalled();
+    await audio('om_large');
+    await expect(events[1].feishuVoice!.read()).rejects.toThrow();
+    expect(stream.destroyed).toBe(true);
+  });
+
   it('同一个 message_id 重推 ⇒ 只处理一次', async () => {
     const events = collectMessages();
     await connect();

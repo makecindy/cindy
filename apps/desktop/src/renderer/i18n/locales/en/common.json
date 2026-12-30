@@ -18658,6 +18658,8 @@
           "stopIdle": "🤷 Nothing is running right now, so `!stop` had nothing to stop. Call me when there's something to halt~",
           "scheduledTaskHeader": "🤖 Automation",
           "scheduledTaskHeaderNamed": "🤖 Automation “{{name}}”",
+          "voiceFailed": "Could not transcribe this voice message. Send up to 60 seconds of clear speech or type your message.",
+          "voiceCommand": "Type control commands instead of speaking them.",
           "unsupportedOnly": "🙏 I can't take in this message:\n{{items}}\n\nWhat I can handle: text, images (jpg/png/gif/webp), PDFs, and code or config text files.",
           "unsupportedNotice": "ℹ️ I can't handle the following, so I've set it aside:\n{{items}}\n\nGot the rest — working on it~",
           "companionUnavailable": "⏸ Your buddy can't take messages right now: {{reason}}",

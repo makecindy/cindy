@@ -7,6 +7,7 @@ import { feishuEvents } from './events.js';
 import * as outbound from './outbound.js';
 import * as ownerGuard from './ownerGuard.js';
 import * as storage from './storage.js';
+import { downloadFeishuVoice } from './voice.js';
 import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
@@ -935,6 +936,7 @@ async function processClaimedMessage(
   const incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
+  const voice = !isGroup && msgType === 'audio' ? getScope().host?.transcribeFeishuVoice : undefined;
   let commitUnpairedFlat: (() => boolean) | undefined;
   let abandonUnpairedFlat: (() => void) | undefined;
   let commitTopic: (() => boolean) | undefined;
@@ -975,7 +977,7 @@ async function processClaimedMessage(
       abandonTopic = paired.abandonTopic;
     }
   } else {
-    if (ownerGuard.tryClaimOwner(senderOpenId)) {
+    if (!voice && ownerGuard.tryClaimOwner(senderOpenId)) {
       log.info(`[feishu/wsClient] TOFU: claimed owner ...${senderOpenId.slice(-8)}`);
       emitRendererStatus();
       try {
@@ -1003,7 +1005,7 @@ async function processClaimedMessage(
     }
   }
 
-  const parsed = parseIncoming(msgType, rawContent);
+  const parsed = voice ? { text: '', attachments: [], unsupported: [] } : parseIncoming(msgType, rawContent);
   const senderIsOwner = ownerGuard.check(senderOpenId);
   if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
     abandonUnpairedFlat?.();
@@ -1044,7 +1046,7 @@ async function processClaimedMessage(
     unsupported = [...unsupported, { type: 'interactive', label: '卡片消息' }];
   }
 
-  if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
+  if (!voice && !text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
     return;
@@ -1110,6 +1112,11 @@ async function processClaimedMessage(
     channelName: 'feishu',
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
+    ...(voice ? { feishuVoice: {
+      transcribe: voice,
+      current: () => isActiveConnection(generation, botAppId) && ownerGuard.check(senderOpenId),
+      read: () => downloadFeishuVoice(outbound.getBoundClient(), messageId, rawContent),
+    } } : {}),
     ...(!isGroup && data.message?.thread_id && data.message?.root_id
       ? { scopeKey: ['feishu-topic', data.message.root_id, data.message.thread_id, chatId].join(':'),
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,

@@ -24,6 +24,18 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 - If you entered the **App ID / App Secret** yourself (cloud accounts), send the bot any private message once — the first person to DM the bot becomes the **Owner**; until then the card shows "Waiting for first private-message bind".
 - The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer. Binding the same bot again as a different account hands the Owner over to that account.
 
+**Optional offline voice messages for a local desktop bot**
+
+After binding, you can send a native Feishu or Lark voice message in the same private chat. Cindy transcribes it locally and sends the text through the usual conversation. Use text for control commands and the original buttons for approvals. Group voice messages and uploaded audio files are unchanged.
+
+To enable this on the computer running the bot, install `faster-whisper` in a dedicated Python environment and prepare a local CTranslate2 Whisper model directory including `model.bin`, `config.json` and `tokenizer.json`. Choose a multilingual model for non-English speech. Set all three environment variables before starting Cindy Desktop:
+
+- `CINDY_FEISHU_VOICE_ENABLED` — set to `1`.
+- `CINDY_FEISHU_VOICE_PYTHON` — absolute path to that environment’s Python executable.
+- `CINDY_FEISHU_VOICE_MODEL` — absolute path to the local model directory.
+
+The setting applies to bots running in this desktop process. Unset the enable flag and restart to disable it. Cindy reads Ogg Opus messages up to 60 seconds and 2 MiB, waits up to 15 seconds for the download and allows 60 seconds for recognition. The audio stays in memory and goes to the local Python process. The transcript follows the same model and history settings as typed text.
+
 **Choosing who replies**
 
 - Under **When messages arrive** (收到消息后), choose **Start new sessions** (开新任务) for Cindy or hand the bot to a buddy. Wait for queued messages and running sessions to finish before switching.

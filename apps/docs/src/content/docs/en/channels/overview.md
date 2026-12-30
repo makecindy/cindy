@@ -12,6 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/feishu/voice.ts"
+  - "packages/lizi-im/src/feishu/wsClient.ts"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
@@ -37,6 +39,16 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 ## Keep direct messages in separate threads
 
 In the reply settings for your Feishu or Lark connection, turn on **Direct message threads**. Send a new message in the main chat to start a separate conversation. Reply inside a thread to continue it. This setting is off by default and does not affect groups.
+
+## How do I send a voice message in a Feishu or Lark DM?
+
+Bind your bot first. On the computer that runs Cindy Desktop, install `faster-whisper` in a Python environment and prepare a local CTranslate2 Whisper model with its tokenizer. Set these environment variables before starting Cindy:
+
+- Set `CINDY_FEISHU_VOICE_ENABLED` to `1`.
+- Set `CINDY_FEISHU_VOICE_PYTHON` to the absolute path of the Python executable in that environment.
+- Set `CINDY_FEISHU_VOICE_MODEL` to the absolute path of the model directory.
+
+Record a voice message in the private chat. Cindy transcribes it locally, then processes the text in the same conversation. If recognition fails, try a clear recording of up to 60 seconds and 2 MiB, or type your message. Use text for commands and the usual buttons for approvals. To disable transcription, unset the enable flag and restart Cindy.
 
 ## Enable cards for a custom Feishu or Lark bot
 

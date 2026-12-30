@@ -18534,6 +18534,8 @@
           "stopIdle": "🤷 現在沒有正在跑的任務，`!stop` 撲了個空。等有工作要停的時候再叫我~",
           "scheduledTaskHeader": "🤖 自動化",
           "scheduledTaskHeaderNamed": "🤖 自動化「{{name}}」",
+          "voiceFailed": "語音辨識失敗，請重新傳送 60 秒以內的清晰語音，或改傳文字。",
+          "voiceCommand": "請用文字傳送控制指令。",
           "unsupportedOnly": "🙏 這則訊息我吞不下：\n{{items}}\n\n我能消化的：文字、圖片（jpg/png/gif/webp）、PDF、程式碼與設定類文字檔案。",
           "unsupportedNotice": "ℹ️ 以下內容我消化不了，先放一邊了：\n{{items}}\n\n其他部分收到囉，正在處理~",
           "companionUnavailable": "⏸ 夥伴現在無法接收訊息：{{reason}}",

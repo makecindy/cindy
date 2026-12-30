@@ -18865,6 +18865,8 @@
           "stopIdle": "🤷 Ahora no hay nada en marcha, así que `!stop` no tuvo nada que detener. Llámame cuando haya algo que parar~",
           "scheduledTaskHeader": "🤖 Automatización",
           "scheduledTaskHeaderNamed": "🤖 Automatización “{{name}}”",
+          "voiceFailed": "No se pudo transcribir el audio. Envía hasta 60 segundos de voz clara o escribe el mensaje.",
+          "voiceCommand": "Escribe los comandos de control.",
           "unsupportedOnly": "🙏 No puedo procesar este mensaje:\n{{items}}\n\nLo que sí puedo procesar: texto, imágenes (jpg/png/gif/webp), PDF y archivos de texto de código o configuración.",
           "unsupportedNotice": "ℹ️ No puedo procesar lo siguiente, así que lo dejo aparte:\n{{items}}\n\nEl resto lo he recibido y ya estoy en ello~",
           "companionUnavailable": "⏸ Tu amigo no puede recibir mensajes ahora mismo: {{reason}}",

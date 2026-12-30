@@ -7,6 +7,8 @@ export type IMSecretReadResult =
   | { kind: 'error' };
 
 export interface IMHost {
+  transcribeFeishuVoice?(audio: Buffer): Promise<string>;
+
   secrets: {
     write(name: string, plaintext: string): boolean;
     read(name: string): string | null;
@@ -114,6 +116,11 @@ export interface IMUnsupportedEntry {
 }
 
 export interface IMMessageEvent {
+  feishuVoice?: {
+    current(): boolean;
+    read(): Promise<Buffer>;
+    transcribe(audio: Buffer): Promise<string>;
+  };
   assertCurrent?(): void;
   delivery?: {
     isCancelled?(): boolean;

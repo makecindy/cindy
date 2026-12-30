@@ -18865,6 +18865,8 @@
           "stopIdle": "🤷 Rien n'est en cours pour le moment : `!stop` n'avait rien à arrêter. Appelez-moi quand il y aura quelque chose à stopper~",
           "scheduledTaskHeader": "🤖 Automatisation",
           "scheduledTaskHeaderNamed": "🤖 Automatisation « {{name}} »",
+          "voiceFailed": "Transcription impossible. Envoyez un message vocal clair de 60 secondes maximum ou écrivez votre message.",
+          "voiceCommand": "Saisissez les commandes de contrôle par écrit.",
           "unsupportedOnly": "🙏 Je ne peux pas traiter ce message :\n{{items}}\n\nCe que je sais traiter : texte, images (jpg/png/gif/webp), PDF et fichiers texte de code ou de configuration.",
           "unsupportedNotice": "ℹ️ Je ne peux pas traiter les éléments suivants, je les mets de côté :\n{{items}}\n\nLe reste est bien reçu, je m'en occupe~",
           "companionUnavailable": "⏸ Votre ami ne peut pas recevoir de messages pour le moment : {{reason}}",

@@ -18659,6 +18659,8 @@
           "stopIdle": "🤷 Gerade läuft nichts, `!stop` ging also ins Leere. Ruf mich, wenn es etwas zu stoppen gibt~",
           "scheduledTaskHeader": "🤖 Automatisierung",
           "scheduledTaskHeaderNamed": "🤖 Automatisierung „{{name}}“",
+          "voiceFailed": "Sprachnachricht nicht erkannt. Sende bis zu 60 Sekunden klare Sprache oder schreibe eine Nachricht.",
+          "voiceCommand": "Bitte gib Steuerbefehle als Text ein.",
           "unsupportedOnly": "🙏 Mit dieser Nachricht kann ich nichts anfangen:\n{{items}}\n\nDas kann ich verarbeiten: Text, Bilder (jpg/png/gif/webp), PDFs sowie Code- und Konfigurationsdateien im Textformat.",
           "unsupportedNotice": "ℹ️ Folgendes kann ich nicht verarbeiten und lasse es erst mal beiseite:\n{{items}}\n\nDen Rest habe ich – ich bin dran~",
           "companionUnavailable": "⏸ Dein Freund kann gerade keine Nachrichten annehmen: {{reason}}",

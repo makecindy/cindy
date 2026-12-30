@@ -18534,6 +18534,8 @@
           "stopIdle": "🤷 现在没有正在跑的任务，`!stop` 落了个空。等有活儿要停的时候再喊我~",
           "scheduledTaskHeader": "🤖 自动化",
           "scheduledTaskHeaderNamed": "🤖 自动化「{{name}}」",
+          "voiceFailed": "语音识别失败，请重发 60 秒以内的清晰语音，或发送文字。",
+          "voiceCommand": "请用文字发送控制命令。",
           "unsupportedOnly": "🙏 这条消息我吞不下：\n{{items}}\n\n我能消化的：文本、图片（jpg/png/gif/webp）、PDF、代码与配置类文本文件。",
           "unsupportedNotice": "ℹ️ 以下内容我消化不了，先丢一边了：\n{{items}}\n\n其它部分收到啦，正在处理~",
           "companionUnavailable": "⏸ 伙伴现在接不了消息：{{reason}}",

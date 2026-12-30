@@ -8,12 +8,14 @@ import { receivedHistoryScope, recordReceivedImageMessage } from './receivedImag
 import { createLogger } from '../../logger';
 import {
   captureImAccountGeneration,
+  isImAccountGenerationCurrent,
   isImAccountScopeClosedError,
   runInImAccountGeneration,
   type ImAccountGeneration,
 } from '../accountBoundary';
 
 import { exitControl, getDirectPicker, getControlScope, isInControl } from './controlState';
+import { imText } from './imText';
 import { isCommandAuthorized, isStopCommand } from './controlCommands';
 import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
@@ -299,6 +301,27 @@ export function createMessageHandler(
     };
 
     if (channel === 'imessage' && event.ambient === true && adapter.ambientTurnGate && await skipAmbient()) return;
+
+    if (event.feishuVoice) {
+      const voice = event.feishuVoice;
+      const current = () => isImAccountGenerationCurrent(accountGeneration) && voice.current();
+      if (channel !== 'feishu' || event.speaker || !current()) return;
+      let text: string;
+      try {
+        const audio = await voice.read();
+        if (!current()) return;
+        text = (await voice.transcribe(audio)).trim();
+      } catch {
+        if (current()) await im.sendText(event.senderId, imText('imBot.text.feishu.agent.voiceFailed'), { threadTs: event.scopeKey });
+        return;
+      }
+      if (!current()) return;
+      if (/^[!！/／]/.test(text)) {
+        await im.sendText(event.senderId, imText('imBot.text.feishu.agent.voiceCommand'), { threadTs: event.scopeKey });
+        return;
+      }
+      event = { ...event, text };
+    }
 
     const hasContent = event.text.length > 0 || event.attachments.length > 0
       || event.unsupported.some(entry => entry.retrievable);
@@ -613,7 +636,7 @@ export function createMessageHandler(
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = findImQuestionReply(im, event, () => {
+      const answer = !event.feishuVoice && findImQuestionReply(im, event, () => {
         const policyAuthority = adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority;
         if (policyAuthority) return policyAuthority;
         const scope = adapter.channelToolScopeFor?.(event);
