@@ -1,7 +1,7 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
-import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
+import { pendingSessionInterruptionKind, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   APP_EXIT_INTERRUPTED_REASON,
@@ -77,10 +77,11 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
   const tail = findErrorTailMessage(input.messages);
   if (tail && !input.hiddenErrorClientIds.has(tail.clientId)) {
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
+    const isPolicyRefusal = tail.reason === ACP_POLICY_REFUSAL_REASON;
     const isSafetyRefusal = isProviderSafetyRefusalError(tail.text, tail.reason ?? undefined);
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
     const retryable = tail.reason === ACP_ACTION_REQUIRED_REASON
-      || (!isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
+      || (!isPolicyRefusal && !isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,
@@ -106,7 +107,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
 
   if (!input.sessionMetadataSyncedForConnection) return null;
   if (input.interruptAcked || !input.session) return null;
-  return hasPendingSessionInterruption(input.session) ? { kind: 'interrupted' } : null;
+  return pendingSessionInterruptionKind(input.session) === 'interrupted' ? { kind: 'interrupted' } : null;
 }
 
 interface ErrorTailMessage {

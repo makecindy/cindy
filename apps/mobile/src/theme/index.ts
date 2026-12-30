@@ -12,6 +12,7 @@ export {
   palettes,
   radius,
   spacing,
+  teammateAvatarBadgeText,
   textStyles,
   typeScale,
   type ThemeColors,

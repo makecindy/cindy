@@ -51,7 +51,8 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-import { invalidateLiveIngressForDataOwnerBoundary, makerChatStore } from '@/lib/makerChatStore';
+import { getRemoteHistoryView, invalidateLiveIngressForDataOwnerBoundary, makerChatStore } from '@/lib/makerChatStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import {
@@ -59,6 +60,7 @@ import {
   restoreSessionAutomaticHistoryLoadAttempts,
   saveSessionScroll,
   clearSessionScroll,
+  sessionScrollKey,
   updateRenderWindowFloor,
   clearRenderWindowFloor,
   readSessionScroll,
@@ -187,6 +189,7 @@ describe('makerChatStore active view tracking', () => {
       makerChatStore.purgeSession(sessionId);
       clearSessionScroll(sessionId);
     }
+    remoteProjectsStore.clear();
     makerChatStore.__teardownGlobalListeners();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -2202,5 +2205,244 @@ describe('makerChatStore active view tracking', () => {
       'tool-heavy-write-4',
     );
     expect((hydrated.toolUse?.toolInput as { content?: string })?.content).toBe(hugeBody);
+  });
+
+  it('counts tool inputs toward the warm-reading character budget so oversized tool-heavy left sessions trim', async () => {
+    const id = sid('warm-reading-tool-budget');
+    const hugeToolBody = 'T'.repeat(200_000);
+    const rows: Message[] = [];
+    for (let i = 0; i < 175; i += 1) {
+      rows.push(
+        dbToolUseMessage(
+          id,
+          `write-${i}`,
+          'Write',
+          { file_path: `/repo/src/file-${i}.ts`, content: hugeToolBody },
+          new Date(BASE_TIME.getTime() + i * 2000).toISOString(),
+        ),
+        dbToolResultMessage(
+          id,
+          `write-res-${i}`,
+          `tool-write-${i}`,
+          'ok',
+          new Date(BASE_TIME.getTime() + i * 2000 + 500).toISOString(),
+        ),
+      );
+    }
+
+    const leave = enter(id);
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows);
+    makerChatStore.ensureInitialMessages(id);
+    await flushPromises(10);
+    expect(makerChatStore.getSnapshot(id).messages).toHaveLength(350);
+
+    saveSessionScroll(id, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-write-0',
+      messageClientId: 'client-write-0',
+      offset: 0,
+      isNearBottom: false,
+    });
+    try {
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 10_000, characters: 1 << 30 });
+      leave();
+      expect(makerChatStore.getSnapshot(id).messages).toHaveLength(200);
+    } finally {
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+    }
+  });
+
+  it('compacts multi-MB persisted tool inputs under TRIM_THRESHOLD for active remote sessions keyed by device', async () => {
+    const deviceId = 'remote-dev-compact';
+    const sessionId = sid('remote-char-budget-compact');
+    const remoteScrollKey = sessionScrollKey(sessionId, deviceId);
+    const hugeBody = 'R'.repeat(1_200_000);
+    const rows: Message[] = [
+      dbMessage(sessionId, 'u-0', 'start', BASE_TIME.toISOString(), 'user'),
+    ];
+    for (let i = 0; i < 8; i += 1) {
+      rows.push(
+        dbToolUseMessage(
+          sessionId,
+          `remote-write-${i}`,
+          'Write',
+          { file_path: `/repo/src/remote-${i}.ts`, content: hugeBody },
+          new Date(BASE_TIME.getTime() + 1000 + i * 20).toISOString(),
+        ),
+        dbToolResultMessage(
+          sessionId,
+          `remote-write-res-${i}`,
+          `tool-remote-write-${i}`,
+          'ok',
+          new Date(BASE_TIME.getTime() + 1010 + i * 20).toISOString(),
+        ),
+      );
+    }
+    for (let i = 0; i < 70; i += 1) {
+      rows.push(
+        dbMessage(
+          sessionId,
+          `remote-tail-${i}`,
+          `tail ${i}`,
+          new Date(BASE_TIME.getTime() + 5000 + i * 10).toISOString(),
+        ),
+      );
+    }
+
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Mac Remote', [{ id: sessionId } as never]);
+    const invoke = vi.fn(async (_dev: string, channel: string) => {
+      if (channel === 'local-db:messages:view') throw new Error('[UNSUPPORTED_CAPABILITY] unavailable');
+      if (channel === 'local-db:messages:list') return rows;
+      if (channel === 'local-db:sessions:get') {
+        return {
+          agentKind: 'cc',
+          remoteHostId: null,
+          sdkSessionId: null,
+          fastMode: false,
+          contextTokens: 0,
+          contextWindow: 0,
+          totalCostUsd: 0,
+        };
+      }
+      if (channel === 'maker:input:get-projection') {
+        return {
+          sessionId,
+          pendingQueue: [],
+          steeringQueueClientIds: [],
+          queuePaused: false,
+          queueExpanded: false,
+          queueInteractionLocks: [],
+          queueEditLocks: [],
+          queueAbortPending: false,
+          error: null,
+          recovery: null,
+          errorRetryText: null,
+        };
+      }
+      return [];
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        deviceLink: { invoke },
+      },
+    });
+
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(16);
+    expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThan(300);
+    expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeGreaterThan(60);
+
+    updateRenderWindowFloor(remoteScrollKey, 'client-remote-write-4', 'view-remote');
+    saveSessionScroll(remoteScrollKey, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-remote-tail-50',
+      offset: 0,
+      isNearBottom: true,
+    });
+    try {
+      vi.advanceTimersByTime(31_000);
+      const messages = makerChatStore.getSnapshot(sessionId).messages;
+      expect(messages.find((m) => m.clientId === 'client-remote-write-0')?.payloadCompacted).toBe(true);
+      expect(messages.find((m) => m.clientId === 'client-remote-write-4')?.payloadCompacted).not.toBe(true);
+    } finally {
+      clearRenderWindowFloor(remoteScrollKey, 'view-remote');
+      clearSessionScroll(remoteScrollKey);
+      leave();
+    }
+  });
+
+  it('releases remote history views and cancels pending mirror cache persistence timers on owner boundary and inactive purge', async () => {
+    const deviceId = 'remote-dev-hv';
+    const sessionA = sid('remote-hv-owner');
+    const sessionB = sid('remote-hv-inactive-purge');
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Mac Remote', [
+      { id: sessionA } as never,
+      { id: sessionB } as never,
+    ]);
+    const putMessages = vi.fn(async () => ({ ok: true, invalidation: 0 }));
+    const getMessages = vi.fn(async () => ({
+      messages: [],
+      historyView: null,
+      invalidation: 0,
+      ownerToken: 'owner-token',
+      accountCounter: 0,
+    }));
+    const pageFor = (sessionId: string) => ({
+      version: 1,
+      items: [
+        {
+          type: 'messages',
+          key: `msg-${sessionId}`,
+          messages: [dbMessage(sessionId, 'm1', 'hello remote', BASE_TIME.toISOString())],
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    });
+    const invoke = vi.fn(async (_dev: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:messages:view') return pageFor(String(args[0]));
+      if (channel === 'local-db:sessions:get') {
+        return {
+          agentKind: 'cc',
+          remoteHostId: null,
+          sdkSessionId: null,
+          fastMode: false,
+          contextTokens: 0,
+          contextWindow: 0,
+          totalCostUsd: 0,
+        };
+      }
+      if (channel === 'maker:input:get-projection') {
+        return {
+          sessionId: String(args[0]),
+          pendingQueue: [],
+          steeringQueueClientIds: [],
+          queuePaused: false,
+          queueExpanded: false,
+          queueInteractionLocks: [],
+          queueEditLocks: [],
+          queueAbortPending: false,
+          error: null,
+          recovery: null,
+          errorRetryText: null,
+        };
+      }
+      return undefined;
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        deviceLink: {
+          invoke,
+          mirrorCache: { getMessages, putMessages },
+        },
+      },
+    });
+
+    const leaveA = enter(sessionA);
+    makerChatStore.ensureInitialMessages(sessionA);
+    await flushPromises(16);
+    expect(getRemoteHistoryView(sessionA)).toBeDefined();
+
+    invalidateLiveIngressForDataOwnerBoundary();
+    expect(getRemoteHistoryView(sessionA)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(putMessages).not.toHaveBeenCalled();
+    leaveA();
+
+    const leaveB = enter(sessionB);
+    makerChatStore.ensureInitialMessages(sessionB);
+    await flushPromises(16);
+    const viewB = getRemoteHistoryView(sessionB);
+    expect(viewB).toBeDefined();
+    leaveB();
+    viewB!.applyPrefetchedSnapshot({
+      ...viewB!.getSnapshot(),
+      readReceipt: { run: 'bg-run', order: 1 },
+    });
+    makerChatStore.purgeSession(sessionB);
+    expect(getRemoteHistoryView(sessionB)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(putMessages).not.toHaveBeenCalled();
   });
 });

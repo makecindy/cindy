@@ -126,7 +126,8 @@ describe('CCAgentSessionView 接线不变式', () => {
       'remoteSessionUnavailable || isRemoteSessionWriteBlocked(session)',
     );
     expect(sidebarUpperSrc).toContain('isRemoteSessionWriteBlocked(session)');
-    expect(sidebarUpperSrc).toContain('selectedSessions.some(isRemoteSessionWriteBlocked)');
+    expect(sidebarUpperSrc).toContain('const statusWrites = candidates.filter(session => !discards.get(session))');
+    expect(sidebarUpperSrc).toContain('statusWrites.some(isRemoteSessionWriteBlocked)');
     expect(sessionItemSrc).toContain(
       "const remoteWritesBlocked = isSharedTaskPeer(session.deviceLinkDeviceId ?? '') || isRemoteSessionWriteBlocked(session)",
     );

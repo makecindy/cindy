@@ -527,6 +527,7 @@ export function SessionTaskLayout({ children }: {
       column={
         <SessionListDrawer
           currentSessionId={activeSessionId}
+          yieldsToBody={!!activeSessionId && activeSession?.source !== 'plugin-page'}
           currentDeviceId={activeDeviceId || undefined}
           currentBotId={companionHomeTarget?.botId ?? currentBotId}
           newSessionActionRef={newSessionActionRef}
