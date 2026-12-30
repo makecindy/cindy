@@ -1,0 +1,158 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import type { SharingVaultCodec } from '../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import {
+  createHostAgentNetPoolRevoker,
+  createHostAvailabilityRevocationSweep,
+} from '../agent/wave4/agentNetPoolRevokeCore.js';
+import type { createHostServerApi } from '../server-api.js';
+
+export interface HostAvailabilityRevocationDeviceLink {
+  state(): { status: string };
+  relay: { onChanged(listener: () => void): () => void };
+  agentNetSharingNode(): {
+    currentMember(): AgentNetClient | null;
+    onDelegationsChange(listener: (socket: unknown) => void): () => void;
+  } | null;
+  resolveAgentNetPoolMember(check: () => void): Promise<AgentNetClient | null>;
+}
+
+export interface HostAvailabilityRevocationPorts {
+  profile: string;
+  owner(): string | null | undefined;
+  deviceId(): string | null | undefined;
+  codec(): Pick<SharingVaultCodec, 'decrypt'> | null | undefined;
+  authApiBaseUrl(): string | null | undefined;
+  serverApi: ReturnType<typeof createHostServerApi>;
+  outboundFetch(input: Parameters<typeof fetch>[0], init: RequestInit, beforeDispatch: () => void): Promise<Response>;
+  disableShareAvailability(shareId: string): Promise<void>;
+  assertWritable(): void;
+  holdGeneration?(): number;
+  runScoped?<T>(work: () => Promise<T>): Promise<T>;
+  canRun(): boolean;
+  captureOwner(): () => boolean;
+  deviceLink(): HostAvailabilityRevocationDeviceLink | null;
+  warn(message: string, details?: Record<string, unknown>): void;
+}
+
+export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocationPorts) {
+  const sweepScope = new AsyncLocalStorage<{ readonly holdGeneration: number; readonly signal: AbortSignal }>();
+  const assertWritable = () => {
+    ports.assertWritable();
+    const activeSweep = sweepScope.getStore();
+    if (!activeSweep) return;
+    if (activeSweep.signal.aborted) throw new Error('HOST_REQUEST_INTERRUPTED');
+    if (ports.holdGeneration && ports.holdGeneration() !== activeSweep.holdGeneration) {
+      throw new Error('HOST_REQUEST_INTERRUPTED');
+    }
+  };
+
+  const revoker = createHostAgentNetPoolRevoker({
+    profile: ports.profile,
+    owner: ports.owner,
+    deviceId: ports.deviceId,
+    codec: ports.codec,
+    assertWritable,
+    async member(route, check) {
+      check();
+      const link = ports.deviceLink();
+      if (!link) return null;
+      const live = link.agentNetSharingNode()?.currentMember() ?? null;
+      if (live && live.base === route.server && live.rootPublicKey === route.rootPublicKey && live.certificate.networkId === route.networkId) {
+        return live;
+      }
+      return link.resolveAgentNetPoolMember(check);
+    },
+    async identityCard(nonce, check) {
+      check();
+      if (!/^[a-f0-9]{64}$/.test(nonce)) throw new Error('Invalid sharing challenge');
+      const baseUrl = ports.authApiBaseUrl();
+      if (!baseUrl) throw new Error('Auth endpoint is unavailable');
+      const activeSweep = sweepScope.getStore();
+      const result = await ports.serverApi<{ card: string; expiresAt: string }>('/api/me/identity-card', {
+        baseUrl,
+        method: 'POST',
+        body: { audience: 'cindy-agent-net-sharing', purpose: 'network-session', nonce },
+        beforeDispatch: check,
+        authAdmission: () => { check(); return true; },
+        ...(activeSweep ? { signal: activeSweep.signal, skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
+        timeoutMs: 12_000,
+        cache: 'no-store',
+        logLabel: '/api/me/identity-card',
+        redactErrorDetails: true,
+      });
+      check();
+      if (typeof result?.card !== 'string' || !result.card || result.card.length > 8192 || !(Date.parse(result.expiresAt) > Date.now())) {
+        throw new Error('Invalid sharing identity card');
+      }
+      return result;
+    },
+    fetch(input, init, beforeDispatch) {
+      const sweepSignal = sweepScope.getStore()?.signal;
+      const signal = sweepSignal
+        ? (init.signal ? AbortSignal.any([init.signal, sweepSignal]) : sweepSignal)
+        : init.signal;
+      return ports.outboundFetch(input, signal ? { ...init, signal } : init, beforeDispatch);
+    },
+  });
+
+  const policy = createAvailabilityPolicy(async shareId => {
+    assertWritable();
+    await ports.disableShareAvailability(shareId);
+    assertWritable();
+  }, {
+    assertWritable,
+    disableAgentNetPool: revoker.disableAgentNetPool,
+  });
+
+  const sweep = createHostAvailabilityRevocationSweep({
+    hasRegistrations: () => policy.hasAvailabilityRegistrations(),
+    revokeAll(signal) {
+      const run = () => sweepScope.run(
+        { holdGeneration: ports.holdGeneration?.() ?? 0, signal },
+        () => policy.withAvailabilityPolicyMutation(undefined, async () => {}),
+      );
+      return ports.runScoped ? ports.runScoped(run) : run();
+    },
+    canRun: ports.canRun,
+    captureOwner: ports.captureOwner,
+    warn: ports.warn,
+  });
+
+  let cleanups: Array<() => void> = [];
+  function detachDeviceLink(): void {
+    for (const off of cleanups.splice(0)) {
+      try { off(); } catch { }
+    }
+  }
+
+  function attachDeviceLink(link: HostAvailabilityRevocationDeviceLink): void {
+    detachDeviceLink();
+    cleanups.push(link.relay.onChanged(() => {
+      if (link.state().status === 'online') sweep.trigger();
+    }));
+    const node = link.agentNetSharingNode();
+    if (node) {
+      cleanups.push(node.onDelegationsChange(socket => {
+        if (socket) sweep.trigger();
+      }));
+    }
+    sweep.trigger();
+  }
+
+  function stop(): void {
+    detachDeviceLink();
+    sweep.stop();
+  }
+
+  return {
+    policy,
+    disableAgentNetPool: revoker.disableAgentNetPool,
+    attachDeviceLink,
+    trigger: sweep.trigger,
+    pause: sweep.pause,
+    stop,
+    whenIdle: sweep.whenIdle,
+  };
+}

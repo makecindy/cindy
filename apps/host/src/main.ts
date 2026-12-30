@@ -39,7 +39,8 @@ import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ip
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
-import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { createHostAvailabilityRevocation } from './assembly/agent-net-pool-revoke.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -123,7 +124,7 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
+import { createHostWriteAdmission, createProfileHoldNotifier, holdError, runHostRequest } from './agent/profile-hold.js';
 import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
 import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
@@ -935,6 +936,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       holds: profileHolds,
       afterHold() {
+        hostAvailabilityRevocation?.pause();
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
@@ -969,6 +971,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
+      hostAvailabilityRevocation?.trigger();
       void peerCollabRecovery.runIfReady('release');
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
@@ -1557,6 +1560,7 @@ let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
 let wave4Confirmations: Wave4ConfirmationsWiring | null = null;
 const nativeEventConnections = new Set<symbol>();
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
+let hostAvailabilityRevocation: ReturnType<typeof createHostAvailabilityRevocation> | null = null;
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
@@ -1739,9 +1743,27 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
     disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
   });
-  availabilityPolicy = createAvailabilityPolicy(disableShareAvailability, {
+  hostAvailabilityRevocation?.stop();
+  hostAvailabilityRevocation = createHostAvailabilityRevocation({
+    profile: dataDir,
+    owner: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? ownerId : null),
+    deviceId: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? currentDeviceId : null),
+    codec: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() ? ownerCredentials : null),
+    authApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+    serverApi,
+    outboundFetch: hostOutbound.outboundFetch,
+    disableShareAvailability,
     assertWritable: assertHostIpcWritable,
+    holdGeneration: () => inputQueue.profileHoldGeneration(),
+    runScoped: runHostRequest,
+    canRun: () => !shuttingDown && !isAppSessionBoundaryPending() && !hostWriteRefusal() && !inputQueue.isHeldForDesktop()
+      && activeOwnerScopeKey() === pluginOwner && account.authenticated && accountUser?.id === ownerId && Boolean(currentDeviceId),
+    captureOwner: () => () => !shuttingDown && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === pluginOwner
+      && account.authenticated && accountUser?.id === ownerId,
+    deviceLink: () => deviceLink,
+    warn: (message, details) => hostLog.warn(message, details),
   });
+  availabilityPolicy = hostAvailabilityRevocation.policy;
   remoteProviderAccessStore = createRemoteProviderAccessStore({
     withAvailabilityPolicyMutation: (providerId, work) =>
       availabilityPolicy!.withAvailabilityPolicyMutation(providerId, async () => {
@@ -3133,6 +3155,7 @@ eventHub.subscribe((event: { type?: string }) => {
   if (event.type !== 'auth_changed') return;
   hostProviderUse?.resumed(false);
   hostPeerInbox?.noteChanged();
+  hostAvailabilityRevocation?.trigger();
 });
 profileWritableListeners.add(() => {
   hostProviderUse?.resumed(false);
@@ -5613,6 +5636,9 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   await selfHostedRelayOwner.releaseOwnerRuntime();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
+  const retiringAvailabilityRevocation = hostAvailabilityRevocation;
+  hostAvailabilityRevocation = null;
+  retiringAvailabilityRevocation?.stop();
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
@@ -5718,6 +5744,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => drainedPlugins);
     await attempt(() => drainedApps);
     pluginManager?.disposeNotificationIndex();
+    await attempt(() => retiringAvailabilityRevocation?.whenIdle());
     await attempt(() => usageRecording.drain());
     await attempt(() => botDirectory.drain());
     await attempt(() => sharedGlobalSkills.drain());
@@ -6115,8 +6142,9 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     deviceName: readHostDeviceName,
     bindPort: () => fixedUdpPort,
     readSecret: async key => (await credentials()).read(key),
-    writeSecret: async (key, value) => { (await credentials()).write(key, value); },
+    writeSecret: async (key, value) => { assertHostIpcWritable(); (await credentials()).write(key, value, assertHostIpcWritable); },
     enroll: (url, body) => serverApi('/api/agent-net/enroll', { baseUrl: url, method: 'POST', body, timeoutMs: 10_000, cache: 'no-store',
+      beforeDispatch: assertHostIpcWritable, authAdmission: () => { assertHostIpcWritable(); return true; },
       logLabel: '/api/agent-net/enroll', redactErrorDetails: true, allowedRedactedErrorCodes: ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL'] }),
     fetch: (input, init) => hostOutbound.outboundFetch(input, init),
     createWebSocket: async (url, options) => new WebSocket(url, { ...options, agent: await createHostWebSocketAgent(url) }),
@@ -7268,6 +7296,8 @@ function startDeviceLink(): void {
     publish: event => eventHub.publish(event),
     availabilityPolicy: availabilityPolicy ?? undefined,
     disableShareAvailability,
+    disableAgentNetPool: hostAvailabilityRevocation?.disableAgentNetPool,
+    assertAvailabilityWritable: assertHostIpcWritable,
     remoteAgentPluginEngines: {
       getMaker: () => agentGraph?.maker ?? null,
       supportsHostToolsOnly: providerId => pluginEngines?.remoteUse.supportsPluginEngineHostToolsOnly(providerId) === true,
@@ -7293,15 +7323,24 @@ function startDeviceLink(): void {
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
   startupResume.start();
+  hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
 }
 
 async function disableShareAvailability(shareId: string) {
+  const owner = activeOwnerScopeKey();
+  const check = () => {
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
+    assertHostIpcWritable();
+  };
+  check();
   const baseUrl = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
   if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
   await serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
     baseUrl,
     method: 'POST',
     body: {},
+    beforeDispatch: check,
+    authAdmission: () => { check(); return true; },
     timeoutMs: 15_000,
     cache: 'no-store',
     allowedRedactedErrorCodes: ['NOT_FOUND'],
