@@ -476,7 +476,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         );
       }
 
-      makerChatStore.purgeSession(closingId);
+      makerChatStore.purgeSession(closingId, { archived: true });
       sessionsHook.patchLocal(closingId, { status: 'archived', pinnedAt: null });
       sessionsStore.refreshInBackground('all', 'workdir-browse-archive');
 

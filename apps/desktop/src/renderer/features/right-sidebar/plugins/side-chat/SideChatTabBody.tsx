@@ -134,7 +134,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       unavailable = true;
       retiredChildRef.current = childId;
       setUnavailableChild(childId);
-      makerChatStore.purgeSession(childId);
+      makerChatStore.purgeSession(childId, { archived: status === 'archived' });
       if (status === 'deleted') {
         makerChatStore.closeSessionQuery(childId);
         discardDraft(childId);
@@ -248,7 +248,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           invalidateLocalSessionReadFlight(childId);
         }
       }
-      if (current()) makerChatStore.purgeSession(childId);
+      if (current()) makerChatStore.purgeSession(childId, { archived: true });
       return current();
     };
     const request = (async () => {

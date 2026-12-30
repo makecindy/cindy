@@ -117,6 +117,17 @@ test('outbox rechecks the original lease at atomic replace, including dirty list
   assert.equal(await readFile(other, 'utf8'), 'sentinel');
 });
 
+test('stopping an outbox message keeps its delivery doubt and never brings back a removed message', needsNoFollow, async t => {
+  const f = await fixture(t), a = f.actions;
+  const record = { ...pending, id: 'message:s:c', updatedAt: 1000, localSeq: 0, deliveryMode: 'queue' };
+  const stopped = { ...record, state: 'failed', needsDeliveryProof: true };
+  await assert.rejects(a['desktop:remote-outbox:upsert'](stopped), /NOT_FOUND/);
+  assert.equal((await a['desktop:remote-outbox:list']()).length, 0);
+  await a['desktop:remote-outbox:upsert']({ ...record, state: 'confirming', needsDeliveryProof: true });
+  await a['desktop:remote-outbox:upsert'](stopped);
+  assert.deepEqual((await a['desktop:remote-outbox:list']()).map(row => row.state), ['confirming']);
+});
+
 test('a reinstalled database client retires old operations even with the identical handle', async t => {
   const f = await fixture(t);
   f.reinstall();

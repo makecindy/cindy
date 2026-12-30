@@ -240,6 +240,35 @@ describe('remoteOutboxStoreCore', () => {
     expect(list[205]?.clientId).toBe('c205');
   });
 
+  it.each([
+    ['a queued message', { deliveryMode: 'queue', state: 'queued' }, 'failed'],
+    ['a message already on its way', { deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true }, 'confirming'],
+    ['a steered message', { deliveryMode: 'steer', state: 'queued' }, 'confirming'],
+    ['a message stopped earlier', { deliveryMode: 'queue', state: 'failed', needsDeliveryProof: true }, 'failed'],
+  ] as const)('stops %s without losing its content or delivery doubt', async (_name, saved, expected) => {
+    const store = makeStore();
+    const message: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message', id: 'm', deviceId: 'd', sessionId: 's', clientId: 'c', createdAt: clock, updatedAt: clock, localSeq: 0,
+      deliveryMode: 'queue', state: 'queued', queued: { clientId: 'c', content: 'keep me', createdAt: new Date(clock).toISOString() },
+    };
+    await store.upsert(message);
+    if (saved.state !== 'queued' || saved.deliveryMode !== 'queue') await store.upsert({ ...message, ...saved });
+    await store.upsert({ ...message, state: 'failed', needsDeliveryProof: true });
+    expect(await makeStore().list()).toMatchObject([
+      { state: expected, needsDeliveryProof: true, deliveryMode: 'queue', queued: { content: 'keep me' } },
+    ]);
+  });
+
+  it('does not bring back a message another window already removed', async () => {
+    const store = makeStore();
+    await expect(store.upsert({
+      kind: 'message', id: 'm', deviceId: 'd', sessionId: 's', clientId: 'gone', createdAt: clock, updatedAt: clock, localSeq: 1,
+      deliveryMode: 'queue', state: 'failed', needsDeliveryProof: true,
+      queued: { clientId: 'gone', content: 'removed', createdAt: new Date(clock).toISOString() },
+    })).rejects.toThrow('[NOT_FOUND]');
+    expect(await store.list()).toEqual([]);
+  });
+
   it('rejects empty and over-limit sessionId/clientId in remove and removeSession using shared bounds', async () => {
     const store = makeStore();
     const maxClientId = 'c'.repeat(DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);

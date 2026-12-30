@@ -13,9 +13,11 @@ import {
   isValidDesktopRemoteOutboxClientId,
   isValidDesktopRemoteOutboxSessionId,
   normalizeDesktopRemoteOutboxId,
+  stopDesktopRemoteOutboxMessage,
 } from '../../shared/desktopRemoteOutboxContract';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 
 const log = createLogger('desktopRemoteOutbox');
 
@@ -42,6 +44,7 @@ const creationWaiters = new Map<string, Set<() => void>>();
 const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
 const pendingMessageRemovals = new Map<string, PendingRemovalState>();
 const pendingSessionRemovals = new Map<string, PendingSessionRemovalState>();
+const sessionsStoppedBeforeHydration = new Set<string>();
 let handlers: DesktopRemoteOutboxHandlers = {};
 let nextLocalSeq = 1;
 let nextRemovalToken = 1;
@@ -656,6 +659,44 @@ export async function persistRemoteDispatchState(
   return true;
 }
 
+async function saveStoppedMessage(
+  key: string,
+  existing: DesktopRemoteOutboxMessageRecord,
+  onMaybeDelivered?: (clientId: string) => void,
+): Promise<void> {
+  const stopped = { ...stopDesktopRemoteOutboxMessage(existing), updatedAt: Date.now() };
+  persistedMessagesByKey.set(key, stopped);
+  const epoch = hydrationEpoch;
+  const request = { ...stopped, state: 'failed' as const };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const saved = await window.electronAPI!.remoteOutbox!.upsert(request);
+      if (epoch !== hydrationEpoch || persistedMessagesByKey.get(key) !== stopped) return;
+      if (saved?.kind !== 'message' || saved.state !== 'confirming') return;
+      persistedMessagesByKey.set(key, { ...stopped, state: 'confirming' });
+      onMaybeDelivered?.(existing.clientId);
+      return;
+    } catch (err) {
+      if (epoch !== hydrationEpoch || persistedMessagesByKey.get(key) !== stopped
+        || extractIpcError(err)?.code === 'NOT_FOUND') return;
+      if (attempt > 0) log.warn('remote outbox stopped message not saved', err);
+    }
+  }
+}
+
+export function stopRemoteOutboxSession(
+  sessionId: string,
+  deviceId: string,
+  onMaybeDelivered?: (clientId: string) => void,
+): void {
+  if (!isRemoteOutboxPersistenceAvailable()) return;
+  if (hydrationState !== 'hydrated') sessionsStoppedBeforeHydration.add(messageRecordKey(deviceId, sessionId));
+  for (const [key, message] of [...persistedMessagesByKey]) {
+    if (message.sessionId !== sessionId || message.deviceId !== deviceId || message.state === 'failed') continue;
+    void saveStoppedMessage(key, message, onMaybeDelivered);
+  }
+}
+
 export function updateRemoteOutboxMessageAttachments(
   sessionId: string,
   clientId: string,
@@ -872,6 +913,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     pendingMessageRemovals.clear();
     pendingSessionRemovals.clear();
     failedCreationRemovals.clear();
+    sessionsStoppedBeforeHydration.clear();
     removedCreationsDuringHydration = null;
     removedMessagesDuringHydration = null;
     removedSessionsDuringHydration = null;
@@ -981,10 +1023,14 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
         continue;
       }
       persistedMessagesByKey.set(key, msg);
-      handlers.onRehydrateMessage?.(msg);
+      if (sessionsStoppedBeforeHydration.has(messageRecordKey(msg.deviceId, normalizedSessionId))) {
+        stopRemoteOutboxSession(normalizedSessionId, msg.deviceId);
+      }
+      handlers.onRehydrateMessage?.(persistedMessagesByKey.get(key) ?? msg);
     }
     if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
       hydrationState = 'hydrated';
+      sessionsStoppedBeforeHydration.clear();
       removedCreationsDuringHydration = null;
       removedMessagesDuringHydration = null;
       removedSessionsDuringHydration = null;
@@ -1011,6 +1057,7 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
   pendingMessageRemovals.clear();
   pendingSessionRemovals.clear();
   failedCreationRemovals.clear();
+  sessionsStoppedBeforeHydration.clear();
   hydratedOwnerId = undefined;
   hydrationState = 'idle';
   removedCreationsDuringHydration = null;

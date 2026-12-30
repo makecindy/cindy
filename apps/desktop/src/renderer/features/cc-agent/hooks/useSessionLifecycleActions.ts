@@ -325,7 +325,10 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       const isOtherDeviceChat = action === 'archive' && rowTarget?.kind === 'local' &&
         getStickySessionDeviceId(sessionId) !== undefined;
-      if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) makerChatStore.purgeSession(sessionId);
+      if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) {
+        if (action === 'archive') makerChatStore.purgeSession(sessionId, { archived: true });
+        else makerChatStore.purgeSession(sessionId);
+      }
       discardQueueComposerEditSession(sessionId, {
         expectedDeviceId: statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : null,
         ignoreSaving: true,

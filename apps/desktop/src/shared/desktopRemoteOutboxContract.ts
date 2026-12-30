@@ -9,6 +9,26 @@ export function normalizeDesktopRemoteOutboxId(value: unknown, maxLen: number): 
   return trimmed;
 }
 
+interface StoppableOutboxMessage {
+  deliveryMode: 'queue' | 'steer';
+  state: 'queued' | 'sending' | 'confirming' | 'failed';
+  needsDeliveryProof?: boolean;
+}
+
+export function stopDesktopRemoteOutboxMessage<T extends StoppableOutboxMessage>(
+  message: T,
+  saved: StoppableOutboxMessage = message,
+): T {
+  const maybeDelivered = saved.state !== 'failed'
+    && (saved.deliveryMode === 'steer' || saved.state !== 'queued' || saved.needsDeliveryProof === true);
+  return {
+    ...message,
+    deliveryMode: 'queue',
+    state: maybeDelivered ? 'confirming' : 'failed',
+    needsDeliveryProof: true,
+  };
+}
+
 export function isValidDesktopRemoteOutboxSessionId(value: unknown): value is string {
   return (
     normalizeDesktopRemoteOutboxId(value, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH) !== null

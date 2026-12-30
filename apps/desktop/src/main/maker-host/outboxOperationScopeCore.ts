@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { bindOutboxFile, serializeOutboxOperation, DESKTOP_REMOTE_OUTBOX_TTL_MS, outboxMediaUrls, parseDesktopRemoteOutboxRecord,
+import { bindOutboxFile, serializeOutboxOperation, DESKTOP_REMOTE_OUTBOX_TTL_MS, outboxMediaUrls, mergeStoppedOutboxMessage, parseDesktopRemoteOutboxRecord,
   type DesktopRemoteOutboxRecord as Row } from './remoteOutboxStoreCore.js';
 import { DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   normalizeDesktopRemoteOutboxId } from '../../shared/desktopRemoteOutboxContract.js';
@@ -76,11 +76,12 @@ export function createScopedOutbox(ports: Ports) {
   return {
     list: (scope: AccountOperationScope) => run(scope, false, state => ({ value: state.records, updated: false })),
     upsert: (scope: AccountOperationScope, input: unknown) => {
-      const row = parseDesktopRemoteOutboxRecord(input);
-      if (!row) throwIpcError('INVALID_PARAMS', 'invalid desktop remote outbox record');
+      const parsed = parseDesktopRemoteOutboxRecord(input);
+      if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid desktop remote outbox record');
       return run(scope, true, state => {
-        for (const url of outboxMediaUrls({ version: 1, nextSeq: 1, records: [row] })) ports.assertMediaAvailable(url);
-        const index = state.records.findIndex(r => key(r) === key(row));
+        for (const url of outboxMediaUrls({ version: 1, nextSeq: 1, records: [parsed] })) ports.assertMediaAvailable(url);
+        const index = state.records.findIndex(r => key(r) === key(parsed));
+        const row = mergeStoppedOutboxMessage(state.records[index], parsed);
         row.localSeq = index >= 0 ? state.records[index].localSeq : row.localSeq || state.nextSeq;
         state.nextSeq = Math.max(state.nextSeq, row.localSeq + 1);
         row.updatedAt = now();

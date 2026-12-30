@@ -130,7 +130,7 @@ export function useBulkSessionArchive({
           if (!action.isCurrent()) return;
           if (queued) {
             queuedOffline += 1;
-            makerChatStore.purgeSession(session.id);
+            makerChatStore.purgeSession(session.id, { archived: true });
           } else {
             failed.push(session.id);
           }
@@ -145,7 +145,7 @@ export function useBulkSessionArchive({
           if (statusWriteTarget.kind === 'local') {
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
           }
-          makerChatStore.purgeSession(session.id);
+          makerChatStore.purgeSession(session.id, { archived: true });
           invalidateSessionScrollBookmark(
             session.id,
             statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined,

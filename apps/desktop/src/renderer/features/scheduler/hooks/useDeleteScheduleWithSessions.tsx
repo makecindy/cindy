@@ -326,7 +326,7 @@ async function applyGeneratedSessionDisposition(
         await sessionService.update(sessionId, { status: 'deleted' });
         void window.electronAPI.cleanupSessionImages(sessionId).catch(() => undefined);
       }
-      makerChatStore.purgeSession(sessionId);
+      makerChatStore.purgeSession(sessionId, { archived: disposition === 'archive' });
       if (disposition === 'delete') discardComposerDraft(sessionId);
     } catch {
       failed.push(sessionId);

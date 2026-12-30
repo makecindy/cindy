@@ -112,7 +112,7 @@ function UnconfirmedOutboxMessages({ sessionId, deviceId }: { sessionId: string;
     useCallback(notify => makerChatStore.subscribe(sessionId, notify), [sessionId]),
     () => makerChatStore.getSnapshot(sessionId).pendingQueue,
   );
-  return pending.map(entry => entry.remoteDelivery?.state === 'unconfirmed'
+  return pending.map(entry => (entry.remoteDelivery?.state === 'unconfirmed' || entry.remoteDelivery?.state === 'failed')
     && remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, deviceId, entry.clientId) ? (
     <div key={entry.clientId} className="mt-3 border-t border-[var(--border-default)] pt-3 text-13 text-[var(--text-secondary)]">
       <p className="mb-1 line-clamp-3 select-text text-left whitespace-pre-wrap break-all">{entry.text}</p>

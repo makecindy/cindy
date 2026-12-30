@@ -112,6 +112,7 @@ import {
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import * as sessionsBus from '@/lib/sessionsBus';
+import { stopDesktopRemoteOutboxMessage } from '../../shared/desktopRemoteOutboxContract';
 import { restoreRemoteOptimisticDraft, setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import {
   hasPersistedRemoteOutboxMessage,
@@ -7819,8 +7820,13 @@ describe('makerChatStore text delta batching', () => {
         payload: { sessionId: SESSION_ID, patch: { status } },
       });
       await flushPromises();
-      expect(window.electronAPI!.remoteOutbox!.removeSession).toHaveBeenCalledWith(SESSION_ID);
-      expect(pending()).toHaveLength(0);
+      if (status === 'deleted') {
+        expect(window.electronAPI!.remoteOutbox!.removeSession).toHaveBeenCalledWith(SESSION_ID);
+        expect(pending()).toHaveLength(0);
+      } else {
+        expect(window.electronAPI!.remoteOutbox!.removeSession).not.toHaveBeenCalled();
+        expect(pending()).toMatchObject([{ clientId: 'receipt', remoteDelivery: { state: 'unconfirmed' } }]);
+      }
       expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
       claim();
       expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
@@ -9041,7 +9047,7 @@ describe('makerChatStore text delta batching', () => {
   });
 
   it.each(['archived', 'deleted'] as const)(
-    'cancels a background offline outbox when the controlled task is %s',
+    'never sends a background offline outbox after the controlled task is %s',
     async (status) => {
       remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
       let resolvePreflight!: (value: boolean) => void;
@@ -9082,6 +9088,14 @@ describe('makerChatStore text delta batching', () => {
       await flushPromises();
 
       expect(enqueueCalls).toBe(0);
+      if (status === 'archived') {
+        expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
+        expect(restore).not.toHaveBeenCalled();
+        expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toMatchObject([
+          { text: 'must not outlive remote task', remoteDelivery: { state: 'failed' } },
+        ]);
+        return;
+      }
       expect(restore).toHaveBeenCalledTimes(1);
       expect(isRemoteOptimisticSessionPurgedError(restore.mock.calls[0]?.[1])).toBe(true);
       expect(makerChatStore.__hasSessionForTest(SESSION_ID)).toBe(false);
@@ -9089,6 +9103,396 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
     },
   );
+
+  describe('messages that have not reached a task when its computer archives it', () => {
+    const attachment: AttachedFile = {
+      id: 'draft-notes', name: 'notes.txt', path: '/tmp/notes.txt', ext: '.txt',
+      size: 5, category: 'text', mimeType: 'text/plain',
+    };
+    let enqueue: (item: AgentInputQueuedMessage) => Promise<AgentInputProjection>;
+    let lookup: () => Promise<Message[]>;
+    const sent: string[] = [];
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+    const send = (text: string, opts?: Parameters<typeof makerChatStore.sendMessage>[8]) =>
+      makerChatStore.sendMessage(SESSION_ID, text, MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, [attachment], undefined, opts);
+    const patchStatus = (patch: Record<string, unknown>) => onRemotePush?.({
+      deviceId: 'device-1', channel: 'local-db:sessions:patched', payload: { sessionId: SESSION_ID, patch },
+    });
+    const archive = () => patchStatus({
+      status: 'archived', archivedAt: '2026-08-02T00:00:00.000Z', snoozedUntil: null, snoozedAt: null,
+    });
+    const unarchive = async () => {
+      patchStatus({ status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null });
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: SESSION_ID, status: 'active', title: 'Restored task' } as Session,
+      ]);
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      makerChatStore.resumeRemoteOptimisticSends(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(120_000);
+    };
+    const disk = new Map<string, DesktopRemoteOutboxMessageRecord>();
+    const restart = async (beforeLoading?: () => void) => {
+      const saved = [...disk.values()];
+      makerChatStore.purgeSession(SESSION_ID);
+      makerChatStore.__teardownGlobalListeners();
+      makerChatStore.__resetRemoteTerminalTombstonesForTest();
+      resetDesktopRemoteOutboxForTest();
+      disk.clear();
+      for (const record of saved) disk.set(record.clientId, record);
+      makerChatStore.initGlobalListeners();
+      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      beforeLoading?.();
+      await hydrateDesktopRemoteOutbox('owner-a');
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const expectKept = (text: string, state: 'failed' | 'unconfirmed') => {
+      expect(pending()).toMatchObject([{ text, remoteDelivery: { state } }]);
+      expect(pending()[0]!.chatMessage.content).toBe(text);
+      expect(pending()[0]!.files).toMatchObject([{ name: 'notes.txt', path: '/tmp/notes.txt' }]);
+      expect(disk.get(pending()[0]!.clientId)?.queued).toMatchObject({
+        content: text, attachments: [{ name: 'notes.txt', path: '/tmp/notes.txt' }],
+      });
+    };
+
+    beforeEach(() => {
+      resetDesktopRemoteOutboxForTest();
+      disk.clear();
+      sent.length = 0;
+      const outbox = window.electronAPI!.remoteOutbox!;
+      vi.mocked(outbox.list).mockImplementation(async () => [...disk.values()]);
+      vi.mocked(outbox.upsert).mockImplementation(async record => {
+        if (record.kind !== 'message') return record;
+        const stored = record.state === 'failed'
+          ? stopDesktopRemoteOutboxMessage(record, disk.get(record.clientId)) : record;
+        disk.set(record.clientId, structuredClone(stored));
+        return stored;
+      });
+      vi.mocked(outbox.remove).mockImplementation(async ({ clientId }) => disk.delete(clientId));
+      vi.mocked(outbox.removeSession).mockImplementation(async () => {
+        const count = disk.size;
+        disk.clear();
+        return count;
+      });
+      enqueue = async item => projection(SESSION_ID, { pendingQueue: [item] });
+      lookup = async () => { throw new Error('[NOT_FOUND] missing'); };
+      remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+        if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+        if (channel === 'local-db:messages:around-client-id') return lookup();
+        if (channel !== 'maker:input:enqueue') throw new Error(`unexpected remote channel: ${channel}`);
+        const item = args[1] as AgentInputQueuedMessage;
+        sent.push(item.clientId);
+        return enqueue(item);
+      });
+    });
+    afterEach(() => resetDesktopRemoteOutboxForTest());
+
+    it('keeps a message that was still queued, marked as not sent, until the user retries it', async () => {
+      const restore = vi.fn();
+      let release!: (ready: boolean) => void;
+      const ready = new Promise<boolean>(resolve => { release = resolve; });
+      await expect(send('still queued', { beforeEnqueue: () => ready, onRemoteOptimisticFailure: restore })).resolves.toBe(true);
+      archive();
+      release(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('still queued', 'failed');
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
+      expect(restore).not.toHaveBeenCalled();
+      const { clientId } = pending()[0]!;
+      await unarchive();
+      expect(sent).toEqual([]);
+      expectKept('still queued', 'failed');
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
+      expect(deviceLinkInvoke.mock.calls.map(([, channel]) => channel)).toContain('local-db:messages:around-client-id');
+      expect(sent).toEqual([clientId]);
+      expect(disk.size).toBe(0);
+    });
+
+    it('keeps a message that was being sent as unconfirmed and never sends it twice', async () => {
+      let reply!: (value: AgentInputProjection) => void;
+      enqueue = () => new Promise(resolve => { reply = resolve; });
+      await send('on its way');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('on its way', 'unconfirmed');
+      const { clientId } = pending()[0]!;
+      reply(projection(SESSION_ID));
+      await unarchive();
+      expect(sent).toEqual([clientId]);
+      lookup = async () => [serverMessage({
+        id: 'stored', sessionId: SESSION_ID, clientId, role: 'user', content: 'on its way', createdAt: '2026-08-02T00:00:01.000Z',
+      })];
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
+      expect(sent).toEqual([clientId]);
+      expect(pending()).toHaveLength(0);
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toMatchObject([{ clientId, id: 'stored' }]);
+    });
+
+    it('keeps a message that was waiting for its receipt as unconfirmed without checking or resending on its own', async () => {
+      enqueue = async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'); };
+      lookup = async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] unavailable'); };
+      await send('receipt pending');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+      archive();
+      lookup = async () => { throw new Error('[NOT_FOUND] missing'); };
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('receipt pending', 'unconfirmed');
+      await unarchive();
+      expect(sent).toHaveLength(1);
+      expectKept('receipt pending', 'unconfirmed');
+    });
+
+    it.each(['before the archive', 'after the archive'])('keeps a message restored by a restart %s without sending it', async order => {
+      const ready = new Promise<boolean>(() => {});
+      await send('from last run', { beforeEnqueue: () => ready });
+      if (order === 'before the archive') {
+        enqueue = async () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] offline'); };
+        await restart();
+        sent.length = 0;
+        archive();
+      } else {
+        archive();
+        await vi.advanceTimersByTimeAsync(0);
+        await restart();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(1);
+      expect(pending()[0]!.remoteDelivery?.state).toMatch(/^(failed|unconfirmed)$/);
+      expectKept('from last run', pending()[0]!.remoteDelivery!.state as 'failed' | 'unconfirmed');
+      enqueue = async item => projection(SESSION_ID, { pendingQueue: [item] });
+      await unarchive();
+      expect(sent).toEqual([]);
+      expect(pending()).toHaveLength(1);
+    });
+
+    it('lets the user delete a kept message for good', async () => {
+      await send('not needed', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      const [entry] = pending();
+      makerChatStore.discardRemotePendingMessage(SESSION_ID, entry!.clientId, entry!.remoteDelivery as { state: 'failed' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(0);
+      expect(disk.size).toBe(0);
+    });
+
+    it('keeps every message in order and stays the same when the archive is reported again', async () => {
+      await send('first', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      await send('second');
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      const writes = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.calls.length;
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toMatchObject([
+        { text: 'first', remoteDelivery: { state: 'failed' } },
+        { text: 'second', remoteDelivery: { state: 'failed' } },
+      ]);
+      expect(vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.calls).toHaveLength(writes);
+      const [first, second] = pending();
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, second!.clientId);
+      expect(sent).toEqual([]);
+      expect(pending()[1]?.remoteDelivery).toEqual({ state: 'waiting' });
+      makerChatStore.discardRemotePendingMessage(SESSION_ID, first!.clientId, first!.remoteDelivery as { state: 'failed' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([second!.clientId]);
+    });
+
+    it('does not send a saved message when the archive arrives while saved messages are still loading', async () => {
+      await send('loading', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const saved = [...disk.values()];
+      makerChatStore.purgeSession(SESSION_ID);
+      makerChatStore.__teardownGlobalListeners();
+      resetDesktopRemoteOutboxForTest();
+      let loaded!: (records: DesktopRemoteOutboxMessageRecord[]) => void;
+      vi.mocked(window.electronAPI!.remoteOutbox!.list).mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+      makerChatStore.initGlobalListeners();
+      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      const hydration = hydrateDesktopRemoteOutbox('owner-a');
+      archive();
+      await unarchive();
+      loaded(saved);
+      await hydration;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('loading', 'failed');
+      expect(disk.get(pending()[0]!.clientId)?.state).toBe('failed');
+    });
+
+    it('keeps a steered message from the last run as unconfirmed because it may have arrived', async () => {
+      await send('steered', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      for (const record of disk.values()) disk.set(record.clientId, { ...record, deliveryMode: 'steer' });
+      await restart(archive);
+      await unarchive();
+      expect(sent).toEqual([]);
+      expectKept('steered', 'unconfirmed');
+    });
+
+    it('marks a steered message restored before the archive as unconfirmed', async () => {
+      await send('steered earlier', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      for (const record of disk.values()) disk.set(record.clientId, { ...record, deliveryMode: 'steer' });
+      deviceLinkInvoke.mockImplementation(() => new Promise(() => {}));
+      await restart();
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('steered earlier', 'unconfirmed');
+    });
+
+    it('shows unconfirmed when another window already started sending the message', async () => {
+      await send('sent elsewhere', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'confirming', needsDeliveryProof: true });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('sent elsewhere', 'unconfirmed');
+      expect([...disk.values()][0]?.state).toBe('confirming');
+    });
+
+    it('does not send after a restart when the archive lands while a refused send is being saved as queued', async () => {
+      enqueue = async () => { throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'); };
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let finishQueuedWrite: (() => void) | undefined;
+      let tail: Promise<unknown> = Promise.resolve();
+      vi.mocked(outbox.upsert).mockImplementation(record => {
+        const wait = record.state === 'queued' && [...disk.values()].some(row => row.state === 'confirming')
+          ? new Promise<void>(resolve => { finishQueuedWrite = resolve; }) : undefined;
+        const write = tail.then(() => wait).then(() => save(record));
+        tail = write;
+        return write;
+      });
+      await send('refused');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finishQueuedWrite).toBeDefined();
+      archive();
+      finishQueuedWrite!();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(outbox.upsert).mockImplementation(save);
+      sent.length = 0;
+      await restart();
+      await unarchive();
+      expect(sent).toEqual([]);
+      expect(pending()).toMatchObject([{ text: 'refused' }]);
+    });
+
+    it('stops the message when only the refreshed task list shows the archive', async () => {
+      let release!: (ready: boolean) => void;
+      const ready = new Promise<boolean>(resolve => { release = resolve; });
+      await send('missed the archive', { beforeEnqueue: () => ready });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([]);
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: SESSION_ID, status: 'archived', title: 'Archived task' } as Session,
+      ], 'archived');
+      release(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('missed the archive', 'failed');
+    });
+
+    it('waits for this computer\'s own archive to be accepted before stopping the message', async () => {
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: SESSION_ID, status: 'active', title: 'Task' } as Session,
+      ]);
+      await send('archived from the list', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const cancelled = remoteProjectsStore.beginPendingStatus('device-1', SESSION_ID, 'archived');
+      expect(pending().some(entry => entry.remoteDelivery)).toBe(false);
+      remoteProjectsStore.rollbackPendingStatus(cancelled);
+      expect(pending().some(entry => entry.remoteDelivery)).toBe(false);
+      remoteProjectsStore.completePendingStatus(remoteProjectsStore.beginPendingStatus('device-1', SESSION_ID, 'archived'));
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('archived from the list', 'failed');
+    });
+
+    it('still sends a new message to a task that is already archived', async () => {
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: SESSION_ID, status: 'archived', title: 'Archived task' } as Session,
+      ], 'archived');
+      await send('pick this up again');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: SESSION_ID, status: 'archived', title: 'Archived task, renamed' } as Session,
+      ], 'archived');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+    });
+
+    it('keeps an annotated image in place when preparing it fails after the archive', async () => {
+      const restore = vi.fn();
+      await makerChatStore.sendMessage(SESSION_ID, 'see marks', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, [{
+        id: 'shot', name: 'shot.png', path: '', url: 'cindy-media://blobs/missing.png', ext: '.png', size: 5, category: 'image',
+        mimeType: 'image/png', annotationStrokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: 0.4 }] }],
+      }], undefined, { annotationBurnFailure: 'abort', onRemoteOptimisticFailure: restore });
+      archive();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(pending()).toMatchObject([{ text: 'see marks', remoteDelivery: { state: 'failed' } }]);
+      expect(disk.size).toBe(1);
+      expect(restore).not.toHaveBeenCalled();
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, pending()[0]!.clientId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([]);
+      expect(restoreRemoteOptimisticDraft).toHaveBeenLastCalledWith(SESSION_ID, expect.objectContaining({
+        attachments: [expect.objectContaining({ name: 'shot.png' })],
+      }));
+    });
+
+    it('saves the stopped state again after one failed write', async () => {
+      await send('disk hiccup', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockRejectedValueOnce(new Error('disk busy'));
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...disk.values()]).toMatchObject([{ state: 'failed', needsDeliveryProof: true }]);
+    });
+
+    it('hands the message back to the composer when it was not saved before the archive', async () => {
+      let saved!: () => void;
+      vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementationOnce(record => new Promise(resolve => {
+        saved = () => {
+          if (record.kind === 'message') disk.set(record.clientId, record);
+          resolve(record);
+        };
+      }));
+      const result = send('not saved yet');
+      archive();
+      saved();
+      await expect(result).resolves.toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(0);
+      expect(disk.size).toBe(0);
+      expect(sent).toEqual([]);
+    });
+
+    it('drops kept messages once the archived task is deleted', async () => {
+      await send('archived first', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(1);
+      patchStatus({ status: 'deleted' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(0);
+      expect(disk.size).toBe(0);
+    });
+
+    it('keeps the message when this computer archives the task itself', async () => {
+      await send('archived here', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const changed = vi.fn();
+      const unsubscribe = makerChatStore.subscribe(SESSION_ID, changed);
+      makerChatStore.purgeSession(SESSION_ID, { archived: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('archived here', 'failed');
+      expect(changed).toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    it('still drops the message when the task is deleted instead', async () => {
+      await send('goes with the task', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      patchStatus({ status: 'deleted' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toHaveLength(0);
+      expect(disk.size).toBe(0);
+    });
+  });
 
   it.each(['archived', 'deleted'] as const)(
     'keeps a remotely %s task purged when late session frames arrive',

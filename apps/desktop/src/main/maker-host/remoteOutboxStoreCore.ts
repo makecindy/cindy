@@ -9,6 +9,7 @@ import {
   DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
   DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   normalizeDesktopRemoteOutboxId,
+  stopDesktopRemoteOutboxMessage,
 } from '../../shared/desktopRemoteOutboxContract.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -231,6 +232,15 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
     ...(raw.skipQueue === true ? { skipQueue: true } : {}),
     ...(raw.annotationBurnFailure === 'abort' ? { annotationBurnFailure: 'abort' as const } : {}),
   };
+}
+
+export function mergeStoppedOutboxMessage(
+  existing: DesktopRemoteOutboxRecord | undefined,
+  incoming: DesktopRemoteOutboxRecord,
+): DesktopRemoteOutboxRecord {
+  if (incoming.kind !== 'message' || incoming.state !== 'failed') return incoming;
+  if (existing?.kind !== 'message') throwIpcError('NOT_FOUND', 'remote outbox message no longer exists');
+  return stopDesktopRemoteOutboxMessage(incoming, existing);
 }
 
 export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutboxRecord | null {
@@ -664,6 +674,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       for (const url of urls) deps.assertMediaAvailable?.(url);
       const key = recordKey(parsed);
       const idx = state.records.findIndex((rec) => recordKey(rec) === key);
+      const next = mergeStoppedOutboxMessage(state.records[idx], parsed);
       const localSeq =
         idx >= 0
           ? state.records[idx]!.localSeq
@@ -672,7 +683,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
             : state.nextSeq++;
       if (localSeq >= state.nextSeq) state.nextSeq = localSeq + 1;
       const stored: DesktopRemoteOutboxRecord = {
-        ...parsed,
+        ...next,
         localSeq,
         updatedAt: now(),
       };
