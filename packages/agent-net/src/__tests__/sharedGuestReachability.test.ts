@@ -28,11 +28,13 @@ async function openGuest(kind: GrantKind) {
       onStreamReset: handler => { drops.push(() => handler([])); },
       send(bytes) {
         const frame = JSON.parse(Buffer.from(bytes.subarray(4)).toString()) as { kind: string; id?: string };
-        written.push(frame.kind);
-        if (frame.kind !== 'link-open') return;
-        const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-accept', id: frame.id, dst: guest.deviceId,
-          sharedTask: { sharedTaskId: 'resource', target: { role: 'guest', memberId: 'member' } },
-          payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'host-stream' } }));
+        written.push(frame.id?.startsWith('other-') ? 'other' : frame.kind);
+        const reply = frame.kind === 'link-open'
+          ? { kind: 'link-accept', payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'host-stream' } }
+          : frame.id?.startsWith('other-') ? { kind: 'invoke-result', payload: { ok: true } } : null;
+        if (!reply) return;
+        const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, id: frame.id, dst: guest.deviceId,
+          sharedTask: { sharedTaskId: 'resource', target: { role: 'guest', memberId: 'member' } }, ...reply }));
         const head = Buffer.alloc(4); head.writeUInt32BE(body.length);
         queueMicrotask(() => { for (const deliver of receive) deliver(Buffer.concat([head, body])); });
       },
@@ -40,9 +42,10 @@ async function openGuest(kind: GrantKind) {
     return { channel, drop: () => { for (const drop of drops) drop(); } };
   };
   const hello = { deviceName: 'Phone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false };
+  let socket: AgentNetSocket | null = null;
   const client = new DeviceLinkClient({
     scopedPeersOnly: true, getHello: () => hello, getWsUrl: () => 'wss://relay.example.test', getToken: async () => 'guest',
-    createWebSocket: () => AgentNetSocket.openWithBindings({
+    createWebSocket: async () => socket = await AgentNetSocket.openWithBindings({
       client: { base: 'https://relay.example.test', identity: guest, certificate: bootstrap.ownerCertificate,
         rootPublicKey: bootstrap.rootPublicKey, delegation: grant,
         connect: async () => { if (!relayReachable) throw new Error('offline'); return uplink = makeUplink(); } },
@@ -80,6 +83,13 @@ async function openGuest(kind: GrantKind) {
       };
     },
     written,
+    async exchangeOthers(count: number) {
+      for (let i = 0; i < count; i++) {
+        socket!.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'invoke', id: `other-${i}`, dst: host.deviceId,
+          sharedTask: { sharedTaskId: 'resource', target: { role: 'host' } }, payload: { channel: 'maker:list-sessions', args: [] } }));
+        if (i % 1_000 === 999) await vi.advanceTimersByTimeAsync(1);
+      }
+    },
     failDialsAfter: (ms: number) => { dialFailsAfterMs = ms; },
     async connect() {
       const opened = client.openLink(peer, { controllerName: 'Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' });
@@ -165,6 +175,24 @@ it.each([500, 3_000, 10_000])('does not claim a message never left once it was w
     await vi.advanceTimersByTimeAsync(10);
     expect(h.written).toContain('invoke');
     h.failDialsAfter(dialMs);
+    live.drop();
+    const error = await settled();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
+});
+
+it.each(['before', 'after'] as const)('does not claim a message written %s ten thousand other requests never left', async order => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    if (order === 'after') await h.exchangeOthers(10_000);
+    const settled = h.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.written).toContain('invoke');
+    if (order === 'before') await h.exchangeOthers(10_000);
+    expect(h.written.filter(kind => kind === 'other')).toHaveLength(10_000);
+    h.failDialsAfter(3_000);
     live.drop();
     const error = await settled();
     expect(error).toMatchObject({ code: 'NOT_CONNECTED' });

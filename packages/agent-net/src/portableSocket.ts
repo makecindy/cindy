@@ -21,6 +21,7 @@ const REDIAL_TAKEOVER_MS = 10_000;
 const REDIAL_FIRST_MS = 1_000;
 const REDIAL_MAX_MS = 30_000;
 const RELAY_STABLE_MS = 10_000;
+const MAX_WRITTEN_REQUESTS = 10_000;
 const RESTART_JITTER_MS = 250;
 const LATE_DIAL_MS = 1_000;
 const EARLY_DATAGRAMS = 32;
@@ -1358,13 +1359,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
       ...(frame.sharedTask ? { sharedTask: frame.sharedTask } : {}), ...(frame.providerShare ? { providerShare: frame.providerShare } : {}),
       payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}),
-        ...(code === PEER_UNREACHABLE && frame.id && this.tracksWrites() && !this.writtenRequests.has(frame.id) ? { neverWritten: true } : {}) } } as Envelope);
+        ...(code === PEER_UNREACHABLE && frame.id && this.neverWritten(frame.id) ? { neverWritten: true } : {}) } } as Envelope);
   }
   private tracksWrites(): boolean { return this.options.client.delegation?.kind === 'shared-task'; }
   private noteWritten(id: string): void {
-    if (!this.tracksWrites() || this.writtenRequests.has(id)) return;
-    if (this.writtenRequests.size >= 10_000) this.writtenRequests.delete(this.writtenRequests.values().next().value!);
-    this.writtenRequests.add(id);
+    if (this.tracksWrites() && this.writtenRequests.size < MAX_WRITTEN_REQUESTS) this.writtenRequests.add(id);
+  }
+  private neverWritten(id: string): boolean {
+    return this.tracksWrites() && this.writtenRequests.size < MAX_WRITTEN_REQUESTS && !this.writtenRequests.has(id);
   }
   private trackDrainingChannel(channel: PeerChannel): void {
     if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;

@@ -62,6 +62,7 @@ vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => Object.as
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { sharedTaskErrorKey } from '../device-link/sharedTaskCompatibility';
+import { noteUserForegroundInteraction, resetAppForegroundStateForTests } from '../platform/appForegroundState';
 import { resetDeviceResponsivenessTracking } from '../device-link/unresponsiveDevicesStore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -135,6 +136,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   resetDeviceResponsivenessTracking();
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
 });
 
@@ -180,6 +182,24 @@ it('keeps showing a host that is listed offline as offline when the app moves to
   await wait(60_000);
   expect(await request()).toMatchObject({ code: 'NOT_CONNECTED' });
   expect(context.getPresenceAvailability(peer)).toBe(false);
+});
+
+it('stops showing the host as offline when the app is in use although the system still reports it in the background', async () => {
+  const request = async () => {
+    let error: unknown;
+    await act(async () => { void context.openLink(peer).catch(reason => { error = reason; }); await vi.advanceTimersByTimeAsync(0); });
+    await wait(20_000);
+    return error;
+  };
+  await act(async () => { apply('the host is listed offline'); });
+  expect(await request()).toMatchObject({ code: 'DEVICE_OFFLINE' });
+  await act(async () => { app.state = 'background'; app.change('background'); });
+  await wait(1_000);
+  await act(async () => { expect(noteUserForegroundInteraction('touch')).toBe(true); });
+  await act(async () => { net.hostOnline = true; net.uplink.emit('directory'); apply('the host does not answer'); });
+  expect(await request()).toMatchObject({ code: 'NOT_CONNECTED' });
+  expect(app.state).toBe('background');
+  expect(context.getPresenceAvailability(peer)).toBe(null);
 });
 
 it.each(['the phone has no link', 'the host does not answer'] as const)('keeps retrying an open shared task at a bounded rate while %s', async cause => {
