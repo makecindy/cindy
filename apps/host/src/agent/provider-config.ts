@@ -1,6 +1,5 @@
 import { setCustomProviderKeyReader, setCustomProviderHeaderReader, setOAuthTokenReader, setProviderOAuthTokenReader, setProviderViewsReader } from '../../../desktop/src/main/maker-host/provider-route.js';
 import { createXaiProviderTokenReader } from '../../../desktop/src/main/maker-host/xaiProviderToken.js';
-import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -38,6 +37,8 @@ import {
 } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { readPool, readProviderBoundAccountIds } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createHostNativeModelDiscovery } from '../assembly/native-model-discovery.js';
+import { createHostXaiModelDiscovery } from './wave4/xaiModelDiscovery.js';
+import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
@@ -207,6 +208,13 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
   });
+  const xaiModelDiscovery = createHostXaiModelDiscovery({
+    profileDir: options.profileDir,
+    grok,
+    fetchImpl: hostOutbound.outboundFetch,
+    accountIds: () => getActiveCatalog().providers.map(provider => provider.id).filter(id => id !== 'xai' && isXaiSubscriptionProviderId(id)),
+    isCurrent,
+  });
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
     return () => {
@@ -364,7 +372,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     }
   };
   const api = {
-    piGoogleAiUltra, nativeModelDiscovery, onNativeOAuthCommitted,
+    piGoogleAiUltra, nativeModelDiscovery, xaiModelDiscovery, onNativeOAuthCommitted,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -426,6 +434,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       setActiveCatalog(result.catalog, result);
       await list();
       await nativeModelDiscovery.hydrateFromCache();
+      await xaiModelDiscovery.hydrateFromCache();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
       const readOnly = () => viewOptions.readOnly === true || profileHeld();

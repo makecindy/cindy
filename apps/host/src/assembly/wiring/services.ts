@@ -634,6 +634,9 @@ export function batchOneSources(s: BatchSource, source: {
     nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
       'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped'>;
   } | undefined)?.nativeModelDiscovery;
+  const xaiDiscovery = (source.config as {
+    xaiModelDiscovery?: Pick<import('../../agent/wave4/xaiModelDiscovery.js').HostXaiModelDiscovery, 'discoverScoped'>;
+  } | undefined)?.xaiModelDiscovery;
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
   const profilePorts = s.companionProfilePorts;
@@ -775,7 +778,8 @@ export function batchOneSources(s: BatchSource, source: {
       discovery: {
         anthropic: scope => source.discovery?.anthropic ? source.discovery.anthropic(scope)
           : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
-        xai: discovery('xai'),
+        xai: scope => source.discovery?.xai ? source.discovery.xai(scope)
+          : xaiDiscovery ? xaiDiscovery.discoverScoped(scope) : missing(),
         openaiMedia: discovery('openaiMedia'),
         xaiMedia: discovery('xaiMedia'),
       },
