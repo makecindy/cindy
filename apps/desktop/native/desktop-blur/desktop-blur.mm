@@ -11,6 +11,7 @@
 #include <algorithm>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "away-mask.h"
 
 using Connection = uint32_t (*)(void);
 using SetBlur = int32_t (*)(uint32_t, uint32_t, uint32_t);
@@ -33,6 +34,47 @@ static NSWindow *OwnedWindow(void *bytes) {
   }
   return nil;
 }
+static napi_value BindAwayMask(napi_env env, napi_callback_info info) {
+  size_t argc = 1, length = 0;
+  napi_value handle, result;
+  void *data = nullptr, *bytes = nullptr;
+  bool isBuffer = false;
+  napi_get_cb_info(env, info, &argc, &handle, nullptr, &data);
+  bool armed = argc == 1 && napi_is_buffer(env, handle, &isBuffer) == napi_ok && isBuffer &&
+    napi_get_buffer_info(env, handle, &bytes, &length) == napi_ok && length == sizeof(void *) &&
+    WatchAwayMask(OwnedWindow(bytes), (__bridge CindyAwaySignal *)data, ^NSDictionary *{
+      return CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    });
+  napi_get_boolean(env, armed, &result);
+  return result;
+}
+
+static void FinalizeAwaySignal(napi_env, void *data, void *) {
+  (void)CFBridgingRelease(data);
+}
+
+static napi_value OpenAwaySignal(napi_env env, napi_callback_info) {
+  napi_value result, bind, descriptor, unavailable;
+  napi_get_null(env, &unavailable);
+  CindyAwaySignal *signal = [CindyAwaySignal new];
+  void *ref = (__bridge_retained void *)signal;
+  if (napi_create_function(env, "watchLock", NAPI_AUTO_LENGTH, BindAwayMask, ref, &bind) != napi_ok ||
+      napi_add_finalizer(env, bind, ref, FinalizeAwaySignal, nullptr, nullptr) != napi_ok) {
+    FinalizeAwaySignal(env, ref, nullptr);
+    return unavailable;
+  }
+  int writer = [signal openWriter];
+  if (writer < 0) return unavailable;
+  if (napi_create_object(env, &result) != napi_ok ||
+      napi_create_int32(env, writer, &descriptor) != napi_ok ||
+      napi_set_named_property(env, result, "writeFd", descriptor) != napi_ok ||
+      napi_set_named_property(env, result, "watchLock", bind) != napi_ok) {
+    close(writer);
+    return unavailable;
+  }
+  return result;
+}
+
 static NSColor *CornerMaskBackground() {
   // AppKit disables the WindowServer corner mask for a completely clear
   // background. Keep its native mask (including resize/fullscreen geometry)
@@ -367,13 +409,112 @@ static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
   return result;
 }
 
+@interface CindyWallpaperObservation : NSObject
+@property(nonatomic, strong) id change;
+@property(nonatomic, strong) id close;
+@property(nonatomic) napi_threadsafe_function channel;
+@property(nonatomic) BOOL occluded;
+- (void)stop;
+@end
+
+@implementation CindyWallpaperObservation
+- (void)stop {
+  if (self.change) [NSNotificationCenter.defaultCenter removeObserver:self.change];
+  if (self.close) [NSNotificationCenter.defaultCenter removeObserver:self.close];
+  self.change = nil;
+  self.close = nil;
+  napi_threadsafe_function channel = self.channel;
+  self.channel = nullptr;
+  if (channel) napi_release_threadsafe_function(channel, napi_tsfn_abort);
+}
+@end
+
+static void DeliverOcclusion(napi_env env, napi_value callback, void *context, void *) {
+  if (!env || !callback) return;
+  CindyWallpaperObservation *watch = (__bridge CindyWallpaperObservation *)context;
+  if (!watch.channel) return;
+  napi_value receiver, value;
+  napi_get_undefined(env, &receiver);
+  napi_get_boolean(env, watch.occluded, &value);
+  napi_call_function(env, receiver, callback, 1, &value, nullptr);
+}
+
+static void FinalizeOcclusionChannel(napi_env, void *data, void *) {
+  CindyWallpaperObservation *watch = (__bridge_transfer CindyWallpaperObservation *)data;
+  watch.channel = nullptr;
+  [watch stop];
+}
+
+static void FinalizeOcclusionDisposer(napi_env, void *data, void *) {
+  CindyWallpaperObservation *watch = (__bridge_transfer CindyWallpaperObservation *)data;
+  [watch stop];
+}
+
+static napi_value StopOcclusion(napi_env env, napi_callback_info info) {
+  void *data = nullptr;
+  napi_get_cb_info(env, info, nullptr, nullptr, nullptr, &data);
+  [(__bridge CindyWallpaperObservation *)data stop];
+  napi_value result;
+  napi_get_undefined(env, &result);
+  return result;
+}
+
+static napi_value WatchOcclusion(napi_env env, napi_callback_info info) {
+  size_t argc = 2, length = 0;
+  napi_value args[2], unavailable, name, dispose;
+  napi_valuetype type;
+  void *bytes = nullptr;
+  napi_get_null(env, &unavailable);
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_buffer_info(env, args[0], &bytes, &length) != napi_ok || length != sizeof(void *) ||
+      napi_typeof(env, args[1], &type) != napi_ok || type != napi_function) return unavailable;
+  NSWindow *window = OwnedWindow(bytes);
+  if (!window) return unavailable;
+  CindyWallpaperObservation *watch = [CindyWallpaperObservation new];
+  if (napi_create_function(env, "dispose", NAPI_AUTO_LENGTH, StopOcclusion, (__bridge void *)watch,
+                           &dispose) != napi_ok) return unavailable;
+  void *disposerRef = (__bridge_retained void *)watch;
+  if (napi_add_finalizer(env, dispose, disposerRef, FinalizeOcclusionDisposer, nullptr, nullptr) != napi_ok) {
+    FinalizeOcclusionDisposer(env, disposerRef, nullptr);
+    return unavailable;
+  }
+  if (napi_create_string_utf8(env, "WallpaperOcclusion", NAPI_AUTO_LENGTH, &name) != napi_ok)
+    return unavailable;
+  napi_threadsafe_function channel;
+  void *channelRef = (__bridge_retained void *)watch;
+  if (napi_create_threadsafe_function(env, args[1], nullptr, name, 1, 1, channelRef,
+      FinalizeOcclusionChannel, channelRef, DeliverOcclusion, &channel) != napi_ok) {
+    FinalizeOcclusionChannel(env, channelRef, nullptr);
+    return unavailable;
+  }
+  watch.channel = channel;
+  napi_unref_threadsafe_function(env, channel);
+  __weak CindyWallpaperObservation *weak = watch;
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  watch.change = [center addObserverForName:NSWindowDidChangeOcclusionStateNotification
+      object:window queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
+    CindyWallpaperObservation *current = weak;
+    if (!current.channel) return;
+    NSWindow *target = notification.object;
+    current.occluded = !(target.occlusionState & NSWindowOcclusionStateVisible);
+    napi_call_threadsafe_function(current.channel, nullptr, napi_tsfn_nonblocking);
+  }];
+  watch.close = [center addObserverForName:NSWindowWillCloseNotification object:window
+      queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) { [weak stop]; }];
+  watch.occluded = !(window.occlusionState & NSWindowOcclusionStateVisible);
+  napi_call_threadsafe_function(channel, nullptr, napi_tsfn_nonblocking);
+  return dispose;
+}
+
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
+    {"watchOcclusion", nullptr, WatchOcclusion, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"apply", nullptr, Apply, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setSidebar", nullptr, SetSidebar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"inspectFullscreen", nullptr, InspectFullscreen, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"openAwaySignal", nullptr, OpenAwaySignal, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"configurePrivacyMask", nullptr, ConfigurePrivacyMask, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
-  napi_define_properties(env, exports, 4, properties);
+  napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
   return exports;
 }

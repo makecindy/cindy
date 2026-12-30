@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -31,7 +31,22 @@ const mocks = vi.hoisted(() => ({
   logWarn: vi.fn(),
   send: vi.fn(),
   userData: '',
+  lockDepth: 0,
+  lockWaitMs: 12_000,
+  writesOutsideLock: [] as string[],
 }));
+
+vi.mock('../sshDirectoryWriterLockCore.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sshDirectoryWriterLockCore.js')>();
+  const path = await import('node:path');
+  return {
+    ...actual,
+    withSshDirectoryWriterLock: <T>(work: () => Promise<T>) => actual.withSshDirectoryWriterLock(async () => {
+      mocks.lockDepth++;
+      try { return await work(); } finally { mocks.lockDepth--; }
+    }, { lockPath: path.join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock'), waitMs: mocks.lockWaitMs }),
+  };
+});
 
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -154,6 +169,7 @@ import {
   setRemoteSshDeviceHostResolver,
   updateRemoteSshHost,
   upsertPinnedDeviceHost,
+  renamePinnedDeviceHost,
   removeRemoteSshHost,
   REMOTE_SSH_PUSH,
   probeRemoteWorkingDirectory,
@@ -245,13 +261,20 @@ afterAll(() => {
   if (mocks.userData) rmSync(mocks.userData, { recursive: true, force: true });
 });
 
+afterEach(() => {
+  expect(mocks.writesOutsideLock).toEqual([]);
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.readSshConfigDetailed.mockReset();
   mocks.rollbackAdd.mockReset().mockResolvedValue(true);
-  mocks.addManagedHostWithInclude.mockResolvedValue({ rollback: mocks.rollbackAdd });
-  mocks.updateManagedHostFields.mockReset().mockResolvedValue(undefined);
-  mocks.removeManagedHost.mockReset().mockResolvedValue(undefined);
+  mocks.writesOutsideLock = [];
+  mocks.lockWaitMs = 12_000;
+  const insideLock = (name: string) => { if (mocks.lockDepth !== 1) mocks.writesOutsideLock.push(name); };
+  mocks.addManagedHostWithInclude.mockImplementation(async () => { insideLock('add'); return { rollback: mocks.rollbackAdd }; });
+  mocks.updateManagedHostFields.mockReset().mockImplementation(async () => { insideLock('update'); });
+  mocks.removeManagedHost.mockReset().mockImplementation(async () => { insideLock('remove'); });
   mocks.invalidateMcpEndpoint.mockReset();
   mocks.dbLimit.mockReset().mockResolvedValue([]);
   mocks.getDbClient.mockReturnValue({
@@ -392,6 +415,25 @@ describe('remote SSH mutation runtime semantics', () => {
     }
   });
 
+  it('returns the exact SSH directory name after creating a missing directory', async () => {
+    const target = host('mkdir-host');
+    await getRemoteSshPool().hydrate([target]);
+    const remote = getRemoteSshPool().get(target.id)!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
+    const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
+      exitCode: 0, signal: null, stdout: 'Welcome\r\n/remote/project \r\n', stderr: '',
+    });
+    try {
+      await expect(handler(REMOTE_SSH_INVOKE.MKDIR_P_REMOTE)({}, { id: target.id, path: '/remote/project ' }))
+        .resolves.toEqual({ resolvedPath: '/remote/project ' });
+    } finally {
+      exec.mockRestore();
+      identity.mockRestore();
+      status.mockRestore();
+    }
+  });
+
   it.each([true, false])('reconnects only the selected Worker host before probing (success=%s)', async (succeeds) => {
     const pool = getRemoteSshPool();
     await pool.hydrate([host('worker-dir'), host('unrelated')]);
@@ -419,6 +461,118 @@ describe('remote SSH mutation runtime semantics', () => {
       exec.mockRestore();
       connect.mockRestore();
       status.mockRestore();
+    }
+  });
+
+  it('marks missing remote directories with ENOENT while keeping non-directory files untagged', async () => {
+    await getRemoteSshPool().hydrate([host('worker-dir')]);
+    const remote = getRemoteSshPool().get('worker-dir')!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const exec = vi.spyOn(remote, 'exec');
+    try {
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'missing /remote/gone\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/gone')).rejects.toMatchObject({
+        message: 'Remote working directory is unavailable',
+        code: 'ENOENT',
+      });
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'file /remote/not-dir\n', stderr: '' });
+      const fileError = await probeRemoteWorkingDirectory('worker-dir', '/remote/not-dir').catch((err) => err);
+      expect(fileError).toBeInstanceOf(Error);
+      expect(fileError.message).toBe('Remote working directory is unavailable');
+      expect((fileError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'symlink-missing /remote/dangling\n', stderr: '' });
+      const linkError = await probeRemoteWorkingDirectory('worker-dir', '/remote/dangling').catch((err) => err);
+      expect(linkError).toBeInstanceOf(Error);
+      expect(linkError.message).toBe('Remote working directory is unavailable');
+      expect((linkError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'inaccessible /remote/private/nested/ref\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/private/nested/ref')).rejects.toMatchObject({
+        message: 'Remote working directory is inaccessible',
+        code: 'EACCES',
+      });
+    } finally {
+      exec.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  // symlink-platform-skip: Requires POSIX bash to execute the remote stat script locally.
+  it.skipIf(process.platform === 'win32')('does not tag dangling SSH symlinks or symlinked missing ancestors with ENOENT', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-ssh-dangling-')));
+    await getRemoteSshPool().hydrate([host('worker-dir')]);
+    const remote = getRemoteSshPool().get('worker-dir')!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
+    const exec = vi.spyOn(remote, 'exec').mockImplementation(async (command) => ({
+      exitCode: 0,
+      signal: null,
+      stdout: execSync(command, { encoding: 'utf8' }),
+      stderr: '',
+    }));
+    try {
+      const genuineMissing = join(root, 'genuine-missing');
+      await expect(probeRemoteWorkingDirectory('worker-dir', genuineMissing)).rejects.toMatchObject({
+        message: 'Remote working directory is unavailable',
+        code: 'ENOENT',
+      });
+
+      const danglingLink = join(root, 'dangling-link');
+      symlinkSync(join(root, 'no-such-target'), danglingLink);
+      const danglingError = await probeRemoteWorkingDirectory('worker-dir', danglingLink).catch((err) => err);
+      expect(danglingError).toBeInstanceOf(Error);
+      expect(danglingError.message).toBe('Remote working directory is unavailable');
+      expect((danglingError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const trailingSlashError = await probeRemoteWorkingDirectory('worker-dir', `${danglingLink}/`).catch((err) => err);
+      expect(trailingSlashError).toBeInstanceOf(Error);
+      expect(trailingSlashError.message).toBe('Remote working directory is unavailable');
+      expect((trailingSlashError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const ancestorChildError = await probeRemoteWorkingDirectory('worker-dir', join(danglingLink, 'child')).catch((err) => err);
+      expect(ancestorChildError).toBeInstanceOf(Error);
+      expect(ancestorChildError.message).toBe('Remote working directory is unavailable');
+      expect((ancestorChildError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const existingTarget = join(root, 'existing-other');
+      mkdirSync(existingTarget);
+      const redirectedAncestor = join(root, 'redirected-ancestor');
+      symlinkSync(existingTarget, redirectedAncestor);
+      const redirectedChildError = await probeRemoteWorkingDirectory('worker-dir', join(redirectedAncestor, 'missing-child')).catch((err) => err);
+      expect(redirectedChildError).toBeInstanceOf(Error);
+      expect(redirectedChildError.message).toBe('Remote working directory is unavailable');
+      expect((redirectedChildError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: danglingLink }))
+        .resolves.toMatchObject({ kind: 'missing' });
+
+      if (process.getuid?.() !== 0) {
+        const privateDir = join(root, 'private');
+        const nestedRef = join(privateDir, 'nested', 'ref');
+        mkdirSync(nestedRef, { recursive: true });
+        chmodSync(privateDir, 0o000);
+        try {
+          await expect(probeRemoteWorkingDirectory('worker-dir', nestedRef)).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(probeRemoteWorkingDirectory('worker-dir', join(privateDir, 'nested'))).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: nestedRef }))
+            .rejects.toThrow('inaccessible');
+        } finally {
+          chmodSync(privateDir, 0o700);
+        }
+      }
+    } finally {
+      exec.mockRestore();
+      identity.mockRestore();
+      status.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -1236,5 +1390,58 @@ describe('inline install command', () => {
     await expect(handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)({ sender: {} }, {
       user: 'dev', hostname: 'box.fixture', pubkeyPath: '/keys/id.pub',
     })).rejects.toThrow('untrusted');
+  });
+});
+
+describe('~/.ssh writes shared with an attached Host', () => {
+  it('runs every SSH directory writer inside the cross-process lock and writes nothing while another process holds it', async () => {
+    const target = host('locked-target');
+    await getRemoteSshPool().hydrate([target]);
+    mocks.readSshConfigDetailed.mockImplementation(async () => successfulRead([target]));
+    const store = getRemoteSshHostKeyStore();
+    const before = await store.readSnapshot();
+    const actual = await vi.importActual<typeof import('../sshDirectoryWriterLockCore.js')>('../sshDirectoryWriterLockCore.js');
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>(resolve => { entered = resolve; });
+    const holder = actual.withSshDirectoryWriterLock(async () => {
+      entered();
+      await new Promise<void>(resolve => { release = resolve; });
+    }, { lockPath: join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock') });
+    await held;
+    mocks.lockWaitMs = 50;
+    const device = {
+      alias: 'cindy-locked', displayName: 'Locked', previousDisplayName: null, hostname: '203.0.113.20', port: 22,
+      user: 'ubuntu', identityFile: '/profile/ssh-access/id_ed25519', hostKeyAlias: 'cindy-device-locked',
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts', hostKeyFingerprint: 'SHA256:locked',
+    } satisfies PinnedDeviceHostSpec;
+    try {
+      for (const write of [
+        () => addRemoteSshHost({ id: 'locked-new', hostname: '192.0.2.50', user: 'developer' }),
+        () => updateRemoteSshHost({ ...target, hostname: '192.0.2.51', displayName: target.id }),
+        () => removeRemoteSshHost({ id: target.id }),
+        () => upsertPinnedDeviceHost(device, { expectPresent: false }),
+        () => renamePinnedDeviceHost(target.id, device),
+      ]) await expect(write()).rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+    } finally {
+      release();
+      await holder;
+    }
+    expect(mocks.addManagedHostWithInclude).not.toHaveBeenCalled();
+    expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+    expect(mocks.removeManagedHost).not.toHaveBeenCalled();
+    expect(mocks.patchPref).not.toHaveBeenCalled();
+    expect(mocks.removePref).not.toHaveBeenCalled();
+    expect(await store.readSnapshot()).toEqual(before);
+    expect(getRemoteSshPool().get(target.id)?.config).toEqual(target);
+
+    mocks.lockWaitMs = 12_000;
+    const pinned = host(device.alias, { hostname: device.hostname, user: device.user, authMethod: 'key',
+      identityFile: device.identityFile, hostKeyAlias: device.hostKeyAlias, strictHostKeyChecking: true });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([target]))
+      .mockResolvedValueOnce(successfulRead([target, pinned]));
+    await expect(upsertPinnedDeviceHost(device, { expectPresent: false })).resolves.toBe('created');
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledOnce();
+    expect(await store.get(device.hostKeyAlias)).toBe(device.hostKeyFingerprint);
   });
 });

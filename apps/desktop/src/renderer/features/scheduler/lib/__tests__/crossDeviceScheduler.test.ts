@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import fs from 'node:fs';
 import path from 'node:path';
+import { act, renderHook } from '@testing-library/react';
+import { DeviceLinkError, InvokeScheduler, resolveInvokePriority } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
@@ -9,7 +11,9 @@ import {
   persistDeviceScope,
   resolveEffectiveDeviceScope,
 } from '../deviceScopeStorage';
+import { makeFormFromSchedule, useScheduleForm } from '../../hooks/useScheduleForm';
 import {
+  buildScheduleInput,
   sanitizeDuplicateFormValues,
   type ScheduleFormState,
 } from '../scheduleFormLogic';
@@ -151,6 +155,128 @@ describe('schedulerTransport', () => {
     ]);
   });
 
+  it('sends explicit clears across JSON for an unbound conversation and a cleared model group', async () => {
+    const bound = { targetSessionId: 'worker-a', modelGroup: 'daily' };
+    await updateScheduleOnDevice('dev-a', 'rs-clear', {
+      name: 'Renamed', targetSessionId: undefined, modelGroup: undefined,
+    }, bound);
+    await updateScheduleOnDevice('dev-a', 'rs-keep', { name: 'Renamed' });
+    await updateScheduleOnDevice('dev-a', 'rs-replace', { targetSessionId: 'worker-b', modelGroup: 'weekly' });
+    const wire = invoke.mock.calls.map((call) => JSON.parse(JSON.stringify(call))[2][1]);
+    expect(wire[0]).toEqual({ name: 'Renamed', targetSessionId: null, modelGroup: null });
+    expect(wire[1]).toEqual({ name: 'Renamed' });
+    expect(wire[2]).toEqual({ targetSessionId: 'worker-b', modelGroup: 'weekly' });
+  });
+
+  it.each(['follow', 'reselect'] as const)('clears a remote bound model group when choosing %s', async (choice) => {
+    const configured = {
+      modelAgentKind: 'codex' as const, model: 'saved-model', providerId: 'openai', modelAgentDeviceId: '',
+      effort: 'high', fastMode: false,
+    };
+    const saved: Schedule = {
+      id: 'rs-model-group', name: 'Bound', prompt: 'Run checks', kind: 'cron',
+      cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+      agentKind: 'codex', modelGroup: 'daily', targetSessionId: 'worker-a',
+      workspaceKind: 'dialogue', useWorktree: false, persistentSession: false,
+      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      ...(choice === 'reselect' ? configured : {}),
+    };
+    const { result } = renderHook(() => useScheduleForm(saved));
+    act(() => {
+      result.current.selectModelConfiguration(choice === 'follow' ? null : {
+        agentKind: 'codex', model: 'saved-model', providerId: 'openai',
+        modelAgentDeviceId: '', effort: 'high', fastMode: false,
+      });
+    });
+    expect(result.current.form.modelGroup).toBeUndefined();
+    await updateScheduleOnDevice('dev-a', saved.id, result.current.toInput(), saved);
+    const [device, channel, [id, wire]] = JSON.parse(JSON.stringify(invoke.mock.calls[0]));
+    expect([device, channel, id]).toEqual(['dev-a', 'maker:schedule:update', saved.id]);
+    expect(wire).toHaveProperty('modelGroup', null);
+    expect(wire).toHaveProperty('targetSessionId', 'worker-a');
+  });
+
+  it('sends a null targetSessionId over the wire when the real form switches a bound automation to a fresh run', async () => {
+    const saved: Schedule = {
+      id: 'rs-unbind', name: 'Bound', prompt: 'Run checks', kind: 'cron',
+      cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+      agentKind: 'codex', targetSessionId: 'worker-a',
+      workspaceKind: 'dialogue', useWorktree: false, persistentSession: false,
+      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+    };
+    const { result } = renderHook(() => useScheduleForm(saved));
+    act(() => { result.current.setRunMode('fresh'); });
+    const input = result.current.toInput();
+    expect(Object.prototype.hasOwnProperty.call(input, 'targetSessionId')).toBe(true);
+    expect(input.targetSessionId).toBeUndefined();
+    await updateScheduleOnDevice('dev-a', saved.id, input, saved);
+    const wire = JSON.parse(JSON.stringify(invoke.mock.calls[0]))[2][1];
+    expect(wire).toHaveProperty('targetSessionId', null);
+    expect(buildScheduleInput(makeFormFromSchedule(saved))).toHaveProperty('targetSessionId', 'worker-a');
+  });
+
+  const modelKeys = ['model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort'] as const;
+  const concreteModel: Schedule = {
+    id: 'rs-follow', name: 'Bound', prompt: 'Run checks', kind: 'cron',
+    cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+    agentKind: 'codex', targetSessionId: 'worker-a', model: 'saved-model', providerId: 'openai',
+    modelAgentKind: 'codex', modelAgentDeviceId: 'peer-device', effort: 'high', fastMode: false,
+    workspaceKind: 'dialogue', useWorktree: false, persistentSession: false,
+    notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+  };
+  const wireOf = () => JSON.parse(JSON.stringify(invoke.mock.calls[0]))[2][1] as Record<string, unknown>;
+
+  it('clears the concrete remote model route when the real form switches back to following', async () => {
+    const { result } = renderHook(() => useScheduleForm(concreteModel));
+    act(() => { result.current.selectModelConfiguration(null); });
+    await updateScheduleOnDevice('dev-a', concreteModel.id, result.current.toInput(), concreteModel);
+    const wire = wireOf();
+    for (const key of modelKeys) expect(wire).toHaveProperty(key, null);
+    expect(wire).toHaveProperty('targetSessionId', 'worker-a');
+  });
+
+  it.each([true, 'ultrafast'] as const)('turns off an explicit speed of %s when returning to the task', async (fastMode) => {
+    const original = { ...concreteModel, fastMode };
+    const { result } = renderHook(() => useScheduleForm(original));
+    act(() => { result.current.selectModelConfiguration(null); });
+    await updateScheduleOnDevice('dev-a', original.id, result.current.toInput(), original);
+    expect(wireOf()).toMatchObject({ fastMode: false, targetSessionId: 'worker-a' });
+  });
+
+  it('preserves the selected speed on rename without writing a default for a task that was already following', async () => {
+    const original = { ...concreteModel, fastMode: true };
+    const { result } = renderHook(() => useScheduleForm(original));
+    act(() => { result.current.setField('name', 'Renamed'); });
+    await updateScheduleOnDevice('dev-a', original.id, result.current.toInput(), original);
+    expect(wireOf().fastMode).toBe(true);
+    invoke.mockClear();
+    await updateScheduleOnDevice('dev-a', original.id, { name: 'Again', model: undefined, fastMode: undefined }, {});
+    expect(wireOf()).not.toHaveProperty('fastMode');
+  });
+
+  it('keeps the model route when only renaming or reselecting the same model', async () => {
+    const { result } = renderHook(() => useScheduleForm(concreteModel));
+    act(() => { result.current.setField('name', 'Renamed'); });
+    await updateScheduleOnDevice('dev-a', concreteModel.id, result.current.toInput(), concreteModel);
+    for (const key of modelKeys) expect(wireOf()[key]).not.toBeNull();
+    invoke.mockClear();
+    act(() => { result.current.selectModelConfiguration({ agentKind: 'codex', model: 'saved-model', providerId: 'openai',
+      modelAgentDeviceId: 'peer-device', effort: 'high', fastMode: false }); });
+    await updateScheduleOnDevice('dev-a', concreteModel.id, result.current.toInput(), concreteModel);
+    const wire = wireOf();
+    expect(wire).toMatchObject({ model: 'saved-model', providerId: 'openai', modelAgentKind: 'codex' });
+    for (const key of modelKeys) expect(wire[key]).not.toBeNull();
+  });
+
+  it('does not clear a model route the opened automation never had', async () => {
+    const opened = { ...concreteModel, model: undefined, providerId: undefined, modelAgentKind: undefined,
+      modelAgentDeviceId: undefined, effort: undefined };
+    const { result } = renderHook(() => useScheduleForm(opened));
+    act(() => { result.current.setField('name', 'Renamed'); });
+    await updateScheduleOnDevice('dev-a', opened.id, result.current.toInput(), opened);
+    for (const key of modelKeys) expect(wireOf()).not.toHaveProperty(key, null);
+  });
+
   it('routes remote calls over deviceLink.invoke with summaryOnly and full CRUD channels', async () => {
     invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [{ id: 'rs1' }];
@@ -186,6 +312,129 @@ describe('schedulerTransport', () => {
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:run-now', ['rs2']);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:delete', ['rs2']);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list-runs', ['rs2', 30]);
+  });
+
+  it('turns off requested desktop notifications only when a remote computer does not support them', async () => {
+    invoke
+      .mockRejectedValueOnce(new Error("Agent 'claude-code' is not registered"))
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: false })
+      .mockResolvedValueOnce({ id: 'created-host' });
+    await expect(createScheduleOnDevice('host-1', {
+      name: 'Host job', agentKind: 'claude-code', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-host' });
+    expect(invoke.mock.calls[1]).toEqual(['host-1', 'maker:get-capabilities', ['codex'], { background: false }]);
+    expect(invoke.mock.calls[2]).toEqual(['host-1', 'maker:schedule:create', [
+      expect.objectContaining({ notify: { desktop: false, feishu: false } }),
+    ]]);
+
+    invoke.mockReset();
+    invoke
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: true })
+      .mockResolvedValueOnce({ id: 'created-desktop' });
+    await createScheduleOnDevice('desktop-1', {
+      name: 'Desktop job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+    } as never);
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+
+    invoke.mockReset();
+    invoke
+      .mockRejectedValueOnce(new Error('capabilities probe failed'))
+      .mockResolvedValueOnce({ id: 'created-legacy' });
+    await expect(createScheduleOnDevice('legacy-1', {
+      name: 'Legacy job', agentKind: 'pi', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-legacy' });
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+  });
+
+  it('probes desktop notification support outside the background queue during relay connectivity checks', async () => {
+    const created: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (
+      _deviceId: string,
+      channel: string,
+      args: unknown[],
+      scheduling?: { background?: boolean },
+    ) => {
+      if (resolveInvokePriority(channel, scheduling?.background, args) === 'background') {
+        throw new Error('[BACKPRESSURE] background refresh paused while checking relay connectivity');
+      }
+      if (channel === 'maker:get-capabilities') return { supportsScheduleDesktopNotification: false };
+      if (channel === 'maker:schedule:create') {
+        const input = args[0] as { notify?: { desktop?: boolean } };
+        if (input.notify?.desktop) {
+          throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+        }
+        created.push(input as Record<string, unknown>);
+        return { id: 'created-connectivity-check', ...(input as object) };
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    window.electronAPI = {
+      maker: { schedule: localScheduleApi },
+      deviceLink: { invoke },
+    } as unknown as typeof window.electronAPI;
+    await expect(createScheduleOnDevice('host-1', {
+      name: 'Host job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toMatchObject({ id: 'created-connectivity-check' });
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ notify: { desktop: false } });
+  });
+
+  it('saves on a remote Host while background capability reads fill the invoke queue', async () => {
+    vi.useFakeTimers();
+    const scheduler = new InvokeScheduler();
+    let releaseBlockers!: () => void;
+    const blockersGate = new Promise<void>((resolve) => { releaseBlockers = resolve; });
+    try {
+      const created: Array<Record<string, unknown>> = [];
+      const invoke = vi.fn(async (
+        deviceId: string,
+        channel: string,
+        args: unknown[],
+        scheduling?: { background?: boolean },
+      ) => {
+        if (channel === 'maker:get-capabilities') {
+          return scheduler.run(
+            deviceId,
+            resolveInvokePriority(channel, scheduling?.background, args),
+            30_000,
+            async () => ({ supportsScheduleDesktopNotification: false }),
+          );
+        }
+        if (channel === 'maker:schedule:create') {
+          const input = args[0] as { notify?: { desktop?: boolean } };
+          if (input.notify?.desktop) {
+            throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+          }
+          created.push(input as Record<string, unknown>);
+          return { id: 'created-busy-host', ...(input as object) };
+        }
+        throw new Error(`unexpected channel ${channel}`);
+      });
+      window.electronAPI = {
+        maker: { schedule: localScheduleApi },
+        deviceLink: { invoke },
+      } as unknown as typeof window.electronAPI;
+      const blockingReads = Array.from({ length: 4 }, () =>
+        scheduler.run('host-busy', 'background', 30_000, () => blockersGate));
+      const saving = createScheduleOnDevice('host-busy', {
+        name: 'Host job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+      } as never).then(
+        (schedule) => ({ schedule, error: undefined }),
+        (error: unknown) => ({ schedule: undefined, error }),
+      );
+      await vi.advanceTimersByTimeAsync(4_100);
+      const outcome = await saving;
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.schedule).toMatchObject({ id: 'created-busy-host' });
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({ notify: { desktop: false } });
+      releaseBlockers();
+      await Promise.all(blockingReads);
+    } finally {
+      scheduler.clear(new DeviceLinkError('NOT_CONNECTED', 'test cleanup'));
+      releaseBlockers();
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -17,6 +17,7 @@ import { imProjectAliasForDir, syncImProjectWorkspaces } from './imProjectPorts'
 import { createPersonalChannelCore } from './personalChannelCore';
 import {
   clearPersonalChannelChoice,
+  clearPersonalChannelCompanion,
   isPersonalChannel,
   listPersonalChannelsForCompanion,
   readPersonalChannelChoice,
@@ -27,6 +28,11 @@ import {
 const log = createLogger('im/personal-channel-ipc');
 let registered = false;
 
+function settledOwnerAdmission(): () => void {
+  const ownerKey = activeOwnerScopeKey();
+  return () => assertOwnerScopeSettledForWrite(ownerKey);
+}
+
 const core = createPersonalChannelCore({
   activeOwnerKey: () => activeOwnerScopeKey(),
   assertOwnerSettled: (ownerKey) => assertOwnerScopeSettledForWrite(ownerKey),
@@ -36,8 +42,9 @@ const core = createPersonalChannelCore({
   projectAlias: (dir) => imProjectAliasForDir(dir),
   projectModel: async (alias) => (await resolveImProjectRoute(alias))?.model ?? null,
   readChoice: (channel) => readPersonalChannelChoice(channel),
-  writeChoice: (channel, patch) => { writePersonalChannelChoice(channel, patch); },
-  clearChoice: (channel) => clearPersonalChannelChoice(channel),
+  writeChoice: (channel, patch) => { writePersonalChannelChoice(channel, patch, undefined, settledOwnerAdmission()); },
+  clearChoice: (channel) => clearPersonalChannelChoice(channel, undefined, settledOwnerAdmission()),
+  clearCompanion: (channel, botId) => clearPersonalChannelCompanion(channel, botId, undefined, settledOwnerAdmission()),
   listChannelsForCompanion: (botId) => listPersonalChannelsForCompanion(botId),
   readBotStatus: async (botId) => {
     const [row] = await getDbClient().drizzle.select({ status: botProfiles.status })

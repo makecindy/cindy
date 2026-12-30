@@ -63,7 +63,7 @@ export async function runLocalRelayCommand<C extends { type: string }, R>(raw: u
   if (!command) throwIpcError('INVALID_PARAMS', 'Invalid self-hosted relay command');
   const result = await ports.execute(command);
   ports.check();
-  if (!['state', 'check-server', 'deployment-status', 'refresh-account-relays',
+  if (!['state', 'check-server', 'deployment-status', 'export-agent-net-bootstrap', 'refresh-account-relays',
     'peer-agent-net', 'peer-app-update', 'self-app-update'].includes(command.type)) ports.changed();
   return result;
 }

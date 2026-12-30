@@ -105,6 +105,8 @@ export function buildRegistry(
       models,
       ...(p.byokPluginModels ? { byokPluginModels: p.byokPluginModels.map(model =>
         isModelDisabled(access, p.id, model.id) ? { ...model, disabled: true } : model) } : {}),
+      ...(p.byokMediaModels ? { byokMediaModels: p.byokMediaModels.map(model =>
+        isModelDisabled(access, p.id, model.id) ? { ...model, disabled: true } : model) } : {}),
       ...mediaOverrides,
       connected: connected[p.id] ?? false,
       ...(suspended ? { suspended: true } : {}),
@@ -229,6 +231,15 @@ export function effectiveSourceIdForModel(
       : relocatedAutoSourceId(views, providerId, modelId, agent, sources);
   }
   return nativeDefaultSourceId(sources, agent);
+}
+
+export function fallbackSourceIdForCreditsCheck(
+  providers: readonly ProviderView[] | undefined,
+  draft: { providerId?: string | null; model: string; agentKind: AgentKind },
+): string | null {
+  if (draft.providerId) return draft.providerId;
+  if (providers?.length) return effectiveSourceIdForModel([...providers], null, draft.model, draft.agentKind);
+  return draft.agentKind === 'codex' ? 'openai' : null;
 }
 
 function relocatedAutoSourceId(

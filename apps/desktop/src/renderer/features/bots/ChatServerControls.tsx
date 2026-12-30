@@ -110,7 +110,7 @@ function ReactionDetailsPopover({ children, align, label, renderBadges }: {
   const [open, setOpen] = useReactionPopover();
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>{children}</PopoverTrigger>
-    {open && <PopoverContent side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
+    {open && <PopoverContent {...{ [SHARE_EXCLUDE_ATTR]: '' }} side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
       aria-label={label} onCloseAutoFocus={preserveNextReactionFocus}
       className="flex max-h-52 w-max max-w-[min(256px,90vw)] flex-wrap gap-1 overflow-y-auto p-2">
       {renderBadges(() => setOpen(false))}

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "imPersonalChannel:get",
+  "row": "| `imPersonalChannel:get` | invoke | contract | — | 0 | `im/shared/personalChannelIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

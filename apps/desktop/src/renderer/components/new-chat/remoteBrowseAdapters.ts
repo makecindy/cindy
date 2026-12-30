@@ -27,6 +27,7 @@ export interface BrowseListResult {
 
 export interface RemoteBrowseAdapter {
   listDir(path: string): Promise<BrowseListResult>;
+  selectProject?: RemoteBrowseAdapter['statPath'];
   statPath(path: string): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }>;
   mkdirP(path: string): Promise<{ resolvedPath: string }>;
 }
@@ -45,6 +46,9 @@ export function sshBrowseAdapter(hostId: string): RemoteBrowseAdapter {
         parent: posixParent(res.resolvedPath),
       };
     },
+    ...(window.electronAPI.hostClientMode === true && {
+      selectProject: (path: string) => window.electronAPI.remoteSsh.statRemotePath(hostId, path, 'select-project'),
+    }),
     statPath: (path) => window.electronAPI.remoteSsh.statRemotePath(hostId, path),
     mkdirP: (path) => window.electronAPI.remoteSsh.mkdirPRemote(hostId, path),
   };

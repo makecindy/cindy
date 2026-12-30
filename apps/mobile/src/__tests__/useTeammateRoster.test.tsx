@@ -37,7 +37,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => h
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: String }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ cacheRemoteResourceHome: vi.fn(), readRemoteResourceSnapshot: h.snapshot }));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.list }));
-import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_MANIFEST_REUSE_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -376,7 +376,12 @@ it('reuses discovered hosts through 20 switches, with explicit, expired and reco
   expect(result.groupTargets).toBe(groups);
   await act(async () => result.refresh());
   expect(h.link.invoke).toHaveBeenCalledTimes(4);
+  const directoryReads = h.link.readDeviceList.mock.calls.length;
   await render(false); await act(async () => vi.advanceTimersByTimeAsync(30001)); await render(true);
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(directoryReads + 1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(4);
+  expect(result.groupTargets).toEqual(groups);
+  await render(false); await act(async () => vi.advanceTimersByTimeAsync(REMOTE_MANIFEST_REUSE_MS)); await render(true);
   expect(h.link.invoke).toHaveBeenCalledTimes(6);
   h.link.connectionEpoch++; await render();
   expect(h.link.invoke).toHaveBeenCalledTimes(8);

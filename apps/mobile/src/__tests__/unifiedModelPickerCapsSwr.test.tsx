@@ -82,7 +82,6 @@ vi.mock('@/session/mobileModelPreferences', () => ({
   useMobileModelPreferences: () => testState.prefsResult,
 }));
 vi.mock('@/session/draftModelMemory', () => ({ useDraftModelMemoryVersion: () => 0 }));
-vi.mock('@/session/sessionModelMirror', () => ({ useSessionModelMirrorVersion: () => 0 }));
 vi.mock('@/session/remoteAgentModelMemory', () => ({
   hydrateRemoteAgentModelMemory: vi.fn(async () => undefined),
   remoteAgentModelMemoryFor: () => undefined,

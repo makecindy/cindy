@@ -1,7 +1,6 @@
 use napi::{Env, JsObject};
 use napi_derive::napi;
 use std::{
-    mem::ManuallyDrop,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -11,9 +10,8 @@ use std::{
 use windows::{
     core::{Interface, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, BOOL, HANDLE, RECT, S_OK},
+        Foundation::{CloseHandle, HANDLE, S_OK},
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
             Dxgi::{Common::*, *},
         },
@@ -27,24 +25,14 @@ use windows::{
 const SLOTS: usize = 4;
 const SLOT_WAIT_MS: u32 = 100;
 const PENDING_POLL_MS: u32 = 2;
-const OUTPUT_COLOR_SPACE_BT709_STUDIO: u32 = (1 << 2) | (1 << 4);
+#[path = "../../windows-gpu.rs"]
+mod gpu;
+#[cfg(test)]
+use gpu::even_scaled;
+use gpu::{duplicate, texture, CapturePipeline};
 
 fn failure(stage: &str, error: impl std::fmt::Display) -> napi::Error {
     napi::Error::from_reason(format!("DESKTOP_GPU_CAPTURE_UNAVAILABLE:{stage}:{error}"))
-}
-
-fn even_scaled(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
-    let edge = width.max(height);
-    let (w, h) = if max_edge == 0 || edge <= max_edge {
-        (width, height)
-    } else {
-        let scale = max_edge as f64 / edge as f64;
-        (
-            (width as f64 * scale).round() as u32,
-            (height as f64 * scale).round() as u32,
-        )
-    };
-    ((w.max(2)) & !1, (h.max(2)) & !1)
 }
 
 struct Clock {
@@ -311,35 +299,6 @@ struct Session {
 
 unsafe impl Send for Session {}
 
-fn contains(rect: &RECT, x: i32, y: i32) -> bool {
-    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
-}
-
-fn texture(
-    device: &ID3D11Device,
-    desc: &D3D11_TEXTURE2D_DESC,
-) -> windows::core::Result<ID3D11Texture2D> {
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(desc, None, Some(&mut texture))? };
-    texture.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
-}
-
-fn duplicate(
-    output: &IDXGIOutput1,
-    device: &ID3D11Device,
-) -> windows::core::Result<IDXGIOutputDuplication> {
-    unsafe {
-        if let Ok(output5) = output.cast::<IDXGIOutput5>() {
-            if let Ok(duplication) =
-                output5.DuplicateOutput1(device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
-            {
-                return Ok(duplication);
-            }
-        }
-        output.DuplicateOutput(device)
-    }
-}
-
 #[napi(object)]
 pub struct GpuCaptureOptions {
     pub x: i32,
@@ -381,174 +340,30 @@ pub struct GpuCaptureFrame {
 impl Session {
     fn open(options: &GpuCaptureOptions) -> napi::Result<(Self, GpuCaptureInfo)> {
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| failure("factory", e))?;
-            let mut chosen = None;
-            'adapters: for a in 0.. {
-                let Ok(adapter) = factory.EnumAdapters1(a) else {
-                    break;
-                };
-                for o in 0.. {
-                    let Ok(output) = adapter.EnumOutputs(o) else {
-                        break;
-                    };
-                    let Ok(desc) = output.GetDesc() else { continue };
-                    if desc.AttachedToDesktop.as_bool()
-                        && contains(&desc.DesktopCoordinates, options.x, options.y)
-                    {
-                        chosen = Some((adapter, output, desc));
-                        break 'adapters;
-                    }
-                }
-            }
-            let (adapter, output, desc) = chosen.ok_or_else(|| failure("output", "none"))?;
-            if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
-                && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
-            {
-                return Err(failure("output", "rotated"));
-            }
-            let adapter_desc = adapter.GetDesc1().map_err(|e| failure("adapter", e))?;
-            let mut device = None;
-            let mut context = None;
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-            .map_err(|e| failure("device", e))?;
-            let device: ID3D11Device = device.ok_or_else(|| failure("device", "null"))?;
-            let context: ID3D11DeviceContext = context.ok_or_else(|| failure("context", "null"))?;
-            let video: ID3D11VideoDevice = device.cast().map_err(|e| failure("video-device", e))?;
-            let video_context: ID3D11VideoContext =
-                context.cast().map_err(|e| failure("video-context", e))?;
-            let output: IDXGIOutput1 = output.cast().map_err(|e| failure("output1", e))?;
-            let duplication = duplicate(&output, &device).map_err(|e| failure("duplicate", e))?;
-
-            let rect = desc.DesktopCoordinates;
+            let CapturePipeline {
+                device,
+                context,
+                video_context,
+                output,
+                duplication,
+                source,
+                input,
+                processor,
+                video,
+                enumerator,
+                rect,
+                adapter_desc,
+                width,
+                height,
+            } = CapturePipeline::open(options.x, options.y, options.max_edge)
+                .map_err(|(stage, detail)| failure(stage, detail))?;
             let source_width = (rect.right - rect.left) as u32;
             let source_height = (rect.bottom - rect.top) as u32;
-            let (width, height) = even_scaled(source_width, source_height, options.max_edge);
-
-            let source = texture(
-                &device,
-                &D3D11_TEXTURE2D_DESC {
-                    Width: source_width,
-                    Height: source_height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                },
-            )
-            .map_err(|e| failure("source", e))?;
-            let rate = DXGI_RATIONAL {
-                Numerator: 60,
-                Denominator: 1,
-            };
-            let enumerator = video
-                .CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-                    InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                    InputFrameRate: rate,
-                    InputWidth: source_width,
-                    InputHeight: source_height,
-                    OutputFrameRate: rate,
-                    OutputWidth: width,
-                    OutputHeight: height,
-                    Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-                })
-                .map_err(|e| failure("enumerator", e))?;
-            let processor = video
-                .CreateVideoProcessor(&enumerator, 0)
-                .map_err(|e| failure("processor", e))?;
-            let mut input = None;
-            video
-                .CreateVideoProcessorInputView(
-                    &source,
-                    &enumerator,
-                    &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                        FourCC: 0,
-                        ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                        Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                            Texture2D: D3D11_TEX2D_VPIV {
-                                MipSlice: 0,
-                                ArraySlice: 0,
-                            },
-                        },
-                    },
-                    Some(&mut input),
-                )
-                .map_err(|e| failure("input-view", e))?;
-            let input = input.ok_or_else(|| failure("input-view", "null"))?;
-
-            video_context.VideoProcessorSetStreamFrameFormat(
-                &processor,
-                0,
-                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            );
-            video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, BOOL(0));
-            video_context.VideoProcessorSetStreamColorSpace(
-                &processor,
-                0,
-                &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 },
-            );
-            video_context.VideoProcessorSetOutputColorSpace(
-                &processor,
-                &D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
-                    _bitfield: OUTPUT_COLOR_SPACE_BT709_STUDIO,
-                },
-            );
-
             let mut slots = Vec::with_capacity(SLOTS);
             for _ in 0..SLOTS {
-                let slot_texture = texture(
-                    &device,
-                    &D3D11_TEXTURE2D_DESC {
-                        Width: width,
-                        Height: height,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_NV12,
-                        SampleDesc: DXGI_SAMPLE_DESC {
-                            Count: 1,
-                            Quality: 0,
-                        },
-                        Usage: D3D11_USAGE_DEFAULT,
-                        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0)
-                            as u32,
-                        CPUAccessFlags: 0,
-                        MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0
-                            | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0)
-                            as u32,
-                    },
-                )
-                .map_err(|e| failure("slot", e))?;
-                let mut view = None;
-                video
-                    .CreateVideoProcessorOutputView(
-                        &slot_texture,
-                        &enumerator,
-                        &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                            },
-                        },
-                        Some(&mut view),
-                    )
-                    .map_err(|e| failure("output-view", e))?;
-                let view = view.ok_or_else(|| failure("output-view", "null"))?;
+                let (slot_texture, view) =
+                    gpu::nv12_target(&device, &video, &enumerator, width, height, true)
+                        .map_err(|(stage, detail)| failure(stage, detail))?;
                 let mutex: IDXGIKeyedMutex =
                     slot_texture.cast().map_err(|e| failure("keyed-mutex", e))?;
                 let handle = slot_texture
@@ -844,17 +659,12 @@ impl Session {
         };
         let slot = &self.slots[index];
         unsafe {
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: BOOL(1),
-                pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
-                ..Default::default()
-            };
-            let streams = [stream];
-            let blit =
-                self.video_context
-                    .VideoProcessorBlt(&self.processor, &slot.view, 0, &streams);
-            let [mut stream] = streams;
-            ManuallyDrop::drop(&mut stream.pInputSurface);
+            let blit = gpu::convert(
+                &self.video_context,
+                &self.processor,
+                &self.input,
+                &slot.view,
+            );
             let released = slot.mutex.ReleaseSync(0);
             if let (Some(region), Some(scratch)) = (region, &self.pointer_scratch) {
                 self.write_pointer_region(&scratch.background, &region);

@@ -5,9 +5,10 @@ import {
 import { readFileVersion } from './fileVersion.js';
 
 const INLINE_IMAGE_MAX_BYTES = 512 * 1024;
+const INLINE_ORIGINAL_MAX_BYTES = 768 * 1024;
 
 export async function readPreparedMedia(
-  request: { mediaStart?: unknown; playbackRange?: unknown },
+  request: { mediaStart?: unknown; inlineOriginal?: unknown; playbackRange?: unknown },
   metadata: { version: string; mimeType: string; size: number; ossKey: string },
   file: FileHandle, identity: { bytes?: Buffer; version: string }, path: string, sourceVersion?: string,
 ) {
@@ -16,7 +17,8 @@ export async function readPreparedMedia(
   const video = mimeType.startsWith('video/') && size > 0 && size <= FILE_PEER_MAX_BYTES;
   if (range && (!video || range.version !== version || range.end >= size ||
       range.end - range.start >= FILE_PEER_WRITE_BATCH_BYTES)) throw new Error('FILE_PEER_CHANGED');
-  const image = mimeType.startsWith('image/') && size <= INLINE_IMAGE_MAX_BYTES;
+  const imageLimit = request.inlineOriginal === true ? INLINE_ORIGINAL_MAX_BYTES : INLINE_IMAGE_MAX_BYTES;
+  const image = mimeType.startsWith('image/') && size <= imageLimit;
   if (!range && !(video && request.mediaStart === 'video') && !(image && request.mediaStart === 'image')) return;
   const start = range?.start ?? 0;
   const length = range ? range.end - start + 1 : video ? Math.min(size, FILE_PEER_START_BYTES) : size;

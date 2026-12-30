@@ -69,12 +69,14 @@ function contentKey(store: DesktopWidgetStore): string {
   const state = store.states[LOCAL_ID];
   if (!state) return 'empty';
   const { generatedAtMs: _generated, updatedAtMs: _updated, ...snapshot } = state.snapshot;
+  const readings = (sources: MobileUsageWidgetSnapshot['sources']) => sources.map(({ when, ...source }) =>
+    source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
+      ? { ...source, when } : source);
   return JSON.stringify({
     name: state.deviceName,
     ...snapshot,
-    sources: snapshot.sources.map(({ when, ...source }) =>
-      source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
-        ? { ...source, when } : source),
+    sources: readings(snapshot.sources),
+    routing: snapshot.routing?.scopes.map(scope => ({ id: scope.id, sources: readings(scope.sources) })),
   });
 }
 

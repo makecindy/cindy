@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wecomBot:get-status",
+  "row": "| `wecomBot:get-status` | invoke | contract | — | 1 | `packages/lizi-im/src/wecom/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

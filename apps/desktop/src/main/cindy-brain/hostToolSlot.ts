@@ -28,6 +28,7 @@ export interface PluginHostToolPorts {
     revision?: string,
   ): HostToolRuntime | null;
   unavailableRuntimeError?: { errorCode: string; message: string };
+  onActionAdmitted?(id: string): void;
   recordCall?(pluginId: string, server: string, tool: string): void;
   paceIdlePoll?(input: {
     pluginId: string;
@@ -206,7 +207,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     const result = await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
-      assertCurrent, assertDeliveryCurrent,
+      assertCurrent, assertDeliveryCurrent, onActionAdmitted: ports.onActionAdmitted,
     }, () => runtime.call(definition.name, args), { preVerified: true, skipPostCheck: true });
     closeStarted = true;
     await runtime.close();

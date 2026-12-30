@@ -1,0 +1,8 @@
+{
+  "nativeOwnerPush": [
+    "botImConnection:wecom-registration-status",
+    "wechatBot:authorization-url",
+    "wecomBot:registration-status",
+    "wecomBot:status-changed"
+  ]
+}

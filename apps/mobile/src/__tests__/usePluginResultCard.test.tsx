@@ -185,6 +185,59 @@ describe('spawned plugin cards', () => {
     await act(async () => { release({ items: [child('s', 'c::sp1')] }); });
     expect(children).toEqual(['c::sp2']);
   });
+  it('keeps confirmed children visible while the remount re-read is pending', async () => {
+    h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    expect(children).toEqual(['c::sp1']);
+    expect(h.list).toHaveBeenCalledTimes(2);
+    await act(async () => { release({ items: [child('s', 'c::sp2')] }); });
+    expect(children).toEqual(['c::sp2']);
+  });
+  it.each(['binding', 'connection epoch'])('serves no settled children for a different %s', async boundary => {
+    h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    if (boundary === 'connection epoch') h.link.connectionEpoch += 1;
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show(boundary === 'binding' ? { card: 'other' } : {});
+    expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+  });
+  it.each(['eviction', 'stale marking', 'clear', 'reset'] as const)('drops settled children on %s', async reason => {
+    const scoped = reason === 'eviction' || reason === 'stale marking';
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    await show({ device: 'other' }); expect(children).toEqual(['c::sp1']);
+    act(() => root!.unmount()); root = undefined;
+    if (reason === 'eviction') evictPluginResultCardCacheForDevice('mac');
+    else if (reason === 'stale marking') markPluginResultCardCacheStaleForDevice('mac');
+    else if (reason === 'clear') await clearPluginResultCardCache();
+    else cacheTesting.resetMemoryOnly();
+    let release!: (value: unknown) => void;
+    h.list.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+    await show({ device: 'other' });
+    expect(children).toEqual(scoped ? ['c::sp1'] : []);
+    await act(async () => { release({ items: [] }); });
+  });
+  it('caps the settled list like the card cache and evicts the oldest binding first', async () => {
+    h.list.mockImplementation((_invoke, _target, _collectionId, _kind, filter) =>
+      Promise.resolve({ items: [child('s', `${JSON.parse(filter)[1]}::sp1`)] }));
+    for (let i = 0; i <= MAX_PLUGIN_RESOURCE_CACHE_ENTRIES; i += 1) await show({ card: `c-${i}` });
+    let release!: (value: unknown) => void;
+    h.list.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    await show({ card: 'c-1' }); expect(children).toEqual(['c-1::sp1']);
+    await act(async () => { release({ items: [] }); });
+    await show({ card: 'c-0' }); expect(children).toEqual([]);
+    await act(async () => { release({ items: [] }); });
+  });
   it('retains confirmed children on failure without spinning and rejects repeated cursors', async () => {
     vi.useFakeTimers();
     h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
@@ -362,9 +415,138 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(1);
     await act(async () => { h.push?.('mac', { collectionId: 'plugin-results' }); await vi.advanceTimersByTimeAsync(250); });
     expect(current.blocks?.[0].fallbackMarkdown).toBe('updated');
+    h.appState.currentState = 'background';
+    await act(async () => { h.foreground?.('background'); });
+    h.appState.currentState = 'active';
     await act(async () => { h.foreground?.('active'); });
     expect(h.get).toHaveBeenCalledTimes(3);
     h.link.connectionEpoch += 1; await render(); expect(h.get).toHaveBeenCalledTimes(4);
+  });
+  it('skips the forced reload for an inactive blip without a missed push', async () => {
+    await render();
+    expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); });
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'background';
+    await act(async () => { h.foreground?.('background'); });
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); });
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+  it('reloads on return for a push that arrived while inactive', async () => {
+    vi.useFakeTimers(); await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.get.mockResolvedValue(result('updated'));
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); h.push?.('mac', { collectionId: 'plugin-results' }); await vi.advanceTimersByTimeAsync(250); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(current.blocks?.[0].fallbackMarkdown).toBe('updated');
+  });
+  it('skips the reload on return for a push about another card that arrived while inactive', async () => {
+    vi.useFakeTimers(); await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); h.push?.('mac', { collectionId: 'plugin-results', resourceRefs: [{ kind: 'card', id: '["s","other"]' }] }); await vi.advanceTimersByTimeAsync(250); });
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+  });
+  it('loads on return when the card mounted while inactive', async () => {
+    h.appState.currentState = 'inactive';
+    await render();
+    expect(h.get).not.toHaveBeenCalled();
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+    expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+  });
+  it('reloads on return a cached card that remounted while inactive', async () => {
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    act(() => root?.unmount()); root = undefined;
+    h.appState.currentState = 'inactive';
+    await render();
+    expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+  it('still reloads on return when a read was in flight during the inactive blip', async () => {
+    let release!: (value: unknown) => void;
+    h.get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); });
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    await act(async () => release(result('first')));
+    expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+  });
+  it.each(['initial load', 'background catch-up'])('keeps periodic PR refresh after a repeated active event during %s', async (phase) => {
+    vi.useFakeTimers();
+    const live = { display: { title: 'GitHub' }, blocks: [
+      { id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: 'PR card', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } },
+    ] };
+    let release!: (value: typeof live) => void;
+    if (phase === 'background catch-up') h.get.mockResolvedValueOnce(result('before background'));
+    h.get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValue(live);
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    if (phase === 'background catch-up') {
+      h.appState.currentState = 'background';
+      await act(async () => { h.foreground?.('background'); });
+      h.appState.currentState = 'active';
+      await act(async () => { h.foreground?.('active'); });
+    }
+    const readsBeforeRepeatedActive = phase === 'background catch-up' ? 2 : 1;
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => release(live));
+    expect(current.blocks?.[0]?.fallbackMarkdown).toBe('PR card');
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive + 1);
+  });
+  it('keeps the PR status poll scheduled through an inactive blip that needs no reload', async () => {
+    vi.useFakeTimers();
+    h.get.mockResolvedValue({ display: { title: 'GitHub' }, blocks: [{ id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } }] });
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); });
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+  it('resumes the PR status poll on return after an inactive blip swallowed a tick', async () => {
+    vi.useFakeTimers();
+    h.get.mockResolvedValue({ display: { title: 'GitHub' }, blocks: [{ id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } }] });
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'inactive';
+    await act(async () => { h.foreground?.('inactive'); await vi.advanceTimersByTimeAsync(60_000); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.appState.currentState = 'active';
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(h.get).toHaveBeenCalledTimes(3);
   });
   it.each(['task', 'device', 'account'])('discards the previous %s response and clears its visible content', async (boundary) => {
     let release!: (value: unknown) => void;
@@ -381,6 +563,16 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(current.error).toBe(true); expect(h.get).not.toHaveBeenCalled();
     h.link.status = 'online'; await render();
     expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+  });
+  it('reports an offline or missing host so that the card retry can be disabled', async () => {
+    h.link.status = 'offline'; await render();
+    expect(current.offline).toBe(true); expect(current.error).toBe(true);
+    h.link.status = 'online'; await render();
+    expect(current.offline).toBe(false); expect(current.error).toBe(false);
+    function NoDeviceProbe() { current = usePluginResultCard(undefined, 's', 'c'); return null; }
+    root ??= createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(NoDeviceProbe)); });
+    expect(current.offline).toBe(true); expect(current.error).toBe(true);
   });
   it('drops cached content when the host revokes access', async () => {
     await render(); expect(current.blocks?.length).toBe(1);

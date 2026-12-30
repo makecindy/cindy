@@ -234,7 +234,7 @@ export function createProfileAvailability({
         return;
       }
       const profileState = getProfileState();
-      if (profileState.running?.pid === running.pid) {
+      if (profileState.running === running) {
         setProfileRunning(null);
       }
     });
@@ -364,6 +364,14 @@ export function createProfileAvailability({
     const attachOnly = profile.attachOnly;
     const profileState = getProfileState();
     const requireManagedListener = !remoteCdp && !attachOnly && Boolean(getWindowsChromeProcessControl());
+    const managedMac = process.platform === "darwin" && !remoteCdp && !attachOnly
+      ? profileState.running : null;
+    const ownsProfile = () => opts.getState() === current && current.profiles.get(profile.name) === profileState;
+    const assertRecoveryOwner = (...allowed: ProfileRuntimeState["running"][]) => {
+      if (managedMac && (!ownsProfile() || profileState.reconcile || !allowed.includes(profileState.running))) {
+        throw new BrowserProfileUnavailableError("Managed browser changed during recovery.");
+      }
+    };
     const httpReachable = await isHttpReachable();
     if (httpReachable && requireManagedListener && !profileState.running) {
       throw new BrowserProfileUnavailableError(
@@ -372,7 +380,7 @@ export function createProfileAvailability({
     }
     const launchOptions = launchOptionsForEnsure(options);
 
-    if (!httpReachable) {
+    if (!httpReachable && !managedMac) {
       if ((attachOnly || remoteCdp) && opts.onEnsureAttachTarget) {
         await opts.onEnsureAttachTarget(profile);
         if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS)) {
@@ -417,7 +425,10 @@ export function createProfileAvailability({
     }
 
     // Port is reachable - check if we own it.
-    if (await isReachable()) {
+    const ready = (httpReachable && await isReachable()) ||
+      (managedMac && await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS));
+    assertRecoveryOwner(managedMac);
+    if (ready) {
       resetManagedLaunchFailure(profileState);
       return;
     }
@@ -452,32 +463,34 @@ export function createProfileAvailability({
     }
 
     await stopOpenClawChrome(profileState.running);
+    assertRecoveryOwner(managedMac, null);
     setProfileRunning(null);
 
     const relaunched = await launchManagedChrome(profileState, current, launchOptions);
-    if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
-
-    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
-      const err = new Error(
-        `Chrome CDP websocket for profile "${profile.name}" is not reachable after restart. ${await describeCdpFailure(
-          PROFILE_POST_RESTART_WS_TIMEOUT_MS,
-        )}`,
-      );
-      if (relaunched.confirmWindowsLaunch) await stopOpenClawChrome(relaunched).catch(() => {});
-      recordManagedLaunchFailure(profileState, err);
-      throw err;
-    }
-    if (relaunched.confirmWindowsLaunch) {
-      try {
+    try {
+      assertRecoveryOwner(null);
+      if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
+      if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
+        throw new Error(
+          `Chrome CDP websocket for profile "${profile.name}" is not reachable after restart. ${await describeCdpFailure(
+            PROFILE_POST_RESTART_WS_TIMEOUT_MS,
+          )}`,
+        );
+      }
+      assertRecoveryOwner(relaunched);
+      if (relaunched.confirmWindowsLaunch) {
         await relaunched.confirmWindowsLaunch();
         attachRunning(relaunched);
-      } catch (err) {
-        await stopOpenClawChrome(relaunched).catch(() => {});
-        recordManagedLaunchFailure(profileState, err);
-        throw err;
       }
+      resetManagedLaunchFailure(profileState);
+    } catch (err) {
+      await stopOpenClawChrome(relaunched).catch(() => {});
+      if (ownsProfile() && (!profileState.running || profileState.running === relaunched)) {
+        if (profileState.running === relaunched) setProfileRunning(null);
+        recordManagedLaunchFailure(profileState, err);
+      }
+      throw err;
     }
-    resetManagedLaunchFailure(profileState);
   };
 
   const ensureBrowserAvailable = async (options?: BrowserEnsureOptions): Promise<void> => {

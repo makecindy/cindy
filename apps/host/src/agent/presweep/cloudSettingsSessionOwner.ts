@@ -16,6 +16,7 @@ export const cloudSettingsSessionChannels = Object.freeze([
   channel.close,
   channel.instancePolicy,
   channel.instancePower,
+  channel.instanceUpgrade,
   channel.manage,
   channel.open,
   channel.read,

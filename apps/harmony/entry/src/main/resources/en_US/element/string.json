@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Task notifications"
+      "value": "Task and chat notifications"
     },
     {
       "name": "last_input",
@@ -1419,6 +1419,14 @@
     {
       "name": "task_desktop_enter",
       "value": "Return"
+    },
+    {
+      "name": "task_desktop_backspace",
+      "value": "Backspace"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "Switch remote input method"
     },
     {
       "name": "task_desktop_text",

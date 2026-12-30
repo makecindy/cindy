@@ -44,7 +44,10 @@ vi.mock('@/components/chat/useFileChipContextMenu', () => ({
   }),
 }));
 vi.mock('@/lib/filePreview', () => ({ shouldOpenTextLightbox: async () => false }));
-vi.mock('@/lib/localPathResolver', () => ({ toLocalFileUrl: (p: string) => `xdt-file://${p}` }));
+vi.mock('@/lib/localPathResolver', async (original) => ({
+  ...(await original<typeof import('@/lib/localPathResolver')>()),
+  toLocalFileUrl: (p: string) => `xdt-file://${p}`,
+}));
 
 import { AgentActionRow, humanizeDocumentToolResult } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
@@ -68,6 +71,77 @@ const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage =
   toolUseId: `tu-${id}`,
   toolName,
   toolInput,
+});
+
+describe('Claude Code file steps', () => {
+  const edit = mkTool('edit', 'Edit', { file_path: '/repo/config.ts', old_string: 'old', new_string: 'proposed' });
+  const write = mkTool('write', 'Write', { file_path: '/repo/notes.md', content: 'draft' });
+
+  it.each([
+    ['config.ts', 'Target string was not found', 'Directory is read-only'],
+    ['notes.md', 'Directory is read-only', 'Target string was not found'],
+  ])('expands only the matching failure for %s and collapses it again', async (file, expected, other) => {
+    render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:failed-files',
+      childItems: [{
+        kind: 'tools', key: 'files', toolCalls: [edit, write],
+        resultMap: new Map([['write', 'Directory is read-only'], ['edit', 'Target string was not found']]),
+        resultIsErrorMap: new Map([['edit', true], ['write', true]]),
+        settledIds: new Set<string>(),
+      }],
+    }));
+    fireEvent.click(screen.getByRole('button'));
+    const row = await screen.findByRole('button', { name: name => name.endsWith(file) });
+    fireEvent.click(row);
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.queryByText(other)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/"kind":"diff"|proposed|draft/);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(row);
+    expect(screen.queryByText(expected)).toBeNull();
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it.each([edit, write])('keeps the $toolName diff for confirmed success and absent results', (message) => {
+    for (const result of ['Error: example text saved', undefined]) {
+      const mounted = render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: 'work:file-preview', isStreaming: true,
+        childItems: [{
+          kind: 'tools', key: 'files', toolCalls: [message],
+          resultMap: new Map(result ? [[message.clientId, result]] : []),
+          resultIsErrorMap: new Map(result ? [[message.clientId, false]] : []),
+          settledIds: new Set([message.clientId]),
+        }],
+      }));
+      fireEvent.click(screen.getByText(/config\.ts|notes\.md/));
+      expect(document.body.textContent).toContain('"kind":"diff"');
+      mounted.unmount();
+    }
+  });
+
+  it('hydrates a compacted failure before expanding and follows the restored result', async () => {
+    const sessionId = 'file-history';
+    const compacted = vi.spyOn(makerChatStore, 'hasCompactedToolPayload').mockReturnValue(true);
+    const hydrate = vi.spyOn(makerChatStore, 'hydrateCompactedMessage').mockResolvedValue({ toolUse: write });
+    const view = (toolResult: string) => createElement(ChatSessionFileProvider, {
+      value: { sessionId, workingDir: '/repo', origin: { kind: 'local' } },
+      children: createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, message: write, toolResult, timelineState: 'error',
+      }),
+    });
+    try {
+      const mounted = render(view('Directory'));
+      await act(async () => { fireEvent.click(screen.getByRole('button')); });
+      expect(hydrate).toHaveBeenCalledWith(sessionId, write.clientId, write.toolUseId);
+      mounted.rerender(view('Directory is read-only'));
+      expect(screen.getByText('Directory is read-only')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('draft');
+    } finally {
+      compacted.mockRestore();
+      hydrate.mockRestore();
+    }
+  });
 });
 
 it('keeps the opened Write snapshot when its chip leaves the running group', () => {
@@ -572,6 +646,43 @@ describe('AgentActionRow — 行主文案', () => {
       }),
     );
     expect(screen.getByLabelText('chat.agentActionRow.status.done')).toBeTruthy();
+  });
+
+  it('shows the unknown Pi result in the row and displays a matching result as complete', () => {
+    const props = {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: { ...mkTool('pi-1', 'bash', { command: 'printf fixture' }), piToolResultUnconfirmed: true as const },
+    };
+    const { rerender } = render(createElement(AgentActionRow, props));
+    expect(screen.getByRole('img', { name: 'chat.agentActionRow.status.resultUnknown' })).toBeTruthy();
+    expect(screen.getByText('chat.agentActionRow.status.resultUnknown')).toBeTruthy();
+
+    rerender(createElement(AgentActionRow, { ...props, toolResult: 'fixture result' }));
+    expect(screen.getByRole('img', { name: 'chat.agentActionRow.status.done' })).toBeTruthy();
+    expect(screen.queryByText('chat.agentActionRow.status.resultUnknown')).toBeNull();
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByText('fixture result')).toBeTruthy();
+  });
+
+  it('shows the unknown Pi result in the timeline until even an empty result arrives', () => {
+    const props = {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: { ...mkTool('pi-1', 'bash', {}), piToolResultUnconfirmed: true as const },
+      timelineState: 'empty' as const,
+    };
+    const { rerender } = render(createElement(AgentActionRow, props));
+    const row = screen.getByRole('button');
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(row.getAttribute('aria-description')).toBe('chat.agentActionRow.status.resultUnknown');
+    expect(screen.getAllByText('chat.agentActionRow.status.resultUnknown')).toHaveLength(1);
+    fireEvent.click(row);
+    expect(screen.getAllByText('chat.agentActionRow.status.resultUnknown')).toHaveLength(2);
+    expect(screen.queryByText('chat.agentActionRow.noContent')).toBeNull();
+
+    rerender(createElement(AgentActionRow, { ...props, toolResult: '' }));
+    expect(screen.queryByText('chat.agentActionRow.status.resultUnknown')).toBeNull();
+    expect(row.getAttribute('aria-description')).toBe('chat.agentActionRow.noContent');
+    expect(screen.getByText('chat.agentActionRow.noContent')).toBeTruthy();
   });
 
   it('就地展开区:命令原文保留,不再出现 # description 重复行', () => {

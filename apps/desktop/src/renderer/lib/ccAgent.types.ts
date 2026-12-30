@@ -36,30 +36,12 @@ export type NativeForkAnchor = {
   id: string;
 };
 
-export interface MessageSchedulerOrigin {
-  kind: 'scheduler';
-  scheduleId?: string;
-  scheduleName?: string;
-  runId?: string;
-}
-
-export interface MessageSessionOrigin {
-  kind: 'session';
-  senderSessionId?: string;
-  senderMessageClientId?: string;
-  senderSessionTitle?: string;
-  senderBotId?: string;
-  senderBotName?: string;
-  groupThread?: MessageSourceGroupThread;
-  groupRequest?: MessageSourceGroupRequest;
-  orcaSenderLabel?: string;
-  orcaAutoBridgeBatchCount?: number;
-  orcaAutoBridge?: true;
-  orcaFollowUpEvent?: true;
-  orca?: true;
-}
-
-export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOrigin;
+import type {
+  MessageAutomationOrigin,
+  MessageSchedulerOrigin,
+  MessageSessionOrigin,
+} from '../../shared/messageAutomationOrigin';
+export type { MessageAutomationOrigin, MessageSchedulerOrigin, MessageSessionOrigin };
 
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
@@ -129,7 +111,10 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: { taskId: string; summary?: string };
   observedThinking?: string | null;
+  piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -154,7 +139,9 @@ export interface CcMeta {
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
+  engineReported?: true;
   sourceGroup?: MessageSourceGroup;
+  privateTextEncoded?: boolean;
   explicitDelivery?: boolean;
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
 
@@ -164,6 +151,7 @@ export interface CcMeta {
   userTurnCostUsd?: number;
   userTurnCost?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
+  mediaCosts?: unknown;
   turnUsageDetails?: TurnUsageDetails;
 
   modelMismatch?: { selected: string; actual: string; providerName?: string };
@@ -196,6 +184,7 @@ export interface CcMeta {
   botGroupLane?: boolean;
   silentInput?: boolean;
   silentCompletion?: boolean;
+  turnSilenced?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
@@ -269,6 +258,8 @@ export interface Session {
   runtimePluginsSelected?: boolean;
   modelGroupBinding?: ModelGroupSessionListBindingView['modelGroupBinding'];
   modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;
@@ -298,6 +289,7 @@ export interface Session {
   autoContinuePending?: boolean;
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   worktreePath?: string | null;
   usedProjectContext?: boolean;
   extraDirs: string[];
@@ -383,7 +375,7 @@ export interface Message {
   content: unknown;
   toolUseId: string | null;
   agentMeta: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: AgentKind | 'acp' | null;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   createdAt: string;

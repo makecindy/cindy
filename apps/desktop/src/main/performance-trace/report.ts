@@ -64,6 +64,11 @@ export interface TraceSample {
   loopDelayMs: number;
   processes: Array<{ pid: number; type: string; cpu: number; memoryKB: number }>;
 }
+export interface TraceStartupStage {
+  stage: 'main' | 'renderer' | 'chromium';
+  durationMs: number;
+  outcome: 'ready' | 'busy' | 'timeout' | 'failed';
+}
 export interface TraceReport {
   version: 1;
   reportId: string;
@@ -78,6 +83,7 @@ export interface TraceReport {
   droppedEvents: number;
   events: PerformanceTraceEvent[];
   samples: TraceSample[];
+  startup?: TraceStartupStage[];
   profiles: Array<{ process: 'main' | 'renderer'; offsetMs: number; profile: CpuProfile }>;
 }
 

@@ -4,7 +4,7 @@ const h = vi.hoisted(() => ({
   endpoint: 'https://chat.example/' as string | null,
   token: 'token-1' as string | null,
   refresh: vi.fn(async () => true),
-  fetch: vi.fn<(url: string, init: RequestInit) => Promise<Response>>(),
+  fetch: vi.fn<(url: string, init: RequestInit, beforeDispatch?: () => void) => Promise<Response>>(),
 }));
 
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => h.token, refresh: h.refresh }));
@@ -48,6 +48,18 @@ describe('desktop account preferences', () => {
     h.fetch.mockReset().mockImplementation(async () => json(401, { error: { code: 'INVALID_TOKEN' } }));
     await expect(createDesktopAccountPreferences('test').read('k')).rejects.toMatchObject({ code: 'INVALID_TOKEN', status: 401 });
     expect(h.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the guard after the transport prepares the request', async () => {
+    let current = true;
+    h.fetch.mockImplementationOnce(async (_url, _init, beforeDispatch) => {
+      await Promise.resolve();
+      current = false;
+      beforeDispatch?.();
+      return json(200, { revision: 1 });
+    });
+    const assertCurrent = () => { if (!current) throw new Error('CALLER_CHANGED'); };
+    await expect(createDesktopAccountPreferences('test').write('k', 1, 0, assertCurrent)).rejects.toThrow('CALLER_CHANGED');
   });
 
   it('reports why a request could not be made or was refused', async () => {

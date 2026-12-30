@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -58,7 +59,7 @@ const store = createOverrideSettingsFile<MembershipFile>({
       pendingNativeImports[destination] = Object.fromEntries(Object.entries(sources).slice(0, 512)
         .filter(([source, ids]) => isProviderGroupProviderId(source) && Array.isArray(ids))
         .map(([source, ids]) => [source, ids.filter(id => typeof id === 'string'
-          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{36})$/.test(id)).slice(0, 512)]));
+          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id)).slice(0, 512)]));
     }
     return { members, order, legacyBindings, pendingNativeImports, ...(Array.isArray(saved?.disabledAutoSwitch) ? {
       disabledAutoSwitch: [...new Set(saved.disabledAutoSwitch.filter(isProviderGroupProviderId))].slice(0, 512),
@@ -67,6 +68,11 @@ const store = createOverrideSettingsFile<MembershipFile>({
     } : {}) };
   },
 });
+
+function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
+  return runDesktopProviderWork(() => store.updateAtomic(...args));
+}
+
 
 function keyAccountId(connectionId: string): string {
   const hash = createHash('sha256').update('api-key-account\0' + connectionId).digest('hex');
@@ -136,7 +142,7 @@ export async function clearLegacyApiKeyPoolBinding(
 ): Promise<(() => Promise<void>) | undefined> {
   if (!Object.hasOwn(read().legacyBindings ?? {}, sessionId)) return;
   let removed: NonNullable<MembershipFile['legacyBindings']>[string] | undefined;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     const bindings = value.legacyBindings;
     if (!bindings || !Object.hasOwn(bindings, sessionId)) return null;
     removed = bindings[sessionId];
@@ -147,7 +153,7 @@ export async function clearLegacyApiKeyPoolBinding(
   const previous = removed;
   if (!previous) return;
   return async () => {
-    await store.updateAtomic(({ value }) => {
+    await updateAtomically(({ value }) => {
       const bindings = value.legacyBindings ?? {};
       if (Object.hasOwn(bindings, sessionId)) return null;
       return { legacyBindings: { ...bindings, [sessionId]: previous } };
@@ -174,7 +180,7 @@ export async function saveApiKeyPoolMembers(
   nativeImport?: Record<string, string[]>,
 ): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
     assertCurrent();
     const members = { ...value.members };
@@ -200,9 +206,35 @@ export async function saveApiKeyPoolMembers(
   });
 }
 
+function withoutRemovedProviders(value: MembershipFile, isRemoved: (providerId: string) => boolean): Partial<MembershipFile> | null {
+  const affected = Object.values(value.members).filter(member => isRemoved(member.connectionId) || isRemoved(member.providerId));
+  if (!affected.length && !Object.keys(value.order).some(isRemoved)) return null;
+  const members = { ...value.members };
+  for (const member of affected) {
+    if (isRemoved(member.connectionId)) delete members[member.connectionId];
+    else members[member.connectionId] = { ...member, providerId: member.connectionId };
+  }
+  const moved = new Set(affected.map(member => member.id));
+  return { members, order: Object.fromEntries(Object.entries(value.order).filter(([providerId]) => !isRemoved(providerId))
+    .map(([providerId, ids]) => [providerId, ids.filter(id => !moved.has(id))])) };
+}
+
+export async function detachApiKeyMembersOfRemovedProviders(
+  isRemoved: (providerId: string) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  if (!withoutRemovedProviders(read(), isRemoved)) return;
+  const owner = activeOwnerScopeKey();
+  await updateAtomically(({ value }) => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
+    assertCurrent();
+    return withoutRemovedProviders(value, isRemoved);
+  });
+}
+
 export async function restoreStandaloneApiKeyMember(member: ApiKeyPoolMember, assertCurrent: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
     assertCurrent();
     const current = value.members[member.connectionId];

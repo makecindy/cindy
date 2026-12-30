@@ -1,0 +1,476 @@
+{
+  "schemaVersion": 1,
+  "guideId": "tokenhub-vega-videos-rtc-v1",
+  "revision": "2026-12-23.1",
+  "operations": [
+    {
+      "capability": "video.generate",
+      "requires": [
+        "strictInput",
+        "errorPath"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/vega-videos-rtc/generation/async",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 60000,
+        "maxRequestBytes": 33554432,
+        "maxResponseBytes": 1048576
+      },
+      "response": {
+        "mode": "async",
+        "taskIdPath": [
+          "task_id"
+        ],
+        "poll": {
+          "method": "GET",
+          "path": "/v1/wand/vega-videos-rtc/tasks/{taskId}",
+          "statusPath": [
+            "task",
+            "status"
+          ],
+          "successValues": [
+            "succeeded"
+          ],
+          "failureValues": [
+            "failed"
+          ],
+          "errorPath": {
+            "path": [
+              "task",
+              "status"
+            ],
+            "equals": "failed",
+            "messagePath": [
+              "task",
+              "error"
+            ]
+          },
+          "recommendedIntervalMs": 5000,
+          "timeoutMs": 30000,
+          "maxResponseBytes": 1048576,
+          "media": [
+            {
+              "path": [
+                "task",
+                "content",
+                "url"
+              ],
+              "encoding": "url",
+              "kind": "video",
+              "allowedUrlHosts": [
+                "platform-wand-aigc-vega-videogen-1326893053.cos.ap-guangzhou.myqcloud.com"
+              ]
+            }
+          ],
+          "usageTokensPath": [
+            "task",
+            "usage",
+            "total_tokens"
+          ]
+        }
+      },
+      "instructions": "按腾讯云 TokenHub vega-videos-rtc（Vega RTC）接口提交文生视频异步任务。只允许这几个字段：content（必填，恰好一项 {type: \"text\", text: \"视频描述\"}）；resolution（必填，480P、720P 或 1080P）；duration（必填，4–15 的整数秒）；ratio（可选，21:9、16:9、4:3、1:1、3:4 或 9:16，不传为 16:9）。有首帧、尾帧或参考图时改用 video.image_to_video 操作。用量：480P 约 3 万 tokens/秒，720P 约 5 万 tokens/秒（均已实测），1080P 更高；没有特别要求时用 480P。提交成功返回 HTTP 200 和 task_id，之后约 5 秒查询一次，通常十几秒内完成。生成失败时查询结果的 task.status 为 failed，task.error 给出原因，Cindy 会把它作为失败原因返回，按原因改正后再提交。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "content": [
+          {
+            "type": "text",
+            "text": "一只红色的球在木地板上缓慢滚动，镜头固定"
+          }
+        ],
+        "resolution": "480P",
+        "duration": 4,
+        "ratio": "16:9"
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "content",
+          "resolution",
+          "duration"
+        ],
+        "properties": {
+          "content": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "text"
+              ],
+              "properties": {
+                "type": {
+                  "const": "text"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "480P",
+              "720P",
+              "1080P"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 15
+          },
+          "ratio": {
+            "type": "string",
+            "enum": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/142371"
+    },
+    {
+      "capability": "video.image_to_video",
+      "requires": [
+        "strictInput",
+        "errorPath"
+      ],
+      "strictInput": true,
+      "request": {
+        "method": "POST",
+        "path": "/v1/wand/vega-videos-rtc/generation/async",
+        "bodyEncoding": "json",
+        "bodyModelPath": [
+          "model"
+        ],
+        "timeoutMs": 60000,
+        "maxRequestBytes": 33554432,
+        "maxResponseBytes": 1048576
+      },
+      "response": {
+        "mode": "async",
+        "taskIdPath": [
+          "task_id"
+        ],
+        "poll": {
+          "method": "GET",
+          "path": "/v1/wand/vega-videos-rtc/tasks/{taskId}",
+          "statusPath": [
+            "task",
+            "status"
+          ],
+          "successValues": [
+            "succeeded"
+          ],
+          "failureValues": [
+            "failed"
+          ],
+          "errorPath": {
+            "path": [
+              "task",
+              "status"
+            ],
+            "equals": "failed",
+            "messagePath": [
+              "task",
+              "error"
+            ]
+          },
+          "recommendedIntervalMs": 5000,
+          "timeoutMs": 30000,
+          "maxResponseBytes": 1048576,
+          "media": [
+            {
+              "path": [
+                "task",
+                "content",
+                "url"
+              ],
+              "encoding": "url",
+              "kind": "video",
+              "allowedUrlHosts": [
+                "platform-wand-aigc-vega-videogen-1326893053.cos.ap-guangzhou.myqcloud.com"
+              ]
+            }
+          ],
+          "usageTokensPath": [
+            "task",
+            "usage",
+            "total_tokens"
+          ]
+        }
+      },
+      "instructions": "按腾讯云 TokenHub vega-videos-rtc（Vega RTC）接口提交图生视频异步任务，路径与文生视频相同。只允许这几个字段：content（必填，第一项是 {type: \"text\", text: \"视频描述\"}，后面按下列三种写法之一追加图片项，每个图片项写成 {type: \"image_url\", image_url: {url: \"图片地址\"}, role: \"…\"}：① 首帧：1 项 role=first_frame；② 首尾帧：依次 role=first_frame、role=last_frame 各 1 项；③ 参考图：1–9 项 role=reference_image。首尾帧和参考图不能混用，尾帧必须搭配首帧）；resolution（必填，480P、720P 或 1080P）；duration（必填，4–15 的整数秒）；ratio（可选，21:9、16:9、4:3、1:1、3:4、9:16 或 adaptive；不传时为 adaptive，画幅跟随输入图，多张图时按 16:9）。图片地址只能是 Agent 拿到的 cindy-media:// 或 xdt-image:// 本地引用（Cindy 在发送前自动转成 data URL）、公网可访问的 https:// 地址，或 data:image/...;base64, 内联数据；不要传本机文件路径或裸 base64。图片要求：完整可解码，单张不超过 30 MB，参考图宽高比在 1:4–4:1 之间（首帧、尾帧不限）；整个请求体（base64 展开后）不能超过 32 MiB，图片较大时先把长边压到约 2048 像素。用量：480P 约 3 万 tokens/秒，720P 约 5 万 tokens/秒（均已实测），1080P 更高；没有特别要求时用 480P。输入图不另收费（1–2 张实测与文生视频相同）。提交成功返回 HTTP 200 和 task_id，之后约 5 秒查询一次，通常十几秒内完成。生成失败时查询结果的 task.status 为 failed，task.error 给出原因，Cindy 会把它作为失败原因返回，按原因改正后再提交。model 由 Cindy 注入，不要在 body 里写 model，也不要设置 endpoint、headers 或凭证。提交接口不幂等：遇到“结果未知”的错误不要自动重提。计费：按上游返回的 token 数计费，企业连接按企业单价计入企业预算，个人连接记在自己的腾讯账单上。鉴权、欠费、未开通类错误：请检查 Key、后付费与模型开通状态，企业连接请联系管理员；企业连接看到的是 HTTP 424，个人连接看到的是 TokenHub 原始状态码，例如 401（401002）、402（401007）、400（400004）。",
+      "exampleBody": {
+        "content": [
+          {
+            "type": "text",
+            "text": "画面中的主体缓慢向右移动，镜头固定"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "cindy-media://blobs/<image>"
+            },
+            "role": "first_frame"
+          }
+        ],
+        "resolution": "480P",
+        "duration": 4
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "content",
+          "resolution",
+          "duration"
+        ],
+        "properties": {
+          "content": {
+            "type": "array",
+            "oneOf": [
+              {
+                "items": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "text"
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "image_url"
+                      },
+                      "image_url": {
+                        "type": "object",
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "role": {
+                        "const": "first_frame"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ],
+                "additionalItems": false,
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "items": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "text"
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "image_url"
+                      },
+                      "image_url": {
+                        "type": "object",
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "role": {
+                        "const": "first_frame"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "image_url",
+                      "role"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "image_url"
+                      },
+                      "image_url": {
+                        "type": "object",
+                        "required": [
+                          "url"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "role": {
+                        "const": "last_frame"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ],
+                "additionalItems": false,
+                "minItems": 3,
+                "maxItems": 3
+              },
+              {
+                "items": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "text"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "text"
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ],
+                "additionalItems": {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "image_url",
+                    "role"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "image_url"
+                    },
+                    "image_url": {
+                      "type": "object",
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "pattern": "^(?:cindy-media://|xdt-image://|https://|data:image/[A-Za-z0-9.+-]+;base64,)"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "role": {
+                      "const": "reference_image"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 2,
+                "maxItems": 10
+              }
+            ]
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "480P",
+              "720P",
+              "1080P"
+            ]
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 15
+          },
+          "ratio": {
+            "type": "string",
+            "enum": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16",
+              "adaptive"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "officialDocs": "https://cloud.tencent.com/document/product/1823/142371"
+    }
+  ]
+}

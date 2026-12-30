@@ -8,11 +8,39 @@ export default {
   real: 'BotGroupChatView, BotGroupComposer, ChatThreadPanel, BotGroupSettingsDrawer, ChatGroupSettings, GroupMaskControls and GroupMaskSettings',
   notCovered: 'Audio capture, native voice shortcuts, server identity, real agent replies, persistence, private digest delivery and cross-device presence. All events are isolated fixture data.',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
-  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'mention-visibility', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
+  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'mention-visibility', 'mention-tiers', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
   async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'mention-tiers') {
+      const row = page.locator('[data-bot-group-message-id="mention-mixed"]');
+      const mentions = row.locator('[data-bot-group-mention]');
+      await mentions.first().waitFor();
+      assert.deepEqual(await mentions.allTextContents(), ['@所有人', '@Lin', '@林知远 · 星河团队', '@所有伙伴']);
+      const tiers = await mentions.evaluateAll(nodes => nodes.map(node => {
+        const style = getComputedStyle(node);
+        return [node.getAttribute('data-bot-group-mention'), style.display, style.backgroundColor, style.borderRadius];
+      }));
+      assert.equal(tiers[0][0], 'all');
+      assert.equal(tiers[0][1], 'inline-block');
+      assert.equal(tiers[1][0], 'plain');
+      assert.equal(tiers[1][2], 'rgba(0, 0, 0, 0)');
+      assert.deepEqual(tiers[2], ['self', 'inline-block', 'rgb(52, 99, 177)', '4px']);
+      assert.notEqual(tiers[0][2], tiers[1][2]);
+      assert.notEqual(tiers[0][2], tiers[2][2]);
+      assert.equal(tiers[3][0], 'plain');
+      assert.equal(await page.locator('[data-bot-group-message-id="mention-own"] [data-bot-group-mention="self"]').count(), 0);
+      const selfMention = mentions.nth(2);
+      assert.equal(await selfMention.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.toString();
+      }), '@林知远 · 星河团队');
+      await ui.capture('mention-tiers');
+      await selfMention.hover();
+      await page.locator('[data-bot-group-mention-card]').waitFor({ state: 'visible' });
+      return;
+    }
     if (ui.case === 'header-icons') {
-      await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
       const topics = page.getByTestId('bot-group-threads-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
@@ -39,7 +67,7 @@ export default {
       await page.getByRole('dialog').waitFor();
       await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
       await history.click();
-      await page.locator('[role=dialog] [data-mention-message=question]').waitFor();
+      await page.locator('[role=dialog] [data-mention-message=reply-2]').waitFor();
       await page.keyboard.press('Escape');
       assert.equal(await history.count(), 1, '@ history remains present after closing');
       return;
@@ -57,10 +85,9 @@ export default {
     const inbox = page.getByTestId('group-mention-hint');
     const mentionButton = page.getByTestId('bot-group-mentions-button');
     const topDot = page.getByTestId('bot-group-mentions-unread-dot');
-    const intentionallyRead = async messageId => {
+    const revealOriginal = async messageId => {
       const original = page.locator(`[data-bot-group-message-id="${messageId}"]`);
       await original.scrollIntoViewIfNeeded();
-      await original.locator('[data-group-locate-part]').last().click();
     };
     if (ui.case === 'mention-visibility') {
       const unread = page.getByTestId('mention-unread-ids');
@@ -94,7 +121,7 @@ export default {
       await expectUnread('question,reply-2,new-reply');
       await ui.capture('new-mention');
       await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', true));
-      await intentionallyRead('question');
+      await revealOriginal('question');
       await ui.capture('background-original-visible');
       assert.equal(await unread.innerText(), 'question,reply-2,new-reply', 'hidden window does not acknowledge the visible original');
       await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', false));
@@ -103,7 +130,7 @@ export default {
       await page.locator('[data-thread-preview=question]').click();
       await page.locator('[data-bot-group-message-id=reply-2]').waitFor();
       assert.equal(await unread.innerText(), 'reply-2,new-reply', 'offscreen reply and other topic are unchanged');
-      await intentionallyRead('reply-2');
+      await revealOriginal('reply-2');
       await expectUnread('new-reply');
       await ui.capture('thread-original-visible');
       await page.getByTestId('bot-group-timeline').evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -163,7 +190,7 @@ export default {
       assert.equal(await page.locator('[data-mention-message]').count(), 0);
       return;
     }
-    await intentionallyRead('question');
+    await revealOriginal('question');
     await page.waitForFunction(() => document.querySelector('[data-testid=group-mention-hint]')?.getAttribute('data-count') === '1');
     await mentionButton.click();
     assert.equal(await page.locator('[data-mention-message]').count(), 1, 'the initially visible main original is already read');

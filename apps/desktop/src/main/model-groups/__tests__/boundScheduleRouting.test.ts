@@ -16,6 +16,7 @@ import {
 } from '../boundScheduleRouting.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
+import { modelGroupStartRouteKey } from '../startRetry.js';
 
 const NOW = 1_700_000_000_000;
 
@@ -147,6 +148,32 @@ describe('resolveBoundScheduleModelGroup', () => {
       decisionId: 'dec-worker-1',
     });
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes the stopped source from warm reuse and the resolver for a temporary selection', async () => {
+    const { ports, resolve, candidateFacts } = makePorts({
+      permanentBinding: { type: 'route', id: 'other' },
+      resolveResult: {
+        outcome: 'routed', groupName: 'Worker', route: workerRoute().candidates[1],
+        modelName: 'Sonnet', sourceName: 'Anthropic', why: 'order', quota: null, trace: [],
+      },
+    });
+    ports.sourceStatus = candidate => candidate.providerId === 'openai-a'
+      ? { kind: 'disabled', reason: 'suspended', sourceName: 'Old source' } : { kind: 'unknown' };
+    await expect(resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'session', groupId: 'worker', localOnly: false,
+      target: {
+        source: 'user', agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol',
+        sdkSessionId: 'native', lastTurnEndedAt: NOW - 1_000,
+        scheduledModelBaseline: JSON.stringify({
+          agentKind: 'codex', model: 'old', providerId: 'old', effort: null, fastMode: false,
+        }),
+      },
+    })).resolves.toMatchObject({ kind: 'route', route: { providerId: 'anthropic' } });
+    expect(candidateFacts).not.toHaveBeenCalled();
+    const excludes = resolve.mock.calls[0]?.[1]?.excludeCandidate;
+    expect(excludes?.(workerRoute().candidates[0])).toBe(true);
+    expect(excludes?.(workerRoute().candidates[1])).toBe(false);
   });
 
   it('follows the target when its permanent binding already matches the schedule modelGroup', async () => {
@@ -711,6 +738,112 @@ describe('resolveBoundScheduleModelGroup', () => {
       decisionId: 'dec-acc-2',
     });
     expect(limited.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips warm reuse and re-resolves when the bound candidate is in source failure cooldown', async () => {
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-cool-1',
+    });
+    const cooling = makePorts({
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+          coolingUntilMs: NOW + 120_000,
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+      resolveResult: {
+        outcome: 'routed',
+        groupName: 'Worker',
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        modelName: 'claude-sonnet-4-6',
+        sourceName: 'Anthropic',
+        why: 'order',
+        quota: null,
+        trace: [],
+        decisionId: 'dec-cool-2',
+      },
+    });
+    expect(await resolveBoundScheduleModelGroup(cooling.ports, {
+      sessionId: 'sess-cool',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-cool-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    })).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+      decisionId: 'dec-cool-2',
+    });
+    expect(cooling.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the current source and rules out every attempted candidate when a run asks for the next one', async () => {
+    const candidates: ModelGroupCandidate[] = [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'office' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'mac-mini' },
+      { agentKind: 'acp', providerId: 'plugin:engine', model: 'other' },
+    ];
+    const { ports, resolve, candidateFacts } = makePorts({ config: { routes: [workerRoute(candidates)] } });
+    const failed = {
+      agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing',
+    };
+    await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-refused',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        ...failed,
+        sdkSessionId: 'sdk-refused-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: JSON.stringify({
+          agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+          effort: 'high', fastMode: false, agentDeviceId: null, scopeId: 'scope-refused-1',
+        }),
+      },
+      localOnly: false,
+      retry: {
+        failed,
+        attemptedKeys: new Set([modelGroupStartRouteKey({ ...failed, agentDeviceId: 'office' })]),
+        builtinOnly: true,
+      },
+    });
+
+    expect(candidateFacts).not.toHaveBeenCalled();
+    const allowed = resolve.mock.calls[0]?.[1]?.autoSwitchCandidate;
+    expect(candidates.map(candidate => allowed?.(candidate))).toEqual([false, false, true, false]);
   });
 });
 

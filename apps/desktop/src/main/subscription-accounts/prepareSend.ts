@@ -1,11 +1,13 @@
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { readAccountBinding, readPool } from './store.js';
+import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome, isOrphanedCodexAccount } from './runtime.js';
 import { readTaskPoolAccount } from './taskAccount.js';
 import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyPoolMember } from './apiKeyMembers.js';
+import { accountProviderId } from './placement.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection, restoreCodexSourceReselection } from './codexSourceReselection.js';
 
 interface PrepareAccountSendDeps {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
@@ -13,6 +15,57 @@ interface PrepareAccountSendDeps {
   resolveCodexHistoryHome?(threadId: string): Promise<string | undefined>;
   rebuild(id: string, assertCurrent: () => void): Promise<void>;
   moveRoute?(id: string, providerId: string, assertCurrent: () => void, fromProviderId: string): Promise<void>;
+}
+
+async function prepareCodexSourceReselection(
+  sessionId: string,
+  row: SessionRowSnapshot,
+  deps: PrepareAccountSendDeps,
+): Promise<boolean> {
+  if (row.status !== 'active' || row.agentKind !== 'codex' || row.providerId !== 'openai'
+    || row.remoteHostId || row.agentDeviceId || !row.model) return false;
+  const choice = await restoreCodexSourceReselection(sessionId, row.model);
+  if (!choice || choice.model !== row.model) return false;
+  if ((row.sdkSessionId && row.sdkSessionId !== choice.nativeSessionId)
+    || await readModelGroupRoutedAccount(sessionId, 'openai')) {
+    await finishCodexSourceReselection(sessionId, choice);
+    return false;
+  }
+  const assertChoice = () => {
+    if (readCodexSourceReselection(sessionId) !== choice) throw new Error('The task subscription account changed');
+    if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
+  };
+  assertChoice();
+  if (choice.prepared && !row.sdkSessionId) return true;
+  const lease = await acquireSubscriptionAccount('openai', choice.model, [], false, {
+    agent: 'codex', resuming: false, planQuotaOnly: true,
+  });
+  if (!lease) throw new Error('No subscription account is available');
+  try {
+    const assertCurrent = () => {
+      assertChoice();
+      lease.assertDispatchable();
+      if (accountProviderId('openai', lease.accountId) !== 'openai') throw new Error('The task subscription account changed');
+    };
+    const latest = await deps.readSession(sessionId);
+    assertCurrent();
+    if (!latest || latest.status !== row.status || latest.agentKind !== row.agentKind
+      || latest.providerId !== row.providerId || latest.model !== row.model
+      || latest.sdkSessionId !== row.sdkSessionId || latest.remoteHostId || latest.agentDeviceId)
+      throw new Error('The task route changed');
+    await assertCodexSourceReselectionCurrent(sessionId, choice);
+    assertCurrent();
+    const taskKey = `task:${sessionId}`;
+    if (!readAccountBinding(taskKey, 'openai')) {
+      await writeAccountBindings([taskKey], 'openai', choice.accountId, 'openai', assertCurrent);
+    }
+    await deps.rebuild(sessionId, assertCurrent);
+    assertChoice();
+    choice.prepared = true;
+    return true;
+  } finally {
+    lease.release();
+  }
 }
 
 export async function prepareSubscriptionAccountForSend(
@@ -28,6 +81,7 @@ export async function prepareSubscriptionAccountForSend(
   const read = await deps.readSession(sessionId);
   assertOwner();
   const row = read && { ...read };
+  if (row && await prepareCodexSourceReselection(sessionId, row, deps)) return true;
   let historyAccountId: string | undefined;
   if (row?.status !== 'deleted' && row?.providerId === 'openai' && row.agentKind === 'codex'
     && row.sdkSessionId && !row.remoteHostId && !row.agentDeviceId && readPool('openai')

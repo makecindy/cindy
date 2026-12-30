@@ -1,10 +1,10 @@
 import { normalizeCollaborationSettings as normalize, collaborationSettingsDefaults as DEFAULTS, type CollaborationSettings } from './collaborationSettingsCore.js';
 export type { CollaborationSettings } from './collaborationSettingsCore.js';
-import { createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
+import { collaborationPortableOptions, createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
 
-import { app } from 'electron';
 import path from 'node:path';
 
+import { getUserDataDir } from '../userDataPath.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   portableOverrideSettings,
@@ -24,7 +24,7 @@ export function inspectCollaborationSettings() {
 }
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'collaboration-settings.json');
+  return path.join(getUserDataDir(), 'collaboration-settings.json');
 }
 
 const store = createCollaborationSettingsStore(settingsFilePath, log);
@@ -51,5 +51,5 @@ export function resetCollaborationSettings(): CollaborationSettings {
 
 export const __testing = { normalize };
 
-export const collaborationPortableSettings = portableOverrideSettings(store);
+export const collaborationPortableSettings = portableOverrideSettings(store, collaborationPortableOptions);
 export function getCollaborationSettingsStore() { return store; }

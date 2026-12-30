@@ -78,6 +78,7 @@ vi.mock('@/device-link/selfHostedRelayRouting', () => ({
   getActiveSelfHostedRelay: () => fixture.relay,
   getSelfHostedRelayRouteGeneration: () => 0,
   subscribeSelfHostedRelayRoute: () => () => undefined,
+  waitForSelfHostedRelayRoute: () => Promise.resolve(),
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -277,7 +278,19 @@ describe('Android 16 Live Updates', () => {
     });
   });
 
-  it('ends a self-hosted live update on turn completion before the next activity snapshot', async () => {
+  const claudeIdle = { type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false } };
+  it.each([
+    { scenario: 'direct completion', pending: [] },
+    { scenario: 'Claude completion', pending: [claudeIdle] },
+    {
+      scenario: 'Claude silent stop followed by a resumed turn',
+      pending: [
+        claudeIdle,
+        { type: 'done', source: 'claude-code', data: { silentStop: true } },
+        { type: 'status', source: 'claude-code', data: { isRunning: true } },
+      ],
+    },
+  ])('ends a self-hosted live update only on final completion ($scenario)', async ({ pending }) => {
     fixture.relay = { baseUrl: 'https://relay.example.invalid' };
     const row = makeSession('run-1', 'Android Build');
     remoteSessionStore.setDeviceSessions('mac-1', 'Mac', [row]);
@@ -291,6 +304,14 @@ describe('Android 16 Live Updates', () => {
     await vi.waitFor(() => {
       expect(fixture.native.setState).toHaveBeenLastCalledWith(expect.stringContaining('"status":"running"'));
     });
+
+    for (const event of pending) {
+      await act(async () => {
+        remoteSessionStore.applyRemotePush('mac-1', 'maker:event', { sessionId: row.id, event });
+      });
+      expect(remoteSessionStore.getSessionLiveActivity(row.id)?.phase).toBe('running');
+      expect(fixture.native.setState).toHaveBeenLastCalledWith(expect.stringContaining('"status":"running"'));
+    }
 
     await act(async () => {
       remoteSessionStore.applyRemotePush('mac-1', 'maker:event', {

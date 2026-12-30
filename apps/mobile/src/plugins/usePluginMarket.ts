@@ -1,3 +1,4 @@
+import { groupPluginMarketId } from "./groupPluginShare";
 import { pluginMarketCategory, type PluginMarketCategory } from "@cindy/maker-shared/plugin-market-categories";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
@@ -17,7 +18,7 @@ import {
   subscribeSelfHostedRelayRoute,
 } from "@/device-link/selfHostedRelayRouting";
 import { coldStartRelayKey } from "@/session/mobileColdStartCache";
-import { createPluginManagementClient, pluginManagementErrorCode, type PluginManagementClient } from "./pluginManagementClient";
+import { createPluginManagementClient, pluginManagementErrorCode, type PluginManagementClient, type MobileMarketInstallEntry } from "./pluginManagementClient";
 import {
   marketItemMatchesPlugin, samePluginMarketSourceIdentity, type ManagedMarketDetail, type ManagedMarketItem,
 } from "./pluginManagementTypes";
@@ -135,6 +136,7 @@ interface InstallAttempt {
   token: PluginSlotToken;
   target: RemoteResourceHostTarget;
   item: ManagedMarketItem;
+  installSource?: MobileMarketInstallEntry;
   detail?: ManagedMarketDetail;
   started: boolean;
   confirmed: boolean;
@@ -143,12 +145,16 @@ interface InstallAttempt {
 export interface PluginMarketDetailState {
   item: ManagedMarketItem;
   target: RemoteResourceHostTarget;
+  installSource?: MobileMarketInstallEntry;
   detail?: ManagedMarketDetail;
   loading: boolean;
   failed: boolean;
   interrupted?: boolean;
 }
 export interface UsePluginMarketOptions {
+  initialPlugin?: string;
+  organizationShare?: boolean;
+  onInitialPluginError?: () => void;
   visible: boolean;
   focused: boolean;
   targets: readonly RemoteResourceHostTarget[];
@@ -515,17 +521,17 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   liveDetail.current = detail;
   useEffect(() => { if (!visible && !detail) setPinned(undefined); }, [visible, !detail]);
   const detailRead = useRef(0);
-  const readDetail = useCallback(async (item: ManagedMarketItem, host: RemoteResourceHostTarget) => {
+  const readDetail = useCallback(async (item: ManagedMarketItem, host: RemoteResourceHostTarget, installSource?: MobileMarketInstallEntry) => {
     const generation = ++detailRead.current;
     const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
     const relayGenAtStart = getSelfHostedRelayRouteGeneration();
     const detailCacheKey = JSON.stringify([cacheScope, host.deviceId, item.pluginId]);
     const cachedDetail = moduleCache?.details.get(detailCacheKey)?.detail;
     setDetail(cachedDetail
-      ? { item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false }
-      : { item, target: host, loading: true, failed: false });
+      ? { item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false, installSource }
+      : { item, target: host, loading: true, failed: false, installSource });
     if (!client || client.deviceId !== host.deviceId || !isOnline(host)) {
-      if (!cachedDetail) setDetail({ item, target: host, loading: false, failed: false });
+      if (!cachedDetail) setDetail({ item, target: host, loading: false, failed: false, installSource });
       return;
     }
     try {
@@ -544,25 +550,57 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
           }, MAX_CACHED_DETAILS);
         }
       }
-      if (generation === detailRead.current) setDetail({ item: value, target: host, detail: value, loading: false, failed: false });
+      if (generation === detailRead.current) setDetail({ item: value, target: host, detail: value, loading: false, failed: false, installSource });
     } catch (error) {
       if (generation !== detailRead.current) return;
       if (cachedDetail) {
-        setDetail({ item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false });
+        setDetail({ item: cachedDetail, target: host, detail: cachedDetail, loading: false, failed: false, installSource });
         return;
       }
-      setDetail(readCancelled(error) ? { item, target: host, loading: false, failed: false, interrupted: true }
-        : { item, target: host, loading: false, failed: true });
+      setDetail(readCancelled(error) ? { item, target: host, loading: false, failed: false, interrupted: true, installSource }
+        : { item, target: host, loading: false, failed: true, installSource });
     }
   }, [cacheScope, client, isOnline, moduleCache, owner]);
   const openDetail = useCallback((item: ManagedMarketItem) => {
-    if (target) void readDetail(item, target);
-  }, [readDetail, target]);
+    if (target) void readDetail(item, target, searching ? 'market_search' : 'market_list');
+  }, [readDetail, target, searching]);
   const closeDetail = useCallback(() => { detailRead.current += 1; setDetail(null); }, []);
   useEffect(() => {
-    if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target);
+    if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target, detail.installSource);
   }, [active, detail?.interrupted, deviceId, readDetail]);
-  useEffect(() => { detailRead.current += 1; setDetail(null); }, [cacheScope]);
+  const initialPluginRead = useRef<number | "settled" | null>(null);
+  useEffect(() => {
+    detailRead.current += 1;
+    initialPluginRead.current = null;
+    setDetail(null);
+  }, [cacheScope, options.initialPlugin, options.organizationShare]);
+  useEffect(() => {
+    if (initialPluginRead.current === detailRead.current) {
+      detailRead.current += 1;
+      initialPluginRead.current = null;
+    }
+  }, [active, scope]);
+
+  useEffect(() => {
+    const id = options.initialPlugin;
+    if (!id || initialPluginRead.current !== null || !active || !client || !target || probeStatus !== "supported") return;
+    const generation = ++detailRead.current;
+    initialPluginRead.current = generation;
+    const current = () => readsOpen() && liveScope.current === scope && detailRead.current === generation;
+    const organization = options.organizationShare;
+    void (organization ? Promise.resolve(id) : groupPluginMarketId(id)).then(async marketId => {
+      if (!current()) return;
+      const value = await client.detail(marketId, current);
+      if (!current()) return;
+      initialPluginRead.current = "settled";
+      if (value.sourceType !== "server" || value.scope !== (organization ? "organization" : "public")) { options.onInitialPluginError?.(); return; }
+      setDetail({ item: value, detail: value, target, loading: false, failed: false, installSource: "market_detail" });
+    }).catch(() => {
+      if (!current()) return;
+      initialPluginRead.current = "settled";
+      options.onInitialPluginError?.();
+    });
+  }, [active, client, target, probeStatus, scope, options.initialPlugin, options.organizationShare, options.onInitialPluginError]);
 
   const management = usePluginManagement(install?.target.deviceId, install ? isOnline(install.target) : false,
     focused, install ? `plugin-market:${install.id}` : "plugin-market", false, "installed");
@@ -573,7 +611,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     && check.who.deviceId === deviceId && check.who.pluginId === pluginId);
   const handedOver = useRef(install?.started ? install.id : 0);
   const operationSeen = useRef(0);
-  const startInstall = useCallback((item: ManagedMarketItem, known?: ManagedMarketDetail) => {
+  const startInstall = useCallback((item: ManagedMarketItem, known?: ManagedMarketDetail, entry?: MobileMarketInstallEntry) => {
     if (installRef.current || !target || !online || probeStatus !== "supported" || item.installState !== "not-installed"
       || pluginMarketSourceUnverified(known ?? item)) return;
     const token = slot.tryAcquire("market-install", { name: item.name, deviceId: target.deviceId, deviceName: target.deviceName,
@@ -581,10 +619,11 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     if (!token) return;
     onInstallStart.current?.();
     setRowErrors(({ [errorKey(target.deviceId, item.pluginId)]: _removed, ...rest }) => rest);
-    const attempt = { id: ++nextAttemptId, token, target, item, detail: known, started: false, confirmed: false };
+    const installSource = entry ?? (searching ? 'market_search' : 'market_list');
+    const attempt = { id: ++nextAttemptId, token, target, item, detail: known, installSource, started: false, confirmed: false };
     installRef.current = attempt;
     setInstall(attempt);
-  }, [target, online, probeStatus, slot]);
+  }, [target, online, probeStatus, slot, searching]);
   useEffect(() => () => {
     const attempt = installRef.current;
     if (attempt && handedOver.current !== attempt.id) slot.release(attempt.token);
@@ -667,7 +706,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
         return;
       }
       handedOver.current = attempt.id;
-      await controller.install(value, undefined, pluginOperationHold(slot, attempt.token));
+      await controller.install(value, undefined, pluginOperationHold(slot, attempt.token), attempt.installSource);
       const after = controller.getState();
       if (mine() && !after.operationId && after.outcome === "idle")
         finish(attempt, pluginMarketErrorKey(after.errorCode ?? "PLUGIN_MANAGEMENT_STALE"));
@@ -703,7 +742,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
         invalidateComputer(on, pluginId);
         const open = liveDetail.current;
         if (open && open.item.pluginId === pluginId && open.target.deviceId === on)
-          void readDetail({ ...open.item, installState: "installed" }, open.target);
+          void readDetail({ ...open.item, installState: "installed" }, open.target, open.installSource);
         continue;
       }
       const key = conclusion.operationId + ":" + conclusion.result;
@@ -761,7 +800,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     install: startInstall,
     checkResult,
     detail, openDetail, closeDetail,
-    retryDetail: () => { if (detail) void readDetail(detail.item, detail.target); },
+    retryDetail: () => { if (detail) void readDetail(detail.item, detail.target, detail.installSource); },
     confirmation: install && management.state && management.controller
       ? { state: management.state, controller: management.controller, deviceName: install.target.deviceName }
       : null,

@@ -74,6 +74,7 @@ interface AskUserQuestionBubbleProps {
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
   autoOpenFollowUp?: boolean;
+  restored?: boolean;
   onFollowUp?: (
     questions: AskUserQuestionItem[],
     answers: Record<string, string>,
@@ -89,12 +90,13 @@ export function AskUserQuestionBubble({
   sourceContextTarget,
   onJumpToMessage,
   autoOpenFollowUp = false,
+  restored = false,
   onFollowUp,
 }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
   const owned = useContext(OwnedSharedTasksContext);
   const { askUserStatus: status } = message;
-  const reopen = autoOpenFollowUp && !readOnly;
+  const reopen = (autoOpenFollowUp || restored) && !readOnly;
   const [followUpOpen, setFollowUpOpen] = useState(reopen);
   useEffect(() => {
     if (reopen) setFollowUpOpen(true);
@@ -223,7 +225,7 @@ export function AskUserQuestionBubble({
   const hasHeaderBadges = Boolean(collaboratorLabel || partialLabel || followUpEntry || showSourceLink);
   const inlineFirstFollowUp = !hasHeaderBadges && allowFollowUp && classification.items.length > 0;
 
-  const followUpToggleButton = allowFollowUp ? (
+  const followUpToggleButton = allowFollowUp && !restored ? (
     <Button
       type="button"
       variant="secondary"
@@ -247,12 +249,11 @@ export function AskUserQuestionBubble({
       data-testid="ask-user-history-bubble"
       className={cn(
         'flex w-full min-w-0 flex-col gap-2.5',
-        'rounded-xl border border-[var(--border-default)]',
-        'bg-[var(--surface-elevated)] py-3.5 px-4',
+        !restored && 'rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] py-3.5 px-4',
         'select-text',
       )}
     >
-      {(hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) && (
+      {!restored && (hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) && (
         <div
           className={cn(
             'flex flex-wrap items-center justify-between gap-2',
@@ -341,7 +342,7 @@ export function AskUserQuestionBubble({
               </div>
             )}
 
-            <div className="flex min-w-0 items-start justify-between gap-3">
+            {!(restored && effectiveStatus === 'unanswered') && <div className="flex min-w-0 items-start justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-start gap-2">
                 <span
                   className={cn(
@@ -408,12 +409,12 @@ export function AskUserQuestionBubble({
                 )}
               </div>
               {showInlineToggleOnAnswer && followUpToggleButton}
-            </div>
+            </div>}
 
             {followUpOpen && effectiveStatus === 'unanswered' && (
               <div
                 data-testid={`ask-user-followup-editor-${index}`}
-                className="mt-1 flex flex-col gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/40 p-3"
+                className={cn('flex flex-col gap-2', !restored && 'mt-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/40 p-3')}
               >
                 {options.length > 0 && (
                   <div className="flex flex-col gap-1.5">
@@ -509,10 +510,10 @@ export function AskUserQuestionBubble({
       {followUpOpen && allowFollowUp && (
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-2.5">
           <span className="min-w-[180px] flex-1 text-12 leading-[1.45] text-[var(--text-tertiary)]">
-            {t('chat.askUserQuestion.followUpDisclaimer')}
+            {t(restored ? 'chat.askUserQuestion.restoredFollowUpDisclaimer' : 'chat.askUserQuestion.followUpDisclaimer')}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            <Button
+            {!restored && <Button
               type="button"
               variant="secondary"
               size="xs"
@@ -521,7 +522,7 @@ export function AskUserQuestionBubble({
               onClick={() => setFollowUpOpen(false)}
             >
               {t('chat.askUserQuestion.cancelFollowUp')}
-            </Button>
+            </Button>}
             <Button
               type="button"
               variant="primary"

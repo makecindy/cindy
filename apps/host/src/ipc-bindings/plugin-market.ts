@@ -44,7 +44,8 @@ export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: Plug
       return pluginMarket.pages.invoke(ctx, false, (cursor ?? null) as string | null);
     }),
     'plugin-market:cancel-official-model-plugins': read((_, ctx) => pluginMarket.pages.invoke(ctx, true, null)),
-    'plugin-market:author-usage': read(([pluginId], ctx) =>
+    'plugin-market:author-usage': read(() => Promise.resolve(null)),
+    'plugin-market:author-installations': read(([pluginId], ctx) =>
       pluginMarket.reads.authorUsage(pluginId as string, ctx.signal)),
     'plugin-market:git-preflight': read(() => pluginMarket.reads.gitPreflight()),
   };
@@ -52,22 +53,17 @@ export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: Plug
 
 type AuthorUsage = NonNullable<Awaited<ReturnType<HostPluginMarketReads['authorUsage']>>>;
 type UsageDay = AuthorUsage['days'][number];
-type UsageAverage = AuthorUsage['dailyAverage'];
-type DailyCount = UsageDay['total'];
-type AverageCount = UsageAverage['total'];
 
-const usageKindFields = {
+const legacyUsageKindFields = {
   tool: 'required', execution: 'required', 'main-view': 'required', panel: 'required',
   'task-view': 'required', 'card-action': 'required', 'control-point': 'required', 'engine-turn': 'required',
-} as const satisfies ResultFields<UsageDay['byKind']> & ResultFields<UsageAverage['byKind']>;
-const exactCountFields = { state: 'required', value: 'required' } as const satisfies
-  ResultFields<Extract<DailyCount, { state: 'exact' }>> & ResultFields<Extract<AverageCount, { state: 'exact' }>>;
-const hiddenCountFields = { state: 'required' } as const satisfies
-  ResultFields<Exclude<DailyCount, { state: 'exact' }>> & ResultFields<Exclude<AverageCount, { state: 'exact' }>>;
-
-const deviceCountFields = (path: string) => Object.fromEntries(
-  [path + '.total', ...Object.keys(usageKindFields).map(kind => path + '.byKind.' + kind)]
-    .flatMap(countPath => [[countPath + '|0', exactCountFields], [countPath + '|1', hiddenCountFields]] as const),
+} as const;
+const legacyDeviceCountFields = (path: string) => Object.fromEntries(
+  [path + '.total', ...Object.keys(legacyUsageKindFields).map(kind => path + '.byKind.' + kind)]
+    .flatMap(countPath => [
+      [countPath + '|0', { state: 'required', value: 'required' }],
+      [countPath + '|1', { state: 'required' }],
+    ] as const),
 );
 
 export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
@@ -78,15 +74,21 @@ export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
       description: 'required' } satisfies ResultFields<OfficialModelPluginPage['items'][number]>,
   },
   'plugin-market:author-usage': {
+    result: { schemaVersion: 'required', timeZone: 'required', asOf: 'required', days: 'required', dailyAverage: 'required' },
+    'result.days[]': { date: 'required', total: 'required', byKind: 'required' },
+    'result.days[].byKind': legacyUsageKindFields,
+    ...legacyDeviceCountFields('result.days[]'),
+    'result.dailyAverage': { total: 'required', byKind: 'required' },
+    'result.dailyAverage.byKind': legacyUsageKindFields,
+    ...legacyDeviceCountFields('result.dailyAverage'),
+  },
+  'plugin-market:author-installations': {
     result: {
-      schemaVersion: 'required', timeZone: 'required', asOf: 'required', days: 'required', dailyAverage: 'required',
+      schemaVersion: 'required', timeZone: 'required', asOf: 'required', days: 'required', metrics: 'optional',
     } satisfies ResultFields<AuthorUsage>,
-    'result.days[]': { date: 'required', total: 'required', byKind: 'required' } satisfies ResultFields<UsageDay>,
-    'result.days[].byKind': usageKindFields,
-    ...deviceCountFields('result.days[]'),
-    'result.dailyAverage': { total: 'required', byKind: 'required' } satisfies ResultFields<UsageAverage>,
-    'result.dailyAverage.byKind': usageKindFields,
-    ...deviceCountFields('result.dailyAverage'),
+    'result.days[]': { date: 'required', counts: 'required' } satisfies ResultFields<UsageDay>,
+    'result.days[].counts': { installs: 'required', updates: 'required', uninstalls: 'required' } satisfies
+      ResultFields<NonNullable<UsageDay['counts']>>,
   },
   'plugin-market:git-preflight': {
     result: { ok: 'required', version: 'required' } satisfies

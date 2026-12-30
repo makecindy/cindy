@@ -86,6 +86,7 @@ const onConnectionIssue = vi.fn(() => vi.fn());
 const detachedTriggerRef = { current: null as HTMLButtonElement | null };
 
 beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   toDataURL.mockClear();
   toastError.mockClear();
   openExternal.mockClear();
@@ -261,9 +262,10 @@ describe('resolveMobileRemotePresentation', () => {
           other('m-1', 'Zeta phone', 'ios'),
           other('d-2', 'Alpha desktop', 'linux'),
           other('m-2', 'Alpha phone', 'android'),
+          other('m-3', 'Beta Harmony phone', 'harmonyos'),
         ],
       }).previewDevices.map((device) => device.deviceId),
-    ).toEqual(['m-2', 'm-1', 'd-2']);
+    ).toEqual(['m-2', 'm-3', 'm-1']);
   });
 
   it('keeps an unavailable device list distinct from a confirmed empty list', () => {
@@ -293,6 +295,12 @@ describe('MobileDownloadDialog', () => {
       />,
     );
     await waitFor(() => expect(toDataURL).toHaveBeenCalledTimes(1));
+    const context = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    expect(context).toHaveBeenCalledWith('2d', { willReadFrequently: true });
+    expect(toDataURL).toHaveBeenCalledWith(context.mock.contexts[0], 'https://cindy.cn/download/', {
+      margin: 2,
+      width: 234,
+    });
     expect(getState).toHaveBeenCalledTimes(1);
   });
 
@@ -344,9 +352,15 @@ describe('MobileDownloadDialog', () => {
     );
   });
 
-  it('retries QR generation when the dialog is reopened after a failure', async () => {
-    window.electronAPI.clientEndpoints.websiteUrl = 'https://qr-retry.example.com';
-    toDataURL.mockRejectedValueOnce(new Error('canvas busy'));
+  it.each(['canvas', 'encoder'])('retries QR generation on reopen after a %s failure', async (stage) => {
+    window.electronAPI.clientEndpoints.websiteUrl = `https://qr-retry-${stage}.example.com`;
+    if (stage === 'canvas') {
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementationOnce(() => {
+        throw new Error('canvas busy');
+      });
+    } else {
+      toDataURL.mockRejectedValueOnce(new Error('encoder busy'));
+    }
     const props = {
       onOpenChange: vi.fn(),
       remoteAvailable: false,

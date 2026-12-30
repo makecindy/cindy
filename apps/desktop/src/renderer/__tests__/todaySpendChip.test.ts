@@ -318,6 +318,35 @@ describe('shared usage-card provider projections', () => {
     expect(card.windows[0].title).toBe('todaySpend.codex.daysWindow:{"days":30}');
   });
 
+  it('shows zero extra credits once without marking the subscription as depleted', () => {
+    const card = buildCodexUsageCard(
+      {
+        secondary: { usedPercent: 35, windowMinutes: 10_080 },
+        credits: { balance: '0.00', hasCredits: false, unlimited: false },
+      },
+      null,
+      t,
+      now,
+      'en',
+    );
+    expect(card.details).toEqual(['todaySpend.codex.creditsLine:{"credits":"0.00"}']);
+    expect(card.windows[0]).toMatchObject({
+      title: 'quotaCard.weeklyLabel',
+      window: { utilization: 35 },
+    });
+    expect(card.notices).toEqual([]);
+  });
+
+  it('keeps the extra credit status when there is no numeric amount', () => {
+    const card = buildCodexUsageCard(
+      { credits: { balance: '', hasCredits: false, unlimited: false } },
+      null,
+      t,
+      now,
+    );
+    expect(card.details).toEqual(['todaySpend.codex.balanceDepleted']);
+  });
+
   it('keeps native credits and balance status separate from quota exhaustion', () => {
     const card = buildCodexUsageCard(
       {

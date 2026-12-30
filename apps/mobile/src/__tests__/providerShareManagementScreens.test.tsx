@@ -3,6 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL } from '@cindy/device-link';
+import ProviderShareLinkScreen from '../../app/provider-share';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { receiveProviderShareLinkIntent } from '@/device-link/providerShareLinkIntent';
+import { setActiveSelfHostedRelay, setSelfHostedRelayLoading } from '@/device-link/selfHostedRelayRouting';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders, markDeviceProvidersStale } from '@/device-link/deviceProvidersCache';
 import ProviderShareDetailScreen from '@/provider-share/ProviderShareDetailScreen';
@@ -16,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   readDeviceList: vi.fn(),
   push: vi.fn(),
   share: vi.fn(async () => undefined),
+  alert: vi.fn(),
+  diagnostic: vi.fn(),
   clipboard: vi.fn(async () => undefined),
   params: {} as Record<string, string>,
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
@@ -23,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   maker: { listProviders: vi.fn() },
   link: { connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>() },
   appState: { current: 'active', listeners: new Set<(state: string) => void>() },
+  focused: true,
 }));
 
 vi.mock('react-native', () => {
@@ -33,9 +41,12 @@ vi.mock('react-native', () => {
       <div data-testid={testID}>{refreshControl}{children}</div>
     ),
     ActivityIndicator: () => null,
+    Alert: { alert: mocks.alert },
     RefreshControl: ({ onRefresh }: { onRefresh?: () => void }) => <button data-testid="pullToRefresh" onClick={onRefresh} />,
     Share: { share: mocks.share },
     StyleSheet: { create: (value: unknown) => value },
+    Platform: { OS: 'ios' },
+    AccessibilityInfo: { announceForAccessibility: vi.fn(), announceForAccessibilityWithOptions: vi.fn() },
     AppState: {
       get currentState() { return mocks.appState.current; },
       addEventListener: (_type: string, listener: (state: string) => void) => {
@@ -50,10 +61,15 @@ vi.mock('react-native-safe-area-context', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({}),
-  useIsFocused: () => true,
+  useIsFocused: () => mocks.focused,
   useLocalSearchParams: () => mocks.params,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: Record<string, string>) => {
+  if (key === 'providerShare.link.heading') return params?.owner + ' / ' + params?.provider;
+  if (key === 'providerShare.link.body') return params?.device;
+  if (key === 'providerShare.link.pending') return params?.code;
+  return key;
+} }) }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), monoFont: 'monospace' }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => <span data-testid={testID}>{children}</span>,
@@ -115,7 +131,8 @@ vi.mock('@/device-link/devices', () => ({
   toDeviceListItems: (devices: Array<{ deviceId: string; name: string; online: boolean; remoteControlEnabled: boolean }>) =>
     devices.map((device) => ({ device, canOpen: device.online && device.remoteControlEnabled })),
 }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set<string>() }));
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: mocks.diagnostic }));
+vi.mock('lucide-react-native', () => ({ Laptop: () => null }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => mocks.push }));
 
@@ -178,15 +195,318 @@ beforeEach(() => {
   mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' };
   mocks.catalog = { providers: [anthropic], ready: true, error: null };
   mocks.appState.current = 'active';
+  mocks.focused = true;
 });
 
 afterEach(() => {
   cleanup();
+  setActiveSelfHostedRelay(null);
+  setSelfHostedRelayLoading(false);
   vi.useRealTimers();
   setMobileAuthOwner(null);
   clearAllDeviceProviders();
+  revokedDevicesStore.clearAll();
   mocks.realCatalog = false;
   mocks.link.status = 'online';
+});
+
+const incomingShare = 'https://relay.example.test/provider-share/join#' + 'A'.repeat(43);
+const online = { deviceId: 'studio', name: 'Mac Studio', online: true, remoteControlEnabled: true };
+const preview = { status: 'preview', owner: 'River', provider: 'Anthropic' };
+
+function openInvitation(devices = [online]) {
+  mocks.readDeviceList.mockResolvedValue({ devices });
+  receiveProviderShareLinkIntent(incomingShare);
+  return render(<ProviderShareLinkScreen />);
+}
+
+it('keeps a cold-start invitation until the saved relay is restored', async () => {
+  setSelfHostedRelayLoading(true);
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation();
+  await act(async () => {});
+  expect(mocks.readDeviceList).not.toHaveBeenCalled();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(screen.queryByText('providerShare.link.invalid')).toBeNull();
+  act(() => {
+    setActiveSelfHostedRelay({
+      relayId: 'saved-relay', name: 'Saved relay', baseUrl: 'https://relay.example.test',
+      credential: null, signing: null,
+    });
+    setSelfHostedRelayLoading(false);
+  });
+  await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'preview', link: incomingShare }], expect.objectContaining({ noResultCache: true }));
+});
+
+it('previews on the only reachable computer, accepts once on confirmation and refreshes its model catalog', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockReturnValueOnce(reply.promise)
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  openInvitation([online, { ...online, deviceId: 'off', name: 'Offline laptop', online: false }]);
+  const accept = await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledWith('studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'preview', link: incomingShare }], expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('River / Anthropic')).toBeDefined();
+  expect(screen.getByText('Mac Studio')).toBeDefined();
+  expect(document.body.textContent).not.toContain(incomingShare);
+  fireEvent.click(accept);
+  fireEvent.click(accept);
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(mocks.invoke.mock.calls[1][2]).toEqual([{ action: 'receive-share', operation: 'accept', link: incomingShare }]);
+  reply.resolve({ status: 'approved' });
+  await screen.findByText('providerShare.link.approved');
+  await waitFor(() => expect(mocks.invoke.mock.calls[2]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]));
+});
+
+it('sends the invitation only to the selected computer and shows the legacy pairing code', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+    status: 'pending', pairingCode: '4712', requestId: 'legacy-request', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  openInvitation([online, { ...online, deviceId: 'other' }]);
+  fireEvent.click(await screen.findByText('Mac Studio (1)'));
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('4712');
+  expect(mocks.invoke.mock.calls.map(call => call[0])).toEqual(['other', 'other']);
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+});
+
+it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
+  'settles a legacy invitation on the phone when the computer reports %s',
+  async status => {
+    vi.useFakeTimers();
+    mocks.invoke.mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce({
+        status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      })
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status });
+    if (status === 'approved') mocks.invoke.mockResolvedValueOnce({ ready: true, shares: [] });
+    await act(async () => openInvitation());
+    await act(async () => fireEvent.click(screen.getByTestId('providerShare.accept')));
+    expect(screen.getByText('4712')).toBeDefined();
+    setAppState('background');
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    setAppState('active');
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByText('4712')).toBeDefined();
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+      [{ action: 'receive-share', operation: 'status', requestId: 'legacy-request' }],
+      expect.objectContaining({ noResultCache: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByText(status === 'approved' ? 'providerShare.link.approved' : 'providerShare.link.invalid')).toBeDefined();
+    expect(screen.queryByText('4712')).toBeNull();
+    if (status === 'approved') expect(mocks.invoke.mock.calls[4]?.slice(0, 2))
+      .toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(status === 'approved' ? 5 : 4);
+  },
+);
+
+it('preserves pending approval progress and pauses status polling while blurred, then resumes on return', async () => {
+  vi.useFakeTimers();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({
+      status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockResolvedValueOnce({ status: 'approved' })
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation([online, { ...online, deviceId: 'other' }]); });
+  await act(async () => { fireEvent.click(screen.getByText('Mac Studio (1)')); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+  expect(screen.getByText('4712')).toBeDefined();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('4712')).toBeDefined();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'other', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'status', requestId: 'legacy-request' }],
+    expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+  expect(mocks.invoke.mock.calls[3]?.slice(0, 2)).toEqual(['other', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+});
+
+it('keeps an in-flight accept settling to pending while blurred and starts polling only after refocus', async () => {
+  vi.useFakeTimers();
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockReturnValueOnce(reply.promise)
+    .mockResolvedValueOnce({ status: 'approved' })
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation(); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => {
+    reply.resolve({
+      status: 'pending', pairingCode: '9081', requestId: 'req-blur',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('9081')).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'status', requestId: 'req-blur' }],
+    expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+});
+
+it('keeps an in-flight status approval result when focus leaves before the reply arrives', async () => {
+  vi.useFakeTimers();
+  const statusReply = Promise.withResolvers<unknown>();
+  mocks.invoke
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({
+      status: 'pending', pairingCode: '3321', requestId: 'req-inflight',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockReturnValueOnce(statusReply.promise)
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  let page!: ReturnType<typeof render>;
+  await act(async () => { page = openInvitation(); });
+  await act(async () => { fireEvent.click(screen.getByTestId('providerShare.accept')); });
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+
+  mocks.focused = false;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  await act(async () => { statusReply.resolve({ status: 'approved' }); });
+  mocks.focused = true;
+  await act(async () => { page.rerender(<ProviderShareLinkScreen />); });
+  expect(screen.getByText('providerShare.link.approved')).toBeDefined();
+  expect(mocks.invoke).toHaveBeenCalledTimes(4);
+  expect(mocks.invoke.mock.calls[3]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+});
+
+it('stops waiting when the selected computer is revoked during an approval status read', async () => {
+  vi.useFakeTimers();
+  const response = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+    status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  }).mockReturnValueOnce(response.promise);
+  await act(async () => openInvitation());
+  await act(async () => fireEvent.click(screen.getByTestId('providerShare.accept')));
+  expect(screen.getByText('4712')).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+  await act(async () => revokedDevicesStore.markRevoked('studio'));
+  expect(screen.getByText('providerShare.link.uncertain')).toBeDefined();
+  await act(async () => response.resolve({ status: 'approved' }));
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+  expect(screen.queryByText('4712')).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+});
+
+it('retains the copy fallback with no online computer and on older desktop versions', async () => {
+  openInvitation([]);
+  await screen.findByText('providerShare.link.offline');
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  mocks.readDeviceList.mockResolvedValue({ devices: [online] });
+  mocks.invoke.mockRejectedValueOnce(new Error('[INVALID_PARAMS] unknown provider group action'));
+  fireEvent.click(screen.getByText('devices.management.retry'));
+  await screen.findByText('providerShare.link.update');
+  fireEvent.click(screen.getByTestId('providerShare.copyLink'));
+  await screen.findByText('providerShare.link.copied');
+  expect(mocks.clipboard).toHaveBeenCalledWith(incomingShare);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('lets signed-out users copy without sending and previews only after login', async () => {
+  setMobileAuthOwner(null);
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation();
+  fireEvent.click(screen.getByTestId('providerShare.copyLink'));
+  await screen.findByText('providerShare.link.copied');
+  expect(mocks.clipboard).toHaveBeenCalledWith(incomingShare);
+  expect(mocks.readDeviceList).not.toHaveBeenCalled();
+  act(() => setMobileAuthOwner('test-account'));
+  await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  act(() => setMobileAuthOwner(null));
+  expect(screen.queryByTestId('providerShare.copyLink')).toBeNull();
+});
+
+it('never redirects an invitation to another computer when the selected one is revoked', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation([online, { ...online, deviceId: 'other', name: 'Laptop' }]);
+  fireEvent.click(await screen.findByText('Laptop'));
+  await screen.findByTestId('providerShare.accept');
+  act(() => revokedDevicesStore.markRevoked('other'));
+  await screen.findByText('providerShare.link.offline');
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('retires a queued acceptance when the account changes and ignores the late reply', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockReturnValueOnce(reply.promise);
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  const guard = mocks.invoke.mock.calls[1][3].preSend;
+  act(() => setMobileAuthOwner('other'));
+  expect(guard).toThrow();
+  await act(async () => { reply.resolve({ status: 'approved' }); });
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+});
+
+it('does not let an earlier preview replace a newer expired invitation', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockReturnValueOnce(reply.promise).mockResolvedValueOnce({ status: 'invalid' });
+  openInvitation();
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+  act(() => { receiveProviderShareLinkIntent(incomingShare.replace('A'.repeat(43), 'B'.repeat(43))); });
+  await screen.findByText('providerShare.link.invalid');
+  await act(async () => { reply.resolve(preview); });
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('keeps the confirmed membership and logs only a controlled code if catalog refresh fails', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ status: 'approved' })
+    .mockRejectedValueOnce(new Error(incomingShare));
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('providerShare.link.approved');
+  await waitFor(() => expect(mocks.diagnostic).toHaveBeenCalledWith('warn', 'device-link',
+    'provider share invitation failed', { stage: 'catalog', code: 'failed' }));
+  expect(JSON.stringify(mocks.diagnostic.mock.calls)).not.toContain(incomingShare);
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+});
+
+it('does not retry a write when the confirmation is lost', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'));
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('providerShare.link.uncertain');
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
 });
 
 it('shows the applicant, pairing code and Claude email notice, then approves on the provider computer', async () => {
@@ -307,14 +627,14 @@ it('drops a request that was already handled elsewhere instead of reporting a fa
   await waitFor(() => expect(screen.queryByTestId('providerShareDetail.request.req-1')).toBeNull());
 });
 
-it('creates a link, then checks for its request every five seconds until it arrives', async () => {
+it('creates a 24h link without a waiting-for-approval spinner, and handles legacy pending requests on refresh', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
   const computer = host({
     owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], requested ? [pending('req-9', LINK_ID)] : [])] }),
     view: noGroup,
     'quota-account': weekQuota,
-    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() }),
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }),
   });
   render(<ProviderShareDetailScreen />);
   const create = await screen.findByTestId('providerShareDetail.createLink');
@@ -325,8 +645,8 @@ it('creates a link, then checks for its request every five seconds until it arri
 
   fireEvent.click(create);
   expect((await screen.findByTestId('providerShareDetail.linkText')).textContent).toBe(LINK);
-  expect(screen.getByTestId('providerShareDetail.countdown').textContent).toContain('providerShare.manage.link.expiresIn');
-  expect(screen.getByText('providerShare.manage.link.waiting')).toBeDefined();
+  expect(screen.getByTestId('providerShareDetail.countdown').textContent).toContain('providerShare.manage.link.expiresInHours');
+  expect(screen.queryByText('providerShare.manage.link.waiting')).toBeNull();
   expect(computer.received.filter((entry) => entry.command.action === 'create-link')).toEqual([
     { deviceId: 'studio', command: { action: 'create-link', providerId: 'anthropic' } },
   ]);
@@ -334,18 +654,17 @@ it('creates a link, then checks for its request every five seconds until it arri
   expect(mocks.share).toHaveBeenCalledWith({ message: LINK });
 
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(idle));
-  const watching = computer.count('owned');
+  const afterCreate = computer.count('owned');
   requested = true;
-  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(computer.count('owned')).toBe(watching + 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(computer.count('owned')).toBe(afterCreate + 1);
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
   expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull();
-  expect(screen.queryByText('providerShare.manage.link.waiting')).toBeNull();
   expect(screen.queryByTestId('providerShareDetail.linkExpired')).toBeNull();
   expect(screen.getByTestId('providerShareDetail.createLink').textContent).toBe('providerShare.manage.link.create');
 });
 
-it('keeps checking for the link request every five seconds while the group status is still on its way', async () => {
+it('keeps refreshing shares on the normal interval while the group status is still on its way', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
   let answerView: (value: unknown) => void = () => undefined;
@@ -353,23 +672,66 @@ it('keeps checking for the link request every five seconds while the group statu
     owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], requested ? [pending('req-9', LINK_ID)] : [])] }),
     view: () => new Promise((resolve) => { answerView = resolve; }),
     'quota-account': weekQuota,
-    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() }),
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }),
   });
   render(<ProviderShareDetailScreen />);
   fireEvent.click(await screen.findByTestId('providerShareDetail.createLink'));
   await screen.findByTestId('providerShareDetail.linkText');
 
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(1));
-  const watching = computer.count('owned');
+  const afterCreate = computer.count('owned');
   requested = true;
-  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(computer.count('owned')).toBe(watching + 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(computer.count('owned')).toBe(afterCreate + 1);
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
   expect(computer.count('view')).toBe(1);
   expect(computer.count('quota-account')).toBe(0);
 
   await act(async () => { answerView(groupOf(['a'])); });
   await waitFor(() => expect(computer.count('quota-account')).toBe(1));
+});
+
+it('revokes unused links and pauses or removes members directly from the phone', async () => {
+  let links = [{ linkId: LINK_ID, createdAt: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }];
+  let members = [{ ...member }];
+  mocks.alert.mockReset();
+  const computer = host({
+    owned: () => ({
+      ready: true,
+      shares: [{
+        ...ownedShare('anthropic', members, []),
+        links,
+      }],
+    }),
+    view: noGroup,
+    'quota-account': weekQuota,
+    'revoke-link': (command) => {
+      links = links.filter((entry) => entry.linkId !== (command as { linkId?: string }).linkId);
+      return { ok: true };
+    },
+    'set-member': (command) => {
+      const cmd = command as { memberId?: string; status?: 'pause' | 'resume' | 'remove' };
+      if (cmd.status === 'remove') members = members.filter((entry) => entry.memberId !== cmd.memberId);
+      else members = members.map((entry) => entry.memberId === cmd.memberId ? { ...entry, status: cmd.status === 'pause' ? 'paused' : 'active' } : entry);
+      return { ok: true };
+    },
+  });
+  render(<ProviderShareDetailScreen />);
+  const revokeBtn = await screen.findByTestId(`providerShareDetail.revokeLink.${LINK_ID}`);
+  fireEvent.click(revokeBtn);
+  await waitFor(() => expect(screen.queryByTestId(`providerShareDetail.unusedLink.${LINK_ID}`)).toBeNull());
+  expect((await screen.findByTestId('providerShareDetail.notice')).textContent).toBe('providerShare.manage.link.revoked');
+
+  const toggleBtn = await screen.findByTestId('providerShareDetail.toggleMember.m-1');
+  fireEvent.click(toggleBtn);
+  await waitFor(() => expect(screen.getByTestId('providerShareDetail.toggleMember.m-1').textContent).toBe('providerShare.manage.members.resume'));
+
+  fireEvent.click(screen.getByTestId('providerShareDetail.removeMember.m-1'));
+  expect(mocks.alert).toHaveBeenCalledTimes(1);
+  const buttons = mocks.alert.mock.calls[0][2] as Array<{ style?: string; onPress?: () => void }>;
+  await act(async () => { buttons.find((btn) => btn.style === 'destructive')?.onPress?.(); });
+  await waitFor(() => expect(screen.queryByTestId('providerShareDetail.member.m-1')).toBeNull());
+  expect(computer.received.some((entry) => entry.command.action === 'set-member')).toBe(true);
 });
 
 it('shows a link that expired while the app was in the background as expired, and lets the owner create a new one', async () => {

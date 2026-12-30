@@ -37,17 +37,43 @@ export function preferenceFits(key: string, json: string) {
   return key.length <= PREFERENCE_KEY_MAX_LENGTH && Buffer.byteLength(json) <= PREFERENCE_VALUE_MAX_BYTES;
 }
 
+function assertPreferenceRows(rows: unknown): CompanionRow[] {
+  if (!Array.isArray(rows)) throw new Error('PREFERENCES_RESPONSE_INVALID');
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error('PREFERENCES_RESPONSE_INVALID');
+    }
+    const candidate = row as { key?: unknown; revision?: unknown };
+    if (typeof candidate.key !== 'string' || candidate.key.length === 0
+      || typeof candidate.revision !== 'number' || !Number.isSafeInteger(candidate.revision) || candidate.revision < 0) {
+      throw new Error('PREFERENCES_RESPONSE_INVALID');
+    }
+  }
+  return rows as CompanionRow[];
+}
+
 export async function readPreference(api: CompanionApi, actorId: string | undefined, key: string): Promise<CompanionRow | undefined> {
-  const rows = await api<CompanionRow[]>(`/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId);
-  return (Array.isArray(rows) ? rows : []).find(row => row.key === key);
+  const rows = assertPreferenceRows(await api<unknown>(`/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId));
+  return rows.find(row => row.key === key);
 }
 
 export async function readPreferences(api: CompanionApi, actorId: string): Promise<CompanionRow[]> {
-  const rows = await api<CompanionRow[]>('/preferences', 'GET', undefined, actorId);
-  return Array.isArray(rows) ? rows : [];
+  return assertPreferenceRows(await api<unknown>('/preferences', 'GET', undefined, actorId));
 }
 
 export type CompanionStore = ReturnType<typeof createCompanionStore>;
+
+class CompanionStoreCursorError extends Error {
+  constructor() { super('COMPANION_STORE_CURSOR_INVALID'); }
+}
+
+function nextStoreCursor(page: { cursor: unknown; hasMore: boolean }, seen: Set<string>): string | null {
+  if (!page.hasMore) return null;
+  const { cursor } = page;
+  if (typeof cursor !== 'string' || cursor.length === 0 || seen.has(cursor)) throw new CompanionStoreCursorError();
+  seen.add(cursor);
+  return cursor;
+}
 
 export function createCompanionStore(api: CompanionApi, options: { enabled: () => boolean; transfer?: CompanionStoreTransfer }) {
   let offUntil = 0;
@@ -80,24 +106,28 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
     async revisions(actorId: string, request = api): Promise<Map<string, { revision: number; hash: string }>> {
       const out = new Map<string, { revision: number; hash: string }>();
       let after = '0';
+      const seen = new Set([after]);
       for (;;) {
         const result = await page(actorId, after, false, request);
+        const next = nextStoreCursor(result, seen);
         for (const entry of result.entries) out.set(entry.key, { revision: entry.revision, hash: entry.hash });
-        after = result.cursor;
-        if (!result.hasMore) return out;
+        if (next === null) return out;
+        after = next;
       }
     },
     async values(actorId: string): Promise<CompanionRow[]> {
       const rows: CompanionRow[] = [];
       let after = '0';
+      const seen = new Set([after]);
       for (;;) {
         const result = await page(actorId, after, true);
+        const next = nextStoreCursor(result, seen);
         for (const entry of result.entries) {
           const stored = entry.deleted ? { value: null } : entry.blob ? await blobValue(actorId, entry) : inline(entry);
           rows.push({ key: entry.key, revision: entry.revision, ...stored });
         }
-        after = result.cursor;
-        if (!result.hasMore) return rows;
+        if (next === null) return rows;
+        after = next;
       }
     },
     async entry(actorId: string, key: string) {
@@ -175,7 +205,7 @@ export async function readCompanionKeyVersions(
   let storeRevs = new Map<string, { revision: number; hash: string }>();
   if (store?.active()) {
     try { storeRevs = await store.revisions(actorId, api); } catch (error) {
-      if (store.active()) throw error;
+      if (error instanceof CompanionStoreCursorError || store.active()) throw error;
     }
   }
   const out = new Map<string, CompanionCloudKeyVersion>();
@@ -204,8 +234,8 @@ export async function readCompanionRowsWithVersions(
   if (!store?.active()) return fromPrefsOnly();
   let stored: CompanionRow[];
   try { stored = await store.values(actorId); } catch (error) {
-    if (!store.active()) return fromPrefsOnly();
-    throw error;
+    if (error instanceof CompanionStoreCursorError || store.active()) throw error;
+    return fromPrefsOnly();
   }
   const rows = await readPreferences(api, actorId);
   const prefRevisions = new Map(rows.map(row => [row.key, row.revision]));

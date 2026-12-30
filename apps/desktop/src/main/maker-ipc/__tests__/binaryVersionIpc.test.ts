@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   fetchManifest: vi.fn(),
   execFile: vi.fn(),
   versions: new Map<string, string>(),
+  disabledKinds: new Set<string>(),
   trust: vi.fn(),
   isDeviceLink: vi.fn(() => false),
 }));
@@ -32,9 +33,13 @@ vi.mock('../../manifestService.js', () => ({
   fetchManifest: h.fetchManifest,
   getPlatformKey: () => 'darwin-arm64',
 }));
+vi.mock('../../agent-binaries/windows-local.js', () => ({
+  localEngine: () => undefined,
+}));
 vi.mock('../../agent-binaries/index.js', () => ({
   getReadyBinaryPath: (kind: string) => `/managed/${kind}`,
   getCachedBinaryStatus: () => ({ binaryReady: false, binaryPath: null }),
+  isManagedCliDisabled: (kind: string) => h.disabledKinds.has(kind),
   isVettedAgentBinaryPath: () => true,
 }));
 
@@ -75,6 +80,7 @@ describe('maker:agent:binary-version', () => {
     h.handlers.clear();
     h.fetchManifest.mockReset();
     h.versions.clear();
+    h.disabledKinds.clear();
     h.trust.mockReset().mockImplementation(() => {});
     h.isDeviceLink.mockReset().mockReturnValue(false);
     h.execFile.mockReset().mockImplementation((
@@ -110,6 +116,24 @@ describe('maker:agent:binary-version', () => {
 
     await expect(invoke('codex')).resolves.toMatchObject({ version: 'codex-cli 0.145.0' });
     expect(h.trust).not.toHaveBeenCalled();
+  });
+
+  it('reports engine_disabled without probing or fetching the manifest when a managed CLI is uninstalled', async () => {
+    h.disabledKinds.add('claude-code');
+    h.versions.set('/managed/claude-code', '2.1.258 (Claude Code)');
+    h.fetchManifest.mockReturnValue(new Promise(() => {}));
+
+    await expect(invoke('claude-code', { checkLatest: true })).resolves.toEqual({
+      kind: 'claude-code',
+      binaryPath: null,
+      version: null,
+      latestVersion: null,
+      updateAvailable: false,
+      latestCheckFailed: false,
+      error: 'engine_disabled',
+    });
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(h.fetchManifest).not.toHaveBeenCalled();
   });
 
   it('returns the local version without touching the network', async () => {

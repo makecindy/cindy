@@ -92,6 +92,17 @@ describe('recent message reading positions', () => {
     expect(shouldRestoreMobileReadingPosition({ anchor: null, atEnd: true }, { clientId: 'message-9' })).toBe(false);
     expect(shouldRestoreMobileReadingPosition(position, { clientId: 'message-10' })).toBe(true);
   });
+  it('drops a saved place before syncing only when the cached history proves a newer reply', () => {
+    const saved = { ...position, readingTail: { clientId: 'message-9', precedingClientId: 'message-8' } };
+    const restores = (tail?: Parameters<typeof shouldRestoreMobileReadingPosition>[1]) =>
+      shouldRestoreMobileReadingPosition(saved, tail, false);
+    expect(restores({ clientId: 'message-10', precedingClientId: 'message-9' })).toBe(false);
+    expect(restores({ clientId: 'message-12', hasEarlier: earlier => earlier.clientId === 'message-9' })).toBe(false);
+    expect(restores({ clientId: 'message-12', hasEarlier: () => false })).toBe(true);
+    expect(restores({ clientId: 'message-8' })).toBe(true);
+    expect(restores({ clientId: 'message-9' })).toBe(true);
+    expect(restores(undefined)).toBe(true);
+  });
   it('persists bookmarks across restarts, preserves reading tail metadata, and clears on logout/switch', async () => {
     const store = new Map<string, string>();
     const port = {

@@ -26,12 +26,15 @@ import {
   ArrowUp,
   Bot,
   ChevronDown,
+  CircleAlert,
   Clock,
   Ghost,
   ListEnd,
   Monitor,
   Paperclip,
+  Pause,
   Pencil,
+  Play,
   RotateCcw,
   Send,
   Smartphone,
@@ -57,6 +60,7 @@ import {
 import type { MobileOutboxThumb } from '@/session/sessionOutbox';
 import type { MessagePayload } from '@/session/messagePayload';
 import { pendingSendGalleryImage } from '@/session/pendingSendImages';
+import { CompanionTaskLetterPill } from '@/session/CompanionTaskLinks';
 import {
   fontWeight,
   iconSize,
@@ -89,6 +93,7 @@ export interface PendingSendBubbleActions {
   onBeginEdit(clientId: string): void;
   onSteer(clientId: string): void;
   onMove(clientId: string, direction: 'up' | 'down'): void;
+  onSetHold?(clientId: string, held: boolean): void;
   waitingComputerName?: string;
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
@@ -206,12 +211,14 @@ function ThumbCell({
 }
 
 function AttachmentThumbStrip({
+  align,
   thumbs,
   resolveRemoteMedia,
   renderImage,
   onOpenImage,
   onRetry,
 }: {
+  align: 'left' | 'right';
   renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   onRetry?: () => void;
   thumbs: readonly MobileOutboxThumb[];
@@ -221,7 +228,7 @@ function AttachmentThumbStrip({
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (
-    <AttachmentImageRow align="right" tileHeight={tileHeight} testID="pendingSend.thumbStrip">
+    <AttachmentImageRow align={align} tileHeight={tileHeight} testID="pendingSend.thumbStrip">
       {thumbs.map((thumb, slot) => (
         <ThumbCell renderImage={renderImage} key={thumb.key} resolveRemoteMedia={resolveRemoteMedia}
           thumb={thumb} slot={slot} tileHeight={tileHeight} onOpenImage={onOpenImage} onRetry={onRetry} />
@@ -271,9 +278,13 @@ export function PendingSendBubble({
   renderReplyQuote,
   screenWidth,
   viewerDeviceId,
+  hostDeviceId,
+  taskLetter,
   onOpenImage,
 }: {
   viewerDeviceId?: string | null;
+  hostDeviceId?: string;
+  taskLetter?: MobilePendingSendItem['taskLetter'];
   renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   renderText: (text: string, index: number, longMessage: boolean) => ReactNode;
   renderFile: (name: string, index: number) => ReactNode;
@@ -337,6 +348,11 @@ export function PendingSendBubble({
   const collapsedLines = shouldCollapse && !expanded ? LONG_USER_MESSAGE_COLLAPSED_LINES : undefined;
   const hasBody = !!displayBody;
   const hasAttachments = item.thumbs.length > 0 || !!item.fileNames?.length;
+  const [letterClientId, setLetterClientId] = useState<string | null>(null);
+  const letterExpanded = letterClientId === item.clientId;
+  const letterActive = Boolean(taskLetter) && !editing && !activeEdit;
+  const letterSending = letterActive && (item.phase === 'sending' || item.phase === 'settling');
+  const letterPreview = displayBody.trimStart().split('\n', 1)[0]!.trimEnd();
   const [badgeAnchor, setBadgeAnchor] = useState<{ clientId: string; left: number } | null>(null);
   const bubbleTouchOriginRef = useRef<{ start: ShareSelectionTapPoint; startedAt: number } | null>(null);
   const pendingCommitFrameRef = useRef<number | null>(null);
@@ -375,7 +391,7 @@ export function PendingSendBubble({
       ? current : { clientId: item.clientId, left });
   };
   const badgePosition = badgeAnchor?.clientId === item.clientId
-    ? { left: badgeAnchor.left } : { right: 0 };
+    ? { left: badgeAnchor.left } : { right: 0, opacity: 0 };
   const statusLabel = item.historyConfirmation
     ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
     : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
@@ -387,7 +403,9 @@ export function PendingSendBubble({
     : spinning
       ? t('message.queue.sendingMessage', { text: bubbleLabel })
       : item.queueIndex !== null
-        ? t('message.queue.queuedMessageLabel', { index: item.queueIndex, text: bubbleLabel })
+        ? item.workdirMissing
+          ? `${bubbleLabel} · ${t('message.queue.workdirMissingStatus')}`
+          : t('message.queue.queuedMessageLabel', { index: item.queueIndex, text: bubbleLabel })
         : t('message.queue.sendingMessage', { text: bubbleLabel });
   const SourceIcon = item.source ? sourceIcon(item.source.kind) : null;
   const [sourceIdVisible, setSourceIdVisible] = useState(false);
@@ -401,8 +419,21 @@ export function PendingSendBubble({
   const DeviceIcon = item.sourceDevice?.platform === 'mobile' ? Smartphone : Monitor;
 
   return (
-    <View style={styles.rowWrap} testID={`pendingSend.row.${item.clientId}`}>
-      {item.source && SourceIcon ? (
+    <View style={[styles.rowWrap, letterActive && styles.rowWrapLetter]} testID={`pendingSend.row.${item.clientId}`}>
+      {item.sharedAuthorName ? (
+        <View style={styles.sourceStack}>
+          <View
+            accessible
+            accessibilityLabel={t('message.renderer.sharedAuthor', { name: item.sharedAuthorName })}
+            accessibilityRole="text"
+            style={styles.sourceRow}
+            testID={`pendingSend.sharedAuthor.${item.clientId}`}
+          >
+            <Text numberOfLines={1} style={styles.sourceText}>{item.sharedAuthorName}</Text>
+          </View>
+        </View>
+      ) : null}
+      {!letterActive && item.source && SourceIcon ? (
         <View style={styles.sourceStack}>
           <Pressable
             accessibilityHint={item.source.idText}
@@ -424,7 +455,7 @@ export function PendingSendBubble({
           ) : null}
         </View>
       ) : null}
-      {deviceLabel && deviceIdText ? (
+      {!letterActive && deviceLabel && deviceIdText ? (
         <View style={styles.sourceStack}>
           <Pressable
             accessibilityHint={deviceIdText}
@@ -445,8 +476,8 @@ export function PendingSendBubble({
           ) : null}
         </View>
       ) : null}
-      <View style={styles.bubbleRow}>
-        {!queued && !accepted ? <Pressable
+      <View style={[styles.bubbleRow, letterActive && styles.bubbleRowLetter]}>
+        {!letterActive && !queued && !accepted ? <Pressable
           accessibilityHint={item.hint ?? undefined}
           accessibilityLabel={item.source
             ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
@@ -480,8 +511,11 @@ export function PendingSendBubble({
           testID={`pendingSend.bubble.${item.clientId}`}
         >
           {hasAttachments ? (
-            <View key={`attachments:${item.clientId}`} onLayout={measureBadgeAnchor} style={[styles.attachmentStrip, { gap: layout.attachmentGap }]}>
+            <View key={`attachments:${item.clientId}`} onLayout={measureBadgeAnchor}
+              style={[styles.attachmentStrip, letterActive && styles.attachmentStripLetter, { gap: layout.attachmentGap }]}
+              testID={`pendingSend.attachments.${item.clientId}`}>
               <AttachmentThumbStrip
+                align={letterActive ? 'left' : 'right'}
                 onOpenImage={onOpenImage}
                 onRetry={failed && !item.unsentGeneration ? () => actions.onRetryOutbox(item.clientId) : undefined}
                 renderImage={renderImage}
@@ -489,13 +523,31 @@ export function PendingSendBubble({
                 thumbs={item.thumbs}
               />
               {item.fileNames?.length ? (
-                <View style={[styles.thumbStrip, { gap: layout.attachmentGap, maxWidth: layout.fileChipMaxWidth }]}>
+                <View style={[styles.thumbStrip, letterActive && styles.thumbStripLetter, { gap: layout.attachmentGap, maxWidth: layout.fileChipMaxWidth }]}>
                   {item.fileNames.map(renderFile)}
                 </View>
               ) : null}
             </View>
           ) : null}
-          {activeEdit || hasBody || (item.replyQuote && renderReplyQuote) ? (
+          {letterActive ? (
+            <View style={styles.letterWrap}>
+              {item.replyQuote && renderReplyQuote ? renderReplyQuote(item.replyQuote) : null}
+              <CompanionTaskLetterPill
+                senderSessionId={taskLetter?.senderSessionId}
+                senderTitle={taskLetter?.senderTitle ?? null}
+                hostDeviceId={hostDeviceId}
+                preview={letterExpanded ? '' : letterPreview}
+                expanded={letterExpanded}
+                onToggle={() => setLetterClientId(letterExpanded ? null : item.clientId)}
+              />
+              {letterExpanded && hasBody ? (
+                <View style={styles.letterBody} testID={`pendingSend.letterBody.${item.clientId}`}>
+                  {renderText(displayBody, 0, shouldCollapse)}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+          {!letterActive && (activeEdit || hasBody || (item.replyQuote && renderReplyQuote)) ? (
             <MessageBodyTapBoundary value={cancelBubbleTouch}>
             <View
               key={`body:${item.clientId}`}
@@ -578,11 +630,18 @@ export function PendingSendBubble({
           ) : null}
         </Animated.View>
       </View>
-      <View style={[styles.statusRow, failed && !item.historyConfirmation && styles.failureRow]} testID={`pendingSend.statusRow.${item.clientId}`}>
+      <View style={[styles.statusRow, letterActive && styles.statusRowLetter, failed && !item.historyConfirmation && styles.failureRow]} testID={`pendingSend.statusRow.${item.clientId}`}>
         {item.historyConfirmation ? (
           <OutboxHistoryConfirmationRow clientId={item.clientId}
             requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
             onRemove={actions.onRemoveOutbox} />
+        ) : letterSending && statusShown && !pendingText ? (
+          <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
+            <View style={styles.statusActions} testID={`pendingSend.letterSending.${item.clientId}`}>
+              <ActivityIndicator color={colors.textTertiary} size="small" />
+              <Text numberOfLines={1} style={styles.queueStatusText}>{t('message.queue.letterSending')}</Text>
+            </View>
+          </CompanionFadeIn>
         ) : failed && !item.hideFailureNotice ? (
           <>
             <Text style={styles.statusError}>
@@ -688,11 +747,20 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
     { id: 'edit', title: t('message.queue.edit'), image: 'pencil', icon: Pencil },
     { id: 'moveUp', title: t('message.queue.moveUp'), image: 'arrow.up', icon: ArrowUp },
     { id: 'moveDown', title: t('message.queue.moveDown'), image: 'arrow.down', icon: ArrowDown },
+    { id: 'hold', title: t('message.queue.hold'), image: 'pause', icon: Pause },
+    { id: 'release', title: t('message.queue.releaseHold'), image: 'play', icon: Play },
     { id: 'remove', title: t('message.queue.cancelSend'), image: 'trash', icon: Trash2, destructive: true },
   ].filter((choice) => {
+    if (choice.id === 'hold' || choice.id === 'release') {
+      return !actions.busy && !!actions.onSetHold && item.holdAction?.kind === choice.id && !item.holdAction.disabled;
+    }
     const availability = item.actions?.[choice.id as keyof NonNullable<MobilePendingSendItem['actions']>];
     return !actions.busy && availability && !availability.disabled;
   });
+  const statusKey = item.held ? 'message.queue.held'
+    : item.waitingForRemoteAccount ? 'message.queue.waitingForComputer'
+      : item.workdirMissing ? 'message.queue.workdirMissingStatus' : 'message.queue.queued';
+  const StatusIcon = item.held ? Pause : item.workdirMissing ? CircleAlert : ListEnd;
   const disabled = choices.length === 0;
   const trigger = (
     <Pressable
@@ -704,8 +772,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
       style={({ pressed }) => [styles.queueMenuTrigger, pressed && styles.pressed]}
       testID={`pendingSend.queueStatus.${item.clientId}`}
     >
-      <ListEnd color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      <Text style={styles.queueStatusText}>{t(item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued')}</Text>
+      <StatusIcon color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      <Text style={styles.queueStatusText}>{t(statusKey)}</Text>
       {!disabled && <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
     </Pressable>
   );
@@ -720,6 +788,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
         else if (id === 'remove') actions.onRemove(item.clientId);
         else if (id === 'moveUp') actions.onMove(item.clientId, 'up');
         else if (id === 'moveDown') actions.onMove(item.clientId, 'down');
+        else if (id === 'hold') actions.onSetHold?.(item.clientId, true);
+        else if (id === 'release') actions.onSetHold?.(item.clientId, false);
       }}>
       {trigger}
     </Menu>
@@ -738,7 +808,7 @@ export function OutboxHistoryConfirmationRow({ clientId, requested, onConfirm, o
     <View style={styles.confirmationActions} testID={`pendingSend.outboxConfirmation.${clientId}`}>
       <Text style={styles.statusError}>{t('message.queue.deliveryUnconfirmed')}</Text>
       <View style={styles.statusDivider} />
-      <StatusAction busy={requested} disabled={requested} label={t('message.queue.recheckDelivery')} primary
+      <StatusAction busy={requested} disabled={requested} label={t('message.queue.retry')} primary
         onPress={() => onConfirm(clientId)} testID={`pendingSend.outboxRecheck.${clientId}`} />
       <StatusAction disabled={requested} label={t('message.queue.delete')}
         onPress={() => onRemove(clientId)} testID={`pendingSend.outboxRemove.${clientId}`} />
@@ -784,6 +854,17 @@ function StatusAction({
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   rowWrap: { alignItems: 'flex-end', gap: spacing.sm, width: '100%' },
+  rowWrapLetter: { alignItems: 'flex-start' },
+  bubbleRowLetter: { justifyContent: 'flex-start' },
+  statusRowLetter: { justifyContent: 'flex-start' },
+  letterWrap: { alignSelf: 'stretch', gap: spacing.xs, maxWidth: '100%' },
+  letterBody: {
+    alignSelf: 'stretch',
+    borderLeftColor: colors.border,
+    borderLeftWidth: 2,
+    marginTop: spacing.xs,
+    paddingLeft: spacing.md,
+  },
   sourceStack: { alignItems: 'flex-end', gap: 2, maxWidth: '86%' },
   sourceRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
   sourceText: { color: colors.textTertiary, flexShrink: 1, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
@@ -820,7 +901,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   attachmentLine: { alignItems: 'center', flexDirection: 'row', gap: 4 },
   attachmentLineText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   attachmentStrip: { alignItems: 'flex-end', marginBottom: spacing.xs, maxWidth: '100%' },
+  attachmentStripLetter: { alignItems: 'flex-start' },
   thumbStrip: { alignItems: 'flex-end', maxWidth: '100%' },
+  thumbStripLetter: { alignItems: 'flex-start' },
   thumbCell: { borderRadius: radius.container, overflow: 'hidden' },
   thumbUploadingOverlay: {
     alignItems: 'center',

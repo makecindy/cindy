@@ -70,6 +70,9 @@ function harness(overrides: Partial<HostBuiltinRemoteHostingPorts> = {}) {
     ],
     isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-a',
     modelAccess: () => modelAccess(),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => '/profile/pi-agent-home',
     createFastModePolicy: (sessionId, provider, requireGroup) => {
       policyCalls.push({ sessionId, provider: provider(), requireGroup });
@@ -196,6 +199,8 @@ test('marks a provider restricted when it has a model allow-list or budget rules
   assert.equal(restricted({ ...OPEN_RULE, providerModels: [] }), true);
   assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [{}] } }), true);
   assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [] } }), false);
+  assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: true } }), true);
+  assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: false } }), false);
 });
 
 test('purges hosted Claude transcripts, Claude artifacts and Pi subagent runs', async () => {
@@ -212,4 +217,57 @@ test('passes the configured context window settlement through unchanged', () => 
   const settle = () => 123;
   assert.equal(harness({ settleContextWindowBudget: settle }).hosting.settleContextWindowBudget, settle);
   assert.equal('settleContextWindowBudget' in harness().hosting, false);
+});
+
+test('enforces saved share reserve and controller reserve through checkHostedReserve for subscription and plugin providers', async () => {
+  const seen: Array<{ kind: 'sub' | 'plugin'; reserve: number }> = [];
+  const { hosting } = harness({
+    modelAccess: () => modelAccess({
+      read: providerId => ({
+        ...OPEN_RULE,
+        shareReservePercent: providerId === 'anthropic' ? 15 : null,
+      }),
+    }),
+    readInheritedReserve: () => 5,
+    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => {
+      seen.push({ kind: 'sub', reserve });
+      return reserve >= 15;
+    },
+    readBoundPluginEngineBelowReserve: async (_p, _s, _m, reserve) => {
+      seen.push({ kind: 'plugin', reserve });
+      return reserve >= 5;
+    },
+  });
+
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: OWNER,
+    trust: 'owner',
+    kind: 'claude-code',
+    providerId: 'anthropic',
+    hostSessionId: 'h1',
+    model: 'claude-opus-4-7',
+    controllerReservePercent: 25,
+  }), 'below-reserve');
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: GUEST,
+    trust: 'guest',
+    kind: 'claude-code',
+    providerId: 'anthropic',
+    hostSessionId: 'h1',
+    model: 'claude-opus-4-7',
+    controllerReservePercent: 80,
+  }), 'below-reserve');
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: OWNER,
+    trust: 'owner',
+    kind: 'acp',
+    providerId: 'acp-plugin:antigravity:agy',
+    hostSessionId: 'h2',
+    model: 'gemini-3-pro',
+  }), 'below-reserve');
+  assert.deepEqual(seen, [
+    { kind: 'sub', reserve: 25 },
+    { kind: 'sub', reserve: 15 },
+    { kind: 'plugin', reserve: 5 },
+  ]);
 });

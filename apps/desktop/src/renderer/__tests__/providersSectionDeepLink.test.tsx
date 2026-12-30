@@ -102,6 +102,7 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: confirmSpy }),
 }));
 
@@ -412,6 +413,16 @@ describe('ProvidersSection — 深链定位', () => {
     expect((loginButton as HTMLButtonElement).disabled).toBe(false);
     if (expectedMessage) expect(toastError).toHaveBeenCalledExactlyOnceWith(expectedMessage);
     else expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('explains a provider-managed account row on this computer', async () => {
+    providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring',
+      accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
+        authIssue: 'codex-provider-managed-auth', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] });
+    renderAt('?tab=providers&connect=openai');
+    expect(await screen.findByText('subscriptionAccounts.providerManagedAuthRow')).toBeTruthy();
   });
 
   it('offers a re-read, not sign-in, when the pool accounts cannot be read', async () => {
@@ -2239,6 +2250,50 @@ describe('provider tasks in use', () => {
       vi.unstubAllGlobals();
       clientWidth.mockRestore();
       rect.mockRestore();
+    }
+  });
+
+  it('hides remote access and sharing controls for local-only Google AI Ultra', async () => {
+    const previousDeviceLink = window.electronAPI.deviceLink;
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        ...previousDeviceLink,
+        getState: vi.fn(async () => ({ remoteControlEnabled: true })),
+      },
+    });
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: false,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      await screen.findByTestId('provider-detail-identity');
+      await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
+      expect(screen.queryByTestId('provider-remote-access')).toBeNull();
+    } finally {
+      cleanup();
+    }
+
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: true,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      const row = await screen.findByTestId('provider-remote-access');
+      const toggle = within(row).getByRole('switch') as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+    } finally {
+      Object.assign(window.electronAPI, { deviceLink: previousDeviceLink });
+      cleanup();
     }
   });
 });

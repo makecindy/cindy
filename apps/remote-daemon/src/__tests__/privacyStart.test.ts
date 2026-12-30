@@ -55,6 +55,9 @@ it('keeps the isolated daemon and standby bridge unpublished until the same cove
     confirm();
     await expect(result).resolves.toMatchObject({ privacyActive: true, controlling: true });
     expect(startInput).toHaveBeenCalledOnce();
+    expect((await bridge.fetchStatus()).activeRemoteDesktop).toMatchObject({
+      privacyActive: true, controlling: true,
+    });
     lose();
     expect((await bridge.fetchStatus()).activeRemoteDesktop).toBeFalsy();
   } finally {

@@ -64,8 +64,130 @@
                 "scheme": "cindycn",
                 "host": "auth"
               },
+              { "scheme": "cindycn", "host": "relay", "path": "join" },
               { "scheme": "cindycn", "host": "shared-task", "path": "join" },
               { "scheme": "cindycn", "host": "shared-session" }
+            ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "com.adobe.pdf",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "com.microsoft.word.doc",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.openxmlformats.wordprocessingml.document",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "com.microsoft.excel.xls",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.openxmlformats.spreadsheetml.sheet",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "com.microsoft.powerpoint.ppt",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.openxmlformats.presentationml.presentation",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.oasis.opendocument.text",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.oasis.opendocument.spreadsheet",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.oasis.opendocument.presentation",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "general.epub",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "general.image",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "general.zip-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.gnu.gnu-zip-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.gnu.gnu-zip-tar-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "general.tar-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "org.7-zip.7-zip-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "utd": "com.rarlab.rar-archive",
+                "maxFileSupported": 1,
+                "linkFeature": "FileOpen"
+              }
             ]
           },
           {

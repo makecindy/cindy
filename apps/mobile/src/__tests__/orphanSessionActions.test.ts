@@ -11,6 +11,7 @@ import { createDisclosureController, commitRegisteredLevel, detachDisclosureScop
 import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
   const data = new Map<string, string>();
@@ -28,9 +29,8 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression: ts.Expression | undefined;
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      expression = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
+      expression = callbackExpression(node.initializer) ?? expression;
     }
     ts.forEachChild(node, visit);
   }
@@ -108,7 +108,7 @@ describe('orphan task status actions', () => {
       expect(f.store.beginSessionListRemovalPreview.mock.results[0].value).toHaveBeenCalledOnce();
       if (outcome === 'confirm') {
         expect(f.bindings.cacheConfirmedHomeSessionStatus).toHaveBeenCalledWith(
-          'owner', 'shard', 's1', expect.objectContaining({ status: 'archived' }), expect.any(Function),
+          'owner', 'shard', 's1', expect.objectContaining({ status: 'archived' }), expect.any(Function), 'owner',
         );
       } else {
         expect(f.bindings.cacheConfirmedHomeSessionStatus).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe('orphan task status actions', () => {
     await request;
     expect(f.store.applySessionPatch).toHaveBeenLastCalledWith('shard', 's1', { status: 'deleted' });
     expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function));
+    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function), 'owner');
     else expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
     expect(f.release).toHaveBeenCalled();
   });

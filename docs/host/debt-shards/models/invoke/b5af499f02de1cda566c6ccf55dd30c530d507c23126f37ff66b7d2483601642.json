@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "model-access:byok-group-quota",
+  "row": "| `model-access:byok-group-quota` | invoke | contract | — | 0 | `model-access/byokIpc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

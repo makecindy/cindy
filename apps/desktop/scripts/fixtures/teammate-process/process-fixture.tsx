@@ -89,15 +89,16 @@ function ArtifactStream({ artifactCase }: { artifactCase: string }) {
 function RefreshingProcess({ running }: { running: boolean }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [awaitingDetails, setAwaitingDetails] = useState(true);
   return <div className="p-6 bg-[var(--surface)]" data-ui-page-subject>
     <div className="flex gap-2" data-ui-page-control>
       <Button data-testid="refresh-start" onClick={() => setLoading(true)}>Load details</Button>
-      <Button data-testid="refresh-end" onClick={() => setLoading(false)}>Finish loading</Button>
+      <Button data-testid="refresh-end" onClick={() => { setLoading(false); setAwaitingDetails(false); }}>Finish loading</Button>
       <Button data-testid="refresh-fail" onClick={() => { setLoading(false); setFailed(true); }}>Fail loading</Button>
     </div>
     <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal blockId="refreshing-process" isStreaming={running} durationMs={25000}
       childItems={[{ kind: 'rendered', key: 'note', renderNode: () => <p>正在核对任务进展。</p> }]}
-      deferred={{ key: 'details', expanded: true, loading, failed,
+      deferred={{ key: 'details', expanded: true, loading, failed, awaitingDetails,
         toggle: () => undefined, retry: () => { setFailed(false); setLoading(true); } }} />
   </div>;
 }
@@ -197,7 +198,7 @@ function Subject({ done, longTitle, retry, artifactCase, refresh, disclosure, sw
         : unread ? [{ ...text('final_answer', '任务与 PR 的进展正在整理。', 'final_answer'), isStreaming: true }] : []),
     ]}
       botUnreadBoundaryAt={unread ? 1 : null}
-      assistantAvatar={<span data-testid="fixture-partner-avatar" className="inline-flex"><BotAvatar bot={{ id: "fixture", name: "Cindy", avatar: "cindy://avatar/preset/cindy" }} size="sm" /></span>} simplifiedBotConversation isSessionStreaming={!finished} contentWidth={720} />
+      assistantAvatar={<span data-testid="fixture-partner-avatar" className="inline-flex"><BotAvatar bot={{ id: "fixture", name: "Cindy", avatar: "cindy://avatar/preset/cindy" }} size="sm" /></span>} simplifiedBotConversation isSessionStreaming={!finished} isPlanTurnWorking={false} contentWidth={720} />
   </div>;
 }
 void mountPage({

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createInvitePreview, createMessageReaders, createReactorReads, createThreadList, threadInput, threadReadAdvance,
+  createInvitePreview, createMessageReaders, createReactorReads, createThreadFailureCache, createThreadList, threadInput, threadReadAdvance,
 } from '../chatServerReadsCore.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import type { Member, Message } from '../chatServerGroupCore.js';
@@ -93,6 +93,33 @@ describe('chatServerReadsCore', () => {
     await expect(reads.collect({ groupId: ROOM, messageId: MSG, emoji: 'x' })).rejects.toThrow('CHAT_RESPONSE_INVALID');
   });
 
+  it('gets a single page and uses a verified roster before considering the members endpoint', async () => {
+    const outsiders = Array.from({ length: 98 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
+    const api = vi.fn(async () => [ANN, BOB, ...outsiders].map(actor_id => ({ actor_id })));
+    const readMembers = vi.fn(async () => members);
+    const snapshot = { room: { id: ROOM, kind: 'group' }, members };
+    const reads = createReactorReads({ api: api as never, selfId: () => ANN, memberName: projector.memberName,
+      isGroupRoom: room => (room as { kind: string }).kind === 'group' });
+    const options = { check: () => {}, snapshot: () => snapshot, readMembers };
+    const input = { groupId: ROOM, messageId: MSG, emoji: 'x' };
+
+    const first = await reads.collectPage(input, options);
+    expect(api).toHaveBeenCalledExactlyOnceWith(`/conversations/${ROOM}/messages/${MSG}/reactions?emoji=x&limit=100`);
+    expect(readMembers).toHaveBeenCalledExactlyOnceWith(ROOM);
+    expect(first.reactors).toHaveLength(100);
+    expect(first.reactors.slice(0, 3)).toEqual([
+      { actorId: ANN, name: 'Ann', isSelf: true, formerMember: false },
+      { actorId: BOB, name: 'Bob', isSelf: false, formerMember: true },
+      { actorId: outsiders[0], name: null, isSelf: false, formerMember: false },
+    ]);
+    api.mockResolvedValueOnce([{ actor_id: BOB }]);
+    await reads.collectPage(input, options);
+    expect(readMembers).toHaveBeenCalledTimes(1);
+    await expect(reads.collectPage(input, { ...options, snapshot: () => ({ ...snapshot, room: { id: ROOM, kind: 'direct' } }) }))
+      .rejects.toThrow('NOT_A_GROUP');
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
   it('does not cache readers fetched across a forget and honours the writable gate', async () => {
     let release: () => void = () => {};
     const api = vi.fn(async (route: string) => {
@@ -145,5 +172,34 @@ describe('chatServerReadsCore', () => {
     await expect(invites.previewLink(TOKEN, check)).rejects.toThrow('CHAT_RESPONSE_INVALID');
     await expect(invites.previewLink('nonsense', check)).rejects.toMatchObject({ name: 'ZodError' });
     expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('caches thread execution failures per sourceMessageId and only fetches newly added IDs', async () => {
+    let clock = 1_000;
+    const cache = createThreadFailureCache(() => clock);
+    const fetchedBatches: string[][] = [];
+    const fetch = vi.fn(async (missingIds: readonly string[]) => {
+      fetchedBatches.push([...missingIds]);
+      return missingIds.includes('m2')
+        ? [{ executionId: 'e2', epoch: 1, sourceMessageId: 'm2', botId: ANN, botName: 'Ann', code: 'RUNTIME_TIMEOUT' as const, planId: null, updatedAt: 1 }]
+        : [];
+    });
+
+    const first = await cache.read(ROOM, 'rev-1', ['m1', 'm2'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2']]);
+    expect(first.map(item => item.sourceMessageId)).toEqual(['m2']);
+
+    const grown = await cache.read(ROOM, 'rev-1', ['m1', 'm2', 'm3'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2'], ['m3']]);
+    expect(grown.map(item => item.sourceMessageId)).toEqual(['m2']);
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])?.map(item => item.sourceMessageId)).toEqual(['m2']);
+
+    cache.forget(ROOM);
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])).toBeUndefined();
+    await cache.read(ROOM, 'rev-1', ['m1', 'm2'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2'], ['m3'], ['m1', 'm2']]);
+
+    clock += 31_000;
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])).toBeUndefined();
   });
 });

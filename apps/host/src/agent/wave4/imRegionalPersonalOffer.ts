@@ -10,6 +10,9 @@ import { wireWecomOrchestrator } from '../../../../desktop/src/main/im/wecom/ind
 import { DINGTALK_CONFIG, WECOM_CONFIG } from '../../../../desktop/src/main/im/shared/botImTransportFactoryCore.js';
 import { createPersonalChannelCore, type PersonalChannelCoreDeps } from '../../../../desktop/src/main/im/shared/personalChannelCore.js';
 import { readPersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { DINGTALK_PERSONAL_GROUP_WINDOW, WECOM_PERSONAL_GROUP_WINDOW } from '../../../../desktop/src/main/im/shared/channelGroupWindow.js';
+import { imChatEntriesOfWindow } from '../../../../desktop/src/main/im/shared/chatSources.js';
+import { registerHostImChatSource } from '../imChatSettingsCore.js';
 import { WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG, WechatCompatibilityPolicyService,
   type WechatCompatibilityPolicyOptions } from '../../../../desktop/src/main/im/wechat/compatibilityPolicy.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from '../im-personal-sources.js';
@@ -76,16 +79,37 @@ export function createImRegionalPersonalOffer(ports: PersonalOfferPorts) {
           admit();
           return readPersonalChannelChoice(channel, root).companionBotId;
         };
+        const known = (window: typeof WECOM_PERSONAL_GROUP_WINDOW) => async (botId: string) => {
+          admit();
+          const rows = await window.listKnownGroups(botId);
+          admit();
+          return imChatEntriesOfWindow(rows);
+        };
+        const sources: Array<() => void> = [];
+        const releaseSources = () => { for (const release of sources.splice(0)) release(); };
         const ding = wireDingTalkOrchestrator(controllers.dingtalk, DINGTALK_CONFIG, { companionBotId: companion('dingtalk') });
+        let wecom: ReturnType<typeof wireWecomOrchestrator> | undefined;
         try {
-          const wecom = wireWecomOrchestrator(controllers.wecom, WECOM_CONFIG, { companionBotId: companion('wecom') });
+          wecom = wireWecomOrchestrator(controllers.wecom, WECOM_CONFIG, { companionBotId: companion('wecom') });
+          const wired = wecom;
+          sources.push(registerHostImChatSource('dingtalk', {
+            botId() { admit(); return controllers.dingtalk.getPublicState().appKey || null; },
+            connected() { admit(); return controllers.dingtalk.getStatus().kind === 'connected'; },
+            known: known(DINGTALK_PERSONAL_GROUP_WINDOW),
+          }, admit));
+          sources.push(registerHostImChatSource('wecom', {
+            botId() { admit(); return controllers.wecom.getConfigState().botId || null; },
+            connected() { admit(); return controllers.wecom.getStatus().kind === 'connected'; },
+            known: known(WECOM_PERSONAL_GROUP_WINDOW),
+          }, admit));
           return async () => {
-            const results = await Promise.allSettled([ding.disposeAllSessions(), wecom.disposeAllSessions()]);
+            releaseSources();
+            const results = await Promise.allSettled([ding.disposeAllSessions(), wired.disposeAllSessions()]);
             for (const result of results) if (result.status === 'rejected') throw result.reason;
             ding.unregister();
-            wecom.unregister();
+            wired.unregister();
           };
-        } catch (error) { ding.unregister(); throw error; }
+        } catch (error) { releaseSources(); wecom?.unregister(); ding.unregister(); throw error; }
       },
       personalChannelChanged(channel) {
         try { admit(); } catch { return; }

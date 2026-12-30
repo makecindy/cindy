@@ -14,7 +14,7 @@ import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 
 import {
-  ANSWER_WAIT_MS, FIRST_BACKOFF_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
+  ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
 } from './chromium-proxy.ts';
 import {
   getHostOutboundPathSnapshotFor, resolveHostOutboundProxy, startHostSystemProxySettings, useHostChromiumProxySession, useHostSystemProxySettings,
@@ -312,6 +312,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, resolveAccountUser,
+    unattended: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {
@@ -516,4 +517,481 @@ test('the helper\'s environment and command line carry nothing of the Host\'s co
   });
   assert.deepEqual(env, { PATH: '/bin', CINDY_PROXY_WORKER_PROFILE: '/tmp/profile/proxy-helper' });
   assert.equal(helperUrl('wss://a:b@relay.example.test:8443/socket?key=k'), 'wss://relay.example.test:8443/socket');
+});
+
+function win32StandIn(behaviour = {}) {
+  const spawned = [];
+  const spawnImpl = (binary, args, options) => {
+    const child = new EventEmitter();
+    child.pid = 5000 + spawned.length;
+    child.args = args;
+    child.options = options;
+    child.connected = true;
+    child.signals = [];
+    child.sent = [];
+    child.disconnects = 0;
+    child.refs = 0;
+    child.unrefs = 0;
+    child.channel = { unref() { child.channelUnrefed = true; } };
+    child.ref = () => { child.refs += 1; return child; };
+    child.unref = () => { child.unrefs += 1; return child; };
+    child.send = (line, done) => {
+      const parsed = JSON.parse(line);
+      child.sent.push(parsed);
+      if (behaviour.onSend) return behaviour.onSend(child, parsed, done);
+      done?.(null);
+      return true;
+    };
+    child.disconnect = () => {
+      child.disconnects += 1;
+      child.connected = false;
+      if (behaviour.onDisconnect) {
+        behaviour.onDisconnect(child);
+        return;
+      }
+      if (!behaviour.ignoreDisconnect) queueMicrotask(() => child.emit('disconnect'));
+    };
+    child.kill = (signal) => {
+      child.signals.push(signal);
+      if (behaviour.onKill) return behaviour.onKill(child, signal);
+      return true;
+    };
+    child.ready = () => child.emit('message', JSON.stringify({ ready: true, pid: child.pid }));
+    child.reply = (id, result) => child.emit('message', JSON.stringify({ id, result }));
+    child.exit = (code = null) => {
+      if (!child.exited) {
+        child.exited = true;
+        child.connected = false;
+        child.emit('exit', code, null);
+      }
+    };
+    spawned.push(child);
+    behaviour.onSpawn?.(child);
+    return child;
+  };
+  return { spawned, spawnImpl };
+}
+
+test('Windows close waits for an in-flight start-timeout teardown and survives throwing disconnect or kill', async () => {
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onDisconnect() { throw new Error('EPIPE'); },
+    onKill(_child, signal) { if (signal === 'SIGTERM') throw new Error('EPERM'); return true; },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const warm = track(helper.warmUp());
+  await settle();
+  assert.equal(spawned.length, 1);
+
+  mock.timers.tick(START_TIMEOUT_MS);
+  await settle();
+  assert.equal(helper.state(), 'backoff');
+  assert.equal(spawned[0].disconnects, 1);
+  assert.equal(warm.settled, true);
+
+  const closing = track(helper.close());
+  await settle();
+  assert.equal(closing.settled, false, 'close must wait for the timed-out worker teardown');
+  assert.ok(spawned[0].refs >= 1);
+
+  mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM']);
+  assert.equal(closing.settled, false);
+
+  mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM', 'SIGKILL']);
+  spawned[0].exit(0);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+});
+
+test('Windows close immediately aborts hung warmup and in-flight requests without dispatching stale work', async () => {
+  const { spawned, spawnImpl } = win32StandIn({ ignoreDisconnect: true });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+
+  const warm = track(helper.warmUp());
+  const waitingReady = track(helper.resolveProxy('https://waiting-ready.example.test/'));
+  await settle();
+  assert.equal(warm.settled, false);
+  assert.equal(waitingReady.settled, false);
+
+  const closing = track(helper.close());
+  await settle();
+  assert.equal(warm.settled, true, 'warmUp settles immediately when closed');
+  assert.ifError(warm.error);
+  assert.equal(waitingReady.settled, true, 'pending ready waiter rejects immediately when closed');
+  assert.ok(waitingReady.error instanceof ChromiumProxyUnavailableError);
+  assert.match(waitingReady.error.message, /stopped/);
+  assert.deepEqual(spawned[0].sent, []);
+
+  mock.timers.tick(STOP_TIMEOUT_MS);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+
+  const readyRig = win32StandIn({ ignoreDisconnect: true, onSend() {} });
+  const readyHelper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl: readyRig.spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const readyWarm = readyHelper.warmUp();
+  readyRig.spawned[0].ready();
+  await readyWarm;
+
+  const inflight = track(readyHelper.resolveProxy('https://inflight-close.example.test/'));
+  await settle();
+  assert.equal(inflight.settled, false);
+
+  const closingReady = track(readyHelper.close());
+  await settle();
+  assert.equal(inflight.settled, true, 'in-flight request rejects immediately when closed');
+  assert.ok(inflight.error instanceof ChromiumProxyUnavailableError);
+  assert.match(inflight.error.message, /stopped/);
+
+  mock.timers.tick(STOP_TIMEOUT_MS);
+  await settle();
+  assert.equal(closingReady.settled, true);
+  assert.ifError(closingReady.error);
+});
+
+test('Windows IPC fails fast when channel is disconnected or send throws synchronously without leaking timers', async () => {
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend(_child, _message, _done) {
+      throw new Error('ERR_IPC_CHANNEL_CLOSED');
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const first = track(helper.resolveProxy('https://sync-throw.example.test/'));
+  await settle();
+  assert.equal(first.settled, true);
+  assert.ok(first.error instanceof ChromiumProxyUnavailableError);
+  assert.match(first.error.message, /write failed/);
+  assert.equal(helper.state(), 'backoff');
+  assert.equal(spawned[0].sent.length, 1);
+
+  spawned[0].exit(0);
+  mock.timers.tick(FIRST_BACKOFF_MS);
+  await settle();
+
+  let disconnectedSendCalls = 0;
+  const disconnectedRig = win32StandIn({
+    ignoreDisconnect: true,
+    onSend() { disconnectedSendCalls += 1; },
+  });
+  const disconnectedHelper = createChromiumProxyHelper({
+    profileDir, platform: 'win32',
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    spawnImpl: disconnectedRig.spawnImpl,
+  });
+  const warmDisconnected = disconnectedHelper.warmUp();
+  disconnectedRig.spawned[0].ready();
+  await warmDisconnected;
+  disconnectedRig.spawned[0].connected = false;
+
+  const disconnected = track(disconnectedHelper.resolveProxy('https://disconnected.example.test/'));
+  await settle();
+  assert.equal(disconnected.settled, true);
+  assert.ok(disconnected.error instanceof ChromiumProxyUnavailableError);
+  assert.match(disconnected.error.message, /write failed/);
+  assert.equal(disconnectedSendCalls, 0);
+  assert.equal(disconnectedHelper.state(), 'backoff');
+
+  disconnectedRig.spawned[0].exit(0);
+  await helper.close();
+  await disconnectedHelper.close();
+});
+
+test('Windows concurrent request timeouts coalesce into a single ping and stop probing on close', async () => {
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend() {},
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const reqA = track(helper.resolveProxy('https://timeout-a.example.test/'));
+  const reqB = track(helper.resolveProxy('https://timeout-b.example.test/'));
+  await settle();
+  mock.timers.tick(ANSWER_WAIT_MS);
+  await settle();
+  assert.equal(reqA.settled, true);
+  assert.equal(reqB.settled, true);
+  assert.match(reqA.error?.message ?? '', /no answer in time/);
+  assert.match(reqB.error?.message ?? '', /no answer in time/);
+
+  const pings = spawned[0].sent.filter(item => item.method === 'ping');
+  assert.equal(pings.length, 1, 'concurrent timeouts must coalesce into one health ping');
+
+  const closing = track(helper.close());
+  mock.timers.tick(PING_TIMEOUT_MS);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.equal(helper.state(), 'stopped');
+  assert.equal(spawned[0].sent.filter(item => item.method === 'ping').length, 1);
+});
+
+test('Windows close keeps teardown alive and releases child ref when kill emits a non-exit error', async () => {
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onKill(child, signal) {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        child.emit('error', Object.assign(new Error(`kill ${signal} EPERM`), { code: 'EPERM' }));
+      }
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+  });
+  const warm = track(helper.warmUp());
+  await settle();
+  const initialUnrefs = spawned[0].unrefs;
+
+  mock.timers.tick(START_TIMEOUT_MS);
+  await settle();
+  assert.equal(warm.settled, true);
+
+  const closing = track(helper.close());
+  await settle();
+  assert.equal(closing.settled, false);
+  assert.ok(spawned[0].refs >= 1);
+
+  mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM']);
+  assert.equal(closing.settled, false, 'non-exit error must not settle teardown before SIGKILL/deadline');
+
+  mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(spawned[0].signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(closing.settled, false);
+
+  mock.timers.tick(STOP_TIMEOUT_MS - 1500);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+  assert.ok(spawned[0].unrefs > initialUnrefs, 'close must release child ref before returning');
+});
+
+test('Windows IPC write exceptions preserve throttled sanitized diagnostics without leaking raw messages', async () => {
+  const warnings = [];
+  let mode = 'sync-throw';
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend(_child, _message, done) {
+      if (mode === 'sync-throw') {
+        throw Object.assign(new Error('sensitive https://user:secret@proxy.internal/token'), {
+          code: 'ERR_IPC_CHANNEL_CLOSED',
+        });
+      }
+      queueMicrotask(() => done?.(Object.assign(new Error('raw pipe secret detail'), { code: 'EPIPE' })));
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm1 = helper.warmUp();
+  spawned[0].ready();
+  await warm1;
+
+  const first = track(helper.resolveProxy('https://diag-sync.example.test/'));
+  await settle();
+  assert.equal(first.settled, true);
+  assert.ok(first.error instanceof ChromiumProxyUnavailableError);
+  assert.match(first.error.message, /write failed/);
+  assert.doesNotMatch(first.error.message, /secret|proxy\.internal/);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0].context, {
+    reason: 'write failed',
+    phase: 'write-sync',
+    code: 'ERR_IPC_CHANNEL_CLOSED',
+  });
+  assert.doesNotMatch(JSON.stringify(warnings[0]), /secret|proxy\.internal/);
+
+  spawned[0].exit(0);
+  mock.timers.tick(FIRST_BACKOFF_MS);
+  await settle();
+
+  mode = 'async-callback';
+  const secondA = track(helper.resolveProxy('https://diag-cb-a.example.test/'));
+  const secondB = track(helper.resolveProxy('https://diag-cb-b.example.test/'));
+  await settle();
+  spawned[1].ready();
+  await settle();
+  assert.equal(secondA.settled, true);
+  assert.equal(secondB.settled, true);
+  assert.match(secondA.error?.message ?? '', /write failed/);
+  assert.match(secondB.error?.message ?? '', /write failed/);
+  assert.equal(warnings.length, 2, 'concurrent write errors in one outage must stay throttled to one warning');
+  assert.deepEqual(warnings[1].context, {
+    reason: 'write failed',
+    phase: 'write-callback',
+    code: 'EPIPE',
+  });
+  assert.doesNotMatch(JSON.stringify(warnings[1]), /secret/);
+
+  spawned[1].exit(0);
+  await helper.close();
+});
+
+test('Windows teardown logs a single throttled sanitized diagnostic when disconnect or kill throws', async () => {
+  const warnings = [];
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onDisconnect() {
+      throw Object.assign(new Error('disconnect secret https://user:pw@proxy.internal/x'), { code: 'EPIPE' });
+    },
+    onKill(child, signal) {
+      if (signal === 'SIGTERM') {
+        throw Object.assign(new Error('sigterm secret token'), { code: 'EPERM' });
+      }
+      if (signal === 'SIGKILL') child.exit(0);
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const closing = track(helper.close());
+  mock.timers.tick(1500);
+  await settle();
+  assert.equal(closing.settled, true);
+  assert.ifError(closing.error);
+  assert.equal(warnings.length, 1, 'multiple teardown throws must stay throttled to one warning');
+  assert.deepEqual(warnings[0].context, { phase: 'transport-close', code: 'EPIPE' });
+  assert.doesNotMatch(JSON.stringify(warnings[0]), /secret|proxy\.internal/);
+
+  const timeoutWarnings = [];
+  const timeoutRig = win32StandIn({
+    ignoreDisconnect: true,
+    onKill(_child, signal) {
+      if (signal === 'SIGTERM') {
+        throw Object.assign(new Error('sigterm secret detail'), { code: 'EPERM' });
+      }
+      return true;
+    },
+  });
+  const timeoutHelper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl: timeoutRig.spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { timeoutWarnings.push({ message, context }); } },
+  });
+
+  const warm2 = timeoutHelper.warmUp();
+  timeoutRig.spawned[0].ready();
+  await warm2;
+
+  const closingTimeout = track(timeoutHelper.close());
+  mock.timers.tick(STOP_TIMEOUT_MS);
+  await settle();
+  assert.equal(closingTimeout.settled, true);
+  assert.ifError(closingTimeout.error);
+  assert.equal(timeoutWarnings.length, 2);
+  assert.deepEqual(timeoutWarnings[0].context, { phase: 'kill-sigterm', code: 'EPERM' });
+  assert.deepEqual(timeoutWarnings[1].context, { phase: 'kill-sigterm', code: 'EPERM' });
+  assert.doesNotMatch(JSON.stringify(timeoutWarnings), /secret/);
+});
+
+test('retiring Windows worker errors use teardown diagnostics without consuming the active worker warning slot', async () => {
+  const warnings = [];
+  let failActiveWrite = false;
+  const { spawned, spawnImpl } = win32StandIn({
+    ignoreDisconnect: true,
+    onSend(child, _message, done) {
+      if (child === spawned[0] || failActiveWrite) {
+        throw Object.assign(new Error('ipc closed secret'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
+      }
+      done?.(null);
+      return true;
+    },
+    onKill(child, signal) {
+      if (child === spawned[0] && signal === 'SIGKILL') {
+        child.emit('error', Object.assign(new Error('kill SIGKILL EPERM'), { code: 'EPERM' }));
+      }
+      return true;
+    },
+  });
+  const helper = createChromiumProxyHelper({
+    profileDir, platform: 'win32', spawnImpl,
+    assets: () => ({ binary: 'electron', script: 'worker.cjs' }),
+    logger: { warn(message, context) { warnings.push({ message, context }); } },
+  });
+
+  const warm = helper.warmUp();
+  spawned[0].ready();
+  await warm;
+
+  const firstFail = track(helper.resolveProxy('https://retire-first.example.test/'));
+  await settle();
+  assert.equal(firstFail.settled, true);
+  assert.equal(helper.state(), 'backoff');
+  assert.equal(warnings.length, 1);
+
+  mock.timers.tick(FIRST_BACKOFF_MS);
+  await settle();
+  const activeReq = track(helper.resolveProxy('https://retire-active.example.test/'));
+  await settle();
+  assert.equal(spawned.length, 2);
+  spawned[1].ready();
+  await settle();
+  spawned[1].reply(spawned[1].sent[0].id, 'DIRECT');
+  await settle();
+  assert.equal(activeReq.value, 'DIRECT');
+  assert.equal(helper.state(), 'ready');
+
+  mock.timers.tick(500);
+  await settle();
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[1].message, /teardown error/);
+  assert.deepEqual(warnings[1].context, { phase: 'child-error', code: 'EPERM' });
+
+  failActiveWrite = true;
+  const secondFail = track(helper.resolveProxy('https://retire-second.example.test/'));
+  await settle();
+  assert.equal(secondFail.settled, true);
+  assert.equal(warnings.length, 3, 'retiring worker error must not consume replacement worker diagnostic slot');
+  assert.match(warnings[2].message, /unavailable/);
+  assert.deepEqual(warnings[2].context, {
+    reason: 'write failed',
+    phase: 'write-sync',
+    code: 'ERR_IPC_CHANNEL_CLOSED',
+  });
+
+  spawned[0].exit(0);
+  spawned[1].exit(0);
+  await helper.close();
 });

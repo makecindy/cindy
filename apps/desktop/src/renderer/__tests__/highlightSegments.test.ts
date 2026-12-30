@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { isValidElement, type ReactNode } from 'react';
 
+import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
 import { highlightSegments } from '@/features/cc-agent/lib/highlightSegments';
 
 function flatten(node: ReactNode): Array<{ kind: 'plain' | 'mark'; text: string }> {
@@ -29,6 +30,17 @@ function reconstruct(node: ReactNode): string {
 }
 
 describe('highlightSegments — base', () => {
+  it.each([
+    ['📌 发布 🚀', '🚀', '📌 发布 ', '🚀'],
+    ['İstanbul', 'bul', 'İstan', 'bul'],
+  ])('highlights only the matching text in %s', (title, query, prefix, match) => {
+    const hit = fuzzyMatch(title, query);
+    expect(flatten(highlightSegments(title, hit?.indices ?? []))).toEqual([
+      { kind: 'plain', text: prefix },
+      { kind: 'mark', text: match },
+    ]);
+  });
+
   it('returns empty string for empty title', () => {
     expect(highlightSegments('', [])).toBe('');
     expect(highlightSegments('', [0, 1])).toBe('');

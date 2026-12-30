@@ -17,6 +17,7 @@ const authState = vi.hoisted(() => ({
 }));
 const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
 const officialWecomVisible = vi.hoisted(() => ({ value: false }));
+const officialDingtalkVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -58,7 +59,8 @@ vi.mock('../HookConnectionsSection', () => ({
       const visible = { visible: true, enabled: false, linked: false, tone: 'attention', label: 'off' };
       const feishu = { ...visible, visible: officialFeishuVisible.value };
       const wecom = { ...visible, visible: officialWecomVisible.value };
-      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, x: visible });
+      const dingtalk = { ...visible, visible: officialDingtalkVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -129,6 +131,7 @@ describe('ImBotSection', () => {
     authState.ownerBoundaryPending = false;
     officialFeishuVisible.value = true;
     officialWecomVisible.value = false;
+    officialDingtalkVisible.value = false;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -145,6 +148,26 @@ describe('ImBotSection', () => {
     expect(row.textContent).toContain('settings.wechatBot.status.connected');
     expect(row.textContent).toContain('settings.imBot.replyTarget.summary');
     expect(row.textContent).toContain('newChat.takeoverMask.desktopOnly');
+  });
+
+  it('directs configured WeChat users back to the existing bot instead of offering a dedicated buddy bot', () => {
+    wechatState.configured = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+
+    expect(screen.getByText('settings.imBot.ways.wechatOnlyOne').closest('[aria-disabled="true"]')).toBeTruthy();
+    expect(screen.queryByText('settings.imBot.ways.personalOnlyOne')).toBeNull();
+    fireEvent.click(backButton());
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
+  });
+
+  it('still opens WeChat setup from the scan prompt before connecting', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(screen.getByText('settings.imBot.ways.personalSetupHint.wechat'));
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
   });
 
   it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {
@@ -164,6 +187,7 @@ describe('ImBotSection', () => {
     expect(botRows()).toEqual(['personal', 'add']);
 
     fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+    expect(screen.getByText('settings.imBot.ways.personalOnlyOne')).toBeTruthy();
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-telegram')).toBeTruthy();
 
@@ -253,6 +277,31 @@ describe('ImBotSection', () => {
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-wecom')).toBeTruthy();
     expect(officialShows).toContain('wecom');
+  });
+
+  it('keeps the DingTalk page to the personal bot while the organization bot endpoint is not published', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="dingtalk"]')!);
+
+    expect(screen.queryByText('settings.imBot.ways.official')).toBeNull();
+    expect(screen.queryByTestId('official-dingtalk')).toBeNull();
+  });
+
+  it('offers the official DingTalk (organization) bot beside the personal bot once published', () => {
+    officialDingtalkVisible.value = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="dingtalk"]')!);
+
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
+    expect(officialShows).toContain('dingtalk');
+  });
+
+  it('opens the official DingTalk (organization) page from its search result', () => {
+    officialDingtalkVisible.value = true;
+    renderWithSearch('imBot.cindy.dingtalk');
+
+    expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
   });
 
   it('opens the official WeCom (organization) page from its search result', () => {

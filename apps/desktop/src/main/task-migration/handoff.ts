@@ -1,5 +1,6 @@
 import type { TaskMoveBinding } from '@cindy/device-link';
 import type { SkippedEntry } from './portableEntries';
+import type { TaskMoveBindingBasis } from './moveBindingsBasisCore';
 
 export type MigrationStage = 'preparing' | 'transferring' | 'complete' | 'cancelled';
 export interface MigrationHandoff {
@@ -25,6 +26,7 @@ export interface MigrationHandoff {
   pausedBindings?: TaskMoveBinding[];
   movedBindings?: TaskMoveBinding[];
   restoredBindings?: { schedules: string[]; goals: string[] };
+  bindingBasis?: TaskMoveBindingBasis;
   finalized?: true;
 }
 export interface HandoffDependencies {

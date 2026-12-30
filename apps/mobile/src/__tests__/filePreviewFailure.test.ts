@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 import { attachmentFailureKey } from '@/session/attachmentFailure';
 import { i18n } from '@/i18n';
 import {
@@ -29,6 +30,19 @@ describe('filePreviewFailure', () => {
     expect(filePreviewFailureKind(new Error('[NOT_CONNECTED] relay closed'))).toBe('deviceOffline');
     expect(filePreviewFailureText(new Error('[NOT_CONNECTED] relay closed')))
       .toBe(i18n.t('message.lightbox.deviceOffline'));
+  });
+
+  it('points to Agent-Net settings when the remote media peer is unavailable', () => {
+    const failures = [
+      new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'),
+      new Error('[MEDIA_FETCH_FAILED] AGENT_NET_MEDIA_PEER_UNAVAILABLE'),
+      { code: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE', message: 'unavailable' },
+    ];
+    for (const error of failures) {
+      expect(attachmentFailureKey(error)).toBe('message.lightbox.agentNetUnavailable');
+      expect(filePreviewFailureKind(error)).toBe('remoteError');
+      expect(filePreviewFailureText(error)).toBe(i18n.t('message.lightbox.agentNetUnavailable'));
+    }
   });
 
   it('localizes other remote failures without leaking the internal code', () => {

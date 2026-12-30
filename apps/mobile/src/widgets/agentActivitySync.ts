@@ -1,5 +1,6 @@
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import type { RemoteSession } from "@/session/types";
+import type { AgentActivityState } from "./agentActivity";
 
 export interface AgentActivitySink {
   setState(json: string | null): void;
@@ -11,7 +12,7 @@ export type AgentActivityRetention = {
   row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
   workerQuestion: boolean;
 };
-type AgentActivityWrite = { json: string; identity: AgentActivityRetention };
+type AgentActivityWrite = { json: string; status: AgentActivityState["status"]; identity: AgentActivityRetention };
 
 function sameSelection(a: AgentActivityRetention, b: AgentActivityRetention): boolean {
   return a.scopeKey === b.scopeKey &&
@@ -30,6 +31,7 @@ export function createAgentActivitySync(
   let disposed = false;
   let checking = false;
   let checkPending = false;
+  let pendingFlush = false;
   let staleEpisode = 0;
   let lastCheck = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,14 +43,15 @@ export function createAgentActivitySync(
     stale = false;
   };
 
-  const endIfExpired = async () => {
+  const endIfExpired = async (bypassActiveCheck = false) => {
     if (!isExpired || last === null) return;
     if (checking) {
       checkPending = true;
+      if (bypassActiveCheck) pendingFlush = true;
       return;
     }
     const remaining = 1_000 - (Date.now() - lastCheck);
-    if (remaining > 0) {
+    if (!bypassActiveCheck && remaining > 0) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, remaining);
       return;
     }
@@ -56,7 +59,7 @@ export function createAgentActivitySync(
     lastCheck = Date.now();
     checking = true;
     try {
-      if (!(await isExpired()) || disposed || episode !== staleEpisode || !stale || !canSync()) return;
+      if (!(await isExpired()) || disposed || episode !== staleEpisode || !stale || (!bypassActiveCheck && !canSync())) return;
       write(null);
       mobileDebugLog("info", "lifecycle", "activity-local-sync", { outcome: "expired", recovered: false });
     } catch {
@@ -64,14 +67,19 @@ export function createAgentActivitySync(
       checking = false;
       if (checkPending) {
         checkPending = false;
-        if (stale) sync();
+        const retryFlush = pendingFlush;
+        pendingFlush = false;
+        if (stale) {
+          if (retryFlush) flush();
+          else sync();
+        }
       }
     }
   };
 
-  const sync = (force = false) => {
+  const runSync = (force: boolean, bypassActiveCheck: boolean) => {
     if (disposed) return;
-    if (!canSync()) {
+    if (!bypassActiveCheck && !canSync()) {
       clearTimeout(timer);
       timer = undefined;
       return;
@@ -90,7 +98,7 @@ export function createAgentActivitySync(
         mobileDebugLog("info", "lifecycle", "activity-unverified");
       }
       stale = true;
-      void endIfExpired();
+      void endIfExpired(bypassActiveCheck);
       return;
     }
     if (stale) staleEpisode++;
@@ -98,7 +106,10 @@ export function createAgentActivitySync(
     const samePresentation = !!next && !!last && next.json === last.json && sameSelection(next.identity, last.identity);
     if (samePresentation) last = next;
     if (!force && !stale && (next === null ? last === null : samePresentation && elapsed < 60_000)) return;
-    if (!force && (next !== null || last === null) && elapsed < 1_000) {
+    const finished = (next?.status === "completed" || next?.status === "error") &&
+      (last?.status === "running" || last?.status === "attention" ||
+        (last?.status === "completed" && next.status === "error"));
+    if (!force && !finished && (next !== null || last === null) && elapsed < 1_000) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsed);
       return;
     }
@@ -110,8 +121,11 @@ export function createAgentActivitySync(
       outcome: next === null ? "ended" : "confirmed", recovered,
     });
   };
+  const sync = (force = false) => runSync(force, false);
+  const flush = () => runSync(true, true);
   return {
     sync,
+    flush,
     dispose() { disposed = true; clearTimeout(timer); },
   };
 }

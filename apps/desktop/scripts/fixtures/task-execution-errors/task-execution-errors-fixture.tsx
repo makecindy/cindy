@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
+import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
 import { SubagentErrorNotice } from '../../../src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome';
 import { mountPage, subscription } from '../../ui-page/harness';
@@ -12,6 +13,7 @@ const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversatio
 const loginError = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model is available.';
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
+const remoteWindowError = '[PRECONDITION_FAILED] Cannot switch from example-small to example-large. The remote model catalog is stale. Select the previous model or retry after the catalog refreshes.';
 const preRunError = 'pre-run hook failed with exit code 1: release not found (HTTP 404)';
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
 const safetyRefusalError = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
@@ -32,6 +34,8 @@ const boundEngine: PluginEngineView = {
 };
 const pluginSignInError = 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session';
 
+const unsupportedTools = `400: ${JSON.stringify({ message: 'demo/vision:v2 does not support tools' })}`;
+
 function Fixture({ kind }: { kind: string }) {
   const [count, setCount] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
@@ -39,6 +43,8 @@ function Fixture({ kind }: { kind: string }) {
   const [switchModelCount, setSwitchModelCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
   const embedded = kind === 'embedded-schedule';
+  const stagedTools = kind === 'tools-unsupported-staged' || kind === 'tools-unsupported-reopened-staged';
+  const pendingModelSwitch = stagedTools && chooseCount ? { model: 'demo/tools' } : null;
   const location = useLocation();
   return (
     <div
@@ -49,7 +55,21 @@ function Fixture({ kind }: { kind: string }) {
       data-choose-count={chooseCount}
       data-switch-model-count={switchModelCount}
     >
-      {kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (
+      {kind === 'tools-unsupported' || kind === 'tools-unsupported-switched' || kind === 'tools-unsupported-staged' ? (
+        <ErrorBanner error={unsupportedTools} errorReason="turn-failed" agentKind="pi"
+          pendingModelSwitch={pendingModelSwitch}
+          failureId="tools-failure" modelId={kind === 'tools-unsupported-switched' && chooseCount ? 'demo/tools' : 'demo/vision:v2'}
+          retryText="Continue the task" onRetry={() => setRetryCount(value => value + 1)}
+          onReselectFailedModel={() => setChooseCount(value => value + 1)} />
+      ) : kind === 'tools-unsupported-reopened' || kind === 'tools-unsupported-reopened-staged' ? (
+        <ErrorTailErrorBanner errorText={unsupportedTools} errorReason="turn-failed" agentKind="pi"
+          pendingModelSwitch={pendingModelSwitch}
+          failureId="session:tools-row" modelId={!stagedTools && chooseCount ? 'demo/tools' : 'demo/vision:v2'}
+          onContinue={() => setRetryCount(value => value + 1)} onDismiss={() => {}}
+          onReselectFailedModel={() => setChooseCount(value => value + 1)} />
+      ) : kind === 'tools-unsupported-history' ? (
+        <ErrorMessageCard message={unsupportedTools} />
+      ) : kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (
         <ErrorBanner
           error={safetyRefusalError}
           errorReason="provider-safety-refusal"
@@ -103,6 +123,8 @@ function Fixture({ kind }: { kind: string }) {
         <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
           providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
           onRetry={() => setRetryCount((value) => value + 1)} onDiagnose={onDiagnose} />
+      ) : kind === 'remote-model-window' ? (
+        <ErrorBanner error={remoteWindowError} agentKind="claude-code" onDiagnose={onDiagnose} />
       ) : kind === 'timeout-live' ? (
         <ErrorBanner error={timeoutError} agentDeviceId="share:timeout-target" retryText="Check task progress first"
           onChooseComputer={() => setChooseCount((value) => value + 1)}

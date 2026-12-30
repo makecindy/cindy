@@ -303,6 +303,36 @@ describe('ssh_exec', () => {
     expect(execCalls[0].cmd).toBe(`cd '/srv/it'\\''s dir' && (pwd # print working directory\n)`);
   });
 
+  it.each([
+    ['with cwd', { cwd: '/srv/app' }],
+    ['without cwd', {}],
+  ])('normalizes CRLF in multiline commands while passing stdin through unchanged (%s)', async (_label, extra) => {
+    const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool);
+    const command = [
+      '{',
+      '  printf \'%s\\n\' ok',
+      '}',
+      'find . \\( -name \'*.log\' -o -name \'*.txt\' \\)',
+      '',
+    ].join('\r\n');
+    const input = 'line1\r\nline2\r\n';
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command,
+      input,
+      ...extra,
+    });
+
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ ok: true, exitCode: 0 });
+    const normalized = command.replace(/\r\n/g, '\n');
+    expect(execCalls[0].cmd).toBe(
+      'cwd' in extra ? `cd '/srv/app' && (${normalized}\n)` : normalized,
+    );
+    expect(execCalls[0].opts?.input).toBe(input);
+  });
+
   it('truncates oversized stdout head+tail and sets stdoutTruncated', async () => {
     const big = 'a'.repeat(OUTPUT_CAP_CHARS + 10_000);
     const { pool } = makeFakePool([snapshot({ id: 'web-1' })], async () => ({
@@ -816,4 +846,29 @@ it('lists, renames and removes SSH hosts through native tools with safe receipts
     await call('ssh_remove_host', { id: 'home' });
     expect(remove).toHaveBeenCalledExactlyOnceWith('home');
   } finally { await client.close(); await server.close(); }
+});
+
+it('preserves structured error codes thrown from authorizeCall.run', async () => {
+  const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+  const { deps } = makeDeps(pool, {
+    authorizeCall: async () => ({
+      ok: true,
+      run: async () => {
+        throw Object.assign(new Error('path blocked'), { code: 'PATH_NOT_ALLOWED' });
+      },
+    }),
+  });
+  const server = createSshMcpServer(deps);
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'ssh-auth-code', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const res = await client.callTool({ name: 'call_tool', arguments: { name: 'ssh_list_hosts', args: {} } });
+    const parsed = JSON.parse((res.content as Array<{ text: string }>)[0].text) as { ok: boolean; errorCode: string };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.errorCode).toBe('PATH_NOT_ALLOWED');
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });

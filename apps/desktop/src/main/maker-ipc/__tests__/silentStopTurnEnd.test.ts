@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@cindy/maker-core';
+import { bindPeerInboxTurnOutcome, observePeerInboxReply } from '../../peer-inbox/peerInboxTurn.js';
+import * as imRuntimePorts from '../../im/shared/runtimePorts.js';
 import { isSharedGuestMemoryBlocked } from '../../maker-host/sharedGuestMemoryGuard.js';
 import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume.js';
@@ -24,9 +26,11 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
   };
   type Session = Parameters<typeof handleSilentStopTurnEndWithPorts>[0];
   let generation = 1;
+  let terminal: 'none' | 'done' = 'none';
   const listeners = new Set<(event: AgentEvent) => void>();
   const send = vi.fn<Session['sendHostTurnContinuation']>(async (_message, opts) => {
     generation += 1;
+    terminal = 'none';
     opts?.onTurnReserved?.(generation);
     await opts?.afterTurnReserved?.();
     if (mode === 'throw') throw new Error('synthetic dispatch failure');
@@ -38,6 +42,10 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
     id: 's',
     instanceId: 'inst-s',
     getTurnGeneration: () => generation,
+    getObservedCurrentTurnTerminal: () => ({ kind: terminal, generation }),
+    onStatusChange: () => () => {},
+    beginTurnContinuationWait: () => null,
+    onTurnContinuationChange: () => () => {},
     onEvent: (listener: (event: AgentEvent) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
     sendHostTurnContinuation: send,
   } as unknown as Session;
@@ -57,7 +65,7 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
     log,
   };
   return {
-    guard, send, broadcast, createDbMessage, settle, coordinator, discardActivity, log, gate,
+    guard, send, broadcast, createDbMessage, settle, coordinator, discardActivity, log, gate, session,
     tick: () => { now += 60_000; },
     decide: () => guard.onSilentStop('s', now),
     run: (leaseId: string = 'lease') => handleSilentStopTurnEndWithPorts(session, now, leaseId, undefined, ports),
@@ -72,10 +80,15 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
     steerAsGuest: () => markSharedGuestSteer(session),
     startOwnerTurn() {
       generation += 1;
+      terminal = 'none';
+    },
+    emit(type: AgentEvent['type'], data: unknown) {
+      const event = { type, source: 'claude-code', sessionInstanceId: 'inst-s', sessionTurnGeneration: generation, data } as const;
+      if (type === 'done') terminal = 'done';
+      for (const listener of [...listeners]) listener(event);
     },
     finishTurn() {
-      const event = { type: 'done', source: 'claude-code', sessionInstanceId: 'inst-s', sessionTurnGeneration: generation, data: {} };
-      for (const listener of [...listeners]) listener(event as unknown as AgentEvent);
+      this.emit('done', {});
     },
   };
 }
@@ -145,6 +158,41 @@ describe('silent-stop termination diagnostics', () => {
     expect(h.createDbMessage.mock.calls.map(call => call[1].role)).toEqual(['user']);
     expect(h.discardActivity).toHaveBeenCalledOnce();
     expect(h.coordinator.noteHostTurnContinuationFailed).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('settles an inbox reply only after the same turn resumes (%s)', async resumed => {
+    const h = harness();
+    const outcome = vi.fn();
+    const unbind = bindPeerInboxTurnOutcome(outcome);
+    const read = vi.spyOn(imRuntimePorts, 'readImRuntimePorts').mockReturnValue({
+      maker: () => ({ getSession: () => h.session }),
+      sessionControl: { onSilentStopSettled: () => () => {} },
+    } as unknown as ReturnType<typeof imRuntimePorts.readImRuntimePorts>);
+    const dispose = observePeerInboxReply('s', 'inbox-message', 'inbox-input')(h.session);
+    try {
+      h.emit('done', { silentStop: true });
+      expect(outcome).not.toHaveBeenCalled();
+      if (resumed) {
+        h.guard.noteUserSend('s');
+        await h.run();
+        expect(h.send.mock.calls[0]?.[1]?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+      } else {
+        h.startOwnerTurn();
+      }
+      h.emit('text', { text: 'Only for the intended recipient' });
+      h.finishTurn();
+      if (resumed) {
+        await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('inbox-message', 's',
+          { kind: 'reply', text: 'Only for the intended recipient' }, 'inbox-input'));
+      } else {
+        await Promise.resolve();
+        expect(outcome).not.toHaveBeenCalled();
+      }
+    } finally {
+      dispose?.();
+      unbind();
+      read.mockRestore();
+    }
   });
 
   it('keeps guest restrictions on the continuation of a guest turn', async () => {

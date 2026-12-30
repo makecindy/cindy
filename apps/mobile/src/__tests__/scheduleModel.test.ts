@@ -77,10 +77,10 @@ describe('schedule model', () => {
     ]);
 
     expect(sorted.map((item) => item.id)).toEqual([
-      'expired-new',
       'active-old',
       'active-never',
       'paused-new',
+      'expired-new',
     ]);
   });
 

@@ -51,10 +51,12 @@ async function fixture(t: TestContext) {
       return {
         issueInvite: (_room, _op, _actor, check) => commit(check, { token: state.token, expiresAt: null }),
         shareInvite: (_room, token, _actor, check) => commit(check, 'https://example.test/' + token),
-        accept: (_target, _op, check) => commit(check, { groupId: 'r' }),
+        accept: (_target, _op, check, options) => commit(check, options?.mode === 'request'
+          ? { groupId: 'r', status: 'pending' as const, requestId: 'req-1', expiresAt: '2026-12-31T00:00:00.000Z' }
+          : { groupId: 'r' }),
         revoke: (_room, _token, _op, _actor, check) => commit(check, { revoked: true as const }),
         react: async () => { throw Error('Unexpected reaction'); },
-        manage: async () => { throw Error('Unexpected management'); },
+        manage: (input, _op, check) => commit(check, input.action.type === 'withdrawJoinRequest' ? {} : { listState: undefined }),
       };
     },
   };
@@ -144,4 +146,46 @@ test('resumes sharing only under fresh admission and delivers a committed share 
   assert.deepEqual(await api().createInvite(input), expected);
   assert.deepEqual(await api().createInvite(input), expected);
   assert.deepEqual(state.sent, ['issueInvite', 'shareInvite']);
+});
+
+test('reconciles a pending approval accept receipt without joining and keeps withdrawJoinRequest unbound to room membership', async t => {
+  const { api, state } = await fixture(t);
+  const reqId = randomUUID();
+  const pendingInput = { link: 'https://example.test/invite', clientId: reqId, mode: 'request' as const, note: 'hello' };
+  state.lose = 'accept';
+  await assert.rejects(api().acceptInvite(pendingInput), /RESPONSE_LOST/);
+  state.lose = '';
+  const reconciled = await api(new ChatOperationReceipts()).acceptInvite(pendingInput);
+  assert.deepEqual(reconciled, { groupId: 'r', status: 'pending', requestId: 'req-1', expiresAt: '2026-12-31T00:00:00.000Z' });
+  assert.equal(state.joins, 0);
+  assert.deepEqual(state.sent, ['accept']);
+  await assert.rejects(api(new ChatOperationReceipts()).acceptInvite({ ...pendingInput, note: 'changed' }), /OPERATION_CONFLICT/);
+
+  const checkedRooms: Array<string | undefined> = [];
+  const dir = mkdtempSync(join(tmpdir(), 'm8-withdraw-'));
+  const gate = await acquireHostAdmission(dir, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const life = new AbortController();
+  t.after(() => { life.abort(); gate.release(); rmSync(dir, { recursive: true, force: true }); });
+  const auth = {
+    principal: 'realm:A', requestId: randomUUID(), receiptLifetime: life.signal,
+    assertReadable(room?: string) { checkedRooms.push(room); if (room !== undefined) throw Error('ROOM_MEMBERSHIP_REQUIRED'); },
+    assertWritable(room?: string) { checkedRooms.push(room); if (room !== undefined) throw Error('ROOM_MEMBERSHIP_REQUIRED'); },
+  };
+  const transport: ChatReceiptTransport = {
+    async lookup() { return { state: 'absent' }; },
+    commands() {
+      return {
+        issueInvite: async () => { throw Error('Unexpected'); },
+        shareInvite: async () => { throw Error('Unexpected'); },
+        accept: async () => { throw Error('Unexpected'); },
+        revoke: async () => { throw Error('Unexpected'); },
+        react: async () => { throw Error('Unexpected'); },
+        manage: async () => ({}),
+      };
+    },
+  };
+  const ops = createChatRoomOperations(bindChatInviteReceipts(auth, transport) as unknown as ChatRoomPorts, auth, new ChatOperationReceipts());
+  const withdrawn = await ops.manage({ groupId: randomUUID(), action: { type: 'withdrawJoinRequest' } });
+  assert.deepEqual(withdrawn, {});
+  assert.ok(checkedRooms.length > 0 && checkedRooms.every(room => room === undefined));
 });

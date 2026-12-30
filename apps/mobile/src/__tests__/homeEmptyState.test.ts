@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { shouldReplaceListWithSearchResults } from '@/session/conversationSearch';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(
@@ -12,8 +12,12 @@ const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(
 let expression = '';
 let displaySource = '';
 function visit(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'displayedHome' && node.initializer) {
-    displaySource = node.initializer.getText(source);
+  if (ts.isVariableDeclaration(node) && ['displayedStatus', 'inboxMode'].includes(node.name.getText(source)) && node.initializer) {
+    displaySource += `const ${node.getText(source)};\n`;
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'home' && node.initializer
+    && ts.isCallExpression(node.initializer) && node.initializer.arguments[0]?.getText(source).includes('buildMobileHomePresentation')) {
+    displaySource += `return (${node.initializer.arguments[0].getText(source)})();`;
   }
   if (ts.isJsxAttribute(node) && node.name.getText(source) === 'ListEmptyComponent'
     && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
@@ -54,10 +58,13 @@ it.each<ModeCase>([
   ['tasks', '', 'idle', false, '<p>no matching tasks</p>', false, true, []],
   ['inbox', '', 'idle', false, '<p>no matching tasks</p>', false, false, ['partner-task']],
 ])('renders mode=%s query=%s status=%s with pinned=%s, expecting %s', (taskListMode, searchQuery, status, pinned, expected, deviceSections, deduped, nestedKeys) => {
-  const filteredHome = new Function('taskListMode', 'home', 'inboxHome', 'return ' + displaySource)(
-    taskListMode, { pinned: (taskListMode === 'tasks' ? pinned : !pinned) ? [{}] : [] },
-    { pinned: (taskListMode === 'inbox' ? pinned : !pinned) ? [{}] : [] },
+  const build = vi.fn(() => ({ pinned: pinned ? [{}] : [] }));
+  const filteredHome = new Function('taskListMode', 'statusFilter', 'homeOptions', 'buildMobileHomePresentation', displaySource)(
+    taskListMode, 'archived', { searchQuery }, build,
   );
+  expect(build).toHaveBeenCalledExactlyOnceWith(taskListMode === 'inbox'
+    ? { searchQuery, inboxMode: true, statusFilter: 'all' }
+    : { searchQuery, inboxMode: false, statusFilter: 'archived' });
   const bindings = {
     createElement, shouldReplaceListWithSearchResults, searchQuery, indexedSearch: { status },
     sharedRows: [], initialHomeLoading: status === 'searching', taskSuggestionsPending: false,

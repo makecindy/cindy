@@ -1,0 +1,18 @@
+{
+  "model": "minimax-speech-2.8-hd",
+  "text": "你好，这是一次接口测试。",
+  "stream": false,
+  "output_format": "url",
+  "voice_setting": {
+    "voice_id": "male-qn-qingse",
+    "speed": 1,
+    "vol": 1,
+    "pitch": 0
+  },
+  "audio_setting": {
+    "sample_rate": 32000,
+    "bitrate": 128000,
+    "format": "mp3",
+    "channel": 1
+  }
+}

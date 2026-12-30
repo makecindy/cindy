@@ -9,7 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) double inputSampleRate;
 @property(nonatomic, readonly) BOOL overflowed;
 @property(nonatomic, readonly) BOOL voiceProcessingActive;
-@property(nonatomic, assign) BOOL captureMuted;
+@property(nonatomic, readonly) BOOL captureMuted;
+@property(nonatomic, readonly) int64_t captureRound;
 @property(nonatomic, assign) BOOL dictationStartCueEnabled;
 @property(nonatomic, copy, nullable) void (^onPlaybackLevel)(NSString *itemId, double level, double playedMs);
 @property(nonatomic, copy, nullable) void (^onPlaybackFinished)(NSString *itemId, double playedMs);
@@ -24,6 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
          playbackSampleRate:(double)playbackSampleRate
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error;
+- (void)resetCaptureMuted:(BOOL)muted round:(int64_t)round;
+- (BOOL)updateCaptureMuted:(BOOL)muted round:(int64_t)round;
 - (NSArray<NSDictionary *> *)drain;
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16

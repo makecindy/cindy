@@ -276,8 +276,9 @@ export function createDesktopSharedTaskWiring(arbiter: DeviceLinkOwnershipArbite
         (!daemon || (daemon.isConnected && daemon.currentConnectionEpoch === epoch && !daemon.currentEdgeState?.connected)),
     });
   }
+  const hasWriter = () => allowed() && arbiter.isOwner();
   const get = () => {
-    if (!allowed() || !arbiter.isOwner()) return unavailable();
+    if (!hasWriter()) return unavailable();
     binding?.rebindIfStable();
     if (!active) ready();
     if (!active || !binding?.current()) return unavailable();
@@ -285,7 +286,7 @@ export function createDesktopSharedTaskWiring(arbiter: DeviceLinkOwnershipArbite
   };
   const run = async <T>(work: () => Promise<T>) => get().run(check => runWithSharedTaskCallerGuard(check, work));
   const wiring = {
-    allowed, ready, run,
+    allowed, hasWriter, ready, run,
     start() { if (allowed()) arbiter.start(); },
     quit() { quitting = true; return passive ? Promise.resolve() : arbiter.stop(); },
     captureCommand(sessionId: string, assertCurrent: () => void) {

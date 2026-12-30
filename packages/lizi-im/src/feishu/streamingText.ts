@@ -6,6 +6,8 @@ import {
   sendText,
   claimPatchableOpener,
   advanceRoundAnchor,
+  claimRoundAnchor,
+  removedQuestionFallback,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
@@ -13,7 +15,12 @@ import {
   type ReplyPin,
 } from './outbound.js';
 import { decodeLaneUserId } from './codec.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import {
+  buildMarkdownCardV2,
+  buildReplyCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -34,19 +41,15 @@ import type {
 import {
   stripXdtForStreaming,
   classifyXdtOnly,
-  stripXdtFileLinks,
+  transformXdtRefs,
   collectXdtFileLinks,
   collectXdtImageUrls,
 } from '../xdtRefs.js';
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
+export { FEISHU_CARD_REQUEST_MAX_BYTES };
+
 const PATCH_THROTTLE_MS = 1500;
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
-
-function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
-}
-
 const EXTRA_IMAGES_PER_CARD = 50;
 
 function fitsOneCard(card: unknown, markdown: string): boolean {
@@ -223,8 +226,8 @@ export interface FeishuStreamingDeps {
   sendNotice(text: string): Promise<void>;
   media?: {
     resolveImagePath(url: string): string;
-    uploadImage(absPath: string): Promise<string | null>;
-    sendFile(absPath: string, name: string | undefined): Promise<void>;
+    uploadImage(absPath: string): ReturnType<typeof uploadImage>;
+    sendFile(absPath: string, name: string | undefined): Promise<boolean | void>;
   };
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
@@ -363,6 +366,16 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const imageUrls = media ? collectXdtImageUrls(text) : [];
     const imageMap = new Map<string, string>();
     const bodyImageAbsPaths = new Set<string>();
+    const fileImages = new Set<string>();
+    const fileImageUrls = new Set<string>();
+    const uploadPreview = async (absPath: string, url?: string): Promise<string | null> => {
+      if (!media) return null;
+      const result = await media.uploadImage(absPath);
+      if (!result || typeof result === 'string') return result;
+      fileImages.add(absPath);
+      if (url) fileImageUrls.add(url);
+      return null;
+    };
     if (media && imageUrls.length > 0) {
       log.debug(`[feishu/streamingText] uploading ${imageUrls.length} xdt-image(s)`);
       const results = await Promise.all(
@@ -379,7 +392,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
           }
           bodyImageAbsPaths.add(absPath);
           try {
-            const key = await media.uploadImage(absPath);
+            const key = await uploadPreview(absPath, url);
             return key ? ([url, key] as const) : null;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -407,7 +420,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       const uploaded = await Promise.all(
         extrasToUpload.map(async (absPath) => {
           try {
-            return await media.uploadImage(absPath);
+            return await uploadPreview(absPath);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`[feishu/streamingText] uploadImage extra ${absPath} failed: ${msg}`);
@@ -420,28 +433,37 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     if (!deps.isCurrent()) return false;
 
     const fileLinks = media ? collectXdtFileLinks(text) : [];
+    for (const link of fileLinks) fileImages.delete(link.absPath);
+    for (const absPath of fileImages) fileLinks.push({ absPath, alt: '' });
+    let fileFailed = false;
     if (media && fileLinks.length > 0) {
       log.debug(`[feishu/streamingText] sending ${fileLinks.length} xdt-file(s)`);
-      await Promise.all(
+      const sent = await Promise.all(
         fileLinks.map(async (link) => {
           try {
-            await media.sendFile(link.absPath, link.alt || undefined);
+            return await media.sendFile(link.absPath, link.alt || undefined);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(
               `[feishu/streamingText] sendFile ${link.absPath} failed: ${msg}`,
             );
+            return false;
           }
         }),
       );
+      fileFailed = sent.includes(false);
     }
 
     if (!deps.isCurrent()) return false;
 
-    const cardText = media ? stripXdtFileLinks(text) : text;
+    let cardText = media ? transformXdtRefs(text, {
+      file: () => '',
+      image: ref => fileImageUrls.has(ref.url) ? '' : text.slice(ref.start, ref.end),
+    }) : text;
+    if (fileFailed) cardText = [cardText.trimEnd(), transportMessages.streaming.deliveryFailed].filter(Boolean).join('\n\n');
     const cardTextTrimmed = cardText.trim();
 
-    const hasAnyImage = imageUrls.length > 0 || extraImageKeys.length > 0;
+    const hasAnyImage = imageUrls.length > fileImageUrls.size || extraImageKeys.length > 0;
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
     let cards: unknown[];
     let answered = true;
@@ -523,6 +545,7 @@ function personalDeps(
   claimedOpener: boolean,
   resultOnly = false,
   pin: ReplyPin | null = null,
+  roundPin?: ReplyPin,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
@@ -533,6 +556,7 @@ function personalDeps(
   };
   const stay = { ...opts, advanceRound: false };
   const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
+  const rebuildAt = roundPin ? { ...stay, replyTo: roundPin } : stay;
   return {
     resultOnly,
     isCurrent,
@@ -568,7 +592,14 @@ function personalDeps(
           if (!isCurrent()) throw err;
         }
       }
-      return (await sendCardRaw(openId, card, stay)).messageId;
+      try {
+        return (await sendCardRaw(openId, card, rebuildAt)).messageId;
+      } catch (err) {
+        if (!roundPin || !isCurrent()) throw err;
+        const fallback = removedQuestionFallback(openId, roundPin, err);
+        if (!fallback) throw err;
+        return (await sendCardRaw(openId, card, { ...stay, replyTo: fallback })).messageId;
+      }
     },
     async sendFinalPart(_index, card) {
       await sendCardRaw(openId, card, answerAt);
@@ -586,7 +617,7 @@ function personalDeps(
         resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
       uploadImage: (absPath) => uploadImage(absPath),
       async sendFile(absPath, name) {
-        await sendFile(openId, absPath, name, resultOnly ? answerAt : opts);
+        return (await sendFile(openId, absPath, name, resultOnly ? answerAt : opts)).ok;
       },
     },
     log,
@@ -597,7 +628,7 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+  opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
@@ -616,12 +647,13 @@ export async function start(
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
+  const round = target?.threadTs?.startsWith('feishu-topic:') ? undefined : claimRoundAnchor(openId, opts?.turn);
   if (resultOnly) {
-    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    const pin = lane?.threadId ? null : round ?? advanceRoundAnchor(openId);
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
-  const deps = personalDeps(openId, target, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
+  const deps = personalDeps(openId, target, false, false, null, round);
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), round ? { ...target, replyTo: round } : target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 

@@ -4,7 +4,7 @@ import { isDeviceLinkInvoke } from '../../../../desktop/src/main/device-link/inv
 import type { PartitionPorts, ProviderOperation } from '../../../../desktop/src/main/host-window-adapters/m7ProviderPartition.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
-import { createProviderQuotaFlows, type ProviderAuthority, type ProviderCaller } from '../m7/providerAccountFlows.js';
+import { createProviderQuotaCapture, createProviderQuotaFlows, type ProviderAuthority, type ProviderCaller } from '../m7/providerAccountFlows.js';
 
 type Request = RequestDocumentScope & { assertBeforeCommit(): void };
 type Binding = { senderId: number; signal: AbortSignal };
@@ -24,7 +24,7 @@ function reject(): never {
   throw new Error('Original provider quota session required');
 }
 
-export function createProviderQuotaSessions(inputs: Inputs) {
+export function createProviderQuotaBoundary(inputs: Omit<Inputs, 'quota'>) {
   const database = getCurrentDbClientSnapshot();
   if (!database) reject();
   const { client, userId, clientEpoch } = database;
@@ -52,17 +52,6 @@ export function createProviderQuotaSessions(inputs: Inputs) {
     reply(() => { try { assertDelivery(); return true; } catch { return false; } });
     return Object.freeze({ ...operation, signal, assertCurrent, assertDelivery });
   }
-
-  const { quota } = inputs;
-  const { handlers } = createProviderQuotaFlows({
-    current: sender => inputs.current(sender),
-    quota: {
-      source: (target, request) => quota.source(target, request),
-      read: (operation, request) => quota.read(bind(operation), request),
-      bailian: (operation, ...args) => quota.bailian(bind(operation), ...args),
-      qianfan: (operation, ...args) => quota.qianfan(bind(operation), ...args),
-    },
-  });
 
   function caller(ctx: HostIpcHandlerContext): ProviderCaller {
     lifetime.signal.throwIfAborted();
@@ -101,6 +90,23 @@ export function createProviderQuotaSessions(inputs: Inputs) {
     };
   }
 
+  const capture = createProviderQuotaCapture(inputs);
+  return { bind, caller, capture: (ctx: HostIpcHandlerContext) => bind(capture(caller(ctx))), close: () => lifetime.abort() };
+}
+
+export function createProviderQuotaSessions(inputs: Inputs) {
+  const { bind, caller, close } = createProviderQuotaBoundary(inputs);
+  const { quota } = inputs;
+  const { handlers } = createProviderQuotaFlows({
+    current: sender => inputs.current(sender),
+    quota: {
+      source: (target, request) => quota.source(target, request),
+      read: (operation, request) => quota.read(bind(operation), request),
+      bailian: (operation, ...args) => quota.bailian(bind(operation), ...args),
+      qianfan: (operation, ...args) => quota.qianfan(bind(operation), ...args),
+    },
+  });
+
   function connection(ctx: HostIpcHandlerContext, provider: 'bailian' | 'qianfan', input: Connection) {
     const request = { ...input };
     if (request.action === 'confirm') {
@@ -118,6 +124,6 @@ export function createProviderQuotaSessions(inputs: Inputs) {
       connection(ctx, 'bailian', input),
     'maker:provider:qianfan-quota-connection': (ctx: HostIpcHandlerContext, input: Connection) =>
       connection(ctx, 'qianfan', input),
-    close: () => lifetime.abort(),
+    close,
   };
 }

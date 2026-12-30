@@ -12,7 +12,6 @@ import {
   type AuthMembership,
   type AuthRegion,
   type AuthTokenPair,
-  type DesktopAuthorizationPoll,
   type LoginMethod,
   type LoginOutcome,
   type ProviderConfig,
@@ -27,11 +26,7 @@ import {
   type DesktopLoginState,
 } from '../../../desktop/src/shared/authIpc.ts';
 import { LOGIN_CAPTCHA_PAGE_PATH } from '../../../desktop/src/shared/webviewPartition.ts';
-import {
-  createDesktopPollCredentials,
-  runHostedCallbackPolling,
-} from '../../../desktop/src/main/authHostedCallback.ts';
-import { parseAuthLoopbackCallback } from '../../../desktop/src/main/authLoopbackCallback.ts';
+import { closeAuthLoopbackServer, handleAuthLoopbackRequest } from '../../../desktop/src/main/authLoopbackCallback.ts';
 import { assertHostSessionRegion } from './region-policy.ts';
 
 const DEFAULT_BROWSER_AUTH_TIMEOUT_MS = 5 * 60_000;
@@ -51,10 +46,6 @@ export interface HostLoginAuthClient {
     state: string;
   }): string;
   exchangeAuthorizationCode(code: string, codeVerifier: string): Promise<LoginOutcome>;
-  pollDesktopAuthorization?(
-    pollSecret: string,
-    options?: { signal?: AbortSignal },
-  ): Promise<DesktopAuthorizationPoll>;
   signup(signupTicket: string): Promise<LoginOutcome>;
   exchangeAccountMembership(accountToken: string, membershipId: string): Promise<AuthTokenPair>;
   selectAccount(loginTicket: string, accountId: string): Promise<LoginOutcome>;
@@ -71,7 +62,6 @@ export interface HostLoginFlowDeps {
   readonly createAuthClient: (realm: AuthRegion) => HostLoginAuthClient;
   readonly getEndpoints: (realm: AuthRegion) => {
     readonly authApiBaseUrl: string;
-    readonly authDesktopCallbackUrl?: string;
   };
   readonly openBrowser: (url: string) => Promise<void>;
   readonly completeLogin: (input: {
@@ -80,9 +70,15 @@ export interface HostLoginFlowDeps {
     accountRefreshToken: string | null;
     memberships: readonly (AuthMembership | AccountMembership)[];
   }) => Promise<void>;
+  readonly restoredNotice?: {
+    startLogin(): {
+      accept(outcome: LoginOutcome): void;
+      commit(outcome: Extract<LoginOutcome, { status: 'ok' }>, realm: AuthRegion): void;
+      cancel(): void;
+    };
+  };
   readonly generatePkce?: () => { codeVerifier: string; codeChallenge: string };
   readonly generateState?: () => string;
-  readonly generatePollCredentials?: () => { pollSecret: string; clientState: string };
   readonly browserAuthTimeoutMs?: number;
   readonly now?: () => number;
   readonly log?: (level: 'info' | 'warn', message: string, fields?: Record<string, string | number | boolean>) => void;
@@ -210,7 +206,6 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   const now = deps.now ?? Date.now;
   const genPkce = deps.generatePkce ?? defaultGeneratePkce;
   const genState = deps.generateState ?? (() => crypto.randomUUID());
-  const genPoll = deps.generatePollCredentials ?? createDesktopPollCredentials;
 
   let flowEpoch = 0;
   let commitSealedEpoch: number | null = null;
@@ -233,8 +228,27 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   let pendingSsoVerificationTicket: string | null = null;
   let pendingSignupTicket: string | null = null;
   let pendingPersonalLogin: { outcome: Extract<LoginOutcome, { status: 'ok' }>; realm: AuthRegion } | null = null;
+  let activeRestoredNotice: {
+    epoch: number;
+    attempt: ReturnType<NonNullable<HostLoginFlowDeps['restoredNotice']>['startLogin']>;
+  } | null = null;
 
   let activeBrowserCancel: (() => void) | null = null;
+
+  function clearRestoredNotice(): void {
+    const current = activeRestoredNotice;
+    activeRestoredNotice = null;
+    try { current?.attempt.cancel(); } catch { }
+  }
+
+  function ensureRestoredNotice(expectedEpoch: number) {
+    if (!deps.restoredNotice) return null;
+    if (activeRestoredNotice?.epoch === expectedEpoch) return activeRestoredNotice.attempt;
+    clearRestoredNotice();
+    const attempt = deps.restoredNotice.startLogin();
+    activeRestoredNotice = { epoch: expectedEpoch, attempt };
+    return attempt;
+  }
 
   function clearIdleTimer(): void {
     if (idleTimer !== null) {
@@ -256,6 +270,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function clearSecrets(): void {
     clearIdleTimer();
+    clearRestoredNotice();
     pendingAccountToken = null;
     pendingAccountRefreshToken = null;
     pendingAccountMemberships = [];
@@ -359,33 +374,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     params: { kind: 'social' | 'sso'; providerOrConnectionId: string; codeChallenge: string; state: string },
     signal: AbortSignal,
   ): Promise<{ code: string } | { error: string }> {
-    const endpoints = deps.getEndpoints(realm);
-    if (endpoints.authDesktopCallbackUrl && typeof client.pollDesktopAuthorization === 'function') {
-      const { pollSecret, clientState } = genPoll();
-      const authorizeUrl = client.buildAuthorizeUrl({
-        kind: params.kind,
-        providerOrConnectionId: params.providerOrConnectionId,
-        redirectUri: endpoints.authDesktopCallbackUrl,
-        codeChallenge: params.codeChallenge,
-        state: clientState,
-      });
-      await deps.openBrowser(authorizeUrl);
-      const pollDesktop = client.pollDesktopAuthorization.bind(client);
-      return runHostedCallbackPolling({
-        poll: () => pollDesktop(pollSecret, { signal }),
-        sleep: (ms) => new Promise<void>((resolve) => {
-          if (signal.aborted) { resolve(); return; }
-          const onAbort = () => { clearTimeout(t); resolve(); };
-          const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
-          t.unref?.();
-          signal.addEventListener('abort', onAbort, { once: true });
-        }),
-        now,
-        signal,
-        timeoutMs,
-      });
-    }
-
+    const { authApiBaseUrl } = deps.getEndpoints(realm);
     const server = createServer();
     const port = await listenOnLoopback(server);
     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
@@ -404,8 +393,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         settled = true;
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
-        server.close();
-        server.closeAllConnections?.();
+        closeAuthLoopbackServer(server);
         resolve(outcome);
       };
       const onAbort = () => finish({ error: 'USER_CANCELLED' });
@@ -418,17 +406,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       signal.addEventListener('abort', onAbort, { once: true });
 
       server.on('request', (req, res) => {
-        const parsed = parseAuthLoopbackCallback(req.url ?? '', params.state);
-        if (!parsed) {
-          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
-          res.end('Not found');
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' });
-        res.end('<!doctype html><html><body><p>Sign-in received. You may close this tab.</p></body></html>', () => {
-          if ('code' in parsed) finish({ code: parsed.code });
-          else finish({ error: parsed.error || 'AUTH_CALLBACK_FAILED' });
-        });
+        const result = handleAuthLoopbackRequest(req, res, { state: params.state, authApiBaseUrl });
+        if (result) finish(result);
       });
 
       void deps.openBrowser(authorizeUrl).catch(() => {
@@ -468,6 +447,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     commitSealedEpoch = expectedEpoch;
     clearIdleTimer();
+    const restoredNoticeAttempt = ensureRestoredNotice(expectedEpoch);
     try {
       const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
       const memberships = pendingAccountMemberships.length > 0 ? pendingAccountMemberships : [outcome.membership];
@@ -477,12 +457,15 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         accountRefreshToken,
         memberships,
       });
+      activeRestoredNotice = null;
+      try { restoredNoticeAttempt?.commit(outcome, realm); } catch { }
       commitSealedEpoch = null;
       clearSecrets();
       loginFlowState = reduceAuthFlow(loginFlowState, { type: 'outcome', outcome });
       touchActivity();
       return loginFlowState;
     } catch (error) {
+      clearRestoredNotice();
       await endRefusedSession(client, outcome.accessToken);
       throw error;
     } finally {
@@ -546,6 +529,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         : outcome.status === 'ok'
           ? [outcome.membership]
           : [];
+
+    if (outcome.status === 'ok' || outcome.status === 'select_account') {
+      ensureRestoredNotice(expectedEpoch)?.accept(outcome);
+    }
 
     if (outcome.status === 'ok') {
       return finishFreshLogin(outcome, expectedEpoch, outcomeRealm);

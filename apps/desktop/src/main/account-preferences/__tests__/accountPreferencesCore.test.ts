@@ -65,6 +65,25 @@ describe('account preferences', () => {
     expect(server.rows.get('list')).toEqual({ value: ['a', 'other', 'mine'], revision: 3 });
   });
 
+  it('keeps the same owner guard on conflict retries and stops when the reread crosses accounts', async () => {
+    let current = true;
+    let reads = 0;
+    const assertCurrent = () => { if (!current) throw new Error('OWNER_CHANGED'); };
+    const request = vi.fn<AccountPreferenceRequest>(async (_path, init) => {
+      expect(init.assertCurrent).toBe(assertCurrent);
+      init.assertCurrent?.();
+      if (init.method === 'POST') throw new AccountPreferenceError('REVISION_CONFLICT', 409);
+      reads += 1;
+      if (reads === 2) current = false;
+      return [{ key: 'key', value: 'existing', revision: 1 }];
+    });
+    const preferences = createAccountPreferences({ request, operationPrefix: 'test' });
+    const change = vi.fn(() => 'new value');
+    await expect(preferences.update('key', change, assertCurrent)).rejects.toThrow('OWNER_CHANGED');
+    expect(request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET']);
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
   it('gives up after four conflicting attempts, and does not retry other failures', async () => {
     const server = chatServer();
     let revision = 0;

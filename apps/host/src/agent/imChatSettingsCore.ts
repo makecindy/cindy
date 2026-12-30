@@ -1,0 +1,150 @@
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import {
+  ImChatSettingsError,
+  listImChatSettingsForUi,
+  resumeImChatMembers,
+  saveImChatSettings,
+} from '../../../desktop/src/main/im/shared/chatSettingsService.js';
+import { imChatSettingsFile } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
+import {
+  imChatSource,
+  registerImChatSource,
+  unregisterImChatSource,
+  type ImChatSource,
+} from '../../../desktop/src/main/im/shared/chatSources.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import {
+  isImChatSettingsChannel,
+  isImChatSettingsKey,
+  parseImChatSettingsPatch,
+  type ImChatSettingsChannel,
+  type ImChatSettingsList,
+  type ImChatSettingsPatch,
+  type ImChatSettingsView,
+} from '../../../desktop/src/shared/imChatSettings.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { ImColdSettingsScope } from './imColdSettingsCore.js';
+import { isRegionalImClaimActive } from './wave4/imAccountBoundaryOwners.js';
+
+export type ImChatSettingsScope = Pick<ImColdSettingsScope, 'profileDir' | 'owner' | 'assertCurrent' | 'warn'>;
+
+const MAX_NAME_LENGTH = 200;
+const sourceChecks = new WeakMap<ImChatSource, () => void>();
+
+function isRegionalChannel(channel: ImChatSettingsChannel): boolean {
+  return channel === 'wecom' || channel === 'dingtalk';
+}
+
+export function registerHostImChatSource(
+  channel: ImChatSettingsChannel,
+  source: ImChatSource,
+  assertCurrent: () => void,
+): () => void {
+  assertCurrent();
+  sourceChecks.set(source, assertCurrent);
+  registerImChatSource(channel, source);
+  return () => unregisterImChatSource(channel, source);
+}
+
+function unavailable(channel: ImChatSettingsChannel): never {
+  if (isRegionalChannel(channel)) throwIpcError('PRECONDITION_FAILED', 'IM_REGIONAL_HANDOVER_REQUIRED');
+  throwIpcError('PRECONDITION_FAILED', 'Personal IM runtime is unavailable');
+}
+
+function captureWriter(scope: ImChatSettingsScope, channel: ImChatSettingsChannel): () => void {
+  const ownerId = scope.owner.dataOwnerId;
+  if (!ownerId) throwIpcError('OWNER_CHANGED', 'Active account is unavailable');
+  const file = imChatSettingsFile(channel, ownerScopedPath(scope.profileDir, ownerId));
+  scope.assertCurrent();
+  if (isRegionalChannel(channel) && !isRegionalImClaimActive(scope.profileDir, scope.owner)) unavailable(channel);
+  const source = imChatSource(channel);
+  const sourceCurrent = source ? sourceChecks.get(source) : undefined;
+  if (!source || !sourceCurrent) unavailable(channel);
+  const check = () => {
+    scope.assertCurrent();
+    if (isRegionalChannel(channel) && !isRegionalImClaimActive(scope.profileDir, scope.owner)) unavailable(channel);
+    if (imChatSource(channel) !== source) unavailable(channel);
+    try {
+      sourceCurrent();
+    } catch {
+      unavailable(channel);
+    }
+    if (imChatSettingsFile(channel) !== file) throwIpcError('OWNER_CHANGED', 'Active account path changed');
+  };
+  check();
+  return check;
+}
+
+function parseChannel(value: unknown): ImChatSettingsChannel {
+  if (!isImChatSettingsChannel(value)) throwIpcError('INVALID_PARAMS', 'invalid channel');
+  return value;
+}
+
+function parseChatId(channel: ImChatSettingsChannel, value: unknown): string {
+  if (!isImChatSettingsKey(channel, value)) throwIpcError('INVALID_PARAMS', 'invalid chat id');
+  return value;
+}
+
+function parsePatch(value: unknown): ImChatSettingsPatch {
+  try {
+    return parseImChatSettingsPatch(value);
+  } catch {
+    throwIpcError('INVALID_PARAMS', 'invalid chat settings');
+  }
+}
+
+function parseName(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'chat name must be a string');
+  return value.trim().slice(0, MAX_NAME_LENGTH) || null;
+}
+
+function rethrow(scope: ImChatSettingsScope, err: unknown): never {
+  if (err instanceof ImChatSettingsError) {
+    throwIpcError(err.reason === 'not-configured' ? 'PRECONDITION_FAILED' : 'NOT_FOUND', err.message);
+  }
+  if (isIpcError(err)) throw err;
+  scope.warn(`chat settings save failed: ${err instanceof Error ? err.message : String(err)}`);
+  throwIpcError('INTERNAL', 'chat settings not saved');
+}
+
+export function createImChatSettingsCore() {
+  return {
+    async list(scope: ImChatSettingsScope, args: readonly unknown[]): Promise<ImChatSettingsList> {
+      const channel = parseChannel(args[0]);
+      const raw = args[1];
+      const options = raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      const check = captureWriter(scope, channel);
+      const list = await listImChatSettingsForUi(channel, { refresh: options.refresh === true, summary: options.summary === true });
+      check();
+      return list;
+    },
+    async set(scope: ImChatSettingsScope, args: readonly unknown[]): Promise<ImChatSettingsView> {
+      const channel = parseChannel(args[0]);
+      const chatId = parseChatId(channel, args[1]);
+      const patch = parsePatch(args[2]);
+      const name = parseName(args[3]);
+      const check = captureWriter(scope, channel);
+      try {
+        const view = await saveImChatSettings(channel, chatId, patch, name, check);
+        check();
+        return view;
+      } catch (err) {
+        rethrow(scope, err);
+      }
+    },
+    async resumeMembers(scope: ImChatSettingsScope, args: readonly unknown[]): Promise<ImChatSettingsView> {
+      const channel = parseChannel(args[0]);
+      const chatId = parseChatId(channel, args[1]);
+      const name = parseName(args[2]);
+      const check = captureWriter(scope, channel);
+      try {
+        const view = await resumeImChatMembers(channel, chatId, name, check);
+        check();
+        return view;
+      } catch (err) {
+        rethrow(scope, err);
+      }
+    },
+  };
+}

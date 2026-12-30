@@ -14,6 +14,12 @@ import {
   type WorkTimelineNode,
 } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
+import { commandStepImages, latestWorkFoldImages, type ProcessMediaRef } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import { ChatImageView } from './ChatImageView';
+import { UserImageStrip } from './UserImageStrip';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { narrationHeadline } from './workPhaseHeadline';
 
 import { CHAT_CHEVRON_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from './chatChrome';
@@ -69,6 +75,7 @@ export type WorkGroupChild =
       key: string;
       toolCalls: ChatMessage[];
       resultMap: Map<string, string>;
+      resultIsErrorMap?: Map<string, boolean>;
       settledIds: Set<string>;
     }
   | { kind: 'thinking'; key: string; message: ChatMessage }
@@ -126,6 +133,21 @@ function collectDeferredRunningToolLines(
   };
   visit(children);
   return running.length > limit ? running.slice(-limit) : running;
+}
+
+function collectFoldImages(
+  children: readonly WorkGroupChild[],
+  deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork,
+): ProcessMediaRef[] {
+  return [
+    ...(deferred?.images ?? []),
+    ...children.flatMap((child): ProcessMediaRef[] => {
+      if (child.kind === 'group') return collectFoldImages(child.childItems, child.deferred);
+      return child.kind === 'tools'
+        ? child.toolCalls.flatMap((call) => deferred?.imageCallIds?.has(call.clientId)
+          ? [] : commandStepImages(child.resultMap.get(call.clientId))) : [];
+    }),
+  ];
 }
 
 export function collectLiveWorkActivities(
@@ -483,7 +505,7 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     return () => releases.forEach(release => release?.());
   }, [loaderKey, expanded]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
-  const loadingDetails = flattened.loaders.some(loader => loader.loading);
+  const loadingDetails = flattened.loaders.some(isFirstHistoryDetailLoad);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
@@ -841,6 +863,32 @@ function WorkOverviewLine({ total, onBrush, onOpenFailure }: {
   );
 }
 
+export const WorkFoldImagesMounted = createContext(true);
+
+function WorkFoldImages({ images }: { images: ProcessMediaRef[] }) {
+  const mounted = useContext(WorkFoldImagesMounted);
+  const { sessionId } = useChatSessionFile();
+  const tileHeight = userImageTileHeight(images.length);
+  return (
+    <div className="mt-2 flex min-w-0 flex-col" data-work-fold-images="" style={{ height: tileHeight }}>
+      {mounted && (
+        <UserImageStrip tileHeight={tileHeight} align="start">
+          {images.map((image, index) => (
+            <ChatImageView
+              key={image.url}
+              src={image.url}
+              filename={`image-${index + 1}`}
+              variant="user-attached"
+              tileHeight={tileHeight}
+              sessionId={sessionId}
+            />
+          ))}
+        </UserImageStrip>
+      )}
+    </div>
+  );
+}
+
 function ActivityWorkGroupBlock({
   pluginUi,
   compact = false,
@@ -965,6 +1013,12 @@ function ActivityWorkGroupBlock({
     : runningToolLines.length > 0 ? runningToolLines
     : effectiveExpanded ? activityProjection?.activities : undefined;
   const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
+
+  const foldImages = useMemo(
+    () => compact || isStreaming || effectiveExpanded
+      ? [] : latestWorkFoldImages(collectFoldImages(foldedChildren, deferred)),
+    [compact, isStreaming, effectiveExpanded, foldedChildren, deferred],
+  );
 
   const onToggle = useCallback(() => {
     if (deferred && !deferred.setVisible) {
@@ -1152,6 +1206,8 @@ function ActivityWorkGroupBlock({
           </div>
         )}
 
+        {foldImages.length > 0 && <WorkFoldImages images={foldImages} />}
+
         <Collapse key={collapseKey} open={effectiveExpanded}>
           <div
             className={cn(
@@ -1181,7 +1237,7 @@ function ActivityWorkGroupBlock({
                   />
                 </Fragment>
               ))}
-            {deferred?.loading && <Spinner size={14} />}
+            {isFirstHistoryDetailLoad(deferred) && <Spinner size={14} />}
             {deferred?.failed && (
               <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
                 {t('chat.errorBanner.retry')}

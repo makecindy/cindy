@@ -4,7 +4,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../shared/pluginEngines';
-import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
 
 const fixtures = vi.hoisted(() => ({
   localProviders: [] as ProviderView[],
@@ -52,9 +52,6 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 vi.mock('@/hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
   useReferenceModelPricing: () => null,
-}));
-vi.mock('@/hooks/useDevicesProviders', () => ({
-  useDevicesProviders: () => new Map(),
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => ({}),
@@ -572,6 +569,80 @@ describe('remote task model caching and loading avoidance', () => {
     expect(onEffortChange).not.toHaveBeenCalled();
     await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowRight' }); });
     expect(onEffortChange).toHaveBeenCalledWith('persistent');
+  });
+
+  it.each([
+    { source: '本地任务', host: undefined },
+    { source: '受控任务', host: 'task-host' },
+  ])('$source 浏览远端供应商时只补读该目录漏收的模型变更', async ({ host }) => {
+    const local = makeProvider('local', 'Local', 'local-model', 'Local Model');
+    fixtures.localProviders = [local];
+    const provider = { ...makeProvider('studio', 'Studio', 'old', 'Old Model'), remoteInvocationEnabled: true };
+    const updated = makeProvider('studio', 'Studio', 'new', 'New Model');
+    const refreshed = Promise.withResolvers<{ providers: ProviderView[] }>();
+    let peerCatalog: Promise<{ providers: ProviderView[] }> = Promise.resolve({ providers: [provider] });
+    const reads = vi.fn();
+    const invoke = async (device: string, channel: string, args: unknown[]) => {
+      const route = channel === CONTROLLED_MODEL_CATALOG_CHANNEL
+        ? args[0] as { channel: string; agentDeviceId: string } : null;
+      if ((route?.channel ?? channel) === 'maker:provider:list') {
+        if (device === host && !route) return { providers: [local] };
+        reads(device, route?.agentDeviceId);
+        if ((route?.agentDeviceId ?? device) === 'other') return { providers: [] };
+        return peerCatalog;
+      }
+      if ((route?.channel ?? channel) === 'maker:get-capabilities') return makeCapabilities('old', 'Old Model');
+      return [];
+    };
+    installElectronApi({ invoke, getState: async () => ({ linkStatus: 'online' }) }, {
+      requestProviderModelsAutoRefresh: async () => ({ ok: true }),
+      listAvailableAgents: async () => ['claude-code'],
+      getCapabilities: async () => makeCapabilities('local-model', 'Local Model'),
+    });
+    await prefetchDeviceProviders(modelCatalogKey('peer', host)!);
+    await prefetchDeviceProviders(modelCatalogKey('other', host)!);
+    peerCatalog = refreshed.promise;
+    reads.mockClear();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + REMOTE_CATALOG_FRESH_MS + 1);
+    render(
+      <ModelSelector
+        purpose="chat"
+        actualRoute
+        deviceId={host}
+        vendorKey="cc"
+        currentProviderId="local"
+        modelId="local-model"
+        effort="medium"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={{
+          devices: [{ deviceId: 'peer', name: 'Studio PC' }, { deviceId: 'other', name: 'Other PC' }],
+          selectedDeviceId: null,
+          homeDeviceId: host,
+          catalogHostDeviceId: host,
+          onRelocate: vi.fn(async () => true),
+        }}
+      />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    const browse = () => fireEvent.click(document.querySelector('[data-rail-item="remote:peer:studio"]')!);
+    expect(reads).not.toHaveBeenCalled();
+    await act(async () => { browse(); });
+    const models = () => screen.getByLabelText('模型列表').textContent;
+    expect(models()).toContain('Old Model');
+    expect(models()).not.toContain('New Model');
+    expect(reads).toHaveBeenCalledExactlyOnceWith(host ?? 'peer', host ? 'peer' : undefined);
+    await act(async () => {
+      refreshed.resolve({ providers: [{
+        ...provider,
+        models: { 'claude-code': [...provider.models['claude-code']!, ...updated.models['claude-code']!] },
+      }] });
+    });
+    expect(models()).toContain('New Model');
+    await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
+    await act(async () => { browse(); });
+    expect(models()).toContain('New Model');
+    expect(reads).toHaveBeenCalledTimes(1);
   });
 
   it('scopes closed remote ModelSelector capability reads, skips mount-time peer warming on tasks, and avoids built-in RPCs for standalone plugin tasks', async () => {
@@ -1145,6 +1216,96 @@ describe('remote task model caching and loading avoidance', () => {
     ).toBe(2);
     remountB.unmount();
     remountC.unmount();
+  });
+
+  describe('remote project order subscriptions', () => {
+    const initial = {
+      authoritative: true, available: true, projectOrder: 'custom', manualProjectOrder: ['local:/a', 'local:/b'],
+    };
+    const reordered = { ...initial, manualProjectOrder: ['local:/b', 'local:/a'] };
+
+    it('reads changes made on the host while another machine was selected', async () => {
+      const invoke = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(reordered);
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(initial));
+      view.rerender(['local']);
+      view.rerender(['host']);
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(reordered));
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the last custom order while refreshing and after a timeout', async () => {
+      let fail!: (error: Error) => void;
+      const invoke = vi.fn().mockResolvedValueOnce(reordered)
+        .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(reordered));
+      view.rerender(['local']);
+      view.rerender(['host']);
+      expect(view.result.current.orders.get('host')).toMatchObject(reordered);
+      await act(async () => { fail(new Error('timeout')); });
+      expect(view.result.current.orders.get('host')).toMatchObject(reordered);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['success', 'missing channel'])('refreshes after a late apply reply (%s)', async (reply) => {
+      const original = { ...initial, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+      const latest = { ...original, manualProjectOrder: ['local:/c', 'local:/a', 'local:/b'] };
+      let finish!: () => void;
+      const invoke = vi.fn().mockResolvedValueOnce(original)
+        .mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => reply === 'success'
+            ? resolve({ ...reordered, ownerStamp: original.ownerStamp })
+            : reject(new Error('[CHANNEL_NOT_ALLOWED]'));
+        }))
+        .mockResolvedValue(latest);
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(original));
+      const pending = view.result.current.apply('host', {
+        projectOrder: 'custom', manualProjectOrder: ['device:host:/b', 'device:host:/a'],
+      });
+      view.rerender(['local']);
+      await act(async () => {
+        finish();
+        await pending;
+      });
+      view.rerender(['host']);
+      await act(async () => {});
+      expect(view.result.current.orders.get('host')).toMatchObject(latest);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not join a read started before the last sidebar subscriber left', async () => {
+      let finish!: (snapshot: typeof initial) => void;
+      const invoke = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValue(reordered);
+      installElectronApi({ invoke });
+      const first = renderHook(() => useRemoteHostProjectOrders(['host']));
+      first.unmount();
+      const next = renderHook(() => useRemoteHostProjectOrders(['host']));
+      await act(async () => { finish(initial); });
+      expect(next.result.current.orders.get('host')).toMatchObject(reordered);
+      const menu = renderHook(() => useRemoteHostProjectOrders(['host']));
+      expect(menu.result.current.orders.get('host')).toMatchObject(reordered);
+      await act(async () => {});
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps sharing the read and snapshot while the sidebar remains mounted', async () => {
+      const invoke = vi.fn().mockResolvedValue(initial);
+      installElectronApi({ invoke });
+      const sidebar = renderHook(() => useRemoteHostProjectOrders(['host']));
+      const menu = renderHook(() => useRemoteHostProjectOrders(['host']));
+      await waitFor(() => expect(sidebar.result.current.orders.get('host')).toMatchObject(initial));
+      menu.unmount();
+      const reopened = renderHook(() => useRemoteHostProjectOrders(['host']));
+      expect(reopened.result.current.orders.get('host')).toMatchObject(initial);
+      await act(async () => {});
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('useRemoteHostProjectOrders clears in-flight reads on peer reset and fences stale cache writes', async () => {

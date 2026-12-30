@@ -121,7 +121,18 @@ export function CindyMakeCreateDialog({ onOpenChange }: { onOpenChange: (open: b
     }
   };
 
-  if (preflight) return <CindyMakePreflightDialog {...preflight} onOpenChange={onOpenChange} />;
+  if (preflight) {
+    return (
+      <CindyMakePreflightDialog
+        {...preflight}
+        onOpenChange={(open, result) => {
+          if (open) return;
+          if (result === 'created' || !isDataOwnerGenerationCurrent(owner.current)) onOpenChange(false);
+          else setPreflight(null);
+        }}
+      />
+    );
+  }
 
   return (
     <Dialog.Root open onOpenChange={(open) => !submitting.current && onOpenChange(open)}>

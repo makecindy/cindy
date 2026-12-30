@@ -9,6 +9,7 @@ import { installedGhostStoragePart } from '../../../../../desktop/src/shared/plu
 
 export interface CardReceiver {
   acknowledge(id: string, generation: object, payload: unknown): boolean;
+  captureMailUpdate?(id: string, generation: object, call: string): (() => Promise<void>) | undefined;
   updated(id: string, generation: object, call: string, html: string): void;
   retire(id: string, generation: object): void;
   close(): void;
@@ -26,7 +27,12 @@ interface Host {
   spawn(ghost: InstalledGhost): Promise<boolean>;
   accept(id: string, payload: GhostPipeEventPush): boolean;
   publish(channel: string, payload: unknown): void;
+  userActionIssued?(id: string, session: string): void;
 }
+
+export type CardUserActionPeek =
+  | { ok: true; sessionId: string }
+  | { ok: false; errorCode: 'TOKEN_EXPIRED' | 'PERMISSION_DENIED'; message: string };
 
 export interface CardDeliveryPorts extends Pick<Host, 'cards' | 'current' | 'getGhostReadOnly'> {
   generation(id: string): object | null;
@@ -38,13 +44,14 @@ export interface CardDeliveryPorts extends Pick<Host, 'cards' | 'current' | 'get
   publish(change: CardActionPendingChange): void;
 }
 
+type CardActivity = Parameters<NonNullable<ConstructorParameters<typeof GhostCardService>[0]['onActivity']>>[0];
 interface Run { source: InstalledGhost; signal: AbortSignal; generation?: object }
 interface Grant { id: string; session: string; generation: object; expires: number }
 
 export function createCardDelivery(host: Host) {
   const runs = new Map<string, Run>();
   const grants = new Map<string, Grant>();
-  const activities = new Map<string, { id: string; stop(): void }>();
+  const activities = new Map<string, { id: string; working: boolean; stop(): void }>();
   let closed = false;
   let receiver: CardReceiver | undefined;
   let unmount: (() => void) | undefined;
@@ -63,6 +70,22 @@ export function createCardDelivery(host: Host) {
     for (const [token, grant] of grants) if (grant.id === id) grants.delete(token);
     try { receiver?.retire(id, run.generation); }
     finally { for (const activity of activities.values()) if (activity.id === id) activity.stop(); }
+  }
+
+  function own(key: string, id: string, working: boolean) {
+    const stop = () => {
+      if (activities.get(key)?.stop !== stop) return;
+      activities.delete(key);
+      tracker.end(key);
+    };
+    activities.set(key, { id, working, stop });
+    return stop;
+  }
+
+  function noteCardUpdate({ callId, ghostId, sessionId, state }: CardActivity) {
+    if (state === 'done') activities.get(callId)?.stop();
+    else if (state === 'working' && sessionId) own(callId, ghostId, true);
+    tracker.noteCardUpdate(callId, sessionId, state, ghostId);
   }
 
   function starting(ghost: InstalledGhost) {
@@ -86,6 +109,15 @@ export function createCardDelivery(host: Host) {
       host.isCurrent(run.source) && current() && runs.get(id) === run ? run.generation : null;
   }
 
+  function captureMailUpdate(ghost: InstalledGhost, payload: unknown) {
+    const update = payload as { callId?: unknown; draft?: unknown; statusOnly?: unknown } | null;
+    if ((!update?.draft && !update?.statusOnly) || typeof update.callId !== 'string') return;
+    const id = installedGhostStoragePart(ghost);
+    const run = runs.get(id);
+    if (!run?.generation || run.source !== ghost || !writable() || live(id) !== run.generation) return;
+    return receiver?.captureMailUpdate?.(id, run.generation, update.callId);
+  }
+
   function receive(ghost: InstalledGhost, payload: unknown) {
     const type = (payload as { type?: unknown } | null)?.type;
     if (type !== GHOST_CARD_ACTION_ACK_TYPE && type !== 'card-update') return;
@@ -96,8 +128,11 @@ export function createCardDelivery(host: Host) {
     if (!run?.generation || run.source !== ghost || run.signal.aborted || !host.isCurrent(ghost) ||
         !writable() || run.signal !== host.signal() || runs.get(id) !== run || target !== receiver) return { ok: false };
     if (type === GHOST_CARD_ACTION_ACK_TYPE) return { ok: target.acknowledge(id, run.generation, payload) };
+    let admitted = false;
+    try { admitted = host.admit(id); } catch { admitted = false; }
+    if (!admitted) return { ok: false };
     const { accepted } = host.cards.handleCardUpdate(id, payload);
-    if (accepted && target === receiver && live(id) === run.generation) {
+    if (accepted && writable() && target === receiver && live(id) === run.generation) {
       const { callId, html } = payload as { callId: string; html: string };
       target.updated(id, run.generation, callId, html);
     }
@@ -139,6 +174,7 @@ export function createCardDelivery(host: Host) {
         if (grants.size >= 256) grants.delete(grants.keys().next().value!);
         const token = randomUUID();
         grants.set(token, { id, session, generation: run, expires: now + 120_000 });
+        try { host.userActionIssued?.(id, session); } catch {}
         return token;
       },
       consumeUserActionToken(token, id, session) {
@@ -148,13 +184,13 @@ export function createCardDelivery(host: Host) {
       },
       activity(key, session, id) {
         if (!generation(id)) throw new Error('PLUGIN_CARD_UNAVAILABLE');
-        const stop = () => {
-          if (activities.get(key)?.stop !== stop) return;
-          activities.delete(key);
-          tracker.end(key);
-        };
-        activities.get(key)?.stop();
-        activities.set(key, { id, stop });
+        const previous = activities.get(key);
+        if (previous?.working && tracker.isActive(key)) {
+          tracker.begin(key, session, id);
+          return () => {};
+        }
+        previous?.stop();
+        const stop = own(key, id, false);
         tracker.begin(key, session, id);
         return stop;
       },
@@ -187,5 +223,39 @@ export function createCardDelivery(host: Host) {
     unmount?.();
     unmount = undefined;
   }
-  return { starting, stateChanged, receive, retire, close, mount, busy: (id: string) => tracker.hasActivityForRuntime(id) };
+  function peekUserAction(token: string, id: string): CardUserActionPeek {
+    const grant = grants.get(token);
+    if (!grant) return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The user action token is missing, used or expired.' };
+    if (grant.expires <= Date.now()) {
+      grants.delete(token);
+      return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The user action token expired. Ask the user to click again.' };
+    }
+    if (grant.id !== id) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The user action token belongs to another plugin.' };
+    if (!receiver || !writable() || host.signal().aborted || grant.generation !== live(id)) {
+      return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The plugin restarted or the Host changed. Ask the user to click again.' };
+    }
+    return { ok: true, sessionId: grant.session };
+  }
+  return {
+    userActions: {
+      peek: peekUserAction,
+      consume(token: string, id: string, session: string) {
+        const peeked = peekUserAction(token, id);
+        return peeked.ok && peeked.sessionId === session && grants.delete(token);
+      },
+    },
+    starting,
+    stateChanged,
+    receive,
+    captureMailUpdate,
+    retire,
+    close,
+    mount,
+    hasReceiver: () => Boolean(receiver),
+    busy: (id: string) => tracker.hasActivityForRuntime(id),
+    sessionBusy: (sessionId: string) => tracker.isSessionBusy(sessionId),
+    anySessionBusy: () => tracker.anySessionBusy(),
+    noteCardUpdate,
+    activeCount: () => tracker.activeCount(),
+  };
 }

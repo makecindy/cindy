@@ -14,10 +14,18 @@ export function sanitizePendingManualModelChoice(raw: unknown): PendingAgentSwit
     (typeof targetAgentDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(targetAgentDeviceId))) return;
   if (targetAgentDeviceId === null && !id(providerId)) return;
   const axes = value.credentialSelectionAxes;
+  const attribution = value.routeChangeAttribution;
+  const explicitAgent = value.runtimeSource === 'agent' && !!attribution && typeof attribution === 'object'
+    && 'by' in attribution && attribution.by === 'agent' && 'reason' in attribution && attribution.reason === 'explicit';
   return {
     targetAgentKind, targetAgentDeviceId, model,
     providerId,
+    ...(explicitAgent
+      ? { runtimeSource: 'agent' as const, routeChangeAttribution: { by: 'agent' as const, reason: 'explicit' as const } } : {}),
     ...(value.sameAgentSelection === true ? { sameAgentSelection: true } : {}),
+    ...(targetAgentDeviceId === null && targetAgentKind === 'codex' && providerId === 'openai'
+      && value.sameAgentSelection === true && value.reselectBuiltinCodexSource === true
+      ? { reselectBuiltinCodexSource: true } : {}),
     ...(targetAgentDeviceId === null && id(value.blockedLocalInputClientId)
       ? { blockedLocalInputClientId: value.blockedLocalInputClientId } : {}),
     ...(id(effort) ? { effort } : {}),
