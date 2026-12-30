@@ -7,6 +7,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { Tip } from '@/components/ui/tooltip';
+import { usePluginTaskPr } from '@/cindy-brain/usePluginTaskPr';
+import { toast } from '@/lib/toast';
 import { usePrActions, usePrStatus } from '@/contexts/PrRefsContext';
 import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { cn } from '@/lib/utils';
@@ -161,8 +163,7 @@ function subscribeSidebarSurfaceLightness(listener: () => void): () => void {
   };
 }
 
-function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
-  const { t } = useTranslation();
+function usePrSurface(isActive?: boolean) {
   const themeIsDark = useIsDarkMode();
   const surfaceLightness = useSyncExternalStore(
     subscribeSidebarSurfaceLightness,
@@ -170,6 +171,54 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
     () => EMPTY_SURFACE_LIGHTNESS,
   );
   const backgroundLightness = isActive ? surfaceLightness.active : surfaceLightness.inactive;
+  return prIconSurface({ themeIsDark, isActive: Boolean(isActive), backgroundLightness });
+}
+
+export function PluginTaskPrLink({ sessionId, isActive, className }: {
+  sessionId: string;
+  isActive: boolean;
+  className?: string;
+}) {
+  const pr = usePluginTaskPr(sessionId);
+  return pr && <PluginPrButton pr={pr} isActive={isActive} className={className} />;
+}
+
+function PluginPrButton({ pr, isActive, className }: {
+  pr: NonNullable<ReturnType<typeof usePluginTaskPr>>;
+  isActive: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const surface = usePrSurface(isActive);
+  const Icon = PR_STATUS_ICON[pr.status];
+  const title = `${pr.plugin} #${pr.number} · ${t(`ccAgent.gitContext.pr.status.${pr.status}`)} · ${new URL(pr.url).host}`;
+  const failed = () => toast.error(t('chat.ghostCall.linkOpenFailed'));
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      className={cn('flex shrink-0 items-center gap-0.5 font-mono text-xs font-medium hover:underline',
+        isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon', className)}
+      onClick={(event) => {
+        event.stopPropagation();
+        void window.electronAPI.openExternal(pr.url).then(result => {
+          if (!result.success) failed();
+        }, failed);
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <Icon size={11} strokeWidth={1.75} style={{ color: prStatusIconColor(pr.status, surface) }} />
+      #{pr.number}
+    </button>
+  );
+}
+
+function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
+  const { t } = useTranslation();
+  const surface = usePrSurface(isActive);
   const { fetchStatusesForSession } = usePrActions();
   useEffect(() => {
     fetchStatusesForSession(prRef.sessionId);
@@ -180,15 +229,7 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
   const failedChecksCount = status?.ok ? (status.checks?.failed ?? null) : null;
   const showDot = shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount);
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
-  const color = prStatusIconColor(
-    kind,
-    prIconSurface({
-      themeIsDark,
-      isActive: Boolean(isActive),
-      backgroundLightness,
-    }),
-    status?.ok ? status.conflicts : null,
-  );
+  const color = prStatusIconColor(kind, surface, status?.ok ? status.conflicts : null);
   const titleParts = [
     kind
       ? `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)} · ${t(`ccAgent.gitContext.pr.status.${kind}`)}`

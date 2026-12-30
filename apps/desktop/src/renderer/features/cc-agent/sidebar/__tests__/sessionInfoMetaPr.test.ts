@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SessionInfoMeta } from '../SessionInfoMeta';
+import { PluginTaskPrLink, SessionInfoMeta } from '../SessionInfoMeta';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { SessionPrRef } from '@/lib/gitContext.types';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 
@@ -47,6 +49,97 @@ beforeEach(() => {
 });
 
 describe('SessionInfoMeta PR 徽标', () => {
+  describe('plugin reviews', () => {
+    const review = {
+      sessionId: 'one', ghostId: 'review', callId: 'a', updatedAt: 10, number: 7,
+      status: 'open', url: 'https://reviews.example/7',
+    };
+    const plugin = {
+      instanceKey: 'review', enabled: true, approval: { state: 'approved' },
+      manifest: { id: 'review', name: 'Reviews', card: { externalLinks: true } },
+    };
+    const link = (sessionId: string) => createElement(PluginTaskPrLink, { sessionId, isActive: false });
+    function host() {
+      setDataOwnerGeneration('owner');
+      const stop = vi.fn();
+      const openExternal = vi.fn().mockResolvedValue({ success: true });
+      const listCardsBySession = vi.fn().mockResolvedValue({ taskPrs: [review] });
+      let push!: (payload: unknown) => void;
+      let change!: (payload: unknown) => void;
+      vi.stubGlobal('electronAPI', { openExternal, ghosts: {
+        listCardsBySession, listSync: () => ({ ghosts: [plugin] }),
+        onCardUpdated: (fn: typeof push) => { push = fn; return stop; },
+        onChanged: (fn: typeof change) => { change = fn; return () => {}; },
+      } });
+      return {
+        stop, openExternal, listCardsBySession,
+        push: (html: string, overrides = {}) => act(() => push({ ...review, html, updatedAt: 12, ...overrides })),
+        roster: (item: unknown) => act(() => change({ ghosts: [item] })),
+      };
+    }
+
+    afterEach(() => {
+      cleanup();
+      __resetInstalledGhostsStoreForTest();
+      setDataOwnerGeneration(null);
+      vi.unstubAllGlobals();
+    });
+
+    it('batches mounted tasks and opens only the active declaration without selecting the task', async () => {
+      const api = host();
+      const click = vi.fn();
+      const view = render(createElement('div', { onClick: click }, link('one'), link('two')));
+      fireEvent.click(await screen.findByRole('button', { name: /Reviews #7.*open.*reviews.example/ }));
+      expect(api.listCardsBySession).toHaveBeenCalledExactlyOnceWith({ taskPrSessionIds: ['one', 'two'] });
+      expect(api.openExternal).toHaveBeenCalledWith(review.url);
+      expect(click).not.toHaveBeenCalled();
+      const html = '<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Review</a>';
+      api.push(html, { callId: 'b' });
+      expect(screen.getByTitle(/#8.*merged/)).toBeTruthy();
+      api.push('<p>Withdrawn</p>', { callId: 'b', ghostId: 'other' });
+      expect(screen.getByText('#8')).toBeTruthy();
+      api.push('<p>Withdrawn</p>', { callId: 'b' });
+      expect(screen.getByText('#7')).toBeTruthy();
+      api.push(html);
+      expect(screen.getByText('#8')).toBeTruthy();
+      api.roster({ ...plugin, enabled: false });
+      expect(screen.queryByRole('button')).toBeNull();
+      api.roster({ ...plugin, manifest: { ...plugin.manifest, card: {} } });
+      expect(screen.queryByRole('button')).toBeNull();
+      api.roster(plugin);
+      expect(screen.getByText('#8')).toBeTruthy();
+      api.push('<p>Withdrawn</p>');
+      api.push(html, { updatedAt: 11 });
+      expect(screen.queryByRole('button')).toBeNull();
+      view.unmount();
+      expect(api.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('never revives a withdrawn declaration from a delayed snapshot', async () => {
+      const api = host();
+      let resolve!: (value: unknown) => void;
+      api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      render(link('one'));
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledOnce());
+      api.push('<p>Withdrawn</p>');
+      await act(async () => resolve({ taskPrs: [review] }));
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('discards history for a previous data owner even when the task id is reused', async () => {
+      const api = host();
+      let resolve!: (value: unknown) => void;
+      api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; }))
+        .mockResolvedValueOnce({ taskPrs: [] });
+      render(link('one'));
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledOnce());
+      act(() => setDataOwnerGeneration('different'));
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledTimes(2));
+      await act(async () => resolve({ taskPrs: [review] }));
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+  });
+
   it('open + 未解决 thread 时打角点,夜间未选中用深表面绿', () => {
     status = {
       ok: true,

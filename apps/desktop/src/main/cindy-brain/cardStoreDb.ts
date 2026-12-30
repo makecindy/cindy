@@ -6,6 +6,8 @@ import type * as schema from '../localDb/schema';
 import { ghostCards, messages } from '../localDb/schema';
 import type { GhostCardRow } from './cardService';
 import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
+import { readTaskPr, TASK_PR_BATCH_SIZE, TASK_PR_MARKER, type PluginTaskPr } from '../../shared/ghostCardTaskPr.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 export type GhostCardDb = BetterSQLite3Database<typeof schema>;
 
@@ -109,6 +111,30 @@ export async function listGhostCardsBySession(
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));
+}
+
+export async function listTaskPrCards(query: unknown): Promise<{ taskPrs: PluginTaskPr[] }> {
+  const ids = query && typeof query === 'object' && 'taskPrSessionIds' in query ? query.taskPrSessionIds : null;
+  if (!Array.isArray(ids) || !ids.length || ids.length > TASK_PR_BATCH_SIZE ||
+      ids.some(id => typeof id !== 'string' || !id || id.length > 128)) {
+    throwIpcError('INVALID_PARAMS', 'Invalid task list');
+  }
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return { taskPrs: [] };
+  const rows = await owner.client.drizzle.select({
+    sessionId: ghostCards.sessionId, ghostId: ghostCards.ghostId, callId: ghostCards.callId,
+    updatedAt: ghostCards.updatedAt, html: ghostCards.html,
+  }).from(ghostCards).where(and(
+    inArray(ghostCards.sessionId, ids),
+    sql`instr(${ghostCards.html}, ${TASK_PR_MARKER}) > 0`,
+  ));
+  if (owner !== getCurrentDbClientSnapshot()) return { taskPrs: [] };
+  const taskPrs: PluginTaskPr[] = [];
+  for (const { html, sessionId, ...card } of rows) {
+    const pr = readTaskPr(html);
+    if (sessionId && pr) taskPrs.push({ ...card, sessionId, ...pr });
+  }
+  return { taskPrs };
 }
 
 export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {

@@ -1881,9 +1881,14 @@ interface ElectronAPI {
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
     taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
-    listCardsBySession: (sessionId: string) => Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
-    }>;
+    listCardsBySession: {
+      (sessionId: string): Promise<{
+        cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
+      }>;
+      (query: import('../shared/ghostCardTaskPr').TaskPrQuery): Promise<{
+        taskPrs: import('../shared/ghostCardTaskPr').PluginTaskPr[];
+      }>;
+    };
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */
     noteSessionFocused: (sessionId: string | null) => void;
     /** 订阅槽①:意识钩子熔断(连续失败降级只旁听,renderer 弹提示)。 */

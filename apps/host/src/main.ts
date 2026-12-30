@@ -453,7 +453,7 @@ import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
 import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
-import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, listTaskPrCards } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
@@ -5571,7 +5571,8 @@ const serverDeps = {
   },
   pluginRuntimeStates: () => plugins?.runtimeStates() ?? { states: {} },
   getPluginCard: async (callId: string) => ({ card: await getGhostCard(callId) }),
-  listPluginCards: async (sessionId: string) => ({ cards: await listGhostCardsBySession(sessionId) }),
+  listPluginCards: async (sessionId: unknown) => typeof sessionId === 'string'
+    ? { cards: await listGhostCardsBySession(sessionId) } : listTaskPrCards(sessionId),
   setPluginEnabled: (id: string, enabled: boolean, approval?: string) => {
     if (!plugins) throw new Error('Plugin runtime is not ready');
     return plugins.setEnabled(id, enabled, approval);

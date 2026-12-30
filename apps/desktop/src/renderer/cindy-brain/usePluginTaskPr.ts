@@ -1,0 +1,110 @@
+import { useCallback, useSyncExternalStore } from 'react';
+import {
+  getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration, type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { readTaskPr, TASK_PR_BATCH_SIZE, type PluginTaskPr } from '../../shared/ghostCardTaskPr';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
+import { useInstalledGhosts } from './useInstalledGhosts';
+
+interface Task {
+  owner: DataOwnerGeneration;
+  listeners: Set<() => void>;
+  cards: PluginTaskPr[];
+  withdrawn: Map<string, number>;
+  loading: boolean;
+}
+
+const tasks = new Map<string, Task>();
+const queued = new Set<string>();
+let off: (() => void) | undefined;
+
+function publish(task: Task, cards: PluginTaskPr[]) {
+  task.cards = cards.sort((a, b) => b.updatedAt - a.updatedAt || a.callId.localeCompare(b.callId));
+  for (const listener of task.listeners) listener();
+}
+
+async function load(batch: Map<string, Task>) {
+  const ghosts = window.electronAPI?.ghosts;
+  const result = await ghosts?.listCardsBySession?.({ taskPrSessionIds: [...batch.keys()] })?.catch(() => null);
+  const history = new Map<string, PluginTaskPr[]>();
+  for (const card of result?.taskPrs ?? []) {
+    const task = batch.get(card.sessionId);
+    if (!task || task.withdrawn.has(card.callId) || task.cards.some(item => item.callId === card.callId)) continue;
+    const list = history.get(card.sessionId) ?? [];
+    list.push(card);
+    history.set(card.sessionId, list);
+  }
+  for (const [id, task] of batch) {
+    if (tasks.get(id) !== task || !isDataOwnerGenerationCurrent(task.owner)) continue;
+    task.loading = false;
+    const cards = history.get(id);
+    if (cards) publish(task, [...task.cards, ...cards]);
+  }
+}
+
+function flush() {
+  const batch = new Map<string, Task>();
+  for (const id of queued) {
+    const task = tasks.get(id);
+    if (task && isDataOwnerGenerationCurrent(task.owner)) batch.set(id, task);
+  }
+  queued.clear();
+  const entries = [...batch];
+  for (let i = 0; i < entries.length; i += TASK_PR_BATCH_SIZE) {
+    void load(new Map(entries.slice(i, i + TASK_PR_BATCH_SIZE)));
+  }
+}
+
+function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void) {
+  let task = tasks.get(id);
+  if (!task || task.owner !== owner) {
+    task = { owner, listeners: new Set(), cards: [], withdrawn: new Map(), loading: true };
+    tasks.set(id, task);
+    if (!queued.size) queueMicrotask(flush);
+    queued.add(id);
+  }
+  task.listeners.add(listener);
+  off ??= window.electronAPI?.ghosts?.onCardUpdated?.((card, stamp?: unknown) => {
+    const { sessionId, ghostId, callId, updatedAt } = card;
+    if (!sessionId || !isDataOwnerPushCurrent(stamp)) return;
+    const target = tasks.get(sessionId);
+    if (!target || !isDataOwnerGenerationCurrent(target.owner)) return;
+    const previous = target.cards.find(item => item.callId === callId);
+    if (previous && (previous.ghostId !== ghostId || (updatedAt != null && updatedAt < previous.updatedAt))) return;
+    if (updatedAt != null && updatedAt < (target.withdrawn.get(callId) ?? 0)) return;
+    const pr = readTaskPr(card.html);
+    if (!pr && (previous || target.loading)) target.withdrawn.set(callId, updatedAt ?? Date.now());
+    if (pr) target.withdrawn.delete(callId);
+    if (!pr && !previous) return;
+    const cards = target.cards.filter(item => item.callId !== callId);
+    if (pr) cards.push({ sessionId, ghostId, callId, updatedAt: updatedAt ?? Date.now(), ...pr });
+    publish(target, cards);
+  });
+  return () => {
+    task.listeners.delete(listener);
+    if (!task.listeners.size && tasks.get(id) === task) tasks.delete(id);
+    if (!tasks.size) {
+      off?.();
+      off = undefined;
+    }
+  };
+}
+
+export function usePluginTaskPr(sessionId: string) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const watch = useCallback((listener: () => void) =>
+    owner.dataOwnerId ? subscribe(owner, sessionId, listener) : () => {}, [owner, sessionId]);
+  const cards = useSyncExternalStore(watch, () => {
+    const task = tasks.get(sessionId);
+    return task?.owner === owner && task.cards.length ? task.cards : undefined;
+  });
+  const ghosts = useInstalledGhosts(!!cards?.length);
+  for (const card of cards ?? []) {
+    const ghost = ghosts.find(item => installedGhostStoragePart(item) === card.ghostId);
+    if (ghost?.enabled && ghost.approval?.state === 'approved' && ghost.manifest.card?.externalLinks) {
+      return { ...card, plugin: ghost.manifest.name };
+    }
+  }
+  return null;
+}

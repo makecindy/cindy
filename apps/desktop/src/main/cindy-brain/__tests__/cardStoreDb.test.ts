@@ -53,6 +53,25 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
+  it('batches only declared task reviews and keeps the original owner on replacement and withdrawal', async () => {
+    setCurrentDbClient({ drizzle: db } as DbClient, 'owner');
+    const html = '<a data-ghost-task-pr="12:closed" data-ghost-link="https://review.example/12">Review</a>';
+    const query = { taskPrSessionIds: ['s', 'other'] };
+    await store.upsertGhostCard(row('a', { sessionId: 's', html }), db);
+    await store.upsertGhostCard(row('b', { sessionId: 'foreign', html }), db);
+    await store.upsertGhostCard(row('c', { sessionId: 'other', html: '<div data-cindy-superseded-by="a" hidden></div>' + html }), db);
+    await store.upsertGhostCard(row('a', { sessionId: 'other', ghostId: 'g2', html: html.replace('closed', 'merged') }), db);
+    expect(await store.listTaskPrCards(query)).toEqual({ taskPrs: [{
+      sessionId: 's', ghostId: 'g1', callId: 'a', updatedAt: 1000, number: 12, status: 'merged', url: 'https://review.example/12',
+    }] });
+    const pending = store.listTaskPrCards(query);
+    setCurrentDbClient({ drizzle: db } as DbClient, 'next');
+    expect(await pending).toEqual({ taskPrs: [] });
+    await store.upsertGhostCard(row('a', { sessionId: 's' }), db);
+    expect(await store.listTaskPrCards(query)).toEqual({ taskPrs: [] });
+    await expect(store.listTaskPrCards({ taskPrSessionIds: Array(101).fill('s') })).rejects.toThrow();
+  });
+
   it('reads recent shortcut cards in task order and forgets the marker when a card is replaced', async () => {
     const html = '<button data-ghost-action="preview" data-ghost-task-shortcut="globe">Preview</button>';
     for (const [callId, sessionId, updatedAt] of [['old', 's', 10], ['new', 's', 20], ['foreign', 'other', 30]] as const)

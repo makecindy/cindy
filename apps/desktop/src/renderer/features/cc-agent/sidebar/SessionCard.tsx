@@ -51,7 +51,7 @@ import { createLogger } from '@/lib/logger';
 import type { Session } from '@/lib/ccAgent.types';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
-import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
+import { buildSessionInfoPieces, PluginTaskPrLink, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
 import { useSessionUnmerged } from './useSessionUnmerged';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
@@ -452,6 +452,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     setMenuState((prev) => (prev.pos === null ? prev : { pos: null, mounted: prev.mounted }));
   }, []);
   const [archivePending, setArchivePending] = useState(false);
+  const pluginPr = wantsPrInfo && !remoteDeviceId && !archivePending && ordinalBadgeLabel == null
+    ? <PluginTaskPrLink sessionId={session.id} isActive={isActive} className="mr-1" /> : null;
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -1092,6 +1094,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 
             {!isEditing && (
               <TimeActionsSlot
+                pluginPr={pluginPr}
                 snoozeAction={snoozeAction}
                 session={session}
                 inboxMode={inboxMode}
@@ -1373,17 +1376,16 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 }
               />
             )}
-            <SessionInfoMeta
-              pieces={cardInfoPieces}
-              prRef={cardInfoPrRef}
-              worktree={cardInfoWorktree ?? undefined}
-              isActive={isActive}
-              className={cn(
-                'ml-auto text-11 font-medium leading-none',
-                inPinnedSection ? 'min-w-0' : 'shrink-0',
-                !isActive && 'text-[var(--cmd-palette-item-meta)]',
-              )}
-            />
+            <div className={cn('ml-auto flex items-center empty:hidden', inPinnedSection ? 'min-w-0' : 'shrink-0')}>
+              {pluginPr}
+              <SessionInfoMeta
+                pieces={cardInfoPieces}
+                prRef={cardInfoPrRef}
+                worktree={cardInfoWorktree ?? undefined}
+                isActive={isActive}
+                className={cn('text-11 font-medium leading-none', !isActive && 'text-[var(--cmd-palette-item-meta)]')}
+              />
+            </div>
             {showCardRightStatus && (
               <SidebarRightStatusIndicator
                 kind={rightStatusKind}
@@ -1462,6 +1464,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 });
 
 function TimeActionsSlot({
+  pluginPr,
   snoozeAction,
   session,
   inboxMode = false,
@@ -1497,6 +1500,7 @@ function TimeActionsSlot({
   navigationActions?: readonly ReactElement[];
   snoozeAction?: SnoozeAction;
   pieces: readonly SessionInfoPiece[];
+  pluginPr: ReactElement | null;
   prRef?: SessionPrRef;
   worktree?: SessionWorktreeInfo;
   isActive: boolean;
@@ -1530,6 +1534,7 @@ function TimeActionsSlot({
   const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   return (
     <div className="group/slot relative ml-auto flex h-[22px] shrink-0 items-center justify-end">
+      {pluginPr}
       <div className="grid h-[22px] grid-cols-[max-content] items-center justify-items-end">
         <div
           className={cn(
