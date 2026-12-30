@@ -299,6 +299,24 @@ describe('ToolUseIdRewriteTransform', () => {
     expect(rewriter.renameCount).toBe(1);
   });
 
+  it('emits adjacent LF events at each lone CR separator before EOF', () => {
+    const start = (id: string, index: number) => sseToolUseStart(id, 'Bash', index).replace(/\n$/, '\r');
+    const transform = new ToolUseIdRewriteTransform(new ToolUseIdDedupeRewriter(new Set(['Bash_210'])));
+    const output: Buffer[] = [];
+    transform.on('data', chunk => output.push(chunk));
+    transform.write(start('Bash_210', 1) + start('Bash_210', 2));
+    expect(Buffer.concat(output).toString()).toBe(start('Bash_210_dup2', 1) + start('Bash_210_dup3', 2));
+    transform.end();
+  });
+
+  it('preserves CR line endings without treating a split CRLF as a blank line', async () => {
+    const start = sseToolUseStart('Bash_210').replaceAll('\n', '\r');
+    const multiline = start.replace(',"content_block"', ',\r\ndata: "content_block"');
+    const rewriter = new ToolUseIdDedupeRewriter(new Set(['Bash_210']));
+    const out = await runTransform(Array.from(Buffer.from(multiline), byte => Buffer.from([byte])), rewriter);
+    expect(out.toString()).toBe(start.replace('Bash_210', 'Bash_210_dup2'));
+  });
+
   it('observes a fresh multiline ID before a later call without changing the first event', async () => {
     const fresh = sseToolUseStart('Bash_210').replace('{"type"', '{\ndata: "type"');
     const later = sseToolUseStart('Bash_210', 'Bash', 2);

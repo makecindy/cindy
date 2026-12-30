@@ -10,7 +10,7 @@ const DATA_FIELD = Buffer.from('data');
 
 function isDataLine(line: Buffer): boolean {
   if (!line.subarray(0, 4).equals(DATA_FIELD)) return false;
-  return line[4] === 0x3a || line[4] === 0x0a || (line[4] === 0x0d && line[5] === 0x0a) || line.length === 4;
+  return line[4] === 0x3a || line[4] === 0x0a || line[4] === 0x0d || line.length === 4;
 }
 
 function joinDataLines(data: Buffer[]): Buffer {
@@ -84,15 +84,8 @@ export class ToolUseIdDedupeRewriter {
 
   rewriteSseLine(line: Buffer): Buffer {
     let end = line.length;
-    let newline = '';
-    if (line[end - 1] === 0x0a ) {
-      end -= 1;
-      newline = '\n';
-      if (line[end - 1] === 0x0d ) {
-        end -= 1;
-        newline = '\r\n';
-      }
-    }
+    if (line[end - 1] === 0x0a) end -= 1;
+    if (line[end - 1] === 0x0d) end -= 1;
     if (end <= SSE_DATA_PREFIX.length || !isDataLine(line)) return line;
     let jsonStart = 5;
     while (jsonStart < end && [0x20, 0x09, 0x0a, 0x0d].includes(line[jsonStart])) jsonStart += 1;
@@ -121,6 +114,7 @@ export class ToolUseIdDedupeRewriter {
     const next = this.resolve(block.id);
     if (next === block.id) return line;
     block.id = next;
+    const newline = line.toString('ascii', end);
     return Buffer.from(`${SSE_DATA_PREFIX}${JSON.stringify(parsed)}${newline}`, 'utf8');
   }
 }
@@ -165,7 +159,7 @@ export class ToolUseIdRewriteTransform extends Transform {
     if (this.forwardingLine) {
       this.push(line);
       this.forwardingLine = false;
-    } else if (line[0] === 0x0a || (line[0] === 0x0d && line[1] === 0x0a)) {
+    } else if (line[0] === 0x0a || line[0] === 0x0d) {
       this.emitEvent();
       this.passthrough = false;
       this.push(line);
@@ -184,19 +178,23 @@ export class ToolUseIdRewriteTransform extends Transform {
     try {
       const buf = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
       let start = 0;
-      let nl = buf.indexOf(0x0a, start);
-      while (nl !== -1) {
-        this.processLine(buf.subarray(start, nl + 1));
-        start = nl + 1;
-        nl = buf.indexOf(0x0a, start);
+      for (let i = Math.max(0, this.pending.length - 1); i < buf.length; i++) {
+        if (buf[i] === 0x0d) {
+          if (i + 1 === buf.length && (i > start || this.forwardingLine)) break;
+          if (buf[i + 1] === 0x0a) i += 1;
+        } else if (buf[i] !== 0x0a) {
+          continue;
+        }
+        this.processLine(buf.subarray(start, i + 1));
+        start = i + 1;
       }
       const rest = buf.subarray(start);
-      const partialCRLF = rest.length === 1 && rest[0] === 0x0d;
-      if (this.forwardingLine || (!partialCRLF && this.eventBytes + rest.length > MAX_PENDING_EVENT_BYTES)) {
+      if (this.forwardingLine || this.eventBytes + rest.length > MAX_PENDING_EVENT_BYTES) {
         if (!this.forwardingLine && (this.event.length || isDataLine(rest))) this.passThroughEvent();
-        this.push(rest);
+        const end = rest.at(-1) === 0x0d ? rest.length - 1 : rest.length;
+        this.push(rest.subarray(0, end));
         this.forwardingLine = true;
-        this.pending = Buffer.alloc(0);
+        this.pending = Buffer.from(rest.subarray(end));
       } else {
         this.pending = rest;
       }
