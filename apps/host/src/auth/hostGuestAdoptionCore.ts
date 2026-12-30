@@ -460,7 +460,13 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
   readonly reopenRuntime: () => Promise<void>;
   readonly onReopened?: () => void;
 }): Promise<T> {
-  const releaseBoundary = await ports.beginHandoff();
+  const handoff = await ports.beginHandoff();
+  let boundaryReleased = false;
+  const releaseBoundary = () => {
+    if (boundaryReleased) return;
+    boundaryReleased = true;
+    handoff();
+  };
   ports.freezeOwnerRequests();
   let adoptionError: unknown;
   let hasAdoptionError = false;
@@ -484,6 +490,7 @@ export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {
       ports.markAwaitingOnError();
       return result;
     }
+    releaseBoundary();
     await ports.reopenRuntime();
     if (!result) throw new Error('local profile database adoption did not complete');
     return result;

@@ -5918,12 +5918,18 @@ const hostGuestAdoption = createHostGuestAdoptionCoordinator({
   isOwnerDbOpen: (ownerId) => activeOwner === ownerId && sessionStorage !== null,
   assertWritableForClient: (ownerId) => assertHostAdoptionWritable(ownerId),
   activateDeferredCloudRuntime: async (ownerId) => {
+    const saved = { user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm };
     try {
       await ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true });
     } catch (error) {
       if (runtime.state !== 'blocked' && runtime.state !== 'ready') {
+        const eligible = account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown;
         await disposeOwnerRuntime().catch(() => hostLog.warn('Deferred cloud runtime cleanup deferred'));
-        if (account.authenticated && accountUser?.id === ownerId && !authClosed && !shuttingDown) {
+        if (eligible && !authClosed && !shuttingDown) {
+          accountUser = saved.user;
+          currentSessionToken = saved.token;
+          currentDeviceId = saved.deviceId;
+          account = { authenticated: true, realm: saved.realm };
           runtime.state = 'awaiting-guest-adoption';
           runtime.owner = ownerId;
           runtime.storage = 'unopened';

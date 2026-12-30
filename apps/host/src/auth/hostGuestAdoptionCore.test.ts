@@ -855,3 +855,26 @@ test('startup resumes provider-key publication left staged by a previously adopt
   assert.deepEqual(await coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
   assert.deepEqual(fs.readFileSync(destination), bytes);
 });
+
+test('late adoption releases the session boundary before reopening the runtime and keeps owner requests frozen until then', async () => {
+  const calls: string[] = [];
+  await runHostEmptyCloudAdoptionBoundary({
+    ownerId: 'cloud-release-first',
+    beginHandoff: async () => () => { calls.push('release'); },
+    freezeOwnerRequests: () => { calls.push('freeze'); },
+    resumeOwnerRequests: () => { calls.push('resume'); },
+    runBoundary: async (steps) => {
+      await steps.beforeDispose();
+      await steps.dispose();
+      return { result: await steps.afterDispose(), errors: [] };
+    },
+    beforeDispose: async () => {},
+    disposeRuntime: async () => {},
+    restoreAuth: () => {},
+    markAwaitingOnError: () => {},
+    runAdoption: async () => ({ kind: 'adopted' } as const),
+    reopenRuntime: async () => { calls.push('reopen'); },
+    onReopened: () => { calls.push('onReopened'); },
+  });
+  assert.deepEqual(calls, ['freeze', 'release', 'reopen', 'resume', 'onReopened']);
+});
