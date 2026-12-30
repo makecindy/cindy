@@ -2171,7 +2171,10 @@ async function runSharedTaskRetirementScenario(t: TestContext, bindRegional: boo
   };
   f.owners.registerOwnerPorts(f.readOwner(), f.lease, { regional });
   const firstWindow = f.page('sharing-first');
-  await firstWindow.captureWave4().teammate()!.start();
+  const teammate = firstWindow.captureWave4().teammate();
+  assert.ok(teammate);
+  assert.ok('start' in teammate && typeof teammate.start === 'function');
+  await teammate.start();
   assert.equal(counters.drainRegistrations, bindRegional ? 1 : 0);
 
   const initialList = await firstWindow.captureWave4().operation('taskSharing', 'shared-task:account')!({ action: 'list' });
