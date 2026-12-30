@@ -3,6 +3,8 @@ import { app, BrowserWindow, Notification } from 'electron';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
 import type { RemoteWebhookQuota } from './remote.js';
+import type { GithubPrRefresh } from './github.js';
+import { stopGithubPrListeners, syncGithubPrListeners } from './githubPrEvents.desktop.js';
 import { deviceName } from '../../device-link/deviceName.js';
 import { showLocalDesktopNotification } from '../../localDesktopNotification.js';
 
@@ -11,6 +13,11 @@ type Logger = ConstructorParameters<typeof ScheduleWebhookHost>[1];
 let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
+
+async function notifyGithubPrs(urls: readonly string[], isCurrent: () => boolean, refresh: GithubPrRefresh): Promise<void> {
+  const { notifyGithubPrEvents } = await import('../../git-context/ipc.js');
+  await notifyGithubPrEvents(urls, isCurrent, refresh);
+}
 
 function localIngressEnabled(): boolean {
   return !app.isPackaged && process.env.XDT_SCHEDULE_WEBHOOK_LOCAL === '1';
@@ -55,6 +62,8 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
         logger.warn?.('[schedule-webhook] quota notification failed', { error: String(error) });
       });
     },
+    onUncoveredGithubPrs: urls => syncGithubPrListeners(urls, logger,
+      (url, refresh) => notifyGithubPrs([url], () => host === next, refresh)),
     remote: {
       onGithubAuthorized: grant => githubAppAuthorization.save(grant),
       onGithubDisconnected: () => githubAppAuthorization.clear(),
@@ -62,10 +71,7 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
         const { githubPrHeads } = await import('../../git-context/ipc.js');
         return githubPrHeads(urls);
       },
-      onGithubPrs: async (urls, isCurrent, refresh) => {
-        const { notifyGithubPrEvents } = await import('../../git-context/ipc.js');
-        await notifyGithubPrEvents(urls, isCurrent, refresh);
-      },
+      onGithubPrs: notifyGithubPrs,
       deviceName,
       isSignedIn,
       baseUrl: () => getClientEndpoint('webhookApiBaseUrl'),
@@ -110,6 +116,7 @@ export async function stopScheduleWebhooks(): Promise<void> {
   host = null;
   stopWatchingAuth?.();
   stopWatchingAuth = null;
+  stopGithubPrListeners();
   await current?.stop();
 }
 

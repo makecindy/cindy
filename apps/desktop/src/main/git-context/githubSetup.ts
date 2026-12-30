@@ -5,6 +5,8 @@ import {
   type GithubSetupStartOptions,
   type GithubSetupState,
 } from '../../shared/githubSetup.js';
+import { isBinaryVersionNotOlder, normalizeBinaryVersion, readBinaryVersionOutput } from '../agent-binaries/binary-version-probe.js';
+import { GH_VERSION } from './ghArtifact.js';
 import { resolveGhBinary } from './ghBinary.js';
 import { checkGhAccount, ghAccountEnv } from './ghCliTokenSource.js';
 
@@ -216,18 +218,26 @@ export function checkGhBinary(binary: string, expected?: string, signal?: AbortS
   });
 }
 
+export async function isGhUpToDate(binary: string, signal?: AbortSignal): Promise<boolean> {
+  const output = await readBinaryVersionOutput(binary, signal).catch(() => '');
+  const version = normalizeBinaryVersion(/^gh version (\S+)/.exec(output)?.[1] ?? '');
+  return !!version && isBinaryVersionNotOlder(version, GH_VERSION);
+}
+
 export function deviceCodeFromOutput(output: string): string | undefined {
   return /(?:one-time code:\s*|One-time code \()([A-Z0-9]{4}-[A-Z0-9]{4})(?=[\s)]|$)/.exec(
     output,
   )?.[1];
 }
 
-export function loginWithGh(
+export async function loginWithGh(
   binary: string,
   signal: AbortSignal,
   update: (state: GithubSetupState) => void,
   options?: GithubLoginOptions,
 ): Promise<void> {
+  signal.throwIfAborted();
+  const keepLoginPermanent = options?.mode !== 'refresh' && await isGhUpToDate(binary, signal);
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const args =
@@ -243,6 +253,7 @@ export function loginWithGh(
             'https',
             '--scopes',
             'workflow,project,notifications,read:packages,write:packages',
+            ...(keepLoginPermanent ? ['--no-expiring'] : []),
           ];
     const child = spawn(
       binary,
