@@ -5019,6 +5019,7 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null;
       deferredCapacityFailure: { deadTurnId: string | null } | null;
       sendGen: number;
+      planMode: boolean;
       disposeSignalWatch: (() => void) | null;
     } | null = null;
     type UsageRoute = { providerId: string | null; credentialMode: AgentCredentialMode | null };
@@ -5526,7 +5527,7 @@ assertRouteCurrent();
       interruptPromise?: Promise<unknown>;
       forceGateTurnId?: boolean;
       reason: string;
-    }): void => {
+    }): boolean => {
       const wasUnconfirmedPlanStart = unconfirmedStoppedPlanStartSeqs.delete(params.startSeq);
       const shouldGate =
         (wasUnconfirmedPlanStart || params.forceGateTurnId === true)
@@ -5589,6 +5590,7 @@ assertRouteCurrent();
       ) {
         confirmedInterruptedPlanTurnIds.clear();
       }
+      return wasUnconfirmedPlanStart;
     };
     function clearPlanCycleState(clearPendingTurnStart = false): void {
       proposedPlanText = null;
@@ -11908,10 +11910,12 @@ assertRouteCurrent();
           recoveryLimitMessage = compactProxyMessage({ message });
         }
         const ownsSession = sendGeneration === state.sendGen;
-        const gatePlanTurns = ownsSession && hasActivePlanExecution();
+        const gatePlanTurns =
+          ownsSession && (state.planMode || hasActivePlanExecution()) && !subscriptionInvalidatedByTransport;
         quarantineTurnsAfterStartFailure('HTTP recovery turn/start retry failed', {
           ownsSession,
           gatePlanTurnsUntilInterrupted: gatePlanTurns,
+          error: retryError,
         });
         discardOverloadRetry('HTTP recovery retry failed');
         if (ownsSession) clearPlanCycleState();
@@ -12885,10 +12889,12 @@ assertRouteCurrent();
           }
           log.error('codex overload retry failed', { attempt, error: String(error), threadId });
           const ownsSession = sendGeneration === state.sendGen;
-          const gatePlanTurns = ownsSession && hasActivePlanExecution();
+          const gatePlanTurns =
+            ownsSession && (state.planMode || hasActivePlanExecution()) && !subscriptionInvalidatedByTransport;
           quarantineTurnsAfterStartFailure('overload retry turn/start failed', {
             ownsSession,
             gatePlanTurnsUntilInterrupted: gatePlanTurns,
+            error,
           });
           if (ownsSession) clearPlanCycleState();
           eventQueue.push({
@@ -12909,12 +12915,17 @@ assertRouteCurrent();
 
     const quarantineTurnsAfterStartFailure = (
       reason: string,
-      opts?: { ownsSession?: boolean; gatePlanTurnsUntilInterrupted?: boolean },
+      opts?: { ownsSession?: boolean; gatePlanTurnsUntilInterrupted?: boolean; error?: unknown },
     ): void => {
       turnStartFailedWithoutTurnId = true;
       const mayClaimActiveTurn = opts?.ownsSession !== false;
-      const gatePlanTurns = opts?.gatePlanTurnsUntilInterrupted === true;
+      const gatePlanTurns =
+        opts?.gatePlanTurnsUntilInterrupted === true
+        && !closed
+        && !subscriptionInvalidatedByTransport;
+      let sawActiveOrBufferedTurn = false;
       if (currentTurnId && mayClaimActiveTurn) {
+        sawActiveOrBufferedTurn = true;
         const orphanTurnId = currentTurnId;
         terminalErroredTurnIds.add(orphanTurnId);
         if (threadId && !skipIfStaleHost('turn/interrupt')) {
@@ -12933,6 +12944,7 @@ assertRouteCurrent();
         currentTurnPlanModeActive = false;
       }
       if (inFlightStarts.size === 0) {
+        if (bufferedOrphanTurnIds.size > 0) sawActiveOrBufferedTurn = true;
         for (const bufferedId of bufferedOrphanTurnIds) {
           terminalErroredTurnIds.add(bufferedId);
           settleBufferedTurnReconcile(bufferedId, false);
@@ -12960,6 +12972,15 @@ assertRouteCurrent();
           bufferedTurnIds: [...bufferedOrphanTurnIds],
           inFlightStarts: inFlightStarts.size,
         });
+      }
+      if (
+        gatePlanTurns
+        && !sawActiveOrBufferedTurn
+        && threadId
+        && !skipIfStaleHost('turn/interrupt')
+        && (opts?.error === undefined || !isDefiniteTurnStartRejection(opts.error))
+      ) {
+        pendingLateStoppedPlanOrphanCount += 1;
       }
     };
 
@@ -14695,6 +14716,7 @@ assertRouteCurrent();
           launchedPermissionMode: mutablePermissionMode,
           ...(turnParams.serviceTier !== undefined ? { serviceTier: turnParams.serviceTier } : {}),
           sendGen: mySendGen,
+          planMode: turnStartsInPlanMode,
           deferredCapacityFailure: null,
           disposeSignalWatch: null,
           retry: async (continueHistory = false) => {
@@ -14838,6 +14860,8 @@ assertRouteCurrent();
         }
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
+        let initialStartReconciledByStoppedGate = false;
+        let hadActivePlanBeforeFinally = false;
         let initialStartTransportGen = transportDisconnectGeneration;
         let initialStartResp: TurnStartResponse | undefined;
         try {
@@ -14864,7 +14888,7 @@ assertRouteCurrent();
           markTurnConfigAccepted();
           const adoptedInterrupt = adoptUnidentifiedDeadTurn(resp, initialStartSeq);
           const cancelledInterrupt = isolateCancelledTurnStart(resp, sendOpts, 'after turn/start');
-          reconcileStoppedPlanStart({
+          initialStartReconciledByStoppedGate ||= reconcileStoppedPlanStart({
             startSeq: initialStartSeq,
             transportGen: initialStartTransportGen,
             resp,
@@ -14962,7 +14986,7 @@ assertRouteCurrent();
               markTurnConfigAccepted();
               const adoptedInterrupt = adoptUnidentifiedDeadTurn(resp, initialStartSeq);
               const cancelledInterrupt = isolateCancelledTurnStart(resp, sendOpts, 'after turn/start retry');
-              reconcileStoppedPlanStart({
+              initialStartReconciledByStoppedGate ||= reconcileStoppedPlanStart({
                 startSeq: initialStartSeq,
                 transportGen: initialStartTransportGen,
                 resp,
@@ -14998,7 +15022,7 @@ assertRouteCurrent();
           if (reviewGeneration === mySendGen) reviewGeneration = undefined;
           if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
-          reconcileStoppedPlanStart({
+          initialStartReconciledByStoppedGate ||= reconcileStoppedPlanStart({
             startSeq: initialStartSeq,
             transportGen: initialStartTransportGen,
             resp: initialStartResp,
@@ -15006,6 +15030,7 @@ assertRouteCurrent();
             reason: 'initial turn/start did not settle',
           });
           if (mySendGen === sendGeneration) {
+            hadActivePlanBeforeFinally = hasActivePlanExecution();
             if (!initialStartSettledOk && turnStartsInPlanMode) {
               endPlanCycleAfterPreStartFailure('turn/start did not settle');
             }
@@ -15031,9 +15056,12 @@ assertRouteCurrent();
           quarantineTurnsAfterStartFailure('original turn/start failed', {
             ownsSession: sendGeneration === mySendGen,
             gatePlanTurnsUntilInterrupted:
-              sendGeneration === mySendGen
+              hadActivePlanBeforeFinally
+              && !initialStartReconciledByStoppedGate
+              && sendGeneration === mySendGen
               && turnStartsInPlanMode
               && initialStartTransportGen === transportDisconnectGeneration,
+            error: finalErr,
           });
           log.error('turn/start failed', { error: String(finalErr) });
           if (initialStartSettledByCancel) {

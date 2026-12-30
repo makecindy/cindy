@@ -39196,6 +39196,315 @@ describe('CodexAgent plan mode', () => {
       await session.close();
     }
   });
+
+  it('tracks late plan orphan after uncancelled overload retry turn/start timeout and leaves Host open if no turn arrives', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['interrupt-resolve', 'interrupt-reject', 'no-turn-arrives'] as const) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        let interruptCalls = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            if (turnStartCount === 2) return retryTurnStart.promise;
+            return { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (method === Method.TurnInterrupt) {
+            interruptCalls += 1;
+            return interruptPending.promise;
+          }
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-uncancelled-retry-timeout-${outcome}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-uncancelled-retry-timeout-${outcome}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+        });
+        handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        retryTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        if (outcome === 'no-turn-arrives') {
+          await vi.advanceTimersByTimeAsync(0);
+          await session.send('ordinary follow-up after timeout with no turn');
+          const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+          expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else {
+          handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+          expect(interruptCalls).toBe(1);
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          if (outcome === 'interrupt-resolve') {
+            interruptPending.resolve({});
+            await Promise.resolve();
+            await Promise.resolve();
+          } else {
+            interruptPending.reject(new Error('interrupt rejected'));
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(handle.getExecutionPlanMode?.()).toBe(true);
+            expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+              expect.objectContaining({ verdict: 'block' }),
+            );
+
+            handlers.turnCompleted?.({
+              threadId: 'start-thread-id',
+              turn: { id: 'turn-2', status: 'interrupted' },
+            });
+            await Promise.resolve();
+          }
+
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        }
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('tracks late plan orphan after uncancelled initial send or HTTP recovery turn/start timeout', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const pathKind of ['initial-send', 'http-recovery'] as const) {
+      const timedOutStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      let interruptCalls = 0;
+      const deps = pathKind === 'http-recovery'
+        ? { ...createDeps(), armCodexHttpRecovery: () => 'http-body-recovery' }
+        : createDeps();
+      const agent = new CodexAgent(deps);
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (pathKind === 'initial-send') {
+            return turnStartCount === 1 ? timedOutStart.promise : { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return timedOutStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-uncancelled-timeout-${pathKind}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-uncancelled-timeout-${pathKind}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: deps.logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      if (pathKind === 'initial-send') {
+        const sendPromise = handle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+        await vi.waitFor(() => {
+          expect(turnStartCalls(host)).toHaveLength(1);
+        });
+        timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await sendPromise;
+      } else {
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed', error: { message: 'HTTP 502 bad gateway' } },
+        });
+        await vi.waitFor(() => {
+          expect(turnStartCalls(host)).toHaveLength(2);
+        });
+        timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await vi.waitFor(() => {
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+        });
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      const lateTurnId = pathKind === 'initial-send' ? 'turn-1' : 'turn-2';
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: lateTurnId } });
+      expect(interruptCalls).toBe(1);
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      interruptPending.reject(new Error('interrupt rejected'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: lateTurnId, status: 'interrupted' },
+      });
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    }
+  });
+
+  it('does not arm late orphan gate on definite server rejection and does not double-count stopped initial timeout', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const rejectAgent = new CodexAgent(createDeps());
+    const rejectHost = installFakeHost(rejectAgent, (method) => {
+      if (method === Method.TurnStart) {
+        return Promise.reject(
+          new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+        );
+      }
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+      return undefined;
+    });
+    const rejectHandle = await rejectAgent.startSession({
+      sessionId: 'session-plan-definite-reject-no-orphan-gate',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const rejectSession = new Session({
+      id: 'session-plan-definite-reject-no-orphan-gate',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle: rejectHandle,
+      capabilities: rejectAgent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const rejectHandlers = rejectHost.getThreadHandlers();
+    if (!rejectHandlers) throw new Error('expected thread handlers');
+
+    await rejectHandle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    expect(rejectHandle.getExecutionPlanMode?.()).toBe(false);
+
+    rejectHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'stray-turn-1' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectHandle.getExecutionPlanMode?.()).toBe(false);
+    expect(await rejectSession.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    await rejectSession.close();
+
+    const stoppedTurnStart = deferred<{ turn: { id: string } }>();
+    const stopAgent = new CodexAgent(createDeps());
+    const stopHost = installFakeHost(stopAgent, (method) => {
+      if (method === Method.TurnStart) return stoppedTurnStart.promise;
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+      return undefined;
+    });
+    const stopHandle = await stopAgent.startSession({
+      sessionId: 'session-plan-stopped-initial-timeout-single-count',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const stopSession = new Session({
+      id: 'session-plan-stopped-initial-timeout-single-count',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle: stopHandle,
+      capabilities: stopAgent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const stopHandlers = stopHost.getThreadHandlers();
+    if (!stopHandlers) throw new Error('expected thread handlers');
+
+    const firstSend = stopHandle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(stopHost)).toHaveLength(1);
+    });
+    stopHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: '',
+      willRetry: false,
+      error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+    });
+    await stopHandle.abort();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(true);
+
+    stoppedTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+    await firstSend;
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+
+    stopHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'late-turn-1' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(true);
+    stopHandlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'late-turn-1', status: 'interrupted' } });
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+
+    stopHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'unrelated-orphan-2' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+    expect(await stopSession.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    await stopSession.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {
