@@ -363,6 +363,16 @@ export type OrcaPeerCollabTxArgs =
       now: number;
     }
   | {
+      action: 'reconcileTombstonedPeerMessages';
+      teamId: string;
+      messageIds?: string[];
+      excludeClientIds?: string[];
+      confirmedQueuedMessageIds?: string[];
+      restoredQueueSessionIds?: string[];
+      excludeRecipientSessionIds?: string[];
+      now: number;
+    }
+  | {
       action: 'reconcilePendingPeerMessage';
       messageId: string;
       coordinatorChecked?: boolean;
@@ -1155,10 +1165,41 @@ export function runOrcaPeerCollabTransaction(
     }
   }
 
+  function hasConfirmedTombstoneReceipt(
+    recipientSessionId: string,
+    clientId: string,
+    strictEvidence = false,
+  ): boolean {
+    try {
+      const rows = db
+        .prepare(
+          `SELECT role FROM messages
+           WHERE session_id = ? AND client_id = ?`,
+        )
+        .all(recipientSessionId, clientId) as Array<{ role?: unknown }>;
+      let sawTombstone = false;
+      for (const row of rows) {
+        if (row.role === 'user') return false;
+        if (row.role === 'message_tombstone') sawTombstone = true;
+      }
+      return sawTombstone;
+    } catch (error) {
+      if (strictEvidence) {
+        throw new RollbackResultError({
+          ok: false,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message: 'Peer cancellation receipt evidence could not be read reliably',
+        });
+      }
+      return false;
+    }
+  }
+
   type DisconnectRowClassification =
     | 'excluded_in_flight'
     | 'confirmed_handoff'
     | 'voidable'
+    | 'confirmed_removed'
     | 'uncertain';
 
   function sortUniqueIds(ids?: readonly string[]): string[] {
@@ -1206,6 +1247,16 @@ export function runOrcaPeerCollabTransaction(
     );
     if (inQueue && !hasActiveUserRow) {
       return 'voidable';
+    }
+    if (!inQueue && !hasActiveUserRow && hasConfirmedTombstoneReceipt(recipientSessionId, rowId, opts.strictEvidence)) {
+      const snapState = inspectSnapshotPendingEntryState(recipientSessionId, rowId);
+      if (opts.restoredQueueSessions?.has(recipientSessionId)) {
+        if (snapState.state !== 'uncertain') {
+          return 'confirmed_removed';
+        }
+      } else if (snapState.state === 'absent') {
+        return 'confirmed_removed';
+      }
     }
     return 'uncertain';
   }
@@ -1274,6 +1325,17 @@ export function runOrcaPeerCollabTransaction(
     if (cls === 'excluded_in_flight') return null;
     if (cls === 'confirmed_handoff') {
       promoteConfirmedHandoffRow(row, opts.now);
+      return null;
+    }
+    if (cls === 'confirmed_removed') {
+      const changeSeq = allocateTeamChangeSeq(String(row.team_id));
+      db.prepare(
+        `UPDATE orca_team_messages
+         SET delivery_status = 'rejected', error_code = 'DELIVERY_REMOVED',
+             error_message = 'Peer message was removed before delivery confirmation',
+             change_seq = ?, updated_at = ?
+         WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
+      ).run(changeSeq, opts.now, rowId);
       return null;
     }
     if (cls === 'voidable') {
@@ -3093,6 +3155,71 @@ export function runOrcaPeerCollabTransaction(
         }
       }
       return { ok: true, messages: promoted };
+    });
+  }
+
+  if (args.action === 'reconcileTombstonedPeerMessages') {
+    return runImmediate(() => {
+      const excluded = new Set(normalizeIdList(args.excludeClientIds));
+      const confirmedQueued = new Set(normalizeIdList(args.confirmedQueuedMessageIds));
+      const restoredQueueSessions =
+        args.restoredQueueSessionIds !== undefined
+          ? new Set(normalizeIdList(args.restoredQueueSessionIds))
+          : undefined;
+      const excludedRecipients = new Set(normalizeIdList(args.excludeRecipientSessionIds));
+      const plainQueuedCache = new Map<string, Set<string>>();
+      let rows: Record<string, unknown>[];
+      if (args.messageIds !== undefined) {
+        const targetIds = normalizeIdList(args.messageIds);
+        if (targetIds.length === 0) {
+          return { ok: true, messages: [] };
+        }
+        const placeholders = targetIds.map(() => '?').join(', ');
+        rows = db
+          .prepare(
+            `SELECT * FROM orca_team_messages
+             WHERE team_id = ? AND channel_kind = 'peer' AND delivery_status IN ('pending', 'queued')
+               AND id IN (${placeholders})
+             ORDER BY created_at ASC, rowid ASC`,
+          )
+          .all(args.teamId, ...targetIds) as Record<string, unknown>[];
+      } else {
+        rows = db
+          .prepare(
+            `SELECT * FROM orca_team_messages
+             WHERE team_id = ? AND channel_kind = 'peer' AND delivery_status IN ('pending', 'queued')
+             ORDER BY created_at ASC, rowid ASC`,
+          )
+          .all(args.teamId) as Record<string, unknown>[];
+      }
+      const reconciled: OrcaTeamMessageRecord[] = [];
+      for (const row of rows) {
+        const msgId = String(row.id);
+        if (excludedRecipients.has(String(row.recipient_session_id))) continue;
+        const cls = classifyDisconnectRow(row, {
+          excluded,
+          confirmedQueued,
+          restoredQueueSessions,
+          plainQueuedCache,
+          strictEvidence: false,
+        });
+        if (cls !== 'confirmed_removed') continue;
+        const changeSeq = allocateTeamChangeSeq(args.teamId);
+        const changed = db
+          .prepare(
+            `UPDATE orca_team_messages
+             SET delivery_status = 'rejected', error_code = 'DELIVERY_REMOVED',
+                 error_message = 'Peer message was removed before delivery confirmation',
+                 change_seq = ?, updated_at = ?
+             WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
+          )
+          .run(changeSeq, args.now, msgId);
+        if (changed.changes > 0) {
+          const updatedRow = selectMessageById.get(msgId) as Record<string, unknown> | undefined;
+          if (updatedRow) reconciled.push(toMessageRecord(updatedRow));
+        }
+      }
+      return { ok: true, messages: reconciled };
     });
   }
 

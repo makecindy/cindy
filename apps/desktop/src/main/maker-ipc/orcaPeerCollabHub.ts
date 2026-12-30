@@ -471,6 +471,11 @@ export interface OrcaPeerCollabHub {
     teamId?: string;
     strict?: boolean;
   }): Promise<{ reconciledTeams: string[]; voidedMessageIds: string[] }>;
+  reconcileDiscardedPeerMessage(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
+    messageIds?: readonly string[];
+  }): Promise<void>;
   reconcileDiscardedReviewNotice(params: {
     sessionId: string;
     item: AgentInputQueuedMessage;
@@ -774,6 +779,11 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       emitMessageRecordsChanged(promoted, promoted);
       return promoted;
     },
+    reconcileTombstonedPeerMessages: async (params) => {
+      const res = await rawDeps.store.reconcileTombstonedPeerMessages(params);
+      if (res.ok) emitMessageRecordsChanged(res.messages, res);
+      return res;
+    },
     reconcilePendingPeerMessage: async (params) => {
       const res = await rawDeps.store.reconcilePendingPeerMessage(params);
       if (
@@ -902,6 +912,15 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       attempts: number;
     }
   >();
+  const pendingPeerDiscardReconciles = new Map<
+    string,
+    {
+      sessionId: string;
+      messageId: string;
+      discardedAt: number;
+      attempts: number;
+    }
+  >();
   const inFlightPeerDispatches = new Set<string>();
   const inFlightPeerSendPromises = new Map<string, Promise<Awaited<ReturnType<OrcaPeerCollabHub['sendPeerMessage']>>>>();
   const inFlightVoidNoticeIds = new Set<string>();
@@ -1018,6 +1037,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     pendingReviewReceiptConfirms.clear();
     pendingUserMessageConfirmations.clear();
     pendingReviewReceiptDiscards.clear();
+    pendingPeerDiscardReconciles.clear();
     pendingReviewEmitTeams.clear();
     deliveredHostNoticeKeys.clear();
     unknownHostNoticeKeys.clear();
@@ -1064,6 +1084,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     for (const entry of pendingReviewReceiptConfirms.values()) consider(entry.attempts);
     for (const entry of pendingUserMessageConfirmations.values()) consider(entry.attempts);
     for (const entry of pendingReviewReceiptDiscards.values()) consider(entry.attempts);
+    for (const entry of pendingPeerDiscardReconciles.values()) consider(entry.attempts);
     for (const attempts of pendingReviewEmitTeams.values()) consider(attempts);
     return minAttempts;
   }
@@ -2045,6 +2066,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
             msg.deliveryStatus === 'queued'
             || msg.deliveryStatus === 'accepted'
             || msg.deliveryStatus === 'delivered'
+            || (msg.deliveryStatus === 'rejected' && msg.errorCode === 'DELIVERY_REMOVED')
           ),
       );
       const results: OrcaPeerPendingReportReview[] = [];
@@ -2074,6 +2096,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         );
         const matchingCorrections: OrcaTeamMessageRecord[] = [];
         for (const corr of validCorrections) {
+          if (corr.deliveryStatus === 'rejected' && !report.references?.reviewNotices?.[corr.id]) {
+            continue;
+          }
           if (ownCovered.has(corr.id) || ownCovered.has(canonicalId(corr.id))) {
             continue;
           }
@@ -2438,12 +2463,29 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     return confirmed;
   }
 
+  function collectLivePendingQueueClientIds(sessionIds: Iterable<string>): string[] {
+    const coordinator = deps.getCoordinator();
+    if (!coordinator) return [];
+    const ids = new Set<string>();
+    for (const sid of sessionIds) {
+      for (const item of coordinator.getQueueControlSnapshot(sid).pendingQueue) {
+        ids.add(item.clientId);
+        if (isOrcaPeerDeliveryItem(item)) ids.add(peerMessageIdOf(item));
+        for (const absorbed of item.mergedDeliveryClientIds ?? []) {
+          if (absorbed) ids.add(absorbed);
+        }
+      }
+    }
+    return [...ids];
+  }
+
   async function flushPendingDeliveryConfirmations(fromBackgroundTimer = false): Promise<void> {
     if (
       pendingUserMessageConfirmations.size === 0
       && pendingDeliveryConfirmations.size === 0
       && pendingReviewReceiptConfirms.size === 0
       && pendingReviewReceiptDiscards.size === 0
+      && pendingPeerDiscardReconciles.size === 0
       && pendingReviewEmitTeams.size === 0
     ) {
       clearBackgroundConvergenceTimer();
@@ -2587,6 +2629,56 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         entry.attempts += 1;
       }
     }
+    const peerDiscardEntries = [...pendingPeerDiscardReconciles.entries()];
+    for (const [discardKey, entry] of peerDiscardEntries) {
+      if (fromBackgroundTimer && !canRunBackgroundConvergence()) return;
+      if (fromBackgroundTimer && entry.attempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) continue;
+      if (pendingDeliveryConfirmations.has(entry.messageId)) {
+        if (pendingPeerDiscardReconciles.get(discardKey) === entry) {
+          pendingPeerDiscardReconciles.delete(discardKey);
+        }
+        continue;
+      }
+      if (inFlightPeerDispatches.has(entry.messageId)) continue;
+      let succeeded = false;
+      try {
+        const targetCtx = await deps.resolveTeamContext(entry.sessionId);
+        if (!targetCtx?.teamId) {
+          succeeded = true;
+          if (pendingPeerDiscardReconciles.get(discardKey) === entry) {
+            pendingPeerDiscardReconciles.delete(discardKey);
+          }
+        } else {
+          const evidence = await collectDisconnectQueueEvidence([entry.sessionId], { isolateSessionErrors: true });
+          if (!evidence.unavailableQueueSessionIds.includes(entry.sessionId)) {
+            const exclude = new Set<string>([
+              ...evidence.excludeMessageIds,
+              ...collectLivePendingQueueClientIds([entry.sessionId]),
+            ]);
+            const res = await deps.store.reconcileTombstonedPeerMessages({
+              teamId: targetCtx.teamId,
+              messageIds: [entry.messageId],
+              ...(exclude.size > 0 ? { excludeClientIds: [...exclude] } : {}),
+              ...(evidence.confirmedQueuedMessageIds.length > 0
+                ? { confirmedQueuedMessageIds: evidence.confirmedQueuedMessageIds }
+                : {}),
+              restoredQueueSessionIds: evidence.restoredQueueSessionIds,
+              now: entry.discardedAt,
+            });
+            if (res.ok) {
+              succeeded = true;
+              if (pendingPeerDiscardReconciles.get(discardKey) === entry) {
+                pendingPeerDiscardReconciles.delete(discardKey);
+              }
+            }
+          }
+        }
+      } catch {
+      }
+      if (!succeeded && fromBackgroundTimer && pendingPeerDiscardReconciles.get(discardKey) === entry) {
+        entry.attempts += 1;
+      }
+    }
     if (confirmedCorrections.length > 0 && checkEnabled() && deps.dispatchHostNotice) {
       for (const corr of confirmedCorrections) {
         if (fromBackgroundTimer && !canRunBackgroundConvergence()) return;
@@ -2684,6 +2776,10 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     const mergedMessageIds = params.item.mergedDeliveryClientIds?.length
       ? [...params.item.mergedDeliveryClientIds]
       : undefined;
+    pendingPeerDiscardReconciles.delete(`${params.sessionId}::${messageId}`);
+    for (const absorbedId of mergedMessageIds ?? []) {
+      pendingPeerDiscardReconciles.delete(`${params.sessionId}::${absorbedId}`);
+    }
     pendingDeliveryConfirmations.set(messageId, {
       messageId,
       ...(mergedMessageIds ? { mergedMessageIds } : {}),
@@ -2801,6 +2897,81 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     if (voidedMessages.length > 0) {
       discardFromCoordinator(params.sessionId, params.item.clientId);
       await emitVoidNoticesOnce(voidedMessages);
+    }
+  }
+
+  async function reconcileDiscardedPeerMessage(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
+    messageIds?: readonly string[];
+  }): Promise<void> {
+    if (checkEnvMode() !== 'on' || !isOrcaPeerDeliveryItem(params.item)) return;
+    const rawIds =
+      params.messageIds !== undefined
+        ? params.messageIds
+        : [
+            peerMessageIdOf(params.item),
+            params.item.clientId,
+            ...(params.item.mergedDeliveryClientIds ?? []),
+          ];
+    const candidateIds = [...new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+      .filter((id) => !pendingDeliveryConfirmations.has(id) && !inFlightPeerDispatches.has(id));
+    if (candidateIds.length === 0) return;
+    const discardedAt = now();
+    const enqueueRetry = (ids: readonly string[]): void => {
+      for (const messageId of ids) {
+        if (pendingDeliveryConfirmations.has(messageId)) continue;
+        pendingPeerDiscardReconciles.set(`${params.sessionId}::${messageId}`, {
+          sessionId: params.sessionId,
+          messageId,
+          discardedAt,
+          attempts: 0,
+        });
+      }
+      scheduleHostBackgroundConvergence();
+    };
+    let teamId: string | undefined;
+    try {
+      teamId = (await deps.resolveTeamContext(params.sessionId))?.teamId;
+    } catch {
+      enqueueRetry(candidateIds);
+      return;
+    }
+    if (!teamId) {
+      for (const messageId of candidateIds) {
+        pendingPeerDiscardReconciles.delete(`${params.sessionId}::${messageId}`);
+      }
+      return;
+    }
+    try {
+      const evidence = await collectDisconnectQueueEvidence([params.sessionId], { isolateSessionErrors: true });
+      if (evidence.unavailableQueueSessionIds.includes(params.sessionId)) {
+        enqueueRetry(candidateIds);
+        return;
+      }
+      const exclude = new Set<string>([
+        ...evidence.excludeMessageIds,
+        ...collectLivePendingQueueClientIds([params.sessionId]),
+      ]);
+      const res = await deps.store.reconcileTombstonedPeerMessages({
+        teamId,
+        messageIds: candidateIds,
+        ...(exclude.size > 0 ? { excludeClientIds: [...exclude] } : {}),
+        ...(evidence.confirmedQueuedMessageIds.length > 0
+          ? { confirmedQueuedMessageIds: evidence.confirmedQueuedMessageIds }
+          : {}),
+        restoredQueueSessionIds: evidence.restoredQueueSessionIds,
+        now: discardedAt,
+      });
+      if (res.ok) {
+        for (const messageId of candidateIds) {
+          pendingPeerDiscardReconciles.delete(`${params.sessionId}::${messageId}`);
+        }
+      } else {
+        enqueueRetry(candidateIds);
+      }
+    } catch {
+      enqueueRetry(candidateIds);
     }
   }
 
@@ -5536,6 +5707,23 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         })
         .catch(() => []);
 
+      const tombEvidence = await collectDisconnectQueueEvidence(sessionIds, { isolateSessionErrors: true });
+      const tombExclude = new Set<string>([...excludeClientIds, ...tombEvidence.excludeMessageIds]);
+      await deps.store
+        .reconcileTombstonedPeerMessages({
+          teamId,
+          ...(tombExclude.size > 0 ? { excludeClientIds: [...tombExclude] } : {}),
+          ...(tombEvidence.confirmedQueuedMessageIds.length > 0
+            ? { confirmedQueuedMessageIds: tombEvidence.confirmedQueuedMessageIds }
+            : {}),
+          restoredQueueSessionIds: tombEvidence.restoredQueueSessionIds,
+          ...(tombEvidence.unavailableQueueSessionIds.length > 0
+            ? { excludeRecipientSessionIds: tombEvidence.unavailableQueueSessionIds }
+            : {}),
+          now: now(),
+        })
+        .catch(() => ({ ok: false as const, errorCode: 'STORAGE_UNAVAILABLE', message: 'unavailable' }));
+
       const voidRes = await flushPendingVoidNotices({ teamId }).catch(() => ({ notifiedMessageIds: [] }));
       notifiedVoidMessageIds.push(...voidRes.notifiedMessageIds);
 
@@ -6576,6 +6764,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     markPeerMessageUncertain,
     reclaimUnconsumedPeerSteer,
     reconcileUndispatchedPeerMessage,
+    reconcileDiscardedPeerMessage,
     reconcileDiscardedReviewNotice,
     flushPendingVoidNotices,
     handleWorkerArchivedOrRemoved,

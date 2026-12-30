@@ -626,12 +626,24 @@ export function createInputQueue(deps) {
       return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
     });
     function sealDiscardedInput(id, item) {
-      if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
+      if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return Promise.resolve([]);
       assertCurrent();
-      const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
-      for (const clientId of clientIds) {
-        void saveCancelledInputDelivery(id, clientId).catch(error => persistenceFailed(id, error));
-      }
+      const clientIds = new Set([
+        item.clientId,
+        ...(item.orcaPeerDelivery?.teamMessageId ? [item.orcaPeerDelivery.teamMessageId] : []),
+        ...(item.mergedDeliveryClientIds ?? []),
+      ]);
+      return Promise.all(
+        [...clientIds].map(clientId =>
+          saveCancelledInputDelivery(id, clientId).then(
+            sealed => (sealed === true ? clientId : null),
+            error => {
+              persistenceFailed(id, error);
+              return null;
+            },
+          ),
+        ),
+      ).then(ids => ids.filter(Boolean));
     }
     let rollover = null;
     const productTurn = createHostProductTurn({ getBoundSession: id => executor.boundSession(id),
@@ -2463,40 +2475,57 @@ export function createInputQueue(deps) {
         const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
+        const entryGeneration = coordinator.getGeneration(id);
+        const entryStopSignal = coordinator.getInputAbortSignal(id, entryGeneration);
         const steerOptions = {
           ...(options?.removeFromQueue === true ? { removeFromQueue: true } : {}),
           ...(options?.touchUserSend === true ? { touchUserSend: true } : {}),
         };
         return command(id, async (state, admission) => {
-          refuseWhileHeld();
-          assertLearnRevisionAvailable(id);
-          assertTaskAcceptsInput(id);
-          if (deps.isWorktreeProvisioningBlocked?.(id)) {
-            throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
-          }
-          assertExpectedClearBoundary(id, expectedClearBoundary);
-          const stored = await deps.readSession(id);
-          if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
-          const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
-          const storedRow = () => coordinator.getQueueControlSnapshot(id).pendingQueue.find(row => row.clientId === item.clientId);
-          const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
-            || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
-          const steersStoredRow = steerOptions.removeFromQueue === true;
           const assertSteerReady = () => {
             assertCurrent();
-            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            if (closing || state.closed || state.admission !== admission
+                || !coordinator.isGenerationCurrent(id, entryGeneration)
+                || entryStopSignal.aborted) {
+              throw new Error('input cancelled before acceptance');
+            }
             refuseWhileHeld();
             assertLearnRevisionAvailable(id);
             assertTaskAcceptsInput(id);
             assertExpectedClearBoundary(id, expectedClearBoundary);
           };
+          assertSteerReady();
+          if (deps.isWorktreeProvisioningBlocked?.(id)) {
+            throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
+          }
+          const steersStoredRow = steerOptions.removeFromQueue === true;
+          const storedRow = () => coordinator.getQueueControlSnapshot(id).pendingQueue.find(row => row.clientId === item.clientId);
+          const entryRow = steersStoredRow ? storedRow() : undefined;
+          const entryRowText = entryRow?.text;
+          const stored = await deps.readSession(id);
+          assertSteerReady();
+          if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
+          const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
+          const missingRowDelivered = async () => {
+            if (coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)) return true;
+            if (deps.readPersistedInputReceipts) {
+              const receipts = await deps.readPersistedInputReceipts(id, [item.clientId]);
+              return receipts?.get(item.clientId) === 'accepted';
+            }
+            return (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
+          };
           if (steersStoredRow) {
             await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+            assertSteerReady();
           }
           const row = steersStoredRow ? storedRow() : undefined;
-          const rowSteerable = () => storedRow() === row && !coordinator.getProjection(id).queueEditLocks.includes(item.clientId);
+          const rowSteerable = () => Boolean(row)
+            && storedRow() === row
+            && (!entryRow || (row === entryRow && row.text === entryRowText))
+            && !coordinator.getProjection(id).queueEditLocks.includes(item.clientId);
           if (steersStoredRow) {
             if (!row) return missingRowDelivered();
+            if (entryRow && (row !== entryRow || row.text !== entryRowText)) return false;
             if (!canSteerStoredRow(row) || !rowSteerable()) return false;
             await coordinatorDeps.assertQueuedOrcaAuthority(id, row);
             await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
@@ -2504,15 +2533,22 @@ export function createInputQueue(deps) {
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
           }
           const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
-          if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
-          const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, row ?? prepared.item);
-          const previous = prepared.ownerId
-            ? attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId) : null;
+          let ownerActivated = false;
+          let previous = null;
           let accepted = false;
           try {
+            assertSteerReady();
+            if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
+            const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, row ?? prepared.item);
+            if (prepared.ownerId) {
+              previous = attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+              ownerActivated = true;
+            }
             await control?.beforeMutation?.();
+            assertSteerReady();
             if (steersStoredRow) {
               await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
+              assertSteerReady();
               if (!rowSteerable()) return storedRow() ? false : await missingRowDelivered();
             }
             checkNew?.();
@@ -2533,7 +2569,7 @@ export function createInputQueue(deps) {
             return accepted;
           } finally {
             if (!accepted && prepared.ownerId) {
-              attachmentOwnership.restoreCurrentOwner(id, item.clientId, previous);
+              if (ownerActivated) attachmentOwnership.restoreCurrentOwner(id, item.clientId, previous);
               await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
             }
           }

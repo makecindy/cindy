@@ -258,6 +258,15 @@ export interface OrcaPeerCollabStore {
     excludeClientIds?: string[];
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
+  reconcileTombstonedPeerMessages(params: {
+    teamId: string;
+    messageIds?: string[];
+    excludeClientIds?: string[];
+    confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
+    excludeRecipientSessionIds?: string[];
+    now?: number;
+  }): Promise<{ ok: true; messages: OrcaTeamMessageRecord[] } | { ok: false; errorCode: string; message: string }>;
   reconcilePendingPeerMessage(params: {
     messageId: string;
     coordinatorChecked?: boolean;
@@ -619,6 +628,35 @@ export function createOrcaPeerCollabStore(
         now: params.now ?? Date.now(),
       });
       return attachTxMaxChangeSeq(res.ok && res.messages ? res.messages : [], res.txMaxChangeSeqByTeam);
+    },
+    reconcileTombstonedPeerMessages: async (params) => {
+      const res = await runTx({
+        action: 'reconcileTombstonedPeerMessages',
+        teamId: params.teamId,
+        ...(params.messageIds !== undefined ? { messageIds: params.messageIds } : {}),
+        ...(params.excludeClientIds?.length ? { excludeClientIds: params.excludeClientIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
+          : {}),
+        ...(params.excludeRecipientSessionIds?.length
+          ? { excludeRecipientSessionIds: params.excludeRecipientSessionIds }
+          : {}),
+        now: params.now ?? Date.now(),
+      });
+      if (!res.ok) {
+        return {
+          ok: false as const,
+          errorCode: res.errorCode ?? 'STORAGE_UNAVAILABLE',
+          message: res.message ?? 'Failed to reconcile tombstoned peer messages',
+        };
+      }
+      return attachTxMaxChangeSeq(
+        { ok: true as const, messages: res.messages ?? [] },
+        res.txMaxChangeSeqByTeam,
+      );
     },
     reconcilePendingPeerMessage: (params) =>
       runTx({

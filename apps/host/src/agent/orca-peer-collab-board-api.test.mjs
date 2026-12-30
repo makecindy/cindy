@@ -2157,3 +2157,705 @@ test('PR 5 Host real createInputQueue + OrcaPeerCollabHub enforces per-message s
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
 });
+
+test('PR 5 Host createInputQueue.steer blocks early stop, cancel, edit, and tombstone replay across command queue, readSession, beforeMutation, explicit resume, reopen, and disabled non-peer controls', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  const tempRoots = [];
+  const closers = [];
+
+  const openEarlyHostEnv = async ({ profileDir, ownerId = 'host-early-owner', readGate = null } = {}) => {
+    const dir = profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-host-early-'));
+    if (!profileDir) tempRoots.push(dir);
+    configureAppDataDir(path.join(dir, 'app-data'));
+    configureHostOwner({ userDataDir: dir, ownerId });
+
+    const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    let opened;
+    try {
+      const layout = hostRuntimeLayout();
+      opened = await openOwnerDatabase({
+        userDataDir: dir,
+        ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath,
+      });
+    } finally {
+      if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+    }
+
+    const ownerDir = path.join(dir, 'owners', ownerId);
+    fs.mkdirSync(ownerDir, { recursive: true });
+    const dbClient = createDbClientForHandle({
+      db: opened.db,
+      drizzle: opened.drizzle,
+      dispose: async () => opened.db.close(),
+    });
+    setCurrentDbClient(dbClient, ownerId);
+    bindOrcaTeamStoreOutput({
+      broadcastSessionPatch: () => {},
+      compactSessionToolResults: async () => {},
+    });
+
+    const maker = createFakeMaker();
+    let orcaRef = null;
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const settingsService = getHostOrcaPeerCollabSettingsService(dir);
+    const inputQueue = createInputQueue({
+      getMaker: () => maker,
+      getOrca: () => orcaRef,
+      isOrcaPeerCollabEnabled: () => settingsService.isEffectiveEnabled(),
+      getOwner: () => getCurrentDbClientSnapshot(),
+      readOwnerStamp: () => ownerStamp,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSession: async (id) => {
+        if (readGate) await readGate(id);
+        const row = opened.db.prepare('SELECT status, working_dir, orca_role, orca_remote_lead FROM sessions WHERE id = ?').get(id);
+        return {
+          id,
+          status: row?.status ?? 'active',
+          agentKind: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          workingDir: row?.working_dir ?? '/tmp/orca-pr5-host-early',
+          providerId: null,
+          permissionMode: 'default',
+          planModeEnabled: false,
+          orcaRole: row?.orca_role ?? null,
+          ...(row?.orca_remote_lead ? { orcaRemoteLead: row.orca_remote_lead } : {}),
+        };
+      },
+      readAuthorizationHistory: async () => [],
+      persistMessage: createHostMessageStore({
+        getOwner: getCurrentDbClientSnapshot,
+        publish: () => {},
+      }),
+      sent: () => {},
+      admitLocalRoute: async () => {},
+      hub: { publish: () => {} },
+      loadQueueSnapshot: (id) => loadAgentInputQueueSnapshotState(id),
+      persistQueueSnapshot: (id, items, stopped, paused) => saveAgentInputQueueSnapshot(id, items, stopped, paused),
+      getPersistedClientIds: getPersistedInputClientIds,
+      readPersistedInputReceipts: readPersistedInputReceiptStates,
+      saveCancelledInputDelivery: async (id, clientId) => {
+        opened.db
+          .prepare(
+            `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+             VALUES (?, ?, ?, 'message_tombstone', 'null', ?, ?)`,
+          )
+          .run(`tomb-${id}-${clientId}`, clientId, id, Date.now(), Date.now());
+        return true;
+      },
+    });
+
+    const orca = createHostOrca({
+      profileDir: dir,
+      ownerDir,
+      current: () => true,
+      getMaker: () => maker,
+      input: inputQueue,
+      selection: {
+        admitLocalRoute: async () => ({}),
+        assertReviewSettingsUnlocked: async () => undefined,
+        pendingSwitches: { get: () => undefined },
+      },
+      modelGroups: { resolveStart: async () => null },
+      assertProviderExecutionSupported: () => undefined,
+      readProviderViews: async () => [],
+      readClaudeApiKey: () => null,
+      admitPluginEngine: async () => undefined,
+      selfDeviceId: () => 'host-early-dev',
+      remoteInvoke: async () => ({ ok: false, errorCode: 'UNSUPPORTED', message: 'unsupported' }),
+      listDevices: async () => [],
+      hasConfirmationChannel: () => false,
+      readOwnerStamp: () => ownerStamp,
+      t: (key) => key,
+      publish: () => {},
+    });
+    orcaRef = orca;
+    await orca.initialize();
+
+    const setBusy = async (sessionId, busy) => {
+      const coord = inputQueue.orcaCoordinator();
+      await coord.ensureQueueRestored(sessionId);
+      let live = maker.getSession(sessionId);
+      if (!live) {
+        live = await maker.createSession({
+          id: sessionId,
+          agentKind: 'claude-code',
+          workingDir: '/tmp/orca-pr5-host-early',
+          model: 'claude-sonnet-4-6',
+          permissionMode: 'default',
+        });
+      }
+      if (busy) {
+        live.running = true;
+        coord.setInteractionLock(sessionId, 'host-early-busy', true);
+      } else {
+        live.running = false;
+        coord.setInteractionLock(sessionId, 'host-early-busy', false);
+        live.emit({ type: 'done' });
+        coord.onTurnEvent(sessionId, 'done');
+      }
+      return live;
+    };
+
+    const close = async () => {
+      await inputQueue.dispose().catch(() => {});
+      await orca.dispose?.().catch(() => {});
+      await dbClient.dispose().catch(() => {});
+    };
+    closers.push(close);
+    return { profileDir: dir, rawDb: opened.db, maker, orca, inputQueue, setBusy, close };
+  };
+
+  try {
+    const runHostEarlyCase = async ({ stage, action, peerCollabEnabled }) => {
+      if (peerCollabEnabled) process.env.CINDY_ORCA_PEER_COLLAB = '1';
+      else delete process.env.CINDY_ORCA_PEER_COLLAB;
+
+      let gateActive = false;
+      let markEntered = () => {};
+      const entered = new Promise((resolve) => {
+        markEntered = resolve;
+      });
+      let releaseGate = () => {};
+      const gate = new Promise((resolve) => {
+        releaseGate = resolve;
+      });
+
+      const env = await openEarlyHostEnv({
+        readGate: async (id) => {
+          if (id === 'hb' && gateActive && stage === 'read-session-pending') {
+            gateActive = false;
+            markEntered();
+            await gate;
+          }
+        },
+      });
+      try {
+        const fast = action === 'stop-keep-fast' || action === 'stop-drop-fast';
+        const keep = action === 'stop-keep-fast' || action === 'stop-keep-delayed';
+        const liveB = await env.setBusy('hb', true);
+        let messageId;
+        if (peerCollabEnabled) {
+          seedTeam(env.rawDb, `tm-he-${stage}-${action}`, `ld-he-${stage}-${action}`, [
+            { workerId: 'wha', sessionId: 'ha', label: 'A' },
+            { workerId: 'whb', sessionId: 'hb', label: 'B' },
+          ]);
+          const link = await env.orca.peerCollabHub.setTeamLinks({
+            teamId: `tm-he-${stage}-${action}`,
+            actor: 'user',
+            changes: [{ memberASessionId: 'ha', memberBSessionId: 'hb', action: 'connect' }],
+          });
+          assert.equal(link.ok, true);
+          const sent = await env.orca.peerCollabHub.sendPeerMessage({
+            senderSessionId: 'ha',
+            recipientSessionId: 'hb',
+            requestId: `he-${stage}-${action}`,
+            body: 'DO_REAL_WORK',
+          });
+          assert.equal(sent.ok, true);
+          messageId = sent.message.id;
+        } else {
+          env.rawDb
+            .prepare(
+              `INSERT OR IGNORE INTO sessions (id, title, status, agent_kind, working_dir, created_at, updated_at)
+               VALUES ('hb', 'Plain Host', 'active', 'claude-code', '/tmp/orca-pr5-host-early', ?, ?)`,
+            )
+            .run(Date.now(), Date.now());
+          messageId = `plain-host-${stage}-${action}`;
+          env.inputQueue.orcaCoordinator().enqueue('hb', {
+            clientId: messageId,
+            text: 'PLAIN_HOST_WORK',
+            persistedContent: 'PLAIN_HOST_WORK',
+            chatMessage: {
+              id: messageId,
+              clientId: messageId,
+              role: 'user',
+              content: 'PLAIN_HOST_WORK',
+              timestamp: Date.now(),
+            },
+            createOpts: {},
+            enqueuedAt: Date.now(),
+          });
+        }
+
+        const observedSteers = [];
+        const observedSends = [];
+        let markSendDelivered = () => {};
+        const sendDelivered = new Promise((resolve) => {
+          markSendDelivered = resolve;
+        });
+        const hostCoord = env.inputQueue.orcaCoordinator();
+        hostCoord.setInteractionLock('hb', 'host-early-busy', false);
+        const origSteer = hostCoord.deps.steerToAgent;
+        const origSend = hostCoord.deps.sendToAgent;
+        const origIsTurnRunning = hostCoord.deps.isTurnRunning;
+        hostCoord.deps.isTurnRunning = (sid) => (sid === 'hb' ? liveB.running : origIsTurnRunning(sid));
+        hostCoord.deps.getTurnSessionIdentity = () => liveB;
+        hostCoord.deps.getTurnGeneration = () => 1;
+        hostCoord.deps.supportsSameTurnSteer = () => true;
+        hostCoord.deps.steerToAgent = async (_sid, msg, opts) => {
+          if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+          observedSteers.push(typeof msg === 'string' ? msg : JSON.stringify(msg));
+        };
+        hostCoord.deps.sendToAgent = async (sid, msg, opts) => {
+          observedSends.push(typeof msg === 'string' ? msg : JSON.stringify(msg));
+          markSendDelivered();
+          return origSend(sid, msg, opts);
+        };
+
+        const queuedItem = hostCoord.getQueueControlSnapshot('hb').pendingQueue.find((q) => q.clientId === messageId);
+        assert.ok(queuedItem);
+
+        let blockingCmd = null;
+        if (stage === 'command-queue-wait') {
+          blockingCmd = env.inputQueue.enqueueDurableWrite('hb', 'hold-queue', async () => {
+            markEntered();
+            await gate;
+          });
+          await entered;
+        }
+
+        gateActive = stage === 'read-session-pending';
+        const control = stage === 'before-mutation-pending'
+          ? {
+              beforeMutation: async () => {
+                markEntered();
+                await gate;
+              },
+            }
+          : undefined;
+        const steerPromise = env.inputQueue.steer(
+          'hb',
+          structuredClone(queuedItem),
+          control,
+          { removeFromQueue: true },
+        );
+
+        if (stage === 'read-session-pending' || stage === 'before-mutation-pending') {
+          await Promise.race([
+            entered,
+            steerPromise.then(
+              (val) => {
+                throw new Error(`missed host early gate ${stage}/${action}: ${String(val)}`);
+              },
+              (err) => {
+                throw new Error(`host steer rejected before gate ${stage}/${action}: ${String(err)}`);
+              },
+            ),
+          ]);
+        }
+
+        let stopPromise = null;
+        if (action === 'cancel') {
+          const cancelled = await env.orca.peerCollabHub.cancelPeerQueuedMessage({
+            callerSessionId: 'ha',
+            targetSessionId: 'hb',
+            messageId,
+          });
+          assert.equal(cancelled.ok, true);
+        } else if (action === 'edit') {
+          const edited = await env.orca.peerCollabHub.editPeerQueuedMessage({
+            callerSessionId: 'ha',
+            targetSessionId: 'hb',
+            messageId,
+            body: 'HOST_UPDATED_V2',
+          });
+          assert.equal(edited.ok, true);
+        } else if (action.startsWith('stop-')) {
+          if (fast) liveB.running = false;
+          stopPromise = env.inputQueue.stop(
+            'hb',
+            keep ? { keepQueue: true, pauseQueue: true } : { keepQueue: false },
+          );
+        }
+
+        releaseGate();
+        const [steerSettled] = await Promise.allSettled([steerPromise, stopPromise, blockingCmd]);
+        await new Promise((r) => setImmediate(r));
+        await awaitAgentInputQueueSnapshotPersistence('hb');
+
+        if (stage === 'no-stop') {
+          assert.equal(steerSettled.status, 'fulfilled');
+          assert.equal(steerSettled.value, true);
+          assert.equal(observedSteers.length, 1);
+          assert.equal(observedSends.length, 0);
+          const dupReplay = await env.inputQueue.steer('hb', structuredClone(queuedItem), undefined, { removeFromQueue: true });
+          assert.equal(dupReplay, true);
+          assert.equal(observedSteers.length, 1);
+          return;
+        }
+
+        assert.equal(observedSteers.length, 0);
+        assert.equal(observedSends.length, 0);
+
+        const projAfter = env.inputQueue.orcaCoordinator().getProjection('hb');
+        if (action === 'stop-keep-fast' || action === 'stop-keep-delayed') {
+          assert.equal(steerSettled.status, 'rejected');
+          assert.match(String(steerSettled.reason), /input cancelled before acceptance/);
+          assert.equal(projAfter.queuePaused, true);
+          assert.deepEqual(projAfter.pendingQueue.map((q) => q.clientId), [messageId]);
+          if (peerCollabEnabled) {
+            const row = env.rawDb.prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?').get(messageId);
+            assert.equal(row.delivery_status, 'queued');
+          }
+          await env.setBusy('hb', false);
+          hostCoord.onExternalTurnSettled('hb');
+          await env.inputQueue.resume('hb');
+          await sendDelivered;
+          assert.equal(observedSends.length, 1);
+          assert.equal(observedSteers.length, 0);
+        } else if (action === 'stop-drop-fast' || action === 'stop-drop-delayed') {
+          assert.equal(steerSettled.status, 'rejected');
+          assert.match(String(steerSettled.reason), /input cancelled before acceptance/);
+          assert.equal(projAfter.queuePaused, false);
+          assert.equal(projAfter.pendingQueue.length, 0);
+          if (peerCollabEnabled) {
+            const receipts = env.rawDb.prepare('SELECT role FROM messages WHERE client_id = ?').all(messageId);
+            assert.deepEqual(receipts.map((r) => r.role), ['message_tombstone']);
+            const replayAfterDrop = await env.inputQueue.steer('hb', structuredClone(queuedItem), undefined, { removeFromQueue: true });
+            assert.equal(replayAfterDrop, false);
+            assert.equal(observedSteers.length, 0);
+            assert.equal(observedSends.length, 0);
+          }
+          await env.close();
+          const reopened = await openEarlyHostEnv({ profileDir: env.profileDir });
+          const reopenedSends = [];
+          const reopenedLive = await reopened.setBusy('hb', false);
+          const origReopenSend = reopenedLive.send.bind(reopenedLive);
+          reopenedLive.send = async (msg, opts) => {
+            reopenedSends.push(msg);
+            return origReopenSend(msg, opts);
+          };
+          await reopened.inputQueue.orcaCoordinator().ensureQueueRestored('hb');
+          if (peerCollabEnabled) await reopened.orca.peerCollabHub.recoverPeerCollabOnStartup();
+          reopened.inputQueue.orcaCoordinator().resumeRestoredQueueForStartup('hb');
+          await new Promise((r) => setImmediate(r));
+          assert.equal(reopenedSends.length, 0);
+        } else if (action === 'cancel') {
+          assert.equal(steerSettled.status, 'fulfilled');
+          assert.equal(steerSettled.value, false);
+          assert.equal(projAfter.pendingQueue.length, 0);
+          const row = env.rawDb.prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?').get(messageId);
+          assert.equal(row.delivery_status, 'cancelled');
+        } else if (action === 'edit') {
+          assert.equal(steerSettled.status, 'fulfilled');
+          assert.equal(steerSettled.value, false);
+          assert.equal(projAfter.pendingQueue.length, 1);
+          assert.equal(projAfter.pendingQueue[0].text.includes('HOST_UPDATED_V2'), true);
+          const row = env.rawDb.prepare('SELECT delivery_status, revision, body FROM orca_team_messages WHERE id = ?').get(messageId);
+          assert.equal(row.delivery_status, 'queued');
+          assert.equal(row.revision, 2);
+          assert.equal(row.body, 'HOST_UPDATED_V2');
+        }
+      } finally {
+        releaseGate();
+      }
+    };
+
+    for (const stage of ['command-queue-wait', 'read-session-pending', 'before-mutation-pending']) {
+      for (const action of ['stop-keep-fast', 'stop-keep-delayed', 'stop-drop-fast', 'stop-drop-delayed']) {
+        await runHostEarlyCase({ stage, action, peerCollabEnabled: true });
+      }
+    }
+    await runHostEarlyCase({ stage: 'read-session-pending', action: 'cancel', peerCollabEnabled: true });
+    await runHostEarlyCase({ stage: 'read-session-pending', action: 'edit', peerCollabEnabled: true });
+    await runHostEarlyCase({ stage: 'no-stop', action: 'none', peerCollabEnabled: true });
+
+    await runHostEarlyCase({ stage: 'read-session-pending', action: 'stop-keep-fast', peerCollabEnabled: false });
+    await runHostEarlyCase({ stage: 'read-session-pending', action: 'stop-drop-delayed', peerCollabEnabled: false });
+    await runHostEarlyCase({ stage: 'no-stop', action: 'none', peerCollabEnabled: false });
+  } finally {
+    for (const close of closers) await close().catch(() => {});
+    for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});
+
+test('PR 5 Host real stop(keepQueue:false) and remove converge tombstoned peer messages on write, restart, and disconnect while keeping preview read-only and protecting paused, handoff-cleared, and empty-queue rows', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-host-tomb-'));
+  const closers = [];
+
+  const openEnv = async () => {
+    const ownerId = 'host-tomb-owner';
+    configureAppDataDir(path.join(tempDir, 'app-data'));
+    configureHostOwner({ userDataDir: tempDir, ownerId });
+    const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    let opened;
+    try {
+      const layout = hostRuntimeLayout();
+      opened = await openOwnerDatabase({
+        userDataDir: tempDir,
+        ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath,
+      });
+    } finally {
+      if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+    }
+    const ownerDir = path.join(tempDir, 'owners', ownerId);
+    fs.mkdirSync(ownerDir, { recursive: true });
+    const dbClient = createDbClientForHandle({
+      db: opened.db,
+      drizzle: opened.drizzle,
+      dispose: async () => opened.db.close(),
+    });
+    setCurrentDbClient(dbClient, ownerId);
+    bindOrcaTeamStoreOutput({
+      broadcastSessionPatch: () => {},
+      compactSessionToolResults: async () => {},
+    });
+    const maker = createFakeMaker();
+    let orcaRef = null;
+    const ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+    const settingsService = getHostOrcaPeerCollabSettingsService(tempDir);
+    const inputQueue = createInputQueue({
+      getMaker: () => maker,
+      getOrca: () => orcaRef,
+      isOrcaPeerCollabEnabled: () => settingsService.isEffectiveEnabled(),
+      getOwner: () => getCurrentDbClientSnapshot(),
+      readOwnerStamp: () => ownerStamp,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSession: async (id) => {
+        const row = opened.db.prepare('SELECT status, working_dir, orca_role FROM sessions WHERE id = ?').get(id);
+        return {
+          id,
+          status: row?.status ?? 'active',
+          agentKind: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          workingDir: row?.working_dir ?? '/tmp/orca-pr5-host-tomb',
+          providerId: null,
+          permissionMode: 'default',
+          planModeEnabled: false,
+          orcaRole: row?.orca_role ?? null,
+        };
+      },
+      readAuthorizationHistory: async () => [],
+      persistMessage: createHostMessageStore({
+        getOwner: getCurrentDbClientSnapshot,
+        publish: () => {},
+      }),
+      sent: () => {},
+      admitLocalRoute: async () => {},
+      hub: { publish: () => {} },
+      loadQueueSnapshot: (id) => loadAgentInputQueueSnapshotState(id),
+      persistQueueSnapshot: (id, items, stopped, paused) => saveAgentInputQueueSnapshot(id, items, stopped, paused),
+      getPersistedClientIds: getPersistedInputClientIds,
+      readPersistedInputReceipts: readPersistedInputReceiptStates,
+    });
+    const orca = createHostOrca({
+      profileDir: tempDir,
+      ownerDir,
+      current: () => true,
+      getMaker: () => maker,
+      input: inputQueue,
+      selection: {
+        admitLocalRoute: async () => ({}),
+        assertReviewSettingsUnlocked: async () => undefined,
+        pendingSwitches: { get: () => undefined },
+      },
+      modelGroups: { resolveStart: async () => null },
+      assertProviderExecutionSupported: () => undefined,
+      readProviderViews: async () => [],
+      readClaudeApiKey: () => null,
+      admitPluginEngine: async () => undefined,
+      selfDeviceId: () => 'host-tomb-dev',
+      remoteInvoke: async () => ({ ok: false, errorCode: 'UNSUPPORTED', message: 'unsupported' }),
+      listDevices: async () => [],
+      hasConfirmationChannel: () => false,
+      readOwnerStamp: () => ownerStamp,
+      t: (key) => key,
+      publish: () => {},
+    });
+    orcaRef = orca;
+    await orca.initialize();
+    const close = async () => {
+      await inputQueue.dispose().catch(() => {});
+      await orca.dispose?.().catch(() => {});
+      await dbClient.dispose().catch(() => {});
+    };
+    closers.push(close);
+    return { rawDb: opened.db, maker, orca, inputQueue, close };
+  };
+
+  try {
+    const e1 = await openEnv();
+    const teamId = 'tm-htomb';
+    const leadId = 'ld-htomb';
+    seedTeam(e1.rawDb, teamId, leadId, [
+      { workerId: 'wht-a', sessionId: 'hta', label: 'A' },
+      { workerId: 'wht-b', sessionId: 'htb', label: 'B' },
+    ]);
+    const conn = await e1.orca.peerCollabHub.setTeamLinks({
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'hta', memberBSessionId: 'htb', action: 'connect' }],
+    });
+    assert.equal(conn.ok, true);
+
+    await e1.inputQueue.orcaCoordinator().ensureQueueRestored('hta');
+    await e1.inputQueue.orcaCoordinator().ensureQueueRestored('htb');
+    const liveB = await e1.maker.createSession({
+      id: 'htb',
+      agentKind: 'claude-code',
+      workingDir: '/tmp/orca-pr5-host-tomb',
+      model: 'claude-sonnet-4-6',
+      permissionMode: 'default',
+    });
+    liveB.running = true;
+    e1.inputQueue.orcaCoordinator().setInteractionLock('htb', 'host-tomb-busy', true);
+
+    const sStop = await e1.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'hta',
+      recipientSessionId: 'htb',
+      requestId: 'htomb-stop-1',
+      messageKind: 'request',
+      expectsReply: true,
+      assignmentId: 'assign-host-1',
+      body: 'HOST_STOP_DROP_MSG',
+    });
+    assert.equal(sStop.ok && sStop.dispatchMode === 'queued', true);
+    const snapBefore = await e1.orca.peerCollabHub.getBoardSnapshot({
+      teamId,
+      callerSessionId: 'hta',
+      callerRole: 'worker',
+    });
+    assert.equal(snapBefore.ok, true);
+
+    await e1.inputQueue.stop('htb', { keepQueue: false });
+    const deadline = Date.now() + 3000;
+    let statusAfterStop = e1.rawDb
+      .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+      .get(sStop.message.id);
+    while (statusAfterStop.delivery_status !== 'rejected' && Date.now() < deadline) {
+      await new Promise((r) => setImmediate(r));
+      statusAfterStop = e1.rawDb
+        .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+        .get(sStop.message.id);
+    }
+    assert.equal(statusAfterStop.delivery_status, 'rejected');
+    assert.equal(statusAfterStop.error_code, 'DELIVERY_REMOVED');
+
+    const deltaA = await e1.orca.peerCollabHub.syncBoardDelta({
+      teamId,
+      callerSessionId: 'hta',
+      callerRole: 'worker',
+      afterSeq: snapBefore.cursor.afterSeq,
+      accountScopeId: snapBefore.cursor.accountScopeId,
+      hostInstanceId: snapBefore.cursor.hostInstanceId,
+      dbInstanceId: snapBefore.cursor.dbInstanceId,
+      syncEpoch: snapBefore.cursor.syncEpoch,
+      teamCreatedAt: snapBefore.cursor.teamCreatedAt,
+      boardEpoch: snapBefore.cursor.boardEpoch,
+    });
+    assert.equal(deltaA.ok && !deltaA.resetRequired, true);
+    const hitA = deltaA.changes.find((m) => m.id === sStop.message.id);
+    assert.equal(hitA?.deliveryStatus, 'rejected');
+    assert.equal(hitA?.errorCode, 'DELIVERY_REMOVED');
+
+    const waitEval = await e1.orca.peerCollabHub.evaluateWorkerTurnPeerState({
+      sessionId: 'hta',
+      finalText: 'done after host stop',
+      status: 'done',
+    });
+    assert.deepEqual(waitEval.waitingLeadAssignmentIds, []);
+
+    liveB.running = true;
+    e1.inputQueue.orcaCoordinator().setInteractionLock('htb', 'host-tomb-busy', true);
+    const sRemove = await e1.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'hta',
+      recipientSessionId: 'htb',
+      requestId: 'htomb-remove-1',
+      body: 'HOST_REMOVE_MSG',
+    });
+    assert.equal(sRemove.ok && sRemove.dispatchMode === 'queued', true);
+    await e1.inputQueue.remove('htb', sRemove.message.id);
+    const removeDeadline = Date.now() + 3000;
+    let statusAfterRemove = e1.rawDb
+      .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+      .get(sRemove.message.id);
+    while (statusAfterRemove.delivery_status !== 'rejected' && Date.now() < removeDeadline) {
+      await new Promise((r) => setImmediate(r));
+      statusAfterRemove = e1.rawDb
+        .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+        .get(sRemove.message.id);
+    }
+    assert.equal(statusAfterRemove.delivery_status, 'rejected');
+    assert.equal(statusAfterRemove.error_code, 'DELIVERY_REMOVED');
+
+    const sPaused = await e1.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'hta',
+      recipientSessionId: 'htb',
+      requestId: 'htomb-paused-1',
+      body: 'HOST_PAUSED_STAYS_QUEUED',
+    });
+    assert.equal(sPaused.ok && sPaused.dispatchMode === 'queued', true);
+    await e1.inputQueue.stop('htb', { keepQueue: true, pauseQueue: true });
+    await awaitAgentInputQueueSnapshotPersistence('htb');
+    const pausedRow = e1.rawDb
+      .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+      .get(sPaused.message.id);
+    assert.equal(pausedRow.delivery_status, 'queued');
+
+    const nowMs = Date.now();
+    e1.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES ('h-gap-tomb', ?, 'hta', 'htb', 'req-h-gap', 'peer', 1, 'request', 0, 'GAP_TOMB', 'queue', 'queued', 1, 80, ?, ?)`,
+      )
+      .run(teamId, nowMs, nowMs);
+    e1.rawDb
+      .prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+         VALUES ('tomb-h-gap', 'h-gap-tomb', 'htb', 'message_tombstone', 'null', ?, ?)`,
+      )
+      .run(nowMs, nowMs);
+    e1.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES ('h-empty-no-tomb', ?, 'hta', 'htb', 'req-h-empty', 'peer', 1, 'request', 0, 'EMPTY_NO_TOMB', 'queue', 'queued', 1, 81, ?, ?)`,
+      )
+      .run(teamId, nowMs, nowMs);
+    await e1.close();
+
+    const e2 = await openEnv();
+    const pvBeforeRecovery = await e2.orca.peerCollabHub.getBoardSnapshot({
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      includeDisconnectPreview: true,
+      disconnectPreviewPairs: [{ memberASessionId: 'hta', memberBSessionId: 'htb' }],
+    });
+    assert.equal(pvBeforeRecovery.ok, true);
+    const pairPv = pvBeforeRecovery.disconnectPreviewByPair?.['hta::htb'];
+    assert.equal(pairPv?.uncertainMessageIds.includes('h-gap-tomb'), false);
+    assert.equal(pairPv?.uncertainMessageIds.includes('h-empty-no-tomb'), true);
+    assert.equal(
+      e2.rawDb.prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?').get('h-gap-tomb').delivery_status,
+      'queued',
+    );
+
+    await e2.orca.peerCollabHub.recoverPeerCollabOnStartup({ teamId });
+    assert.deepEqual(
+      e2.rawDb.prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?').get('h-gap-tomb'),
+      { delivery_status: 'rejected', error_code: 'DELIVERY_REMOVED' },
+    );
+    assert.equal(
+      e2.rawDb.prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?').get('h-empty-no-tomb').delivery_status,
+      'queued',
+    );
+    await e2.close();
+  } finally {
+    for (const close of closers) await close().catch(() => {});
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});

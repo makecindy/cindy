@@ -35,6 +35,7 @@ import {
   loadAgentInputQueueSnapshotState,
   readPersistedInputReceiptStates,
   saveAgentInputQueueSnapshot,
+  saveCancelledInputDelivery,
 } from '../../localDb/agentInputQueueSnapshots.js';
 import {
   createOrcaPeerCollabSettingsService,
@@ -4681,4 +4682,789 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
     await runReverseOrder('removeFirst');
     await runReverseOrder('stopFirst');
   });
+
+  it('blocks queued steer at Desktop IPC entry before coordinator handoff across stop, remove, cancel, edit, duplicate receipt, resume, reopen, and disabled non-peer controls', async () => {
+    const { createInputSteerHarness, createInputStopHarness } = await import('./inputEnqueueHarness.js');
+    const { saveCancelledInputDelivery } = await import('../../localDb/agentInputQueueSnapshots.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+
+    type Stage =
+      | 'first-await-review'
+      | 'read-real'
+      | 'read-pending'
+      | 'hydrate-pending'
+      | 'final-dm-pending'
+      | 'no-stop';
+    type Action =
+      | 'stop-keep-fast'
+      | 'stop-keep-delayed'
+      | 'stop-drop-fast'
+      | 'stop-drop-delayed'
+      | 'remove'
+      | 'cancel'
+      | 'edit'
+      | 'none';
+
+    const runDesktopIpcCase = async (params: {
+      stage: Stage;
+      action: Action;
+      peerCollabEnabled: boolean;
+    }) => {
+      const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+      if (params.peerCollabEnabled) process.env.CINDY_ORCA_PEER_COLLAB = '1';
+      else delete process.env.CINDY_ORCA_PEER_COLLAB;
+
+      const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), `orca-ipc-early-${params.stage}-${params.action}-`));
+      const dbPath = path.join(sharedRoot, 'early.db');
+      const settingsDir = path.join(sharedRoot, 'settings');
+      const h = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'ipc-early-acct' });
+      let hReopen: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+      let releaseGate = () => {};
+      try {
+        const sid = 's-b';
+        const c = h.coordinator;
+        const deps = (c as unknown as {
+          deps: {
+            getTurnSessionIdentity?: (id: string) => unknown;
+            getTurnGeneration?: (id: string) => number;
+            supportsSameTurnSteer?: (id: string) => boolean;
+            abortSession?: (id: string) => Promise<void>;
+            onDiscardedQueuedMessage?: (id: string, item: { clientId: string; orcaPeerDelivery?: unknown }, opts?: { mergedInto?: string; admissionFailed?: boolean }) => void;
+            sendToAgent: (...args: unknown[]) => Promise<unknown>;
+            steerToAgent?: (...args: unknown[]) => Promise<unknown>;
+          };
+        }).deps;
+        const session = { id: sid, sessionInstanceId: 'inst-early' };
+        const fast = params.action === 'stop-keep-fast' || params.action === 'stop-drop-fast';
+        const keep = params.action === 'stop-keep-fast' || params.action === 'stop-keep-delayed';
+        deps.getTurnSessionIdentity = () => session;
+        deps.getTurnGeneration = () => 1;
+        deps.supportsSameTurnSteer = () => true;
+        const abortSession = async (id: string) => {
+          if (fast) h.busySessions.delete(id);
+        };
+        deps.abortSession = abortSession;
+
+        let sealPromise = Promise.resolve();
+        const origDiscard = deps.onDiscardedQueuedMessage;
+        deps.onDiscardedQueuedMessage = (targetSid, discardedItem, opts) => {
+          origDiscard?.(targetSid, discardedItem, opts);
+          if (discardedItem.orcaPeerDelivery && !opts?.mergedInto && !opts?.admissionFailed) {
+            sealPromise = saveCancelledInputDelivery(targetSid, discardedItem.clientId).then(() => undefined);
+          }
+        };
+
+        let markEntered = () => {};
+        const entered = new Promise<void>((resolve) => {
+          markEntered = resolve;
+        });
+        const gate = new Promise<void>((resolve) => {
+          releaseGate = resolve;
+        });
+
+        let botDmCalls = 0;
+        const steerApi = createInputSteerHarness(c, {
+          remote: false,
+          assertReviewExternalInputAllowed: async () => {
+            if (params.stage === 'first-await-review') {
+              markEntered();
+              await gate;
+            }
+          },
+          observeLocalInputClearBoundary: async (id: string) => {
+            const lookup = getSessionRowSnapshot(id);
+            if (params.stage === 'read-real') {
+              markEntered();
+            } else if (params.stage === 'read-pending') {
+              markEntered();
+              await gate;
+            }
+            const snapshot = await lookup;
+            c.observeClearBoundary(id, snapshot?.clearedAt);
+          },
+          hydrateQueuedAgentReferences: async (queuedItem) => {
+            if (params.stage === 'hydrate-pending') {
+              markEntered();
+              await gate;
+            }
+            return queuedItem;
+          },
+          assertBotDmThreadInputAllowed: async () => {
+            botDmCalls += 1;
+            if (params.stage === 'final-dm-pending' && botDmCalls === 2) {
+              markEntered();
+              await gate;
+            }
+          },
+        });
+        const stopApi = createInputStopHarness(
+          { coordinator: c, abortSession },
+          { remote: false, awaitQueuePersistence: (id) => c.awaitLatestSnapshotPersistence(id) },
+        );
+
+        let messageId: string;
+        if (params.peerCollabEnabled) {
+          seedTeam(h.rawDb, 'tm-early', 'ld-early', [
+            { workerId: 'wa', sessionId: 's-a', label: 'A' },
+            { workerId: 'wb', sessionId: sid, label: 'B' },
+          ]);
+          const linked = await h.ipc.setTeamLinks({
+            teamId: 'tm-early',
+            actor: 'user',
+            changes: [{ memberASessionId: 's-a', memberBSessionId: sid, action: 'connect' }],
+          });
+          expect(linked.ok).toBe(true);
+          h.busySessions.add(sid);
+          await c.ensureQueueRestored(sid);
+          const sent = await h.hub.sendPeerMessage({
+            senderSessionId: 's-a',
+            recipientSessionId: sid,
+            requestId: `req-${params.stage}-${params.action}`,
+            body: 'DO_REAL_WORK',
+          });
+          expect(sent.ok).toBe(true);
+          if (!sent.ok) throw new Error('send failed');
+          messageId = sent.message.id;
+        } else {
+          h.rawDb
+            .prepare(
+              `INSERT OR IGNORE INTO sessions (id, title, status, agent_kind, working_dir, created_at, updated_at)
+               VALUES (?, ?, 'active', 'claude-code', '/tmp/orca-disabled', ?, ?)`,
+            )
+            .run(sid, 'Ordinary Session', Date.now(), Date.now());
+          h.busySessions.add(sid);
+          await c.ensureQueueRestored(sid);
+          messageId = `plain-${params.stage}-${params.action}`;
+          c.enqueue(sid, {
+            clientId: messageId,
+            text: 'PLAIN_QUEUED_WORK',
+            persistedContent: 'PLAIN_QUEUED_WORK',
+            model: 'claude-sonnet-4-6',
+            effort: '',
+            permissionMode: 'default',
+            workingDir: '/tmp/orca-disabled',
+            chatMessage: {
+              clientId: messageId,
+              role: 'user',
+              content: 'PLAIN_QUEUED_WORK',
+            },
+            createOpts: {
+              agentKind: 'claude-code',
+              workingDir: '/tmp/orca-disabled',
+              model: 'claude-sonnet-4-6',
+            },
+          });
+        }
+
+        const queuedItem = c.getProjection(sid).pendingQueue.find((q) => q.clientId === messageId);
+        expect(queuedItem).toBeTruthy();
+
+        const observedSteers: string[] = [];
+        const observedSends: string[] = [];
+        const origSend = deps.sendToAgent;
+        const origSteer = deps.steerToAgent;
+        deps.sendToAgent = async (...args: unknown[]) => {
+          observedSends.push(String(args[1]));
+          return origSend(...args);
+        };
+        deps.steerToAgent = async (...args: unknown[]) => {
+          observedSteers.push(String(args[1]));
+          return origSteer ? origSteer(...args) : undefined;
+        };
+
+        const steerPromise = steerApi.steer({}, sid, structuredClone(queuedItem!), { removeFromQueue: true });
+        if (params.stage !== 'no-stop') {
+          await Promise.race([
+            entered,
+            steerPromise.then(() => {
+              throw new Error(`missed early gate for ${params.stage}/${params.action}`);
+            }),
+          ]);
+        }
+
+        if (params.action === 'remove') {
+          c.remove(sid, messageId);
+        } else if (params.action === 'cancel') {
+          const cancelled = await h.hub.cancelPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: sid,
+            messageId,
+          });
+          expect(cancelled.ok).toBe(true);
+        } else if (params.action === 'edit') {
+          const edited = await h.hub.editPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: sid,
+            messageId,
+            body: 'UPDATED_BODY_V2',
+          });
+          expect(edited.ok).toBe(true);
+        } else if (params.action.startsWith('stop-')) {
+          const stopProj = await stopApi(
+            sid,
+            keep ? { keepQueue: true, pauseQueue: true } : { keepQueue: false },
+          );
+          expect(stopProj.queuePaused).toBe(keep);
+        }
+
+        await sealPromise;
+        releaseGate();
+        const steerResult = await steerPromise;
+        await c.awaitLatestSnapshotPersistence(sid);
+        await new Promise((r) => setImmediate(r));
+        await c.awaitLatestSnapshotPersistence(sid);
+
+        if (params.stage === 'no-stop') {
+          expect(steerResult).toBe(true);
+          expect(observedSteers).toHaveLength(1);
+          expect(observedSends).toHaveLength(0);
+          const duplicateResult = await steerApi.steer({}, sid, structuredClone(queuedItem!), { removeFromQueue: true });
+          expect(duplicateResult).toBe(true);
+          expect(observedSteers).toHaveLength(1);
+          expect(observedSends).toHaveLength(0);
+          return;
+        }
+
+        expect(steerResult).toBe(false);
+        expect(observedSteers).toHaveLength(0);
+        expect(observedSends).toHaveLength(0);
+
+        const projAfter = c.getProjection(sid);
+        if (params.action === 'stop-keep-fast' || params.action === 'stop-keep-delayed') {
+          expect(projAfter.queuePaused).toBe(true);
+          expect(projAfter.pendingQueue.map((q) => q.clientId)).toEqual([messageId]);
+          if (params.peerCollabEnabled) {
+            const center = h.rawDb
+              .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+              .get(messageId) as { delivery_status: string };
+            expect(center.delivery_status).toBe('queued');
+          }
+          h.busySessions.delete(sid);
+          c.resume(sid);
+          await vi.waitFor(() => {
+            expect(observedSends.length + observedSteers.length).toBe(1);
+          });
+          expect(observedSends).toHaveLength(1);
+          expect(observedSteers).toHaveLength(0);
+        } else if (params.action === 'stop-drop-fast' || params.action === 'stop-drop-delayed') {
+          expect(projAfter.queuePaused).toBe(false);
+          expect(projAfter.pendingQueue).toHaveLength(0);
+          if (params.peerCollabEnabled) {
+            const receipts = h.rawDb
+              .prepare('SELECT role FROM messages WHERE client_id = ?')
+              .all(messageId) as Array<{ role: string }>;
+            expect(receipts.map((r) => r.role)).toEqual(['message_tombstone']);
+            const center = h.rawDb
+              .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+              .get(messageId) as { delivery_status: string };
+            expect(center.delivery_status).not.toBe('accepted');
+          }
+          await h.dispose(true);
+          hReopen = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'ipc-early-acct' });
+          await hReopen.coordinator.ensureQueueRestored(sid);
+          if (params.peerCollabEnabled) await hReopen.hub.recoverPeerCollabOnStartup();
+          hReopen.coordinator.resumeRestoredQueueForStartup(sid);
+          await hReopen.finishTurn(sid);
+          expect(hReopen.sentTurns.filter((t) => t.clientId === messageId)).toHaveLength(0);
+        } else if (params.action === 'remove' || params.action === 'cancel') {
+          expect(projAfter.pendingQueue).toHaveLength(0);
+          if (params.peerCollabEnabled && params.action === 'cancel') {
+            const center = h.rawDb
+              .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+              .get(messageId) as { delivery_status: string };
+            expect(center.delivery_status).toBe('cancelled');
+          }
+        } else if (params.action === 'edit') {
+          expect(projAfter.pendingQueue).toHaveLength(1);
+          expect(projAfter.pendingQueue[0]?.text).toContain('UPDATED_BODY_V2');
+          const center = h.rawDb
+            .prepare('SELECT delivery_status, revision, body FROM orca_team_messages WHERE id = ?')
+            .get(messageId) as { delivery_status: string; revision: number; body: string };
+          expect(center.delivery_status).toBe('queued');
+          expect(center.revision).toBe(2);
+          expect(center.body).toBe('UPDATED_BODY_V2');
+        }
+      } finally {
+        releaseGate();
+        await hReopen?.dispose(true).catch(() => undefined);
+        await h.dispose(true).catch(() => undefined);
+        fs.rmSync(sharedRoot, { recursive: true, force: true });
+        if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+        else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+      }
+    };
+
+    for (const stage of ['first-await-review', 'read-real', 'read-pending', 'hydrate-pending', 'final-dm-pending'] as const) {
+      for (const action of ['stop-keep-fast', 'stop-keep-delayed', 'stop-drop-fast', 'stop-drop-delayed'] as const) {
+        await runDesktopIpcCase({ stage, action, peerCollabEnabled: true });
+      }
+    }
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'remove', peerCollabEnabled: true });
+    await runDesktopIpcCase({ stage: 'hydrate-pending', action: 'remove', peerCollabEnabled: true });
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'cancel', peerCollabEnabled: true });
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'edit', peerCollabEnabled: true });
+    await runDesktopIpcCase({ stage: 'no-stop', action: 'none', peerCollabEnabled: true });
+
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'stop-keep-fast', peerCollabEnabled: false });
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'stop-drop-delayed', peerCollabEnabled: false });
+    await runDesktopIpcCase({ stage: 'read-pending', action: 'remove', peerCollabEnabled: false });
+    await runDesktopIpcCase({ stage: 'no-stop', action: 'none', peerCollabEnabled: false });
+  }, 30_000);
+
+  it('converges confirmed tombstoned peer messages on write, retry, restart, and disconnect while keeping preview read-only and protecting handoff, uncertain, paused, merged, admission-failed, and empty-queue rows', async () => {
+    const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+    process.env.CINDY_ORCA_PEER_COLLAB = '1';
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-tombstone-conv-'));
+    const dbPath = path.join(root, 'db.sqlite');
+    const settingsDir = path.join(root, 'settings');
+    fs.mkdirSync(settingsDir, { recursive: true });
+    let h1: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+    let h2: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+    let h3: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+    try {
+      h1 = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'tomb-acct' });
+      const teamId = 'tm-tomb';
+      const leadId = 'ld-tomb';
+      seedTeam(h1.rawDb, teamId, leadId, [
+        { workerId: 'wt-a', sessionId: 'st-a', label: 'A' },
+        { workerId: 'wt-b', sessionId: 'st-b', label: 'B' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'st-a', memberBSessionId: 'st-b', action: 'connect' }],
+      });
+
+      const wireDesktopDiscard = (harness: ReturnType<typeof createDesktopBoardApiHarness>, opts?: {
+        skipSeal?: boolean;
+        skipReconcile?: boolean;
+        onSealPromise?: (p: Promise<void>) => void;
+      }) => {
+        const deps = (harness.coordinator as unknown as {
+          deps: {
+            onDiscardedQueuedMessage?: (
+              sid: string,
+              item: { clientId: string; mergedDeliveryClientIds?: string[]; orcaPeerDelivery?: { teamMessageId?: string } },
+              discardOpts?: { mergedInto?: string; admissionFailed?: boolean },
+            ) => void;
+          };
+        }).deps;
+        const origDiscard = deps.onDiscardedQueuedMessage;
+        deps.onDiscardedQueuedMessage = (sid, item, discardOpts) => {
+          origDiscard?.(sid, item, discardOpts);
+          if (!item.orcaPeerDelivery || discardOpts?.mergedInto || discardOpts?.admissionFailed) return;
+          if (opts?.skipSeal) return;
+          const ids = [
+            ...new Set([
+              item.clientId,
+              ...(item.orcaPeerDelivery.teamMessageId ? [item.orcaPeerDelivery.teamMessageId] : []),
+              ...(item.mergedDeliveryClientIds ?? []),
+            ]),
+          ];
+          const p = Promise.all(
+            ids.map((cid) =>
+              saveCancelledInputDelivery(sid, cid).then(
+                (sealed) => (sealed === true ? cid : null),
+                () => null,
+              ),
+            ),
+          ).then(async (sealedList) => {
+            const sealedIds = sealedList.filter((x): x is string => typeof x === 'string' && x.length > 0);
+            if (!opts?.skipReconcile && sealedIds.length > 0) {
+              await harness.hub.reconcileDiscardedPeerMessage({
+                sessionId: sid,
+                item: item as never,
+                messageIds: sealedIds,
+              });
+            }
+          });
+          opts?.onSealPromise?.(p);
+        };
+      };
+
+      const pendingSeals: Promise<void>[] = [];
+      wireDesktopDiscard(h1, { onSealPromise: (p) => pendingSeals.push(p) });
+
+      await h1.coordinator.ensureQueueRestored('st-a');
+      await h1.coordinator.ensureQueueRestored('st-b');
+      h1.busySessions.add('st-b');
+
+      const snapInitA = await h1.hub.getBoardSnapshot({
+        teamId,
+        callerSessionId: 'st-a',
+        callerRole: 'worker',
+        includeLinks: true,
+      });
+      expect(snapInitA.ok).toBe(true);
+      if (!snapInitA.ok) throw new Error('expected init snap A');
+
+      const qStop = await h1.hub.sendPeerMessage({
+        senderSessionId: 'st-a',
+        recipientSessionId: 'st-b',
+        requestId: 'tomb-stop-1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'assign-real-1',
+        body: 'QUESTION_DROPPED_BY_STOP',
+      });
+      expect(qStop.ok && qStop.dispatchMode === 'queued').toBe(true);
+      if (!qStop.ok) throw new Error('expected qStop');
+      const mStopId = qStop.message.id;
+
+      const snapBeforeStopA = await h1.hub.getBoardSnapshot({
+        teamId,
+        callerSessionId: 'st-a',
+        callerRole: 'worker',
+        includeLinks: true,
+      });
+      const snapBeforeStopB = await h1.hub.getBoardSnapshot({
+        teamId,
+        callerSessionId: 'st-b',
+        callerRole: 'worker',
+        includeLinks: true,
+      });
+      if (!snapBeforeStopA.ok || !snapBeforeStopB.ok) throw new Error('expected snaps');
+      const seqBeforeStop = snapBeforeStopA.cursor.afterSeq;
+
+      const waitWhileQueued = await h1.hub.evaluateWorkerTurnPeerState({
+        sessionId: 'st-a',
+        finalText: 'waiting on B',
+        status: 'done',
+      });
+      expect(waitWhileQueued.waitingLeadAssignmentIds).toEqual(['assign-real-1']);
+
+      h1.coordinator.stop('st-b', { keepQueue: false });
+      await Promise.all(pendingSeals.splice(0));
+      await awaitAgentInputQueueSnapshotPersistence('st-b');
+
+      const dbRowAfterStop = h1.rawDb
+        .prepare('SELECT delivery_status, error_code, change_seq FROM orca_team_messages WHERE id = ?')
+        .get(mStopId) as { delivery_status: string; error_code: string | null; change_seq: number };
+      expect(dbRowAfterStop.delivery_status).toBe('rejected');
+      expect(dbRowAfterStop.error_code).toBe('DELIVERY_REMOVED');
+      expect(dbRowAfterStop.change_seq).toBeGreaterThan(seqBeforeStop);
+
+      const deltaA = await h1.hub.syncBoardDelta({
+        teamId,
+        callerSessionId: 'st-a',
+        callerRole: 'worker',
+        afterSeq: seqBeforeStop,
+        accountScopeId: snapBeforeStopA.cursor.accountScopeId,
+        hostInstanceId: snapBeforeStopA.cursor.hostInstanceId,
+        dbInstanceId: snapBeforeStopA.cursor.dbInstanceId,
+        syncEpoch: snapBeforeStopA.cursor.syncEpoch,
+        teamCreatedAt: snapBeforeStopA.cursor.teamCreatedAt,
+        boardEpoch: snapBeforeStopA.cursor.boardEpoch,
+      });
+      const deltaB = await h1.hub.syncBoardDelta({
+        teamId,
+        callerSessionId: 'st-b',
+        callerRole: 'worker',
+        afterSeq: snapBeforeStopB.cursor.afterSeq,
+        accountScopeId: snapBeforeStopB.cursor.accountScopeId,
+        hostInstanceId: snapBeforeStopB.cursor.hostInstanceId,
+        dbInstanceId: snapBeforeStopB.cursor.dbInstanceId,
+        syncEpoch: snapBeforeStopB.cursor.syncEpoch,
+        teamCreatedAt: snapBeforeStopB.cursor.teamCreatedAt,
+        boardEpoch: snapBeforeStopB.cursor.boardEpoch,
+      });
+      expect(deltaA.ok && !deltaA.resetRequired).toBe(true);
+      expect(deltaB.ok && !deltaB.resetRequired).toBe(true);
+      if (deltaA.ok && !deltaA.resetRequired) {
+        const hit = deltaA.changes.find((m) => m.id === mStopId);
+        expect(hit?.deliveryStatus).toBe('rejected');
+        expect(hit?.errorCode).toBe('DELIVERY_REMOVED');
+      }
+      if (deltaB.ok && !deltaB.resetRequired) {
+        const hit = deltaB.changes.find((m) => m.id === mStopId);
+        expect(hit?.deliveryStatus).toBe('rejected');
+        expect(hit?.errorCode).toBe('DELIVERY_REMOVED');
+      }
+
+      const waitAfterStop = await h1.hub.evaluateWorkerTurnPeerState({
+        sessionId: 'st-a',
+        finalText: 're-evaluate after B stop',
+        status: 'done',
+      });
+      expect(waitAfterStop.waitingLeadAssignmentIds).toEqual([]);
+      expect(waitAfterStop.uncertainLeadAssignmentIds).toEqual([]);
+
+      const qCancelControl = await h1.hub.sendPeerMessage({
+        senderSessionId: 'st-a',
+        recipientSessionId: 'st-b',
+        requestId: 'tomb-cancel-ctrl',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: 'assign-real-ctrl',
+        body: 'QUESTION_CANCEL_CTRL',
+      });
+      expect(qCancelControl.ok && qCancelControl.dispatchMode === 'queued').toBe(true);
+      if (!qCancelControl.ok) throw new Error('expected qCancelControl');
+      const waitCtrlBefore = await h1.hub.evaluateWorkerTurnPeerState({
+        sessionId: 'st-a',
+        finalText: 'waiting ctrl',
+        status: 'done',
+      });
+      expect(waitCtrlBefore.waitingLeadAssignmentIds).toEqual(['assign-real-ctrl']);
+      const cancelRes = await h1.hub.cancelPeerQueuedMessage({
+        callerSessionId: 'st-a',
+        targetSessionId: 'st-b',
+        messageId: qCancelControl.message.id,
+      });
+      expect(cancelRes.ok).toBe(true);
+      const waitCtrlAfter = await h1.hub.evaluateWorkerTurnPeerState({
+        sessionId: 'st-a',
+        finalText: 'follow-up after cancel',
+        status: 'done',
+      });
+      expect(waitCtrlAfter.waitingLeadAssignmentIds).toEqual([]);
+
+      const qRemove = await h1.hub.sendPeerMessage({
+        senderSessionId: 'st-a',
+        recipientSessionId: 'st-b',
+        requestId: 'tomb-remove-1',
+        messageKind: 'request',
+        expectsReply: false,
+        body: 'DROPPED_BY_REMOVE',
+      });
+      expect(qRemove.ok && qRemove.dispatchMode === 'queued').toBe(true);
+      if (!qRemove.ok) throw new Error('expected qRemove');
+      h1.coordinator.remove('st-b', qRemove.message.id);
+      await Promise.all(pendingSeals.splice(0));
+      await awaitAgentInputQueueSnapshotPersistence('st-b');
+      const rowAfterRemove = h1.rawDb
+        .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+        .get(qRemove.message.id) as { delivery_status: string; error_code: string | null };
+      expect(rowAfterRemove.delivery_status).toBe('rejected');
+      expect(rowAfterRemove.error_code).toBe('DELIVERY_REMOVED');
+
+      const qPaused = await h1.hub.sendPeerMessage({
+        senderSessionId: 'st-a',
+        recipientSessionId: 'st-b',
+        requestId: 'tomb-paused-1',
+        body: 'STAYS_PAUSED_NOT_REMOVED',
+      });
+      expect(qPaused.ok && qPaused.dispatchMode === 'queued').toBe(true);
+      if (!qPaused.ok) throw new Error('expected qPaused');
+      h1.coordinator.stop('st-b', { keepQueue: true, pauseQueue: true });
+      await Promise.all(pendingSeals.splice(0));
+      await awaitAgentInputQueueSnapshotPersistence('st-b');
+      const rowPaused = h1.rawDb
+        .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+        .get(qPaused.message.id) as { delivery_status: string };
+      expect(rowPaused.delivery_status).toBe('queued');
+      h1.coordinator.remove('st-b', qPaused.message.id);
+      await Promise.all(pendingSeals.splice(0));
+
+      const qCenterFail = await h1.hub.sendPeerMessage({
+        senderSessionId: 'st-a',
+        recipientSessionId: 'st-b',
+        requestId: 'tomb-center-fail-1',
+        body: 'CENTER_WRITE_FAIL_THEN_RETRY',
+      });
+      expect(qCenterFail.ok && qCenterFail.dispatchMode === 'queued').toBe(true);
+      if (!qCenterFail.ok) throw new Error('expected qCenterFail');
+      const origReconcile = h1.store.reconcileTombstonedPeerMessages.bind(h1.store);
+      let failOnce = true;
+      h1.store.reconcileTombstonedPeerMessages = async (p) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('simulated transient center failure');
+        }
+        return origReconcile(p);
+      };
+      h1.coordinator.remove('st-b', qCenterFail.message.id);
+      await Promise.all(pendingSeals.splice(0));
+      await awaitAgentInputQueueSnapshotPersistence('st-b');
+      const rowWhileCenterFailed = h1.rawDb
+        .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+        .get(qCenterFail.message.id) as { delivery_status: string };
+      expect(rowWhileCenterFailed.delivery_status).toBe('queued');
+
+      const previewBeforeRetry = await h1.hub.getBoardSnapshot({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 'st-a', memberBSessionId: 'st-b' }],
+      });
+      expect(previewBeforeRetry.ok).toBe(true);
+      if (previewBeforeRetry.ok) {
+        const pairPreview = previewBeforeRetry.disconnectPreviewByPair?.['st-a::st-b'];
+        expect(pairPreview?.voidableMessageIds).toEqual([]);
+        expect(pairPreview?.uncertainMessageIds).toEqual([]);
+      }
+      const rowStillUntouchedByPreview = h1.rawDb
+        .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+        .get(qCenterFail.message.id) as { delivery_status: string };
+      expect(rowStillUntouchedByPreview.delivery_status).toBe('queued');
+
+      await h1.hub.evaluateWorkerTurnPeerState({
+        sessionId: 'st-a',
+        finalText: 'flush pending discard retry',
+        status: 'done',
+      });
+      const rowAfterRetry = h1.rawDb
+        .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+        .get(qCenterFail.message.id) as { delivery_status: string; error_code: string | null };
+      expect(rowAfterRetry.delivery_status).toBe('rejected');
+      expect(rowAfterRetry.error_code).toBe('DELIVERY_REMOVED');
+
+      const nowMs = Date.now();
+      const insertRow = (id: string, status: string, req: string) => {
+        h1!.rawDb
+          .prepare(
+            `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+             VALUES (?, ?, 'st-a', 'st-b', ?, 'peer', 1, 'request', 0, ?, 'queue', ?, 1, 99, ?, ?)`,
+          )
+          .run(id, teamId, req, id, status, nowMs, nowMs);
+      };
+
+      insertRow('m-prot-handoff-clear', 'queued', 'req-prot-hc');
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+           VALUES ('msg-hc', 'm-prot-handoff-clear', 'st-b', 'user', 'ok', '{"peerHandoffConfirmed":1}', ?)`,
+        )
+        .run(nowMs - 5000);
+      h1.rawDb.prepare(`UPDATE sessions SET cleared_at = ? WHERE id = 'st-b'`).run(nowMs - 1000);
+
+      insertRow('m-prot-preparing-clear', 'queued', 'req-prot-pc');
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('msg-pc', 'm-prot-preparing-clear', 'st-b', 'user', 'preparing', ?)`,
+        )
+        .run(nowMs - 5000);
+
+      insertRow('m-prot-empty-no-tomb', 'queued', 'req-prot-empty');
+
+      insertRow('m-prot-merged-child', 'queued', 'req-prot-mc');
+      insertRow('m-prot-merged-parent', 'queued', 'req-prot-mp');
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+           VALUES ('tomb-mc', 'm-prot-merged-child', 'st-b', 'message_tombstone', 'null', ?, ?)`,
+        )
+        .run(nowMs, nowMs);
+      const tsIso = new Date(nowMs).toISOString();
+      h1.coordinator.enqueue('st-b', {
+        clientId: 'm-prot-merged-parent',
+        text: 'MERGED_SURVIVOR',
+        persistedContent: 'MERGED_SURVIVOR',
+        model: 'claude-sonnet-4-6',
+        effort: '',
+        permissionMode: 'default',
+        workingDir: '/tmp',
+        chatMessage: { clientId: 'm-prot-merged-parent', role: 'user', content: 'MERGED_SURVIVOR' },
+        mergedDeliveryClientIds: ['m-prot-merged-child'],
+        origin: { kind: 'orca', senderSessionId: 'st-a', senderLabel: 'A', displayText: 'MERGED_SURVIVOR' },
+        orcaPeerDelivery: { peerRole: 'peer', teamMessageId: 'm-prot-merged-parent', linkEpoch: 1 },
+        createOpts: { agentKind: 'claude-code', workingDir: '/tmp', model: 'claude-sonnet-4-6' },
+      });
+
+      insertRow('m-crash-gap-restart', 'queued', 'req-gap-rst');
+      h1.rawDb
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+           VALUES ('tomb-gap-rst', 'm-crash-gap-restart', 'st-b', 'message_tombstone', 'null', ?, ?)`,
+        )
+        .run(nowMs, nowMs);
+
+      await awaitAgentInputQueueSnapshotPersistence('st-b');
+      await h1.dispose(true);
+      h1 = null;
+
+      h2 = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'tomb-acct' });
+      const recRes = await h2.hub.recoverPeerCollabOnStartup({ teamId });
+      expect(recRes.enabled).toBe(true);
+
+      const statusOf = (id: string) =>
+        (h2!.rawDb.prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?').get(id) as {
+          delivery_status: string;
+          error_code: string | null;
+        });
+
+      expect(statusOf('m-crash-gap-restart')).toEqual({ delivery_status: 'rejected', error_code: 'DELIVERY_REMOVED' });
+      expect(statusOf('m-prot-handoff-clear').delivery_status).toBe('accepted');
+      expect(statusOf('m-prot-preparing-clear').delivery_status).toBe('queued');
+      expect(statusOf('m-prot-empty-no-tomb').delivery_status).toBe('queued');
+      const mergedChildRow = h2.rawDb
+        .prepare('SELECT delivery_status, merged_into_message_id FROM orca_team_messages WHERE id = ?')
+        .get('m-prot-merged-child') as { delivery_status: string; merged_into_message_id: string | null };
+      expect(mergedChildRow).toEqual({
+        delivery_status: 'merged',
+        merged_into_message_id: 'm-prot-merged-parent',
+      });
+      expect(statusOf('m-prot-merged-parent').delivery_status).toBe('queued');
+
+      const snapPreviewAfter = await h2.hub.getBoardSnapshot({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 'st-a', memberBSessionId: 'st-b' }],
+      });
+      expect(snapPreviewAfter.ok).toBe(true);
+      if (snapPreviewAfter.ok) {
+        const pv = snapPreviewAfter.disconnectPreviewByPair?.['st-a::st-b'];
+        expect(pv?.uncertainMessageIds).toContain('m-prot-empty-no-tomb');
+        expect(pv?.uncertainMessageIds).toContain('m-prot-preparing-clear');
+        expect(pv?.uncertainMessageIds).not.toContain('m-crash-gap-restart');
+        expect(pv?.uncertainMessageIds).not.toContain('m-prot-merged-child');
+        expect(pv?.voidableMessageIds).toContain('m-prot-merged-parent');
+      }
+
+      insertRowDirect(h2.rawDb, teamId, 'm-gap-direct-disconnect', nowMs);
+      h2.rawDb
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+           VALUES ('tomb-gap-disc', 'm-gap-direct-disconnect', 'st-b', 'message_tombstone', 'null', ?, ?)`,
+        )
+        .run(nowMs, nowMs);
+      const turnsBeforeDisc = h2.sentTurns.length;
+      const discRes = await h2.hub.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'st-a', memberBSessionId: 'st-b', action: 'disconnect' }],
+      });
+      expect(discRes.ok).toBe(true);
+      expect(statusOf('m-gap-direct-disconnect')).toEqual({
+        delivery_status: 'rejected',
+        error_code: 'DELIVERY_REMOVED',
+      });
+      const voidNoticesAfterDisc = [
+        ...h2.sentTurns.slice(turnsBeforeDisc).map((t) => t.clientId),
+        ...h2.coordinator.getProjection('st-a').pendingQueue.map((q) => q.clientId),
+      ].filter((cid) => cid.includes('m-gap-direct-disconnect') || cid.includes(mStopId));
+      expect(voidNoticesAfterDisc).toHaveLength(0);
+      await h2.dispose(true);
+      h2 = null;
+
+      h3 = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'tomb-acct' });
+      const reopenRow = h3.rawDb
+        .prepare('SELECT delivery_status, error_code FROM orca_team_messages WHERE id = ?')
+        .get('m-gap-direct-disconnect') as { delivery_status: string; error_code: string | null };
+      expect(reopenRow).toEqual({ delivery_status: 'rejected', error_code: 'DELIVERY_REMOVED' });
+    } finally {
+      await h1?.dispose(true).catch(() => undefined);
+      await h2?.dispose(true).catch(() => undefined);
+      await h3?.dispose(true).catch(() => undefined);
+      fs.rmSync(root, { recursive: true, force: true });
+      if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+      else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+    }
+  });
 });
+
+function insertRowDirect(
+  db: import('better-sqlite3').Database,
+  teamId: string,
+  id: string,
+  nowMs: number,
+): void {
+  db.prepare(
+    `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+     VALUES (?, ?, 'st-a', 'st-b', ?, 'peer', 1, 'request', 0, ?, 'queue', 'queued', 1, 100, ?, ?)`,
+  ).run(id, teamId, `req-${id}`, id, nowMs, nowMs);
+}

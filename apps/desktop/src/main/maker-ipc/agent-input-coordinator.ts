@@ -4265,7 +4265,7 @@ export class AgentInputCoordinator {
       ? entryState?.pendingQueue.find((queued) => queued.clientId === item.clientId)
       : undefined;
     if (opts?.removeFromQueue === true) {
-      if (!storedQueueItem && isOrcaPeerDeliveryItem(item)) {
+      if (!storedQueueItem && (isOrcaPeerDeliveryItem(item) || Boolean(item.orcaPeerDelivery))) {
         return { ...observation, accepted: false };
       }
       if (

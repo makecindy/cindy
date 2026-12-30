@@ -27562,10 +27562,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? { senderSessionId: item.origin.senderSessionId, expiresAtMs: item.expiresAtMs } : undefined;
       const sealPeer = Boolean(item.orcaPeerDelivery) && !opts?.mergedInto && !opts?.admissionFailed;
       if (sealPeer || ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
-        const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
-        for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId, expiry).catch((error) => {
-          log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
-        });
+        const clientIds = new Set([
+          item.clientId,
+          ...(item.orcaPeerDelivery?.teamMessageId ? [item.orcaPeerDelivery.teamMessageId] : []),
+          ...(item.mergedDeliveryClientIds ?? []),
+        ]);
+        const sealPromises = [...clientIds].map((clientId) =>
+          saveCancelledInputDelivery(sessionId, clientId, expiry).then(
+            (sealed) => (sealed === true ? clientId : null),
+            (error) => {
+              log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
+              return null;
+            },
+          ),
+        );
+        if (sealPeer && typeof orcaPeerCollabHubForEvents !== 'undefined' && orcaPeerCollabHubForEvents) {
+          const hub = orcaPeerCollabHubForEvents;
+          void Promise.all(sealPromises)
+            .then((results) => {
+              const sealedIds = results.filter((id): id is string => typeof id === 'string' && id.length > 0);
+              if (sealedIds.length > 0) {
+                return hub.reconcileDiscardedPeerMessage({ sessionId, item, messageIds: sealedIds });
+              }
+            })
+            .catch(() => undefined);
+        }
       }
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'discarded');
@@ -28753,27 +28774,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_STEER,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
-      await assertReviewExternalInputAllowed(sid);
-      const deviceLinkInvoke = isDeviceLinkInvoke();
-      if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
-      await assertBotDmThreadInputAllowed(sid, inputOwner);
-      const steerOpts =
-        opts && typeof opts === 'object'
-          ? (opts as {
-              removeFromQueue?: boolean;
-              touchUserSend?: boolean;
-            } & AgentInputClearBoundaryOpts)
-          : undefined;
-      const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item, {
-        allowMissingTrustedContexts: deviceLinkInvoke && steerOpts?.removeFromQueue === true,
-      }));
-      assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-      const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
-      if (!deviceLinkInvoke) await observeLocalInputClearBoundary(sid);
       const inputGeneration = inputCoordinator.getGeneration(sid);
+      const inputStopAbortSignal = inputCoordinator.getInputAbortSignal(sid, inputGeneration);
       const isCurrentInputGeneration = () =>
         inputCoordinator.isGenerationCurrent(sid, inputGeneration);
+      const isInputOwnerCurrent = () => inputOwner === getCurrentDbClientSnapshot();
       const assertCurrentInputGeneration = () => {
         if (isCurrentInputGeneration()) return;
         throwIpcError(
@@ -28781,6 +28787,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded',
         );
       };
+      const assertCurrentInputOwner = () => {
+        if (isInputOwnerCurrent()) return;
+        throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+      };
+      const steerOpts =
+        opts && typeof opts === 'object'
+          ? (opts as {
+              removeFromQueue?: boolean;
+              touchUserSend?: boolean;
+            } & AgentInputClearBoundaryOpts)
+          : undefined;
+      const steersStoredQueueRequest = steerOpts?.removeFromQueue === true;
+      const initialRawClientId =
+        item && typeof item === 'object' && typeof (item as { clientId?: unknown }).clientId === 'string'
+          ? (item as { clientId: string }).clientId
+          : null;
+      const findPendingQueueRow = (clientId: string) =>
+        inputCoordinator
+          .getQueueControlSnapshot(sid)
+          .pendingQueue.find((queued) => queued.clientId === clientId);
+      const queueRestoredAtEntry = inputCoordinator.isQueueRestored(sid);
+      const initialStoredRow =
+        steersStoredQueueRequest && initialRawClientId && queueRestoredAtEntry
+          ? findPendingQueueRow(initialRawClientId)
+          : undefined;
+      await assertReviewExternalInputAllowed(sid);
+      const deviceLinkInvoke = isDeviceLinkInvoke();
+      if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      await assertBotDmThreadInputAllowed(sid, inputOwner);
+      const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item, {
+        allowMissingTrustedContexts: deviceLinkInvoke && steersStoredQueueRequest,
+      }));
+      assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+      const clearBoundaryPrecondition = readRemoteInputClearBoundaryPrecondition(opts);
+      if (!deviceLinkInvoke) await observeLocalInputClearBoundary(sid);
       let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : undefined;
       if (deviceLinkInvoke) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
@@ -28788,6 +28829,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
       }
       assertCurrentInputGeneration();
+      assertCurrentInputOwner();
       const restoreQueue = inputCoordinator.ensureQueueRestored(sid);
       if (deviceLinkInvoke) {
         await restoreQueue.catch(() => {
@@ -28804,10 +28846,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
       }
       assertCurrentInputGeneration();
+      assertCurrentInputOwner();
+      if (inputStopAbortSignal.aborted) {
+        return false;
+      }
       const isKnownSteerDuplicate = (): boolean => {
         const projection = inputCoordinator.getProjection(sid);
         const steeringStoredQueueItem =
-          steerOpts?.removeFromQueue === true &&
+          steersStoredQueueRequest &&
           projection.pendingQueue.some((queued) => queued.clientId === parsed.clientId);
         return (
           projection.steeringQueueClientIds.includes(parsed.clientId) ||
@@ -28821,15 +28867,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inputSessionRow = await getInputSessionRow(sid);
         inputCoordinator.observeClearBoundary(sid, inputSessionRow.clearedAt);
         assertCurrentInputGeneration();
+        assertCurrentInputOwner();
         assertRemoteInputClearNotInFlight(sid, true);
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
         return true;
       }
+      assertCurrentInputGeneration();
+      assertCurrentInputOwner();
+      if (inputStopAbortSignal.aborted) {
+        return false;
+      }
       if (isKnownSteerDuplicate()) return true;
-      const steeringStoredQueueItem =
-        steerOpts?.removeFromQueue === true &&
-        inputCoordinator.hasPendingQueueItem(sid, parsed.clientId);
-      const userInput = !steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind);
+      const expectedStoredRow = steersStoredQueueRequest
+        ? (queueRestoredAtEntry ? initialStoredRow : findPendingQueueRow(parsed.clientId))
+        : undefined;
+      const expectedStoredText = expectedStoredRow?.text;
+      const isStoredRowStillValid = (): boolean => {
+        if (!steersStoredQueueRequest) return true;
+        if (inputStopAbortSignal.aborted || !expectedStoredRow) return false;
+        const current = findPendingQueueRow(parsed.clientId);
+        if (!current || current !== expectedStoredRow || current.text !== expectedStoredText) return false;
+        if (inputCoordinator.getProjection(sid).queueEditLocks.includes(parsed.clientId)) return false;
+        return true;
+      };
+      if (steersStoredQueueRequest && !isStoredRowStillValid()) {
+        return false;
+      }
+      const steeringStoredQueueItem = steersStoredQueueRequest && expectedStoredRow !== undefined;
+      const userInput = !steersStoredQueueRequest && !isAutomaticInputOriginKind(parsed.origin?.kind);
       const checkImage = !deviceLinkInvoke && !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
             typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
@@ -28838,6 +28903,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (checkImage) {
           await assertLocalCodexImageInput(sid, parsed.createOpts);
           assertCurrentInputGeneration();
+          assertCurrentInputOwner();
+          if (inputStopAbortSignal.aborted) return false;
         }
         if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId, opts);
         if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
@@ -28887,6 +28954,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         const queuedWithAttachments = materialized.item as AgentInputQueuedMessage;
         assertCurrentInputGeneration();
+        assertCurrentInputOwner();
+        if (inputStopAbortSignal.aborted || (steersStoredQueueRequest && !isStoredRowStillValid())) {
+          await materialized.cleanupBeforeAcceptance?.();
+          if (attachmentOwnerId) {
+            await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
+          }
+          return !inputStopAbortSignal.aborted && isKnownSteerDuplicate();
+        }
         const queued = stampTurnUiLanguage(
           stampTrustedDeviceLinkQueuedOrigin(
             stampTrustedDesktopQueuedOrigin(
@@ -28923,7 +28998,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
         }
         assertCurrentInputGeneration();
+        assertCurrentInputOwner();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+        if (inputStopAbortSignal.aborted) {
+          await materialized.cleanupBeforeAcceptance?.();
+          if (attachmentOwnerId) {
+            await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
+          }
+          return false;
+        }
         if (isKnownSteerDuplicate()) {
           await materialized.cleanupBeforeAcceptance?.();
           if (attachmentOwnerId) {
@@ -28933,7 +29016,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         await assertBotDmThreadInputAllowed(sid, inputOwner);
         assertCurrentInputGeneration();
+        assertCurrentInputOwner();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+        if (inputStopAbortSignal.aborted || (steersStoredQueueRequest && !isStoredRowStillValid())) {
+          await materialized.cleanupBeforeAcceptance?.();
+          if (attachmentOwnerId) {
+            await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
+          }
+          return !inputStopAbortSignal.aborted && isKnownSteerDuplicate();
+        }
         if (attachmentOwnerId) {
           previousAttachmentOwnerId = queuedAttachmentOwnership.activateCurrentOwner(
             sid,
