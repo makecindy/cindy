@@ -173,6 +173,7 @@ async function startDesktop(): Promise<void> {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
+      verifyWorker: path.join(__dirname, 'releaseVerifyWorker.js'),
     }, handover.record);
     handover.checking('service-registration-stat');
     service = findService(handover.record);
