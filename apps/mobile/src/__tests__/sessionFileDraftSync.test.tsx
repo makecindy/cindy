@@ -2065,4 +2065,145 @@ describe('session file send draft sync', () => {
     await runLateSetTextCase('late-settext-desktop-edited', true);
     await runLateSetTextCase('late-settext-desktop-unchanged', false);
   });
+
+  it('keeps replayed pushes unobserved until reconnect GET completes and allows observation on post-GET pushes', async () => {
+    const sessionId = 'replayed-push-before-reconnect-get';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const initialDraft = host.seedDesktopDraft(sessionId, 'initial draft');
+
+    let getCount = 0;
+    let resolveReconnectGet: ((value: unknown) => void) | undefined;
+    const gatedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        getCount += 1;
+        if (getCount === 2) {
+          return new Promise((resolve) => {
+            resolveReconnectGet = resolve;
+          });
+        }
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const session = await mountSyncedSession(sessionId, host, {}, true, { invoke: gatedInvoke });
+    expect(session.inputText()).toBe('initial draft');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    await session.disconnect();
+
+    vi.advanceTimersByTime(1000);
+    const newerHostDraft = host.seedDesktopDraft(sessionId, 'desktop newer draft');
+    vi.advanceTimersByTime(1000);
+
+    host.calls.length = 0;
+    await session.render({ remoteHistoryAvailable: true });
+    expect(resolveReconnectGet).toBeDefined();
+    expect(session.current().syncedComposerDraft.hydrated).toBe(false);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await act(async () => {
+      for (const listener of draftPushListeners) {
+        listener(deviceId, {
+          sessionKey: sessionId,
+          op: 'setText',
+          revision: initialDraft.revision,
+          updatedAt: initialDraft.updatedAt,
+          sourceDeviceId: 'desktop-host',
+          draft: { ...initialDraft, attachments: [] },
+        });
+      }
+      await Promise.resolve();
+    });
+    await settleAsync(100);
+
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await act(async () => {
+      resolveReconnectGet!({
+        sessionKey: sessionId,
+        revision: newerHostDraft.revision,
+        draft: { ...newerHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop newer draft');
+    expect(session.inputText()).toBe('desktop newer draft');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    vi.advanceTimersByTime(1000);
+    const postGetPushDraft = host.seedDesktopDraft(sessionId, 'desktop pushed after get');
+    await act(async () => {
+      for (const listener of draftPushListeners) {
+        listener(deviceId, {
+          sessionKey: sessionId,
+          op: 'setText',
+          revision: postGetPushDraft.revision,
+          updatedAt: postGetPushDraft.updatedAt,
+          sourceDeviceId: 'desktop-host',
+          draft: { ...postGetPushDraft, attachments: [] },
+        });
+      }
+      await Promise.resolve();
+    });
+    await settleAsync(100);
+
+    expect(session.inputText()).toBe('desktop pushed after get');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    await session.sendFromFileBrowser('src/b.ts');
+    expect(session.inputText()).toBe('desktop pushed after get @src/b.ts ');
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop pushed after get @src/b.ts ');
+  });
+
+  it('preserves recovery editedAt on non-prefix local edits when appending a file path', async () => {
+    const sessionId = 'non-prefix-offline-edit-file-append';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    writeSyncedComposerDraft(
+      deviceId,
+      sessionId,
+      {
+        deviceId,
+        sessionKey: sessionId,
+        text: 'old prefix body',
+        attachments: [],
+        revision: 2,
+        updatedAt: Date.now(),
+        dirtyText: true,
+      },
+      { immediate: true },
+    );
+    await settleAsync(50);
+    resetSyncedComposerDraftStoreForTest();
+    resetUseSyncedComposerDraftForTest();
+
+    vi.advanceTimersByTime(1000);
+    const editedDoc = textComposerDocument('rewritten body');
+    saveComposerDocumentDraft(sessionId, editedDoc);
+    saveComposerDraft(sessionId, 'rewritten body');
+    const originalEditedAt = composerDraftEditedAt(editedDoc);
+    expect(originalEditedAt).toBeDefined();
+
+    vi.advanceTimersByTime(1000);
+    const merged = await mergePathIntoComposerDraftAfterSyncLoad(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('rewritten body @src/a.ts ');
+    expect(composerDraftEditedAt(readComposerDocumentDraftSync(sessionId)!)).toBe(originalEditedAt);
+
+    const reopened = await mountSyncedSession(sessionId, host, {
+      draft: merged!,
+      focusComposerRequestKey: 'reopen-non-prefix-edit',
+    }, false);
+    await reopened.reconnect();
+
+    expect(reopened.inputText()).toBe('rewritten body @src/a.ts ');
+    expect(host.drafts.get(sessionId)?.text).toBe('rewritten body @src/a.ts ');
+  });
 });
