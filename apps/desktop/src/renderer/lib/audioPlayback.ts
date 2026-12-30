@@ -8,7 +8,6 @@ const log = createLogger('audio-playback');
 export const AUDIO_SLOW_MS = 4000;
 export const AUDIO_STALL_MS = 300;
 
-const NETWORK_NO_SOURCE = 3;
 const HAVE_FUTURE_DATA = 3;
 
 export interface AudioPlaybackSnapshot {
@@ -109,7 +108,7 @@ export function createAudioPlayback(
   const start = (reload: boolean): void => {
     const current = beginAttempt();
     startedAt = Date.now();
-    if (reload || audio.error || audio.networkState === NETWORK_NO_SOURCE) {
+    if (reload || audio.error) {
       resumeAt = audio.currentTime || resumeAt;
       audio.src = freshMediaUrl(src);
     }
@@ -150,7 +149,7 @@ export function createAudioPlayback(
     try {
       audio.currentTime = target;
     } catch {
-      // The new source is not seekable; keep playing from the start.
+      return;
     }
   };
   const onPause = (): void => {

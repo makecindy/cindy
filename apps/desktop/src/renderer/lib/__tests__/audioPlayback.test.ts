@@ -213,6 +213,15 @@ describe('audio playback feedback', () => {
     expect(logToMain).not.toHaveBeenCalled();
   });
 
+  it('plays a source set in the same click without loading it twice', () => {
+    const { audio, playback, phase } = setup(REMOTE);
+    audio.networkState = 3;
+    playback.toggle();
+    expect(audio.requests).toEqual([REMOTE]);
+    audio.begin();
+    expect(phase()).toBe('playing');
+  });
+
   it('stays quiet when only preloading failed, then reads again on the first press', async () => {
     const { audio, playback, phase } = setup(REMOTE);
     audio.breakDown();
