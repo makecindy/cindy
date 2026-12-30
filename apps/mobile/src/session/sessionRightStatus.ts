@@ -1,6 +1,5 @@
 import {
   getSessionListActivityAt,
-  pendingSessionInterruptionKind,
   projectSessionActivity,
   resolveSessionRightStatus,
   resolveCollapsedGroupRightStatus,
@@ -58,7 +57,7 @@ export function resolveMobileSessionRightStatus({
   );
 }
 
-function resolveSingleRowStatus(row: SessionRow, running: boolean): MobileSessionRightStatus {
+export function resolveSingleRowStatus(row: SessionRow, running: boolean): MobileSessionRightStatus {
   return resolveMobileSessionRightStatus({
     interruption: row.session,
     livePhase: row.liveActivity?.phase,
@@ -82,7 +81,7 @@ export function resolveMobileSessionRowStatus(
   const children = item.automationGroup?.items;
   const latest = latestMobileSessionRow(item);
   const error = children?.find((row) => resolveSingleRowStatus(row, false) === 'error');
-  const asking = !expanded && !error && children?.find((row) => pendingSessionInterruptionKind(row.session) === 'awaiting-answer');
+  const asking = !expanded && !error && children?.find((row) => resolveSingleRowStatus(row, false) === 'awaiting');
   if (asking) return { status: 'awaiting', target: asking };
   const hasDone = children?.some((row) => resolveSingleRowStatus(row, false) === 'done');
   return {

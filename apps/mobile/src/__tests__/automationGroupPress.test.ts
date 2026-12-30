@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { pendingSessionInterruptionKind } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import { resolveMobileSessionRowStatus } from '../session/sessionRightStatus';
 
@@ -11,11 +10,11 @@ const start = source.indexOf('  const openGroupPrimary = () => {');
 const accessibility = source.indexOf('  const accessibilityTitle', start);
 const press = source.indexOf('  const handlePress', accessibility);
 const body = source.slice(start, accessibility) + source.slice(press, source.indexOf('  return (', press));
-const handler = new Function('pendingSessionInterruptionKind', 'group', 'statusTarget', 'attention', 'rightStatus', 'groupExpanded',
+const handler = new Function('group', 'statusTarget', 'attention', 'rightStatus', 'groupExpanded',
   'selectionMode', 'onPressSelection', 'onOpenSession', 'onToggleAutomationGroup', 'item',
   ts.transpileModule(`${body}\nreturn handlePress;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText).bind(null, pendingSessionInterruptionKind);
+  }).outputText);
 const row = (id: string, time: number): RemoteSessionListItem => ({
   session: { id, status: 'active', createdAt: new Date(time).toISOString(), updatedAt: new Date(time).toISOString() },
   pendingInteractionCount: 0,
@@ -46,6 +45,22 @@ describe('automation group row press', () => {
     expect(toggle).toHaveBeenCalledWith('group'); expect(open).not.toHaveBeenCalled();
   });
 
+  it('opens an older waiting run even when its live status has no interaction count', () => {
+    const waiting = {
+      ...row('waiting', 1000),
+      liveActivity: { phase: 'needs-interaction', attention: true },
+    } as RemoteSessionListItem;
+    const latest = row('latest', 2000);
+    const item = { ...latest, automationGroup: { key: 'group', items: [latest, waiting], sessionCount: 2 } } as RemoteSessionListItem;
+    const { status, target } = resolveMobileSessionRowStatus(item, false);
+    expect(status).toBe('awaiting');
+    const open = vi.fn();
+    const toggle = vi.fn();
+    handler(item.automationGroup, target, false, status, false, false, undefined, open, toggle, item)();
+    expect(open).toHaveBeenCalledExactlyOnceWith(waiting);
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
   it.each(['time', 'running', 'done', 'awaiting', 'error'])('preserves selection, expansion and existing attention for %s', (status) => {
     const item = row('latest', 2000); const group = { key: 'group' };
     for (const attention of [false, true]) for (const expanded of [false, true]) {
@@ -53,8 +68,9 @@ describe('automation group row press', () => {
       handler(group, item, attention, status, expanded, true, select, open, toggle, item)();
       expect(select).toHaveBeenCalledOnce(); expect(open).not.toHaveBeenCalled(); expect(toggle).not.toHaveBeenCalled();
       handler(group, item, attention, status, expanded, false, select, open, toggle, item)();
-      expect(open).toHaveBeenCalledTimes(!expanded && (attention || status === 'error') ? 1 : 0);
-      expect(toggle).toHaveBeenCalledTimes(expanded || (!attention && status !== 'error') ? 1 : 0);
+      const opens = !expanded && (attention || status === 'error' || status === 'awaiting');
+      expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
+      expect(toggle).toHaveBeenCalledTimes(opens ? 0 : 1);
     }
   });
 
