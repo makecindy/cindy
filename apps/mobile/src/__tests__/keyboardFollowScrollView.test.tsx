@@ -233,7 +233,7 @@ it('uses the real size after the window changes behind an open keyboard', () => 
   expect([native.offset, native.lift, lastRow()]).toEqual([1300, 0, 700]);
 });
 
-it.each([850, 1200])('lands on the last message when the window grows to %s while the list takes over', (window) => {
+it.each([[850, [550]], [1200, [500, 900]]])('lands on the last message when the window grows to %s while the list takes over', (window, seen) => {
   native.offset = 1200;
   setKeyboard(300, true);
   frame();
@@ -243,7 +243,7 @@ it.each([850, 1200])('lands on the last message when the window grows to %s whil
     frame();
     rows.add(lastRow());
   }
-  expect([...rows]).toEqual([window - 300]);
+  expect([...rows]).toEqual(seen);
   expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, window - 300]);
   expect(native.frames).toEqual([]);
 });
@@ -253,6 +253,9 @@ it('lets a finger that starts dragging keep the list, and takes over once it res
   setKeyboard(300, true);
   frame();
   touch('BeginDrag');
+  scrollNative(1190);
+  draw();
+  expect([native.lift, lastRow()]).toEqual([300, 510]);
   for (const moved of [20, 50, 90]) {
     scrollNative(1200 - moved);
     frame();

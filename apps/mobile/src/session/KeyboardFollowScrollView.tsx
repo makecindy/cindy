@@ -9,7 +9,6 @@ import { ComposerPullThroughScrollView, type ComposerPullThroughBridge } from '@
 import { keyboardListLift, liftAfterKeyboardLeaves } from '@/session/keyboardListPosition';
 
 const SCROLL_FRAMES = 4;
-const LANDING_FRAMES = 2;
 const LAYOUT_FRAMES = 30;
 const DRAG_BEGIN = 'onScrollBeginDrag';
 const DRAG_REST = 'onMomentumScrollEnd';
@@ -81,19 +80,16 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
     const scrollIntoPlace = (full: number, position: number) => {
       let waited = 0;
       let asked = 0;
-      let landing = 0;
       const next = () => {
         if (!mounted.value || takeOverAt.value === null) return;
         const list = measureList();
         waited += 1;
-        if (dragging.value ? landing === 0 : !list && waited > LAYOUT_FRAMES) {
+        if (dragging.value || (!list && waited > LAYOUT_FRAMES)) {
           releaseList();
           lift.value = keyboardListLift(height.value, liftLimit.value, emptyBelow.value);
           return;
         }
-        if (dragging.value) {
-          landing -= 1;
-        } else if (list && (list.viewport < full - 1 || waited > LAYOUT_FRAMES)) {
+        if (list && (list.viewport < full - 1 || waited > LAYOUT_FRAMES)) {
           const reachable = Math.min(position, Math.max(0, list.content - list.viewport));
           const left = reachable - offset.value;
           if (left <= 1 || asked === SCROLL_FRAMES) {
@@ -105,7 +101,6 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
           lift.value = left;
           scrollTo(scrollRef, 0, reachable, false);
           asked += 1;
-          landing = LANDING_FRAMES;
         }
         requestAnimationFrame(next);
       };
