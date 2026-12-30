@@ -3050,16 +3050,18 @@ function createCrossProviderCompactionCompatTransform(
     if (!isPlainObject(body)) return null;
     const providerContext = responsesCompatibilityRoute(body, ctx, frozenAuthInjection, frozenCustomProviderRoutes);
     recordObservedThreadCatalogModel(ctx.headers, providerContext.catalogModel);
+    const wireModel = providerContext.routing?.modelInterface?.wireModelId
+      ?? resolveWireModelForCollabChannel(providerContext.providerId, providerContext.catalogModel);
+    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel);
     const observedChannel = recordObservedCollabChannel(
       ctx.headers,
       body,
       providerContext.providerId,
       ctx.upstreamBase,
-      providerContext.routing?.modelInterface?.wireModelId
-        ?? resolveWireModelForCollabChannel(providerContext.providerId, providerContext.catalogModel),
+      wireModel,
     );
     if (isChatGptUpstreamBase(ctx.upstreamBase)
-      || isGptEncryptedHistoryModel(providerContext.catalogModel)) {
+      || (!isAutoModel && isGptEncryptedHistoryModel(wireModel))) {
       if (!observedChannel) return null;
       const stripped = stripCrossChannelAgentMessageEncryptedParts(
         body,
@@ -3079,7 +3081,6 @@ function createCrossProviderCompactionCompatTransform(
     }
     const rewritten = rewriteCrossProviderHistoryItemsWithStats(body);
     if (!rewritten) return null;
-    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel ?? '');
     log.info(
       isAutoModel
         ? 'rewrote incompatible Codex history for server-routed auto model'

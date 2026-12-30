@@ -441,7 +441,10 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     }
   });
 
-  it('preserves encrypted-only tasks across aliases of the pinned wire model and drops them on a different wire model', async () => {
+  it.each([
+    { parent: 'byok-org/gpt-6-a', child: 'byok-org/gpt-6-b' },
+    { parent: 'byok-org/fast', child: 'gpt-6' },
+  ])('preserves encrypted history on the pinned GPT interface for $parent and $child', async ({ parent, child }) => {
     const received: Record<string, unknown>[] = [];
     const upstream = createServer(async (req, res) => {
       received.push(JSON.parse(await readBody(req)));
@@ -452,20 +455,20 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
     proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
     const route = { baseUrl: proxyUpstream.url, wireProtocol: 'openai-responses' as const };
     const sessionId = 'session-pinned-wire';
-    const parent = 'byok-org/gpt-6-a';
-    const child = 'byok-org/gpt-6-b';
+    const childAlias = 'byok-org/gpt-6-b';
     const other = 'byok-org/gpt-6-c';
+    const nonGpt = 'byok-org/gpt-6-non-gpt';
     const provider = buildUserProvider({
       id: 'cprov-collab-aliases',
       name: 'Aliases',
-      runtimes: { codex: { ...route, models: [parent, child, other].map(id => ({ id, name: id })) } },
+      runtimes: { codex: { ...route, models: [parent, childAlias, other, nonGpt].map(id => ({ id, name: id })) } },
     });
     const selectInterfaces = (parentWire: string) => {
       const models = provider.models.codex!.map(model => ({
         ...model,
         selectedInterface: {
           profileId: model.id, providerId: provider.id, revision: '1', api: 'openai-responses' as const,
-          wireModelId: model.id === parent ? parentWire : model.id === child ? 'gpt-6' : 'gpt-5.6',
+          wireModelId: model.id === parent ? parentWire : model.id === childAlias ? 'gpt-6' : model.id === other ? 'gpt-5.6' : 'claude-sonnet-4-6',
           route, defaults: {}, compatibility: [], preferred: true,
         },
       }));
@@ -480,6 +483,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       type: 'agent_message', id: 'amsg_alias', author: '/root', recipient: '/root/worker',
       content: [{ type: 'encrypted_content', encrypted_content: 'gAAAA_ALIAS_TASK' }],
     };
+    const compaction = { type: 'compaction', encrypted_content: 'gAAAA_ALIAS_COMPACTION' };
     try {
       selectInterfaces('gpt-6');
       setCustomProviderKeyReader(id => id === provider.id ? 'synthetic-key' : null);
@@ -490,16 +494,19 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect((await postResponses({ model: parent, input: [] }, parentHeaders)).status).toBe(200);
       selectInterfaces('gpt-5.6');
       expect((await postResponses({ model: parent, input: [] }, parentHeaders)).status).toBe(200);
-      for (const model of [child, other]) {
-        expect((await postResponses({ model, input: [task] }, {
+      for (const model of [child, other, nonGpt]) {
+        expect((await postResponses({ model, input: [task, compaction] }, {
           'thread-id': 'alias-worker',
           'x-openai-subagent': 'collab_spawn',
           'x-codex-parent-thread-id': 'alias-parent',
         })).status).toBe(200);
       }
-      expect(received.map(body => body.model)).toEqual(['gpt-6', 'gpt-6', 'gpt-6', 'gpt-5.6']);
-      expect(received[2]?.input).toEqual([task]);
-      expect(received[3]?.input).toEqual([]);
+      expect(received.map(body => body.model)).toEqual(['gpt-6', 'gpt-6', 'gpt-6', 'gpt-5.6', 'claude-sonnet-4-6']);
+      expect(received[2]?.input).toEqual([task, compaction]);
+      expect(received[3]?.input).toEqual([compaction]);
+      expect(received[4]?.input).toEqual([
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: expect.any(String) }] },
+      ]);
     } finally {
       unregister(sessionId);
       clearSessionProvider(sessionId);
