@@ -21,9 +21,9 @@ import { beginTemporaryImPermission, withImPermissionAttempt } from './temporary
 import { imText } from './imText';
 import { imChatIdOfLane } from './chatLanes.js';
 import { imChatMemberSettingsBotId, imCompanionChatSettingsBotId } from './guestGate.js';
-import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore.js';
+import { readImChatConfiguredPermissionMode, readImChatSettingsStrict } from './chatSettingsStore.js';
 import { imChatSource } from './chatSources.js';
-import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import { IM_CHAT_TRANSPORT_MEMBER_CHANNELS, isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
@@ -2149,7 +2149,7 @@ export function createTurnRunner(
     const memberBotId = imChatMemberSettingsBotId(groupChannel, botId);
     const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
     const groupMode = () => {
-      const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
+      const configured = readImChatConfiguredPermissionMode(groupChannel, companionSettingsBotId, chatId);
       return evaluateImBotTurn({
         ...imBotPolicyInput(item, resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)),
         configuredPermissionMode: configured === 'ask' || configured === 'auto' ? configured : undefined,
@@ -2164,8 +2164,13 @@ export function createTurnRunner(
         if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
             companionId !== companionBotIdFor(botId, userId) || mode !== groupMode() ||
             imCompanionChatSettingsBotId(groupChannel, botId) !== companionSettingsBotId) return false;
-        return !item.guestCapped || (imChatSource(groupChannel)?.members?.get(chatId) ??
-          imChatMembersAllowed(groupChannel, memberBotId, chatId));
+        if (!item.guestCapped) return true;
+        const memberState = readImChatSettingsStrict(groupChannel, memberBotId, chatId);
+        if (memberState.status === 'unreadable') return false;
+        const platformAllowed = imChatSource(groupChannel)?.members?.get(chatId);
+        if (typeof platformAllowed === 'boolean') return platformAllowed;
+        if (typeof memberState.entry?.members === 'boolean') return memberState.entry.members;
+        return IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(groupChannel);
       },
     };
   }

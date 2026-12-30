@@ -6,7 +6,7 @@ import { IM_CHAT_DM_KEY, type ImChatRoute, type ImChatSettingsChannel } from '..
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger } from '../../logger.js';
 import { imChatIdOfLane, imChatSettingsKeyOfLane } from './chatLanes.js';
-import { readImChatSettings } from './chatSettingsStore.js';
+import { readImChatSettings, readImChatSettingsStrict } from './chatSettingsStore.js';
 import {
   getImProjectPorts,
   imProjectDefaultsForDir,
@@ -31,8 +31,12 @@ export function imChatPermissionMode(
   chatId: string | null,
   projectPermissionMode: PermissionMode | null = null,
 ): PermissionMode | null {
-  const override = botId && chatId ? readImChatSettings(channel, botId, chatId)?.permissionMode : null;
-  return override ?? projectPermissionMode ?? (channel === 'feishu' ? readImDefaultSettings('feishu').groupPermissionMode : null);
+  if (botId && chatId) {
+    const strict = readImChatSettingsStrict(channel, botId, chatId);
+    if (strict.status === 'unreadable') return 'ask';
+    if (strict.entry?.permissionMode) return strict.entry.permissionMode;
+  }
+  return projectPermissionMode ?? (channel === 'feishu' ? readImDefaultSettings('feishu').groupPermissionMode : null);
 }
 
 export async function resolveImProjectRoute(alias: string, providers?: ProviderView[] | null): Promise<ImChatRoute | null> {
@@ -64,10 +68,14 @@ export function imChatProjectDefaults(
   const projectDir = readImChatSettings(channel, botId, chatId)?.projectDir;
   if (!projectDir || normalizeWorkingDirForStorage(workingDir) !== projectDir) return null;
   return imProjectDefaultsForDir(projectDir, `${channel}-group-project`,
-    (mode) => readImChatSettings(channel, botId, chatId)?.permissionMode ?? mode
-      ?? (channel === 'feishu' && chatId !== IM_CHAT_DM_KEY
-        ? readImDefaultSettings('feishu').groupPermissionMode
-        : readImDefaultSettings(channel).permissionMode));
+    (mode) => {
+      const strict = readImChatSettingsStrict(channel, botId, chatId);
+      if (strict.status === 'unreadable') return 'ask';
+      return strict.entry?.permissionMode ?? mode
+        ?? (channel === 'feishu' && chatId !== IM_CHAT_DM_KEY
+          ? readImDefaultSettings('feishu').groupPermissionMode
+          : readImDefaultSettings(channel).permissionMode);
+    });
 }
 
 export async function imChatWorkingDir(
@@ -100,8 +108,11 @@ export function withImChatOverrides(
     if (isCompanion() || !botId) return own;
     const chatId = imChatIdOfLane(channel, userId);
     const project = projectPermissionMode ?? null;
-    if (!chatId) return own ?? readImChatSettings(channel, botId, IM_CHAT_DM_KEY)?.permissionMode ?? project;
-    return readImChatSettings(channel, botId, chatId)?.permissionMode ?? own ?? project;
+    const key = chatId ?? IM_CHAT_DM_KEY;
+    const strict = readImChatSettingsStrict(channel, botId, key);
+    if (strict.status === 'unreadable') return 'ask';
+    if (!chatId) return own ?? strict.entry?.permissionMode ?? project;
+    return strict.entry?.permissionMode ?? own ?? project;
   };
   return wrapped;
 }

@@ -5,6 +5,7 @@ import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_MEMBER_BREAKER_LIMIT,
   IM_CHAT_MEMBER_UNLIMITED,
+  IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import { createLogger } from '../../logger.js';
@@ -12,10 +13,10 @@ import { imChatIdOfLane } from './chatLanes.js';
 import { readPersonalChannelChoice } from './personalChannelStore.js';
 import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
 import {
-  imChatMembersAllowed,
   imChatSettingsFile,
   isImChatMembersSeeded,
   readImChatSettings,
+  readImChatSettingsStrict,
   seedImChatMembers,
   writeImChatSettings,
 } from './chatSettingsStore.js';
@@ -88,8 +89,13 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return false;
       await ensureImChatMembersSeeded(channel, botId);
-      if (!imChatMembersAllowed(channel, botId, chatId)) return false;
-      const settings = readImChatSettings(channel, botId, chatId);
+      const strict = readImChatSettingsStrict(channel, botId, chatId);
+      if (strict.status === 'unreadable') return false;
+      const settings = strict.entry;
+      const allowed = typeof settings?.members === 'boolean'
+        ? settings.members
+        : IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel);
+      if (!allowed) return false;
       if (settings?.membersPaused) return false;
       const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
       if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
