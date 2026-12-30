@@ -1,6 +1,7 @@
 import { protocol, type CustomScheme } from 'electron';
 import * as videoCacheStore from './videoCacheStore';
 import { buildRangedFileResponse } from './cindy-media/rangeResponse';
+import { stripMediaReloadMark } from '../shared/mediaReload';
 
 import { createLogger } from './logger';
 
@@ -52,7 +53,7 @@ export function registerVideoProtocolHandler(): void {
     try {
       const rangeHeader = request.headers.get('range');
       const signal = request.signal;
-      const opened = await videoCacheStore.openVideoFile(request.url);
+      const opened = await videoCacheStore.openVideoFile(stripMediaReloadMark(request.url));
       return await buildRangedFileResponse({
         ...opened,
         rangeHeader,
