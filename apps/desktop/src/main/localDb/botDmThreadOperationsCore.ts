@@ -6,10 +6,11 @@ import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary 
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../maker-ipc/botWorkspaceRuntime.js';
+import { seedBotReadPositionsAt, seedTopicReadPositions } from '../maker-ipc/botReadStateStoreCore.js';
 import { resolveBusinessSessionId } from '../sessionIds.js';
 import type { DbClient } from './client/DbClient.js';
 import type { BotGroupsCreateLaneResult } from './client/tx/types.js';
-import { canonicalReplyCompleted, canonicalReplyVisibility } from './ipc/botDirectoryCore.js';
+import { botTopicReadKey, canonicalReplyCompleted, canonicalReplyVisibility } from './ipc/botDirectoryCore.js';
 import { parseJson } from './ipc/botProfileWriterCore.js';
 import { botSessionPayload, botSessionRouteFields } from './ipc/botSessionCore.js';
 import { extractMessagePreview, messageToCamel } from './mapper.js';
@@ -142,8 +143,11 @@ export async function ensureDmThread(owner: CreatePorts, input: {
         session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
       }, undefined, guard);
       committed = true;
-      if (input.caller && saved.created) {
+      if (saved.created) {
         owner.assertDeliveryCurrent();
+        seedTopicReadPositions({ [botTopicReadKey(saved.sessionId)]: 1 }, positions => seedBotReadPositionsAt(owner.userDataDir, positions));
+      }
+      if (input.caller && saved.created) {
         if (saved.anchorCreated && anchor && owner.onAnchor) {
           const [row] = await db.select().from(messages).where(eq(messages.id, anchor.id)).limit(1);
           owner.assertDeliveryCurrent();

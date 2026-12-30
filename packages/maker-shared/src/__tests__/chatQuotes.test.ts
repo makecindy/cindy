@@ -216,6 +216,84 @@ describe('joinChatQuoteTextSegments', () => {
     ])).toBe('first\n\n\n\nsecond');
   });
 
+  it('counts CRLF and mixed line endings the same as LF without altering body content', () => {
+    const crlfMiddle = '> <!-- cindy-composer-quote -->\r\n> quoted';
+    const crlfWire = `a\r\n\r\n${crlfMiddle}\r\n\r\nb`;
+    const lfWire = 'a\n\n> <!-- cindy-composer-quote -->\n> quoted\n\nb';
+    expect(joinChatQuoteTextSegments(parseChatQuoteSegments(crlfWire))).toBe(
+      joinChatQuoteTextSegments(parseChatQuoteSegments(lfWire)),
+    );
+
+    const crlfExtraBlank = `a\r\n\r\n\r\n${crlfMiddle}\r\n\r\n\r\nb`;
+    const lfExtraBlank = 'a\n\n\n> <!-- cindy-composer-quote -->\n> quoted\n\n\nb';
+    const crlfExtraJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(crlfExtraBlank));
+    expect(crlfExtraJoined).toBe('a\r\n\r\nb');
+    expect(crlfExtraJoined.replace(/\r\n/g, '\n')).toBe(
+      joinChatQuoteTextSegments(parseChatQuoteSegments(lfExtraBlank)),
+    );
+
+    const mixedWire = `a\r\n\r\n\r\n${crlfMiddle}\r\n\n\nb`;
+    const mixedJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(mixedWire));
+    expect(mixedJoined).toBe('a\r\n\nb');
+    expect(mixedJoined.replace(/\r\n/g, '\n')).toBe('a\n\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\n\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'b' },
+    ])).toBe('a\n\r\nb');
+
+    const consecutiveWire = [
+      `${crlfMiddle}`,
+      '',
+      'first  line',
+      '```ts',
+      'const x = 1;',
+      '',
+      'const y = 2;',
+      '```',
+      '',
+      '',
+      `${crlfMiddle}`,
+      '',
+      `${crlfMiddle}`,
+      '',
+      '',
+      '  tail  ',
+      '',
+      `${crlfMiddle}`,
+    ].join('\r\n');
+    const consecutiveJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(consecutiveWire));
+    expect(consecutiveJoined).toBe([
+      'first  line',
+      '```ts',
+      'const x = 1;',
+      '',
+      'const y = 2;',
+      '```',
+      '',
+      '  tail  ',
+    ].join('\r\n'));
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: '\r\nb' },
+    ])).toBe('a\r\n\r\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\r\n\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'b' },
+    ])).toBe('a\r\n\r\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: '\r\n\r\nb' },
+    ])).toBe('a\r\n\r\nb');
+  });
+
   it('returns an empty body for quote-only segments', () => {
     expect(joinChatQuoteTextSegments([
       { kind: 'quote', quote: { text: 'selected' } },

@@ -402,12 +402,24 @@ async function waitForPageContent(
   }
 }
 
-function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): BrowserControlResult {
+function limitAfterSnapshot(result: BrowserControlResult, maxChars?: number, limit?: number): BrowserControlResult {
   const data = result.data as { snapshot?: unknown; refs?: Record<string, unknown>; [key: string]: unknown } | undefined;
-  if (!result.ok || typeof data?.snapshot !== 'string' || data.snapshot.length <= maxChars) return result;
-  const prefix = data.snapshot.slice(0, maxChars);
-  const newline = prefix.lastIndexOf('\n');
-  const snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  if (!result.ok || typeof data?.snapshot !== 'string') return result;
+  let snapshot = data.snapshot;
+  if (maxChars !== undefined && snapshot.length > maxChars) {
+    const prefix = snapshot.slice(0, maxChars);
+    const newline = prefix.lastIndexOf('\n');
+    snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  }
+  if (limit !== undefined && data.backend !== 'user-browser') {
+    let end = -1;
+    for (let line = 0; line < limit; line++) {
+      end = snapshot.indexOf('\n', end + 1);
+      if (end < 0) break;
+    }
+    if (end >= 0 && end < snapshot.length - 1) snapshot = snapshot.slice(0, end);
+  }
+  if (snapshot === data.snapshot) return result;
   const visibleRefs = new Set([...snapshot.matchAll(/\[ref=([^\]]+)\]/g)].map((match) => match[1]));
   return {
     ...result,
@@ -1636,8 +1648,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'screenshot') {
           return await screenshotToolResult(result, deps);
         }
-        if (args.action === 'snapshot' && result.ok && typeof args.maxChars === 'number') {
-          result = limitAfterSnapshot(result, args.maxChars);
+        if (args.action === 'snapshot' && result.ok && (args.maxChars !== undefined || args.limit !== undefined)) {
+          result = limitAfterSnapshot(result, args.maxChars, args.limit);
         }
         if (args.action === 'open' && result.ok) {
           const sameSiteTabs = await listSameSiteTabs(runtime, args.profile, result).catch(() => []);
@@ -1676,7 +1688,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             if (afterSnapshot.ok) {
               const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
               if (loginWall) afterSnapshot = { loginWall, ...afterSnapshot } as typeof afterSnapshot;
-              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000);
+              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000, snapshotOptions.limit);
             }
           } catch (err) {
             afterSnapshot = {

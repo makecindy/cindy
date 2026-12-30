@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assertModelWrite, matchOperation, ownerKey, type ModelWriteScope } from './ollamaOwnershipCore.js';
+import { assertModelWrite, checkpointSaveErrorCode, decideAbortPullFailure, matchOperation, ownerKey, shouldDiscardPausedOnAbort, shouldSaveFailedPullCheckpoint, type ModelWriteScope } from './ollamaOwnershipCore.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -734,6 +734,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         };
         publish(done);
       } catch (error) {
+        const shouldCheckpoint = persistCheckpoints;
         disarmCheckpoint();
         const ownerInactive = opts?.ownerStillActive?.() === false || error instanceof OwnerChangedError;
         if (opts?.owner && ownerInactive && (pulled || sawSuccess)) {
@@ -758,6 +759,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         }
         const message = error instanceof Error ? error.message : String(error);
         emitter.flush();
+        const progress = op.lastProgress;
         const failed: LocalModelPullProgress = {
           name,
           status: 'error',
@@ -766,6 +768,17 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
           error: message,
         };
         publish(failed);
+        await pendingCheckpoint;
+        if (shouldSaveFailedPullCheckpoint({ checkpointArmed: shouldCheckpoint, ownerChanged: error instanceof OwnerChangedError, ownerStillActive: opts?.ownerStillActive })) {
+          const nextIdentity = identity && partials ? { ...identity, partials: partials([...op.digests]) } : identity;
+          await rememberPaused(progress, [...op.digests], nextIdentity, check).catch((checkpointError) => {
+            log.warn('checkpoint save failed after pull failed', {
+              name,
+              stage: 'save_paused_pull',
+              code: checkpointSaveErrorCode(checkpointError),
+            });
+          });
+        }
         throw error;
       }
     })().finally(async () => {
@@ -784,7 +797,10 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const pullName = normalizeOllamaPullName(name);
     if (!pullName) throw new Error('invalid ollama model name');
     const op = findActive(pullName);
-    if (!op) return { ok: true };
+    if (!op) {
+      if (shouldDiscardPausedOnAbort(reason, () => Boolean(paused(pullName)))) await discardPaused(pullName, scope);
+      return { ok: true };
+    }
     matchOperation(op.owner, scope);
     assertModelWrite(op.scope);
     const key = canonicalOllamaModelRef(op.name);
@@ -796,8 +812,17 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       try {
         await op.promise;
       } catch (error) {
-        if (!(error instanceof PullAbortedError)) throw error;
-        if (reason === 'cancel') await cleanupCheckpoint(op.name, scope);
+        const decision = decideAbortPullFailure({
+          ownerChanged: error instanceof OwnerChangedError,
+          aborted: error instanceof PullAbortedError,
+          reason,
+          hasPaused: () => Boolean(paused(op.name)),
+        });
+        if (decision === 'rethrow') throw error;
+        if (decision === 'cleanup') {
+          await cleanupCheckpoint(op.name, scope);
+          return { ok: true };
+        }
       }
       return { ok: true };
     } finally {

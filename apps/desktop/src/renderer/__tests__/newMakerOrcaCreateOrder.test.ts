@@ -338,6 +338,7 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     it('新建目标:锁从消费一路盖到 setGoal 结束,setGoal 成功后才清副本', () => {
       const branch = goalBranch();
       const lock = branch.indexOf('setRemoteHandoffPreparing(sessionId, true)');
+      const hold = branch.indexOf('worktreeCreationStore.holdFirstInputHandoff(sessionId)');
       const awaitSubscribe = branch.indexOf('await goalSubscription.subscribe(');
       expect(branch).toContain('const deviceId = getStickySessionDeviceId(sessionId);');
       expect(branch).toContain('createRemoteSessionSubscription(deviceId, sessionId)');
@@ -348,15 +349,19 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       const setGoal = branch.indexOf('await goalApiFor(sessionId).setGoal(');
       const forget = branch.indexOf('deliverRecoverableHandoff(sessionId, async () => {');
       const unlock = branch.indexOf('setRemoteHandoffPreparing(sessionId, false)');
+      const release = branch.indexOf('releaseGoalHandoff()');
 
       expect(lock).toBeGreaterThan(-1);
+      expect(hold).toBeGreaterThan(-1);
       expect(lock).toBeLessThan(awaitSubscribe);
+      expect(hold).toBeLessThan(awaitSubscribe);
       expect(lock).toBeLessThan(awaitCollab);
       expect(awaitCollab).toBeLessThan(setGoal);
       expect(forget).toBeLessThan(setGoal);
       expect(branch.indexOf('if (delivered) {')).toBeGreaterThan(setGoal);
       expect(branch).toContain('dispatchDeferredUiAssignment(sessionId, deferredUiAssignment)');
       expect(setGoal).toBeLessThan(unlock);
+      expect(setGoal).toBeLessThan(release);
     });
 
     it('删除副本只有一条路:deliverRecoverableHandoff', () => {
