@@ -5,6 +5,7 @@ import { access, lstat, mkdir, open, opendir, realpath, rename, stat, unlink } f
 import path from 'node:path';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
+import { resolveInstalledPowerShell } from '../remote-agent/windowsPowerShell.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
 
@@ -340,7 +341,9 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
       const win = process.platform === 'win32';
       const shellDir = action.cwd ? await directory(action.cwd) : cwd;
       if (!inside(cwd, shellDir)) unavailable();
-      const result = await execute(shellDir, root, win ? 'powershell.exe' : '/bin/sh',
+      const program = win ? await resolveInstalledPowerShell() : '/bin/sh';
+      if (!program) unavailable();
+      const result = await execute(shellDir, root, program,
         win ? ['-NoProfile', '-NonInteractive', '-Command', action.command] : ['-c', action.command], signal, action);
       if (result.timedOut) return { text: result.output, timedOut: true };
       if (result.code === null) unavailable();

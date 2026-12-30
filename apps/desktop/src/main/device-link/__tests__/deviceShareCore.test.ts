@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { symlinkSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { symlinkSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { DeviceShareHost, type DeviceShareWorkspace, type DeviceShareAction } from '../deviceShareCore.js';
 import { deviceShareWorkspace, isolatedArguments } from '../deviceShareWorkspaceCore.js';
+import { resolveInstalledPowerShell } from '../../remote-agent/windowsPowerShell.js';
 import type { DeviceSharePolicy } from '../../../shared/deviceShare.js';
 
 const roots: string[] = [];
@@ -188,6 +189,22 @@ describe('device sharing host', () => {
     expect(git(root, 'branch', '--show-current')).toBe('main');
     expect(git(root, 'status', '--porcelain')).toBe('');
   });
+  it('prefers installed PowerShell 7 and only falls back to the system shell before launch', async () => {
+    const { root } = setup();
+    const env = { ProgramFiles: join(root, 'Program Files'), SystemRoot: join(root, 'Windows'), PATH: root };
+    const system = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
+    const core = join(env.ProgramFiles, 'PowerShell', '7');
+    mkdirSync(system, { recursive: true });
+    mkdirSync(core, { recursive: true });
+    writeFileSync(join(root, 'powershell.exe'), '');
+    expect(await resolveInstalledPowerShell(env)).toBeNull();
+    writeFileSync(join(system, 'powershell.exe'), '');
+    expect(await resolveInstalledPowerShell(env)).toBe(realpathSync.native(join(system, 'powershell.exe')));
+    writeFileSync(join(core, 'pwsh.exe'), '');
+    expect(await resolveInstalledPowerShell(env)).toBe(realpathSync.native(join(core, 'pwsh.exe')));
+    expect(await resolveInstalledPowerShell({ ...env, ProgramFiles: 'relative' })).toBe(realpathSync.native(join(system, 'powershell.exe')));
+  });
+
   it('terminates the foreground command tree on timeout and keeps the partial output', async () => {
     const { root } = setup();
     const command = process.platform === 'win32'
@@ -200,11 +217,14 @@ describe('device sharing host', () => {
   it('runs a command to completion with no input in the shared workspace', async () => {
     const { root } = setup();
     const command = process.platform === 'win32'
-      ? 'if ([Console]::In.ReadToEnd().Length -ne 0) { exit 1 }; echo shared-workspace'
+      ? 'if ([Console]::In.ReadToEnd().Length -ne 0) { exit 1 }; echo shared-workspace; $PSVersionTable.PSEdition'
       : 'if read -r line; then exit 1; fi; echo shared-workspace';
     const output = await deviceShareWorkspace.run(root, { kind: 'shell', command, timeout: 15 }, root, new AbortController().signal);
-    expect(output.exitCode).toBe(0);
-    expect(output.text).toContain('shared-workspace');
+    expect(output).toEqual({ exitCode: 0, text: expect.stringContaining('shared-workspace') });
+    if (process.platform === 'win32') {
+      const shell = await resolveInstalledPowerShell();
+      expect(output.text.trim().split(/\r?\n/)).toEqual(['shared-workspace', shell?.endsWith('pwsh.exe') ? 'Core' : 'Desktop']);
+    }
   });
 
   it('runs a command to completion in a shared subdirectory', async () => {
@@ -213,8 +233,7 @@ describe('device sharing host', () => {
     mkdirSync(cwd);
     const action = { kind: 'shell', cwd, command: 'pwd', timeout: 15 } as const;
     const shell = await deviceShareWorkspace.run(root, action, root, new AbortController().signal);
-    expect(shell.exitCode).toBe(0);
-    expect(shell.text).toContain('folder');
+    expect(shell).toEqual({ exitCode: 0, text: expect.stringContaining('folder') });
   });
 
   it('runs native filesystem operations, handles literal replacements and rejects oversized edits', async () => {
