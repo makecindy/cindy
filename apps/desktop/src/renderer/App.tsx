@@ -31,11 +31,7 @@ import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginFirstLaunchLightGateBridge } from '@/components/login/LoginFirstLaunchLightGateBridge';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
 import { StartupLogSupport } from '@/components/log-support/StartupLogSupport';
-import {
-  getSecondaryWindowAssignment,
-  isPrewarmedSecondaryWindowQuery,
-  isSecondaryWindow,
-} from '@/lib/secondaryWindow';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPluginCatalog';
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
@@ -222,9 +218,6 @@ function MakerBootstrap() {
 
   useEffect(() => {
     const stopCatalogRecovery = startLocalCatalogRecovery();
-    if (!isPrewarmedSecondaryWindowQuery() && !getSecondaryWindowAssignment()) {
-      makerChatStore.syncActiveTurnsFromMain();
-    }
     const refresh = () => {
       void refreshLocalCatalogSnapshot();
     };
