@@ -6412,11 +6412,18 @@ export class PiAgent extends BaseAgent {
       if (ctx.isStreaming) return null;
       return runExclusivePiRpc(async () => {
         if (ctx.isStreaming) return null;
-        const commands = await proc.request({ type: 'get_commands' });
-        const catalog = (commands.data as { commands?: { name?: string; source?: string }[] } | undefined)?.commands;
-        const hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(
-          item => item.name === 'cindy-retry-history' && item.source === 'extension',
-        );
+        let hasRetryInspector = false;
+        if (runtimeCapabilityManifest?.status === 'loaded') {
+          hasRetryInspector = runtimeCapabilityManifest.commands.some(
+            item => item.name === 'cindy-retry-history' && item.source === 'extension',
+          );
+        } else {
+          const commands = await proc.request({ type: 'get_commands' });
+          const catalog = (commands.data as { commands?: { name?: string; source?: string }[] } | undefined)?.commands;
+          hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(
+            item => item.name === 'cindy-retry-history' && item.source === 'extension',
+          );
+        }
         if (!hasRetryInspector) return null;
         const nonce = randomBytes(16).toString('hex');
         const prefix = `cindy:retry-history:${nonce}:`;
@@ -9071,18 +9078,13 @@ export class PiAgent extends BaseAgent {
         if (tailTurnsToDrop <= 0) return { sdkSessionId };
         if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
 
-        let userEntryIds: string[];
-        const tree = await proc.request({ type: 'get_tree' });
-        if (tree.success) {
-          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
-        } else {
-          const compactIds = tree.error === PI_RPC_OVERSIZED_FRAME_ERROR
-            ? await readCompactActiveBranchUserEntryIds()
-            : null;
-          if (!compactIds) {
+        let userEntryIds = await readCompactActiveBranchUserEntryIds();
+        if (userEntryIds === null) {
+          const tree = await proc.request({ type: 'get_tree' });
+          if (!tree.success) {
             throw new Error(`pi rewind get_tree failed: ${tree.error ?? 'unknown'}`);
           }
-          userEntryIds = compactIds;
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
         }
         const targetIndex = userEntryIds.length - tailTurnsToDrop;
         const entryId = targetIndex >= 0 ? userEntryIds[targetIndex] : undefined;
@@ -9392,18 +9394,14 @@ export class PiAgent extends BaseAgent {
 
       const tailDrop = normalizeTailTurnsToDrop(opts.tailTurnsToDrop);
       if (tailDrop > 0) {
-        let userEntryIds: string[];
-        const tree = await proc.request({ type: 'get_tree' });
-        if (tree.success) {
-          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
-        } else {
-          const scanned = tree.error === PI_RPC_OVERSIZED_FRAME_ERROR
-            ? await scanPiSessionJsonl(opts.sourceSdkSessionId).catch(() => null)
-            : null;
-          if (!scanned?.activeBranchUserEntryIds) {
+        const scanned = await scanPiSessionJsonl(opts.sourceSdkSessionId).catch(() => null);
+        let userEntryIds = scanned?.activeBranchUserEntryIds ?? null;
+        if (userEntryIds === null) {
+          const tree = await proc.request({ type: 'get_tree' });
+          if (!tree.success) {
             throw new Error(`pi get_tree failed: ${tree.error ?? 'unknown'}`);
           }
-          userEntryIds = scanned.activeBranchUserEntryIds;
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
         }
         const idx = userEntryIds.length - tailDrop;
         const target = idx >= 0 ? userEntryIds[idx] : undefined;

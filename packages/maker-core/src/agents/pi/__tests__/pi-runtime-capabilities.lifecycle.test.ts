@@ -507,30 +507,32 @@ describe('Pi runtime capability lifecycle', () => {
     } finally { await fallbackHandle.close(); }
   });
 
-  it('falls back to bounded active-branch readers when get_tree exceeds the 16 MiB RPC frame limit', async () => {
+  it('prefers compact bridge and local JSONL active-branch readers without requesting get_tree, and falls back to get_tree when unavailable', async () => {
     captured.catalogs.s1 = {
       commands: [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }],
     };
     captured.compactUserEntryIds = ['u1', 'u2', 'u3'];
-    captured.treeResponse = { success: false, error: 'RPC response exceeded 16 MiB and was discarded.' };
+    captured.treeResponse = { success: false, error: 'Maximum call stack size exceeded' };
     const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
     try {
       const result = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 2 });
       expect(result?.sdkSessionId).toBe('/mock/s1-rewind.jsonl');
+      expect(captured.instances[0]!.requests.map((request) => request.type)).not.toContain('get_tree');
       expect(captured.instances[0]!.requests.filter((request) => request.type === 'fork')).toEqual([
         { type: 'fork', entryId: 'u2' },
       ]);
     } finally { await handle.close(); }
 
-    const sourceFile = path.join(cwd, 'oversized-fork.jsonl');
+    const sourceFile = path.join(cwd, 'local-scan-fork.jsonl');
     writeFileSync(
       sourceFile,
       [
-        '{"type":"session","version":3,"id":"s-oversized"}',
+        '{"type":"session","version":3,"id":"s-local"}',
         '{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"one"}}',
         '{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[]}}',
         '{"type":"message","id":"u2-failed","parentId":"a1","message":{"role":"user","content":"two"}}',
         '{"type":"message","id":"u2-ok","parentId":"a1","message":{"role":"user","content":[{"type":"image","data":"x"}]}}',
+        '{"type":"label","id":"lbl1","parentId":"u2-ok","targetId":"u1","label":"pin"}',
       ].join('\n') + '\n',
     );
     const forked = await new PiAgent(deps()).forkSdkSession({
@@ -541,6 +543,7 @@ describe('Pi runtime capability lifecycle', () => {
       hostedGuestHome: home,
     });
     expect(forked.newSdkSessionId).toBe('/mock/fork-rewind.jsonl');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).not.toContain('get_tree');
     expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'fork')).toEqual([
       { type: 'fork', entryId: 'u2-ok' },
     ]);
@@ -554,7 +557,38 @@ describe('Pi runtime capability lifecycle', () => {
         hostedGuestHome: home,
       }),
     ).rejects.toThrow('pi fork target unavailable (drop=3, userMessages=2)');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).not.toContain('get_tree');
     expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'clone')).toEqual([]);
+
+    captured.treeResponse = {
+      success: true,
+      data: {
+        leafId: 'u2-tree',
+        tree: [
+          {
+            entry: { type: 'message', id: 'u1-tree', parentId: null, message: { role: 'user', content: 'one' } },
+            children: [
+              {
+                entry: { type: 'message', id: 'u2-tree', parentId: 'u1-tree', message: { role: 'user', content: 'two' } },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const treeFallbackFork = await new PiAgent(deps()).forkSdkSession({
+      sourceSdkSessionId: '/mock/unreadable-source.jsonl',
+      upToMessageId: undefined,
+      workingDir: cwd,
+      tailTurnsToDrop: 1,
+      hostedGuestHome: home,
+    });
+    expect(treeFallbackFork.newSdkSessionId).toBe('/mock/fork-rewind.jsonl');
+    expect(captured.instances.at(-1)?.requests.map((request) => request.type)).toContain('get_tree');
+    expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'fork')).toEqual([
+      { type: 'fork', entryId: 'u2-tree' },
+    ]);
   });
 
   it('clears the old catalog immediately when rewind changes runtime identity', async () => {

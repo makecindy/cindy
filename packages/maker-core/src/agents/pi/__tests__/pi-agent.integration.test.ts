@@ -3708,6 +3708,144 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   );
 
   it(
+    'rewinds and forks a 6,000-entry linear Pi session without calling get_tree',
+    { timeout: 60_000 },
+    async () => {
+      const agent = new PiAgent(buildDeps());
+      const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-deep-linear-'));
+      const deepFile = path.join(workingDir, 'deep-6000.jsonl');
+      const turnCount = 3_000;
+      const lines: string[] = [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'deep-linear-session',
+          timestamp: '2026-12-30T00:00:00.000Z',
+          cwd: workingDir,
+        }),
+      ];
+      let parentId: string | null = null;
+      for (let i = 0; i < turnCount; i += 1) {
+        const userId = `u-${i}`;
+        const assistantId = `a-${i}`;
+        lines.push(
+          JSON.stringify({
+            type: 'message',
+            id: userId,
+            parentId,
+            timestamp: '2026-12-30T00:00:01.000Z',
+            message: { role: 'user', content: `DEEP_TURN_${i}_END`, timestamp: 1000 + i * 2 },
+          }),
+          JSON.stringify({
+            type: 'message',
+            id: assistantId,
+            parentId: userId,
+            timestamp: '2026-12-30T00:00:02.000Z',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: `reply-${i}` }],
+              api: 'anthropic-messages',
+              provider: 'cindy',
+              model: 'pi-test-model',
+              usage: {
+                input: 10,
+                output: 5,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 15,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'stop',
+              timestamp: 1001 + i * 2,
+            },
+          }),
+        );
+        parentId = assistantId;
+      }
+      lines.push(
+        JSON.stringify({
+          type: 'label',
+          id: 'lbl-tail',
+          parentId,
+          targetId: 'u-0',
+          label: 'start',
+          timestamp: '2026-12-30T00:00:03.000Z',
+        }),
+      );
+      writeFileSync(deepFile, `${lines.join('\n')}\n`);
+
+      const rpcTypes: string[] = [];
+      const origRequest = PiRpcProcess.prototype.request;
+      const requestSpy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+        if (command && typeof command === 'object' && 'type' in command && typeof command.type === 'string') {
+          rpcTypes.push(command.type);
+        }
+        return origRequest.call(this, command, options);
+      });
+      let handle: AgentSessionHandle | null = null;
+      let forkedFile: string | undefined;
+      try {
+        const forked = await agent.forkSdkSession({
+          sourceSdkSessionId: deepFile,
+          upToMessageId: undefined,
+          workingDir,
+          tailTurnsToDrop: turnCount - 2,
+        });
+        expect(rpcTypes).not.toContain('get_tree');
+        forkedFile = forked.newSdkSessionId;
+        const forkedBody = readFileSync(forkedFile, 'utf8');
+        expect(forkedBody).toContain('DEEP_TURN_0_END');
+        expect(forkedBody).toContain('DEEP_TURN_1_END');
+        expect(forkedBody).not.toContain('DEEP_TURN_2_END');
+        expect(forkedBody).not.toContain(`DEEP_TURN_${turnCount - 1}_END`);
+
+        handle = await agent.startSession({
+          sessionId: 'deep-linear-rewind',
+          workingDir,
+          model: 'pi-test-model',
+          permissionMode: 'bypassPermissions',
+          resumeSessionId: deepFile,
+        });
+        rpcTypes.length = 0;
+        const activeIds = await handle.getActiveBranchUserEntryIds?.();
+        expect(rpcTypes).not.toContain('get_tree');
+        expect(activeIds).toHaveLength(turnCount);
+        expect(activeIds?.[0]).toBe('u-0');
+        expect(activeIds?.at(-1)).toBe(`u-${turnCount - 1}`);
+
+        rpcTypes.length = 0;
+        const rewound = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: turnCount - 2 });
+        expect(rpcTypes).not.toContain('get_tree');
+        expect(rewound?.sdkSessionId).toBeTruthy();
+        const rewoundBody = readFileSync(rewound!.sdkSessionId!, 'utf8');
+        expect(rewoundBody).toContain('DEEP_TURN_0_END');
+        expect(rewoundBody).toContain('DEEP_TURN_1_END');
+        expect(rewoundBody).not.toContain('DEEP_TURN_2_END');
+        expect(rewoundBody).not.toContain(`DEEP_TURN_${turnCount - 1}_END`);
+
+        const probeStart = seenRequests.length;
+        const done = (async () => {
+          for await (const event of handle!.events()) {
+            if (event.type === 'done') return (event.data as { status?: string }).status;
+          }
+          return undefined;
+        })();
+        await handle.send({ type: 'user', content: 'DEEP_PROBE_AFTER_REWIND' });
+        expect(await done).toBe('completed');
+        const probeBody = seenRequests.slice(probeStart).map((req) => req.body).join('');
+        expect(probeBody).toContain('DEEP_TURN_0_END');
+        expect(probeBody).toContain('DEEP_TURN_1_END');
+        expect(probeBody).not.toContain('DEEP_TURN_2_END');
+      } finally {
+        requestSpy.mockRestore();
+        await handle?.close();
+        if (forkedFile) rmSync(forkedFile, { force: true });
+        rmSync(workingDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
     'falls back from an invalid resume only when the host CAS allows it',
     { timeout: 60_000 },
     async () => {

@@ -421,4 +421,29 @@ describe('pi session tree adapter', () => {
     expect(activePiUserEntryIdsFromTree(branchedTree)).toEqual(['u1', 'u2-img', 'u3-ok']);
     expect(activePiUserEntryIdsFromTree(treeData)).toEqual(['root-user']);
   });
+
+  it('traverses a 10,000-entry linear tree iteratively without stack overflow and preserves parent links across hidden subagent entries', () => {
+    const total = 10_000;
+    let current: { entry: Record<string, unknown>; children: unknown[] } | null = null;
+    const expectedUserIds: string[] = [];
+    for (let i = total - 1; i >= 0; i -= 1) {
+      const id = `e-${i}`;
+      const parentId = i === 0 ? null : `e-${i - 1}`;
+      const mod = i % 3;
+      const entry = mod === 0
+        ? { type: 'message', id, parentId, message: { role: 'user', content: `u${i}` } }
+        : mod === 1
+          ? { type: 'custom', id, parentId, customType: 'cindy-native-subagent-call', data: { toolCallId: `tc-${i}` } }
+          : { type: 'message', id, parentId, message: { role: 'assistant', content: [] } };
+      if (mod === 0) expectedUserIds.push(id);
+      current = { entry, children: current ? [current] : [] };
+    }
+    expectedUserIds.reverse();
+    const deepTree = { leafId: `e-${total - 1}`, tree: current ? [current] : [] };
+    const result = activePiUserEntryIdsFromTree(deepTree);
+    expect(result).toHaveLength(expectedUserIds.length);
+    expect(result[0]).toBe(expectedUserIds[0]);
+    expect(result.at(-1)).toBe(expectedUserIds.at(-1));
+    expect(result).toEqual(expectedUserIds);
+  });
 });
