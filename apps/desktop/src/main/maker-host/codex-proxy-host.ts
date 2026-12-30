@@ -403,6 +403,10 @@ const registry = createInstructionsRegistry();
 const sessionToThread = new Map<string, string>();
 const sessionToThreads = new Map<string, Set<string>>();
 const threadToSession = new Map<string, string>();
+const childThreadToParentThread = new Map<string, string>();
+const observedCatalogModelByThread = new Map<string, string>();
+const observedCollabChannelByThread = new Map<string, string>();
+const observedCollabAuthorChannelsBySession = new Map<string, Map<string, string>>();
 const subagentRouteByParentThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentRouteByThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentCredentialRevisions = new WeakMap<CodexSubagentRouteSnapshot, number>();
@@ -1194,9 +1198,106 @@ function smartSubagentRouteFromHeaders(
   return route;
 }
 
+function isRegisteredCollabSubagentRequest(
+  headers: Readonly<Record<string, string>>,
+  sessionId: string | undefined,
+  threadId: string,
+): boolean {
+  if (!sessionId || threadId === 'unknown' || sessionToThread.get(sessionId) === threadId) {
+    return false;
+  }
+  const subagentKind = headerValue(headers, 'x-openai-subagent').toLowerCase();
+  if (subagentKind === CODEX_COLLAB_SPAWN_SUBAGENT) return true;
+  return !subagentKind && childThreadToParentThread.has(threadId);
+}
+
+function parentCatalogModelForCollabThread(
+  headers: Readonly<Record<string, string>>,
+  sessionId: string,
+  threadId: string,
+): string | null {
+  const directParentId =
+    headerValue(headers, 'x-codex-parent-thread-id') ||
+    childThreadToParentThread.get(threadId) ||
+    '';
+  const directModel = directParentId ? observedCatalogModelByThread.get(directParentId) : undefined;
+  if (directModel) return directModel;
+  const rootThreadId = sessionToThread.get(sessionId);
+  const rootModel = rootThreadId ? observedCatalogModelByThread.get(rootThreadId) : undefined;
+  if (rootModel) return rootModel;
+  return reviewerModelBySession.get(sessionId) ?? null;
+}
+
+function recordObservedThreadCatalogModel(
+  headers: Readonly<Record<string, string>>,
+  catalogModel: string,
+): void {
+  const trimmed = catalogModel.trim();
+  if (!trimmed || guardianParentThreadIdFromHeaders(headers)) return;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!sessionId || threadId === 'unknown' || threadToSession.get(threadId) !== sessionId) return;
+  observedCatalogModelByThread.set(threadId, trimmed);
+}
+
+function resolveParentAlignedSubagentModel(
+  headers: Readonly<Record<string, string>>,
+  requestedModel: string,
+  url?: string,
+): string | null {
+  const trimmedModel = requestedModel.trim();
+  if (!trimmedModel) return null;
+  if (url && isCodexCustomProviderNamespacePath(url)) return null;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!isRegisteredCollabSubagentRequest(headers, sessionId, threadId) || !sessionId) return null;
+  if (subagentRouteFromHeaders(headers)) return null;
+  if (smartSubagentRoutesByThread.get(threadId)?.has(trimmedModel)) return null;
+
+  const providerId =
+    readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId);
+  if (!providerId) return null;
+  const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
+  if (!provider) return null;
+  const codexRouting = provider.routing.codex;
+  if (
+    codexRouting?.authStrategy === 'oauth-passthrough' ||
+    (codexRouting?.upstream && isChatGptUpstreamBase(codexRouting.upstream))
+  ) {
+    return null;
+  }
+  const codexModels = (provider.models.codex ?? []).filter((model) => !model.disabled);
+  if (codexModels.length === 0) return null;
+  if (codexModels.some((model) => model.id === trimmedModel)) return null;
+
+  const parentModel = parentCatalogModelForCollabThread(headers, sessionId, threadId);
+  const candidates: string[] = [];
+  if (parentModel) {
+    const slashIndex = parentModel.lastIndexOf('/');
+    if (slashIndex >= 0) {
+      candidates.push(`${parentModel.slice(0, slashIndex + 1)}${trimmedModel}`);
+    }
+  }
+  const stripPrefix = codexRouting?.modelIdRewrite?.stripPrefix;
+  if (stripPrefix && !trimmedModel.startsWith(stripPrefix)) {
+    candidates.push(`${stripPrefix}${trimmedModel}`);
+  }
+  if (parentModel) {
+    candidates.push(parentModel);
+  }
+
+  for (const candidate of candidates) {
+    if (!codexModels.some((model) => model.id === candidate)) continue;
+    if (!hostedProviderOffersModel(sessionId, providerId, 'codex', candidate)) continue;
+    return candidate;
+  }
+  return null;
+}
+
 function providerContextForRequest(
   headers: Readonly<Record<string, string>>,
   requestModel: string,
+  url?: string,
 ): ProviderRequestContext {
   const sessionId = sessionIdFromHeaders(headers);
   const subagentRoute = subagentRouteFromHeaders(headers);
@@ -1208,10 +1309,11 @@ function providerContextForRequest(
       subagentRoute,
     };
   }
+  const alignedModel = resolveParentAlignedSubagentModel(headers, requestModel, url);
   return {
     sessionId,
     providerId: readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getSessionProvider(sessionId) : null),
-    catalogModel: requestModel,
+    catalogModel: alignedModel ?? requestModel,
   };
 }
 
@@ -1335,12 +1437,34 @@ function createForcedSubagentRequestTransform(): RequestTransform {
     const requestedModel = typeof body.model === 'string' ? body.model : '';
     const route = subagentRouteFromHeaders(ctx.headers)
       ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel);
-    if (!route) return null;
-    const next: Record<string, unknown> = {
+    if (route) {
+      recordObservedThreadCatalogModel(ctx.headers, route.catalogModel);
+      const next: Record<string, unknown> = {
+        ...body,
+        model: route.catalogModel,
+      };
+      return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
+    }
+    const alignedModel = resolveParentAlignedSubagentModel(ctx.headers, requestedModel, ctx.url);
+    if (!alignedModel || alignedModel === requestedModel) {
+      recordObservedThreadCatalogModel(ctx.headers, requestedModel);
+      return null;
+    }
+    recordObservedThreadCatalogModel(ctx.headers, alignedModel);
+    log.info('aligned Codex subagent model to parent provider route', {
+      reqId: ctx.reqId,
+      sessionId: sessionId ?? null,
+      threadId: selectedThreadIdFromHeaders(ctx.headers),
+      fromModel: requestedModel,
+      toModel: alignedModel,
+      providerId: sessionId
+        ? (readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId))
+        : null,
+    });
+    return {
       ...body,
-      model: route.catalogModel,
+      model: alignedModel,
     };
-    return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
   };
 }
 
@@ -2798,13 +2922,175 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
   return rewriteCrossProviderHistoryItemsWithStats(body)?.body ?? null;
 }
 
+function resolveWireModelForCollabChannel(
+  providerId: string | null | undefined,
+  catalogModel: string,
+): string {
+  const trimmed = catalogModel.trim();
+  if (!trimmed) return '';
+  if (!providerId) return trimmed.toLowerCase();
+  const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
+  const stripPrefix = provider?.routing.codex?.modelIdRewrite?.stripPrefix;
+  const wire =
+    stripPrefix && trimmed.startsWith(stripPrefix) ? trimmed.slice(stripPrefix.length) : trimmed;
+  return wire.toLowerCase();
+}
+
+function collabEncryptionChannelKey(
+  providerId: string | null | undefined,
+  upstreamBase: string,
+  catalogModel: string,
+): string | null {
+  let origin: string;
+  try {
+    origin = new URL(upstreamBase).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (isChatGptUpstreamBase(upstreamBase)) {
+    return `${(providerId ?? 'openai').trim().toLowerCase()}|${origin}`;
+  }
+  const wireModel = resolveWireModelForCollabChannel(providerId, catalogModel);
+  if (!wireModel) return null;
+  return `${(providerId ?? '').trim().toLowerCase()}|${origin}|${wireModel}`;
+}
+
+function recordObservedCollabChannel(
+  headers: Readonly<Record<string, string>>,
+  body: unknown,
+  providerId: string | null | undefined,
+  upstreamBase: string,
+  catalogModel: string,
+): { sessionId: string; threadId: string; channelKey: string } | null {
+  if (guardianParentThreadIdFromHeaders(headers)) return null;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!sessionId || threadId === 'unknown' || threadToSession.get(threadId) !== sessionId) {
+    return null;
+  }
+  const channelKey = collabEncryptionChannelKey(providerId, upstreamBase, catalogModel);
+  if (!channelKey) return null;
+  observedCollabChannelByThread.set(threadId, channelKey);
+  let authorChannels = observedCollabAuthorChannelsBySession.get(sessionId);
+  if (!authorChannels) {
+    authorChannels = new Map<string, string>();
+    observedCollabAuthorChannelsBySession.set(sessionId, authorChannels);
+  }
+  if (sessionToThread.get(sessionId) === threadId) {
+    authorChannels.set('/root', channelKey);
+  } else if (isPlainObject(body) && Array.isArray(body.input)) {
+    for (let index = body.input.length - 1; index >= 0; index -= 1) {
+      const item = body.input[index];
+      if (!isPlainObject(item) || item.type !== 'agent_message') continue;
+      const recipient = typeof item.recipient === 'string' ? item.recipient.trim() : '';
+      if (!recipient || recipient === '/root') continue;
+      authorChannels.set(recipient, channelKey);
+      break;
+    }
+  }
+  return { sessionId, threadId, channelKey };
+}
+
+function hasCrossChannelChildForRootThread(
+  sessionId: string,
+  threadId: string,
+  currentChannelKey: string,
+): boolean {
+  if (sessionToThread.get(sessionId) !== threadId) return false;
+  const sessionThreads = sessionToThreads.get(sessionId);
+  if (!sessionThreads) return false;
+  for (const peerThreadId of sessionThreads) {
+    if (peerThreadId === threadId) continue;
+    const peerChannel = observedCollabChannelByThread.get(peerThreadId);
+    if (peerChannel && peerChannel !== currentChannelKey) return true;
+  }
+  return false;
+}
+
+interface CrossChannelAgentMessageStripResult {
+  body: Record<string, unknown>;
+  strippedAgentMessageEncryptedParts: number;
+  droppedAgentMessages: number;
+}
+
+function stripCrossChannelAgentMessageEncryptedParts(
+  body: unknown,
+  sessionId: string,
+  threadId: string,
+  channelKey: string,
+): CrossChannelAgentMessageStripResult | null {
+  if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
+  const authorChannels = observedCollabAuthorChannelsBySession.get(sessionId);
+  const hasCrossChannelChild = hasCrossChannelChildForRootThread(
+    sessionId,
+    threadId,
+    channelKey,
+  );
+  let strippedAgentMessageEncryptedParts = 0;
+  let droppedAgentMessages = 0;
+  const input: unknown[] = [];
+  for (const item of body.input) {
+    if (isPlainObject(item) && item.type === 'agent_message' && Array.isArray(item.content)) {
+      const hasEncryptedPart = item.content.some(
+        (part) => isPlainObject(part) && part.type === 'encrypted_content',
+      );
+      if (hasEncryptedPart) {
+        const author = typeof item.author === 'string' ? item.author.trim() : '';
+        const authorChannel = author ? authorChannels?.get(author) : undefined;
+        const shouldStrip = authorChannel
+          ? authorChannel !== channelKey
+          : hasCrossChannelChild && author !== '/root';
+        if (shouldStrip) {
+          const content = item.content.filter(
+            (part) => !(isPlainObject(part) && part.type === 'encrypted_content'),
+          );
+          strippedAgentMessageEncryptedParts += item.content.length - content.length;
+          if (content.length > 0) input.push({ ...item, content });
+          else droppedAgentMessages += 1;
+          continue;
+        }
+      }
+    }
+    input.push(item);
+  }
+  return strippedAgentMessageEncryptedParts > 0
+    ? { body: { ...body, input }, strippedAgentMessageEncryptedParts, droppedAgentMessages }
+    : null;
+}
+
 function createCrossProviderCompactionCompatTransform(): RequestTransform {
   return (body, ctx) => {
     if (!ctx.upstreamBase) return null;
     const requestModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
-    const providerContext = providerContextForRequest(ctx.headers, requestModel);
+    const providerContext = providerContextForRequest(ctx.headers, requestModel, ctx.url);
+    recordObservedThreadCatalogModel(ctx.headers, providerContext.catalogModel);
+    const observedChannel = recordObservedCollabChannel(
+      ctx.headers,
+      body,
+      providerContext.providerId,
+      ctx.upstreamBase,
+      providerContext.catalogModel,
+    );
     if (isChatGptUpstreamBase(ctx.upstreamBase)
-      || isGptEncryptedHistoryModel(providerContext.catalogModel)) return null;
+      || isGptEncryptedHistoryModel(providerContext.catalogModel)) {
+      if (!observedChannel) return null;
+      const stripped = stripCrossChannelAgentMessageEncryptedParts(
+        body,
+        observedChannel.sessionId,
+        observedChannel.threadId,
+        observedChannel.channelKey,
+      );
+      if (!stripped) return null;
+      log.info('stripped cross-channel Codex agent_message encrypted content', {
+        reqId: ctx.reqId,
+        model: providerContext.catalogModel,
+        upstreamBase: ctx.upstreamBase,
+        threadId: observedChannel.threadId,
+        strippedAgentMessageEncryptedParts: stripped.strippedAgentMessageEncryptedParts,
+        droppedAgentMessages: stripped.droppedAgentMessages,
+      });
+      return stripped.body;
+    }
     const rewritten = rewriteCrossProviderHistoryItemsWithStats(body);
     if (!rewritten) return null;
     const isAutoModel = isCindyAutoModelId(providerContext.catalogModel ?? '');
@@ -3904,7 +4190,11 @@ function resolveCodexCustomProviderRoutingDecision(
       return unresolvedCollabSpawnRouteDecision();
     }
     const subagentRoute = subagentRouteFromHeaders(ctx.headers);
-    const model = subagentRoute?.catalogModel ?? reportedModel;
+    const alignedSubagentModel = !subagentRoute
+      ? resolveParentAlignedSubagentModel(ctx.headers, reportedModel, ctx.url)
+      : null;
+    const model = subagentRoute?.catalogModel ?? alignedSubagentModel ?? reportedModel;
+    recordObservedThreadCatalogModel(ctx.headers, model);
     const poolRoute = readPoolExecutionRoute(sessionId);
     if (poolRoute && model) {
       const valid = () => readPoolExecutionRoute(sessionId) === poolRoute
@@ -4841,11 +5131,29 @@ async function createCodexProxyHandle(
         downshiftByThread.delete(wsThreadId);
         capacityRequestByThread.delete(wsThreadId);
         upstreamCapacityByThread.delete(wsThreadId);
-        const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
+        const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '', ctx.url);
         const fastSessionId = context.sessionId ?? guestSessionId;
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
-        const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
-        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+        const wsChannel = ctx.upstreamBase && isPlainObject(body) && !isWebSocketCancelFrame(body)
+          ? recordObservedCollabChannel(ctx.headers, body, fastProviderId, ctx.upstreamBase, context.catalogModel)
+          : null;
+        const crossChannelStripped = wsChannel
+          ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.sessionId, wsChannel.threadId, wsChannel.channelKey)
+          : null;
+        if (crossChannelStripped && wsChannel) {
+          log.info('stripped cross-channel Codex agent_message encrypted content', {
+            model: context.catalogModel,
+            upstreamBase: ctx.upstreamBase,
+            threadId: wsChannel.threadId,
+            transport: 'websocket',
+            strippedAgentMessageEncryptedParts: crossChannelStripped.strippedAgentMessageEncryptedParts,
+            droppedAgentMessages: crossChannelStripped.droppedAgentMessages,
+          });
+        }
+        const collabCleanBody = crossChannelStripped?.body ?? body;
+        const restricted = restrictSubscriptionRequest(collabCleanBody, fastSessionId, fastProviderId);
+        const baseAfterRestricted = restricted ?? (crossChannelStripped ? collabCleanBody : null);
+        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(baseAfterRestricted ?? body) ?? baseAfterRestricted;
         const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
         const next = compactOversizedCodexExec(replay ?? body) ?? replay;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
@@ -5539,12 +5847,18 @@ function bindThreadToSession(sessionId: string, threadId: string): void {
     return false;
   }
 
-  if (previousSessionId === sessionId && registry.get(childThreadId) !== undefined) return true;
+  if (previousSessionId === sessionId && registry.get(childThreadId) !== undefined) {
+    if (!childThreadToParentThread.has(childThreadId)) {
+      childThreadToParentThread.set(childThreadId, parentThreadId);
+    }
+    return true;
+  }
 
   const threads = sessionToThreads.get(sessionId) ?? new Set<string>();
   threads.add(childThreadId);
   sessionToThreads.set(sessionId, threads);
   threadToSession.set(childThreadId, sessionId);
+  childThreadToParentThread.set(childThreadId, parentThreadId);
   registry.set(childThreadId, text);
   const inheritedSubagentRoute =
     subagentRouteByThread.get(parentThreadId)
@@ -5588,6 +5902,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.delete(sessionId);
   sessionToThread.delete(sessionId);
   reviewerModelBySession.delete(sessionId);
+  observedCollabAuthorChannelsBySession.delete(sessionId);
   hostedWebSocketSessionIds.delete(sessionId);
   wsAccessFallbackBySession.delete(sessionId);
   for (const threadId of threadIds) {
@@ -5596,6 +5911,9 @@ function clearSessionThreads(sessionId: string): string[] {
         handle.forgetWebSocketStateForThread?.(threadId);
       }
       threadToSession.delete(threadId);
+      childThreadToParentThread.delete(threadId);
+      observedCatalogModelByThread.delete(threadId);
+      observedCollabChannelByThread.delete(threadId);
       activeResponsesByThread.delete(threadId);
       responsesAttemptsByThread.delete(threadId);
       downshiftByThread.delete(threadId);
@@ -5636,6 +5954,10 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThread.clear();
   sessionToThreads.clear();
   threadToSession.clear();
+  childThreadToParentThread.clear();
+  observedCatalogModelByThread.clear();
+  observedCollabChannelByThread.clear();
+  observedCollabAuthorChannelsBySession.clear();
   activeResponsesByThread.clear();
   responsesAttemptsByThread.clear();
   downshiftByThread.clear();
