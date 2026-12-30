@@ -1876,8 +1876,82 @@ describe('BlueBubbles local ingress', () => {
     expect(warn.mock.calls).toEqual([
       ['iMessage typing indicator update failed: BLUEBUBBLES_HTTP_401'],
       ['iMessage typing indicator update failed: BLUEBUBBLES_REQUEST_FAILED'],
-      ['iMessage typing indicator update failed: BLUEBUBBLES_REQUEST_FAILED'],
     ]);
+    warn.mockRestore();
+  });
+
+  it('throttles repeated typing failures by code until recovery or expiry', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const warn = vi.spyOn((f.im as unknown as { log: { warn: (message: string) => void } }).log, 'warn');
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockRejectedValue(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'));
+    for (let i = 0; i < 5; i++) {
+      await f.im.setTyping(f.chat.guid, true);
+      await f.im.setTyping(f.chat.guid, false);
+    }
+    expect(warn.mock.calls).toEqual([['iMessage typing indicator update failed: BLUEBUBBLES_HTTP_401']]);
+    setTyping.mockRejectedValueOnce(new BlueBubblesApiError('BLUEBUBBLES_HTTP_404'));
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn.mock.calls.at(-1)).toEqual(['iMessage typing indicator update failed: BLUEBUBBLES_HTTP_404']);
+    expect(warn).toHaveBeenCalledTimes(2);
+    f.advance(60_000);
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn).toHaveBeenCalledTimes(3);
+    setTyping.mockResolvedValueOnce(true);
+    await f.im.setTyping(f.chat.guid, false);
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn).toHaveBeenCalledTimes(4);
+    setTyping.mockRejectedValue(new BlueBubblesApiError('private-value'));
+    await f.im.setTyping(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, false);
+    expect(warn.mock.calls.at(-1)).toEqual(['iMessage typing indicator update failed: BLUEBUBBLES_REQUEST_FAILED']);
+    expect(warn).toHaveBeenCalledTimes(5);
+    for (let i = 0; i < 50; i++) {
+      setTyping.mockRejectedValueOnce(new BlueBubblesApiError(`private-${i}`));
+      await f.im.setTyping(f.chat.guid, true);
+    }
+    expect(warn).toHaveBeenCalledTimes(5);
+    expect((f.im as unknown as { typingDiagnostics: Map<string, number> }).typingDiagnostics.size).toBeLessThanOrEqual(2);
+    setTyping.mockResolvedValue(true);
+    warn.mockRestore();
+  });
+
+  it('throttles disconnect cleanup failures within the same connection', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const warn = vi.spyOn((f.im as unknown as { log: { warn: (message: string) => void } }).log, 'warn');
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockRejectedValue(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'));
+    await f.im.setTyping(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, false);
+    await f.im.dispose();
+    expect(setTyping).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls).toEqual([['iMessage typing indicator update failed: BLUEBUBBLES_HTTP_401']]);
+    warn.mockRestore();
+  });
+
+  it('keeps retired typing diagnostics isolated from a reconnected session', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const warn = vi.spyOn((f.im as unknown as { log: { warn: (message: string) => void } }).log, 'warn');
+    let rejectOld!: (error: Error) => void;
+    const old = new Promise<boolean>((_, reject) => { rejectOld = reject; });
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockRejectedValueOnce(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'))
+      .mockReturnValueOnce(old).mockRejectedValue(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'));
+    await f.im.setTyping(f.chat.guid, false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const pending = (f.im as unknown as { sendTyping: (api: BlueBubblesApi, chat: string, typing: boolean) => Promise<void> }).sendTyping(f.api, f.chat.guid, false);
+    await f.im.init();
+    await f.im.reconcile();
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn).toHaveBeenCalledTimes(2);
+    rejectOld(new BlueBubblesApiError('BLUEBUBBLES_HTTP_401'));
+    await pending;
+    await f.im.setTyping(f.chat.guid, true);
+    expect(warn).toHaveBeenCalledTimes(2);
+    setTyping.mockResolvedValue(true);
     warn.mockRestore();
   });
 

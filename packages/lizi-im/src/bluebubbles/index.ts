@@ -144,6 +144,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private recovering = false;
   private recovery: Promise<void> | null = null;
   private receiveFailure: 'input' | 'other' | null = null;
+  private typingDiagnostics = new Map<string, number>();
   private readonly typingChats = new Set<string>();
   private readonly typingChains = new Map<string, Promise<void>>();
   private readonly awaitingSend = new Map<string, string[]>();
@@ -324,6 +325,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
 
   async init(): Promise<void> {
     await this.dispose();
+    this.typingDiagnostics = new Map();
     const generation = ++this.generation;
     this.recovering = true;
     this.account = this.host.accountScope?.capture() ?? null;
@@ -1122,15 +1124,23 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
   }
   private async sendTyping(api: BlueBubblesApi, chatId: string, typing: boolean): Promise<void> {
+    const diagnostics = this.typingDiagnostics;
     if (typing) this.typingChats.add(chatId);
     try {
       const sent = await api.setTyping(chatId, typing);
+      if (diagnostics !== this.typingDiagnostics) return;
+      if (sent) diagnostics.clear();
       if (sent && !typing) this.typingChats.delete(chatId);
     } catch (error) {
       const allowed = new Set(['BLUEBUBBLES_AUTOMATION_DENIED', 'BLUEBUBBLES_EMPTY_RESPONSE',
         'BLUEBUBBLES_RESPONSE_TOO_LARGE', 'BLUEBUBBLES_API_ERROR', 'BLUEBUBBLES_INVALID_RESPONSE',
         'BLUEBUBBLES_REQUEST_FAILED', ...[400, 401, 403, 404, 405, 408, 429, 500, 502, 503, 504].map(status => `BLUEBUBBLES_HTTP_${status}`)]);
       const code = error instanceof BlueBubblesApiError && allowed.has(error.code) ? error.code : 'BLUEBUBBLES_REQUEST_FAILED';
+      if (diagnostics !== this.typingDiagnostics) return;
+      const now = this.now();
+      const previous = diagnostics.get(code);
+      if (previous !== undefined && now >= previous && now - previous < 60_000) return;
+      diagnostics.set(code, now);
       this.log.warn(`iMessage typing indicator update failed: ${code}`);
     }
   }
