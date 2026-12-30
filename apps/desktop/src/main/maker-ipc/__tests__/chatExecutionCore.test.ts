@@ -117,7 +117,8 @@ describe('group task card refresh', () => {
       current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
       deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
-      inputSender: async () => 'child', storedReply: async () => null,
+      inputSender: async (id, input) => id !== 'child' ? 'child' : input.startsWith('direct') ? null
+        : input === 'resume-work' ? 'other-opener' : 'opener', storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
     });
@@ -138,16 +139,21 @@ describe('group task card refresh', () => {
     track(original, target);
     track(resumer, null);
     await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'early', outcome: 'done', resultText: 'Early result' }, false);
-    expect(Object.values(journal.readPendingCards()).map(card => card.turns.length)).toEqual([1, 1]);
+    expect(Object.values(journal.readPendingCards()).map(card => card.turns.length)).toEqual([1, 0]);
+    const direct = { sessionId: 'child', activeInputClientId: 'direct', outcome: 'done' as const, resultText: 'Private' };
+    await cards.noteTurn(direct, false);
+    expect(JSON.stringify(journal.readPendingCards())).not.toContain('Private');
+    const pending = journal.readPendingCards();
+    for (const entry of Object.values(pending)) entry.turns.push([direct, false], [direct, true]);
+    journal.savePendingCards(pending);
     await cards.attach(resumer);
     expect(Object.values(journal.readPendingCards()).map(card => card.openerTaskId)).toEqual(['opener']);
-    expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, lastLine: 'Early result',
-      outbox: [expect.objectContaining({ text: 'Early result' })] });
+    expect(stored['resumed:child']?.lastLine).toBeUndefined();
     expect(stored['resumed:child']).not.toHaveProperty('returnAuthorized');
     expect(cards.taskReturnTarget('child', 'resumer')).toBeNull();
     expect(cards.taskReturnTarget('child', 'opener')).toEqual(target);
     await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'resumer-return', outcome: 'done', resultText: 'Resumer answer' }, false);
-    expect(stored['resumed:child']?.outbox).toEqual([expect.objectContaining({ kind: 'reply', text: 'Early result' })]);
+    expect(stored['resumed:child']?.outbox).toBeUndefined();
 
     await cards.attach(original);
     expect(cards.taskReturnTarget('child', 'opener')).toMatchObject(target);
@@ -164,6 +170,8 @@ describe('group task card refresh', () => {
     });
 
     await cards.attach(original);
+    for (let i = 0; i < 24; i++) await cards.noteTurn({ ...direct, activeInputClientId: 'direct-' + i, resultText: 'Private ' + i }, false);
+    await cards.noteTurn(reply, false);
     expect(stored['original:child']).toEqual(delivered);
 
     const otherRoom = { ...original, roomId: 'other-room', openerTaskId: 'other-opener', messageId: 'other-reply',
@@ -173,9 +181,7 @@ describe('group task card refresh', () => {
     track(retried, null);
     const resumedReply = { ...reply, activeInputClientId: 'resume-work', resultText: 'Updated draft' };
     await cards.noteTurn(resumedReply, false);
-    expect(stored['original:child']).toMatchObject({
-      lastLine: 'Updated draft', outbox: expect.arrayContaining([expect.objectContaining({ kind: 'reply', text: 'Updated draft' })]),
-    });
+    expect(stored['original:child']).toEqual(delivered);
     expect(Object.values(journal.readPendingCards()).map(card => card.turns)).toEqual([[[resumedReply, false]], [[resumedReply, false]]]);
 
     cards.update('original:child', card => ({ ...card, turns: [], outbox: [], lastLine: 'Latest summary' }));
@@ -190,6 +196,13 @@ describe('group task card refresh', () => {
         outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })] });
     }
     expect(journal.readPendingCards()).toEqual({});
+    await cards.noteTurn({ ...reply, activeInputClientId: 'follow' }, { roomId: 'other-room', rootId: 'other-reply' });
+    expect(stored['other-reply:child']?.lastLine).toBe('Work complete');
+    expect(stored['other-retry:child']?.lastLine).toBe('Updated draft');
+    expect(stored['original:child']).toEqual(afterDelivery);
+    cards.update('original:child', card => ({ ...card, openerTaskId: '' }));
+    await cards.noteTurn(reply, false);
+    expect(stored['original:child']?.lastLine).toBe('Latest summary');
   });
 
   it('returns a resumed ordinary task answer to its group after the return wakes the opener', async () => {
@@ -293,7 +306,7 @@ describe('group task card refresh', () => {
     } });
 
     await cards.noteTurn({ sessionId: 'task-1', activeInputClientId: 'later-input', outcome: 'done', resultText: 'Unrelated later note' }, false);
-    await vi.waitFor(() => expect(stored['card-message:task-1']?.lastLine).toBe('Unrelated later note'));
+    expect(stored['card-message:task-1']?.lastLine).toBe('Work done');
     await cards.sync();
     expect(posted).toHaveLength(2);
     expect(stored['card-message:task-1']?.outbox ?? []).toEqual([]);
@@ -365,7 +378,7 @@ describe('group task card refresh', () => {
       competingMentionLabels: async () => [],
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
-      inputSender: async () => 'child', storedReply: async () => null,
+      inputSender: async id => id === 'child' ? 'opener' : 'child', storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {}, log: { warn },
     });
@@ -526,7 +539,11 @@ describe('group task card refresh', () => {
       await cards.noteTurn(turn, false);
       await cards.sync(true);
       await cards.noteTurn(turn, false);
-      await cards.noteTurn({ ...turn, activeInputClientId: 'manual' }, false);
+      const summary = stored.card?.lastLine;
+      await cards.noteTurn({ ...turn, activeInputClientId: 'manual', resultText: 'Private' }, false);
+      expect(stored.card?.lastLine).toBe(summary);
+      expect(JSON.stringify(stored)).not.toContain('Private');
+      expect(JSON.stringify(posts)).not.toContain('Private');
     }
     await cards.noteTurn({ ...turn, sessionId: 'opener', activeInputClientId: 'callback' }, false);
     if (mode === 'callback-refused') await vi.waitFor(() => expect(stored.card.outbox).toEqual([]));

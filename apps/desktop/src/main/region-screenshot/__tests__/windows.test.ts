@@ -1139,6 +1139,81 @@ describe('screenshot window lifecycle', () => {
     releaseVoice();
   });
 
+  it.each(['video', 'gif'] as const)('keeps global Escape during %s countdown and releases it once recording starts', async (mode) => {
+    const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
+    mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
+    const crop = { getSize: () => ({ width: 400, height: 300 }), toBitmap: () => Buffer.alloc(400 * 300 * 4), resize: () => crop };
+    const source = { getSize: () => ({ width: 1280, height: 900 }), toBitmap: () => Buffer.alloc(1280 * 900 * 4), crop: () => crop } as unknown as NativeImage;
+    const selected = { x: 0, y: 0, width: 400, height: 300 };
+
+    const countdownOverlay = pool.ensure(largeDisplay)!;
+    const countdownOwner = countdownOverlay.window.webContents;
+    pool.markShellReady(countdownOwner, countdownOwner.mainFrame);
+    const countdownSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: {} as SnapshotHelper,
+      windows: [],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    await countdownSession.open();
+    countdownSession.painted(countdownOwner, countdownOwner.mainFrame, countdownSession.token);
+    expect(countdownSession.startLive(countdownOwner, countdownOwner.mainFrame, countdownSession.token, mode, selected)).not.toBeNull();
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    const countdownEscape = mocks.register.mock.calls.at(-1)![1] as () => void;
+    countdownEscape();
+    expect(countdownSession.isClosed).toBe(true);
+    expect(mocks.unregister).toHaveBeenCalledTimes(1);
+
+    mocks.register.mockClear();
+    mocks.unregister.mockClear();
+    const voice = vi.fn();
+    const releaseVoice = acquireOverlayEscape(voice)!;
+    const recordingSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: {} as SnapshotHelper,
+      windows: [],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await recordingSession.open();
+      recordingSession.painted(countdownOwner, countdownOwner.mainFrame, recordingSession.token);
+      expect(recordingSession.startLive(countdownOwner, countdownOwner.mainFrame, recordingSession.token, mode, selected)).not.toBeNull();
+      mocks.liveCapture.mockResolvedValueOnce({ width: 400, height: 300, data: new Uint8Array(400 * 300 * 4) });
+      expect(await recordingSession.liveFrame(countdownOwner, countdownOwner.mainFrame, recordingSession.token, false)).not.toBeNull();
+
+      const sharedEscape = mocks.register.mock.calls[0][1] as () => void;
+      sharedEscape();
+      expect(recordingSession.isClosed).toBe(false);
+      expect(voice).toHaveBeenCalledTimes(1);
+      releaseVoice();
+      expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith('Escape');
+
+      mocks.register.mockClear();
+      const clip = mode === 'gif'
+        ? new Uint8Array([...Buffer.from('GIF89a'), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3b])
+        : (() => {
+            const bytes = new Uint8Array(24);
+            new DataView(bytes.buffer).setUint32(0, 24);
+            bytes.set(Buffer.from('ftypisom'), 4);
+            bytes.set(Buffer.from('iso2mp41'), 16);
+            return bytes;
+          })();
+      mocks.saveRecording.mockResolvedValueOnce(false);
+      expect(await recordingSession.saveRecording(countdownOwner, countdownOwner.mainFrame, recordingSession.token, clip, mode === 'gif' ? 'gif' : 'mp4')).toBe(false);
+      expect(mocks.register).not.toHaveBeenCalled();
+      expect(recordingSession.isClosed).toBe(false);
+    } finally {
+      recordingSession.close();
+      releaseVoice();
+    }
+  });
+
   it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     const scaledDisplay = {

@@ -31,6 +31,7 @@ export function createHostCompanionRemoval(ports: {
   tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
   closeMemory(directory: string): void;
+  cleanupIm?(botId: string, assertCurrent: () => void): Promise<void>;
   imports: {
     prepare(botId: string): Promise<void>;
     finish(ownerRoot: string, botId: string, assertCurrent: () => void): Promise<void>;
@@ -46,11 +47,17 @@ export function createHostCompanionRemoval(ports: {
     const [profile] = await owner.client.drizzle.select({ status: botProfiles.status, displayName: botProfiles.displayName })
       .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
     assertCurrent();
-    if (!profile || profile.status === 'deleting') return;
+    if (!profile) {
+      await ports.cleanupIm?.(botId, assertCurrent);
+      return;
+    }
+    if (profile.status === 'deleting') return;
 
     const keepLocalProject = disposition === 'keep_project';
     const at = Date.now();
     if (profile.status !== 'archived') await owner.client.tx('bots.retireCloudCopy', { botId, at });
+    assertCurrent();
+    await ports.cleanupIm?.(botId, assertCurrent);
     assertCurrent();
     await ports.imports.prepare(botId);
     assertCurrent();

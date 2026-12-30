@@ -142,7 +142,7 @@ function editPage() {
       canConfigureSessionModel: false, readSessionRowNow: () => session, commandNeedsRemoteSession: () => false,
       outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
       setComposerVoiceHoldArmed: noop, Keyboard: { dismiss: noop }, dismissPromptRecommendation: noop,
-      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop,
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop, cancelRouteFocusJump: noop,
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
       invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {},
       applyProjectionIfCurrent: (reply: { pendingQueue: QueuedRemoteMessage[] }, version: number) => {

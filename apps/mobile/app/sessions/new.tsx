@@ -67,7 +67,6 @@ import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
 import {
-  appendNewSessionSharedText,
   openNewSessionPluginPalette,
   captureNewSessionOwner,
   createInitialNewSessionDraft,
@@ -88,7 +87,7 @@ import {
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
-import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
+import { useNewSessionIncomingShareDraft } from '@/session/useNewSessionIncomingShareDraft';
 import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useNewSessionDefaultSelection } from '@/session/useNewSessionDefaultSelection';
@@ -115,13 +114,9 @@ import {
 } from '@/session/durableOutbox';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { workspacePathsEqual } from '@/session/workspaceSelection';
-import {
-  COMPOSER_DRAFT_NEW_SESSION_KEY,
-  isSharedTaskPeer,
-} from '@cindy/device-link';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   useRemoteDraftImagePreviews,
-  useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
@@ -141,7 +136,7 @@ import {
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
-import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
+import { SessionSidebarToggle } from '@/session/SessionSidebarToggle';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -366,6 +361,7 @@ import {
   resolveStartedDowngradeOrCommit,
   resolveSubmitGuardCatalog,
   resolveWorkspaceForDeviceSwitch,
+  isExpandedModelGroupId,
   sanitizeCustomModelGroupId,
   validateNewSessionDraft,
   type SubmitGuardCatalog,
@@ -534,6 +530,7 @@ import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatal
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
@@ -1694,6 +1691,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     modelGroupRestoreDeviceRef.current = selectedDeviceId;
     const saved = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
     if (!saved || isSharedTaskPeer(selectedDeviceId)) return;
+    if (isExpandedModelGroupId(saved.id)) {
+      setAttachedSourceRouteChoice({ controlledDeviceId: selectedDeviceId, id: saved.id });
+      setPinnedSourceDeviceId(null);
+      return;
+    }
     const targetAgent = newSessionPreferences?.agentKind ?? draft.agentKind;
     if (
       newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId]
@@ -2371,7 +2373,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
-    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2379,13 +2380,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         editRecoveredDraft,
         voiceDictionaryLearningTrackerRef,
         setFirstMessage: firstMessageStore.setText,
+        syncFirstMessage: (next) => syncedComposerDraftRef.current?.syncText(next),
         setDraft,
       },
       patch,
     );
-    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
-      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
-    }
   }, [editRecoveredDraft, firstMessageStore]);
   const holdToTalkCreatePendingRef = useRef<HoldToTalkPendingCreate | null>(null);
   const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
@@ -2541,7 +2540,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
-    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2549,13 +2547,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         editRecoveredDraft,
         voiceDictionaryLearningTrackerRef,
         setFirstMessage: firstMessageStore.setText,
+        syncFirstMessage: (value) => syncedComposerDraftRef.current?.syncText(value),
         setDraft,
       },
       next,
     );
-    if (firstMessageRef.current !== previousFirstMessage) {
-      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
-    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {
@@ -2676,19 +2672,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
-
-  const incomingShareDeviceSettled = !!selectedDeviceId
-    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating
-      && (!!incomingShareBatch?.newSessionDevice || incomingShareDeviceSettled),
-    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
-    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
-      voiceDictionaryLearningTrackerRef, setFirstMessage: firstMessageStore.setText, setDraft }, text),
-    attachmentCount: attachments.length,
-    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
-  });
 
   const handleBack = useCallback(() => {
     goBackGuarded(router, '/devices');
@@ -3012,7 +2995,24 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupSyncKeyRef.current = syncKey;
     if (syncKey === null || syncKey === previousKey || hostLiveModelGroup.locallyApplied) return;
     const liveSelection = hostLiveModelGroup.selection;
-    if (liveSelection) {
+    if (liveSelection && isExpandedModelGroupId(liveSelection.id)) {
+      setAttachedSourceRouteChoice({ controlledDeviceId: selectedDeviceId, id: liveSelection.id });
+      setPinnedSourceDeviceId(null);
+      setModelGroupChoice((current) => (
+        current && current.controlledDeviceId === selectedDeviceId && (current.restored || hostLiveModelGroup.pushed)
+          ? null
+          : current
+      ));
+      const stored = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
+      if (!stored || stored.id !== liveSelection.id) {
+        persistModelPreferences({
+          modelGroupForDevice: {
+            deviceId: selectedDeviceId,
+            selection: { id: liveSelection.id },
+          },
+        });
+      }
+    } else if (liveSelection) {
       setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
       setRemoteAgentChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
       setAttachedSourceRouteChoice(null);
@@ -3060,6 +3060,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ? null
           : current
       ));
+      if (hostLiveModelGroup.pushed) {
+        setAttachedSourceRouteChoice((current) => (
+          current && current.controlledDeviceId === selectedDeviceId ? null : current
+        ));
+      }
       if (newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]) {
         persistModelPreferences({
           modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
@@ -3333,7 +3338,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (!selectedDeviceId) return;
     setAttachedSourceRouteChoice(routeId ? { controlledDeviceId: selectedDeviceId, id: routeId } : null);
     setPinnedSourceDeviceId(routeId ? null : selectedDeviceId);
-  }, [selectedDeviceId]);
+    if (!isSharedTaskPeer(selectedDeviceId) && routeId && isExpandedModelGroupId(routeId)) {
+      persistModelPreferences({
+        modelGroupForDevice: {
+          deviceId: selectedDeviceId,
+          selection: { id: routeId },
+        },
+      });
+      writeHostModelGroupChoice(routeId);
+    }
+  }, [persistModelPreferences, selectedDeviceId, writeHostModelGroupChoice]);
   const draftModelGroupExtra = useMemo(() => ({
     quickEffort: draftModelGroupQuickEffort,
     rowEffort: draftModelGroupRowEffort,
@@ -4960,67 +4974,47 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       params.suggestion ||
       visualInitialDraft,
   );
-  const prevSyncedDeviceIdRef = useRef<string>('');
-  useEffect(() => {
-    const prev = prevSyncedDeviceIdRef.current;
-    prevSyncedDeviceIdRef.current = selectedDeviceId;
-    if (!prev || !selectedDeviceId || prev === selectedDeviceId || newSessionDraftSyncPaused) {
-      return;
-    }
-    firstMessageRef.current = '';
-    firstMessageSelectionRef.current = { start: 0, end: 0 };
-    firstMessageStore.setTextAndSelection('', { start: 0, end: 0 });
-    attachmentsRef.current = [];
-    setAttachments([]);
-    setAttachmentPreviews({});
-    setMediaAssetAttachments({});
-  }, [firstMessageStore, selectedDeviceId, newSessionDraftSyncPaused]);
-  const syncedComposerDraft = useSyncedComposerDraft({
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  const isSyncedDraftTarget =
+    Boolean(selectedDeviceId) &&
+    deviceAvailable !== false &&
+    !isSharedTaskPeer(selectedDeviceId);
+  const { syncedComposerDraft, incomingSharePending } = useNewSessionIncomingShareDraft({
     localDeviceId: auth.deviceId ?? undefined,
-    deviceId: selectedDeviceId || undefined,
-    sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+    selectedDeviceId,
     invoke,
-    connected:
-      deviceLinkStatus === 'online' &&
-      Boolean(selectedDeviceId) &&
-      deviceAvailable !== false &&
-      !isSharedTaskPeer(selectedDeviceId),
+    connected: isSyncedDraftTarget && deviceLinkStatus === 'online',
+    connecting:
+      isSyncedDraftTarget &&
+      deviceLinkStatus === 'connecting' &&
+      localNetworkStatus !== 'unavailable',
     paused: newSessionDraftSyncPaused,
-    getCurrentText: () => firstMessageRef.current,
-    getCurrentAttachments: () => attachmentsRef.current,
-    onApplyRemoteText: (text) => {
-      firstMessageRef.current = text;
-      firstMessageStore.setText(text);
-    },
-    onApplyRemoteAttachments: (nextAttachments) => {
-      attachmentsRef.current = nextAttachments;
-      setAttachments(nextAttachments);
-    },
-    onRemoteCleared: () => {
-      firstMessageRef.current = '';
-      firstMessageSelectionRef.current = { start: 0, end: 0 };
-      firstMessageStore.setTextAndSelection('', { start: 0, end: 0 });
-      attachmentsRef.current = [];
-      setAttachments([]);
-      setAttachmentPreviews({});
-      setMediaAssetAttachments({});
-    },
-    onAttachmentMaterialized: (attachmentId, materialized) => {
-      attachmentsRef.current = attachmentsRef.current.map((item) =>
-        item.id === attachmentId
-          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
-          : item,
-      );
-      setAttachments((current) =>
-        current.map((item) =>
-          item.id === attachmentId
-            ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
-            : item,
-        ),
-      );
-    },
+    focused: isShareTargetFocused,
+    preferencesLoaded: newSessionPreferencesLoaded,
+    creating,
+    creatingRef,
+    incomingShareBatch,
+    deviceSettled: incomingShareDeviceSettled,
+    selectDevice,
+    firstMessageRef,
+    firstMessageSelectionRef,
+    setFirstMessage: firstMessageStore.setText,
+    setFirstMessageAndSelection: firstMessageStore.setTextAndSelection,
+    attachmentsRef,
+    attachmentCount: attachments.length,
+    setAttachments,
+    setAttachmentPreviews,
+    setMediaAssetAttachments,
+    editRecoveredDraft,
+    voiceDictionaryLearningTrackerRef,
+    setDraft,
+    enqueueUploads,
+    getPendingUploadCount,
+    onAttachmentError: setAttachmentError,
   });
   syncedComposerDraftRef.current = syncedComposerDraft;
+  runtimePendingRef.current = creationPending || incomingSharePending;
   useRemoteDraftImagePreviews({
     enabled: Boolean(selectedDeviceId && deviceLinkStatus === 'online' && deviceAvailable !== false),
     scopeKey: selectedDeviceId ?? '',
@@ -5150,6 +5144,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || voiceStopInFlightRef.current
       || voiceIsProcessing
     ) return;
+    if (runtimePendingRef.current) return;
     if (!selectedDeviceId) {
       setError(t('session.new.selectDeviceError'));
       return;
@@ -5159,7 +5154,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setModelSheetOpen(true);
       return;
     }
-    if (runtimePendingRef.current) return;
     if (
       !pluginEnginePick
       && !planModeCapability
@@ -5665,10 +5659,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
-              const belowReserveBlocked = modelGroupResult.outcome === 'unavailable'
-                && modelGroupResult.skipped?.some((entry) =>
-                  entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-              if (belowReserveBlocked || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
+              if (isHostModelGroupFallbackBlocked(modelGroupResult, baseDraft, deviceProvidersRef.current.providers) || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
                 throw new Error(
                   hostModelGroupUnavailableText(
                     modelGroupResult,
@@ -6328,10 +6319,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         return;
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
-      const goalBelowReserveBlocked = goalModelGroupResult?.outcome === 'unavailable'
-        && goalModelGroupResult.skipped?.some((entry) =>
-          entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-      if (goalBelowReserveBlocked) {
+      const goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
             goalModelGroupResult,
@@ -6436,9 +6425,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
 
       sessionId = createNewSessionId();
-      let effectiveDraft = applyPluginEnginePick(
-        applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
-      effectiveDraft = applyHostModelGroupRoute(effectiveDraft, goalModelGroupResult);
+      let effectiveDraft = applyHostModelGroupRoute(goalBaseDraft, goalModelGroupResult);
       if (
         worktreeIntent.applicable
         && worktreeIntent.enabled
@@ -6969,7 +6956,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       await createMessageSession(lateRefinement, clientId);
       return;
     }
-    if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
+    if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current || runtimePendingRef.current) return;
     if (attachmentsRef.current.length > 0 || hasAttachmentInput()) {
       setError(t('session.screen.goalCommandAttachments'));
       return;
@@ -7025,11 +7012,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             />
               ) : null}
             {sidebarToggle && !systemBack ? (
-              <SessionSidebarToggleButton
-                collapsed={sidebarToggle.collapsed}
-                onPress={sidebarToggle.onToggle}
-                testID="newSession.sidebarToggle"
-              />
+              <SessionSidebarToggle toggle={sidebarToggle} testID="newSession.sidebarToggle" />
             ) : null}
             </View>
             {buildLabel ? (
@@ -7506,6 +7489,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectedDraft={selectedDraft}
                 draftContent={draftContent}
                 creationPending={creationPending}
+                incomingSharePending={incomingSharePending}
                 creating={creating}
                 showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
                 worktreeCreateBlocked={worktreeCreateBlocked}
@@ -8345,6 +8329,7 @@ interface NewSessionComposerInputProps {
   selectedDraft: NewSessionDraft;
   draftContent: { attachmentCount: number };
   creationPending: boolean;
+  incomingSharePending: boolean;
   creating: boolean;
   showCreateProgress: boolean;
   worktreeCreateBlocked: boolean;
@@ -8417,6 +8402,7 @@ function NewSessionComposerInput({
   selectedDraft,
   draftContent,
   creationPending,
+  incomingSharePending,
   creating,
   showCreateProgress,
   worktreeCreateBlocked,
@@ -8512,6 +8498,7 @@ function NewSessionComposerInput({
   );
   const canSubmitDraft = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
     && !creationPending
+    && !incomingSharePending
     && !creating
     && !voiceIsProcessing
     && !worktreeCreateBlocked
@@ -8645,7 +8632,8 @@ function NewSessionComposerInput({
   const canCreate = canSubmitDraft && !voiceSendPending;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
-  const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
+  const composerPlaceholder = holdToTalk.available && !firstMessageInputFocused
+    && !voiceIsBusy && !voiceStartPending
     ? t('session.new.holdToTalkPlaceholder')
     : t('session.new.composerPlaceholder');
   const voiceSettingsActionVisible = holdToTalk.notice
@@ -8701,7 +8689,7 @@ function NewSessionComposerInput({
   }, [creating, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, updateVoiceBubble]);
 
   useEffect(() => {
-    if (holdToTalk.pendingSend !== null) return;
+    if (holdToTalk.pendingSend !== null || incomingSharePending) return;
     const pending = holdToTalkCreatePendingRef.current;
     if (pending === null) return;
     holdToTalkCreatePendingRef.current = null;
@@ -8709,7 +8697,7 @@ function NewSessionComposerInput({
     void create(pending.lateRefinement, readVoiceBubbleClientId()).finally(() => {
       if (!creatingRef.current) updateVoiceBubble(null);
     });
-  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, readVoiceBubbleClientId, updateVoiceBubble]);
+  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, incomingSharePending, readVoiceBubbleClientId, updateVoiceBubble]);
 
   const renderCreateButton = () => (
     <Pressable

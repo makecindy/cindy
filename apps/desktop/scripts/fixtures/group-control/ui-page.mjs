@@ -253,6 +253,38 @@ export default {
       data: { ...base, sidebar: false, readReceipts: true, readReceiptsFill: true,
         members: [{ botId: 'g', actorId: 'g', name: 'Ada' }] },
     },
+    'read-receipts-large-group': {
+      about: 'Bot group 消息已读 in a large group (listed=false): shows total count plus read/unread sections for mentioned members, participants, and group admins, with legacy fallback when relevant is absent',
+      viewport: { width: 900, height: 640 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsLargeGroup: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }, { botId: 'c', actorId: 'c', name: 'Leo' },
+          { botId: 'd', actorId: 'd', name: 'Mira' }] },
+    },
+    'read-receipts-large-group-thread': {
+      about: 'Bot group 消息已读 in a large group Thread panel: root and replies share the same relevant read/unread popover without clipping near the viewport edge',
+      viewport: { width: 1080, height: 700 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsLargeGroup: true, threadPanel: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }, { botId: 'c', actorId: 'c', name: 'Leo' },
+          { botId: 'd', actorId: 'd', name: 'Mira' }] },
+    },
+    'read-receipts-attachments': {
+      about: 'Bot group 消息已读 on image and file attachments: the check shares the last attachment row instead of reserving an extra blank line below',
+      viewport: { width: 900, height: 860 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-files': {
+      about: 'Bot group 消息已读 on single/multi/pending file chips and image+file mixed attachments',
+      viewport: { width: 820, height: 960 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'files',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-images': {
+      about: 'Bot group 消息已读 on wide text+image, portrait, long image, stacked images, unavailable image placeholder, and edited image messages',
+      viewport: { width: 820, height: 1080 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'images',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
     'read-receipts-thread': {
       about: 'Bot group 消息已读 in the Thread panel: my replies end in a check inside the bubble, level with the last line',
       viewport: { width: 1100, height: 760 },
@@ -1025,9 +1057,22 @@ export default {
           const range = document.createRange(); range.selectNodeContents(last);
           covers = [...range.getClientRects()].some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
         }
+        const mediaNodes = [...bubble.querySelectorAll('[data-testid=bot-group-message-attachments] img, [data-testid=bot-group-message-attachments] [role=status], [data-testid=bot-group-message-attachments] button')];
+        if (mediaNodes.some(node => {
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+        })) covers = true;
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, height: Math.round(b.height) }];
       }));
       assert.ok(geometry.length >= 9 && geometry.every(item => item.button && item.size >= 24 && item.inside && !item.covers), `checks sit in the bubble corner: ${JSON.stringify(geometry)}`);
+      const fileRow = await page.evaluate(() => {
+        const bubble = document.querySelector('[data-bot-group-message-id="rr-file"] [data-testid=bot-group-self-bubble]');
+        const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+        const style = getComputedStyle(bubble);
+        const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+        return Math.round(bubble.getBoundingClientRect().bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+      });
+      assert.ok(fileRow <= 1, `file-only bubble stays single-row without an extra blank line: ${fileRow}`);
       const oneLine = await page.evaluate(() => {
         const bubble = document.querySelector('[data-bot-group-message-id="rr-short-read"] [data-testid=bot-group-self-bubble]');
         const text = bubble.querySelector('p');
@@ -1083,6 +1128,81 @@ export default {
         'group share actions keep the same bottom inset as the session composer');
       const shared = await page.evaluate(() => [...document.querySelectorAll('[data-testid=read-receipt]')].map(node => [node.tagName, node.hasAttribute('data-share-exclude')]));
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
+      return;
+    }
+    if (ui.case === 'read-receipts-large-group') {
+      await page.locator('[data-bot-group-message-id="rrl-mixed"]').getByTestId('read-receipt').click();
+      const mixed = page.getByRole('dialog');
+      await mixed.getByText('37/180').waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await mixed.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await mixed.getByRole('listitem').count(), 4, 'shows both relevant read and unread members');
+      await ui.capture('relevant-mixed');
+      await page.keyboard.press('Escape');
+      await mixed.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-all-unread"]').getByTestId('read-receipt').click();
+      const unreadOnly = page.getByRole('dialog');
+      await unreadOnly.getByText('12/180').waitFor();
+      await unreadOnly.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await unreadOnly.getByRole('heading').count(), 1, 'omits empty read section');
+      assert.equal(await unreadOnly.getByRole('listitem').count(), 2, 'lists the two unread key members');
+      await ui.capture('relevant-all-unread');
+      await page.keyboard.press('Escape');
+      await unreadOnly.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-all-read"]').getByTestId('read-receipt').click();
+      const readOnly = page.getByRole('dialog');
+      await readOnly.getByText('84/180').waitFor();
+      await readOnly.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      assert.equal(await readOnly.getByRole('heading').count(), 1, 'omits empty unread section');
+      assert.equal(await readOnly.getByRole('listitem').count(), 2, 'lists the two read key members');
+      await ui.capture('relevant-all-read');
+      await page.keyboard.press('Escape');
+      await readOnly.waitFor({ state: 'detached' });
+
+      await page.locator('[data-bot-group-message-id="rrl-legacy"]').getByTestId('read-receipt').click();
+      const legacy = page.getByRole('dialog');
+      await legacy.getByText('37/180').waitFor();
+      await legacy.getByText(await ui.t('bots.groupChat.server.readersTooLarge'), { exact: true }).waitFor();
+      assert.equal(await legacy.getByRole('listitem').count(), 0, 'legacy server without relevant keeps count-only fallback');
+      await ui.capture('legacy-fallback');
+      await page.keyboard.press('Escape');
+      await legacy.waitFor({ state: 'detached' });
+      return;
+    }
+    if (ui.case === 'read-receipts-large-group-thread') {
+      await page.locator('[data-thread-preview="rrl-mixed"]').click();
+      const panel = page.locator('aside');
+      await panel.locator('[data-bot-group-message-id="rrl-t-self"]').waitFor();
+      await page.mouse.move(0, 0);
+
+      await panel.locator('[data-bot-group-message-id="rrl-mixed"]').getByTestId('read-receipt').click();
+      const rootDialog = page.getByRole('dialog');
+      await rootDialog.getByText('37/180').waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await rootDialog.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await rootDialog.getByRole('listitem').count(), 4, 'thread root shows relevant read and unread members');
+      const rootBox = await rootDialog.boundingBox();
+      assert.ok(rootBox && rootBox.x >= 8 && rootBox.x + rootBox.width <= 1080 - 8, `thread root popover stays within viewport: ${JSON.stringify(rootBox)}`);
+      await ui.capture('thread-root-relevant');
+      await page.keyboard.press('Escape');
+      await rootDialog.waitFor({ state: 'detached' });
+
+      await panel.locator('[data-bot-group-message-id="rrl-t-self"]').getByTestId('read-receipt').click();
+      const replyDialog = page.getByRole('dialog');
+      await replyDialog.getByText('19/180').waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersRelevantNote'), { exact: true }).waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersHeading'), { exact: true }).waitFor();
+      await replyDialog.getByText(await ui.t('bots.groupChat.server.readersUnreadHeading'), { exact: true }).waitFor();
+      assert.equal(await replyDialog.getByRole('listitem').count(), 4, 'thread reply shows relevant read and unread members');
+      const replyBox = await replyDialog.boundingBox();
+      assert.ok(replyBox && replyBox.x >= 8 && replyBox.x + replyBox.width <= 1080 - 8, `thread reply popover stays within viewport: ${JSON.stringify(replyBox)}`);
+      await ui.capture('thread-reply-relevant');
+      await page.keyboard.press('Escape');
+      await replyDialog.waitFor({ state: 'detached' });
       return;
     }
     if (ui.case === 'read-receipts-mask-corner-row') {
@@ -1147,6 +1267,74 @@ export default {
         for (const button of await toolbar.locator('button:visible').all()) {
           await button.click({ trial: true, timeout: 3000 });
         }
+      }
+      return;
+    }
+    if (ui.case === 'read-receipts-attachments' || ui.case === 'read-receipts-attachments-files' || ui.case === 'read-receipts-attachments-images') {
+      const timeline = page.getByTestId('bot-group-timeline');
+      const ids = ui.case === 'read-receipts-attachments-files'
+        ? ['rra-file-only', 'rra-files-multi', 'rra-file-text', 'rra-file-pending', 'rra-img-then-file', 'rra-file-then-img']
+        : ui.case === 'read-receipts-attachments-images'
+          ? ['rra-image-text', 'rra-short-portrait', 'rra-long-image', 'rra-multi-image', 'rra-image-failed', 'rra-image-edited']
+          : ['rra-file-only', 'rra-file-text', 'rra-image-text', 'rra-image-only', 'rra-image-thread'];
+      const rows = [];
+      for (const id of ids) {
+        const slot = timeline.locator(`[data-render-item-key="${id}"]`);
+        await slot.scrollIntoViewIfNeeded();
+        const message = slot.locator(`[data-bot-group-message-id="${id}"]`);
+        await message.getByTestId('read-receipt').waitFor();
+        const imgs = message.locator('img');
+        const imgCount = await imgs.count();
+        for (let index = 0; index < imgCount; index += 1) await imgs.nth(index).waitFor({ state: 'visible' });
+        rows.push(await message.evaluate((row, targetId) => {
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const edited = Boolean(bubble.querySelector('[data-testid=bot-group-edited-mark]'));
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const style = getComputedStyle(body);
+          const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+          const contentBottomGap = Math.round(b.bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+          const mediaNodes = [...attachments.querySelectorAll('img, button, [role=status]')];
+          const covers = mediaNodes.some(node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          const rowItems = [...attachments.querySelectorAll(':scope > div:last-child > :not([data-read-tail])')];
+          const lastItem = rowItems[rowItems.length - 1];
+          const lastRect = lastItem?.classList.contains('contents')
+            ? lastItem.querySelector('img, button, [role=status]')?.getBoundingClientRect()
+            : lastItem?.getBoundingClientRect();
+          const itemBottomGap = lastRect ? Math.round(attachments.getBoundingClientRect().bottom - lastRect.bottom) : 0;
+          return { id: targetId, edited, inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, contentBottomGap, itemBottomGap };
+        }, id));
+      }
+      assert.ok(rows.every(item => item.inside && !item.covers && (item.edited || (item.contentBottomGap <= 1 && item.itemBottomGap <= 2))),
+        `attachment read receipts sit inline without overlapping or adding a blank row: ${JSON.stringify(rows)}`);
+      await timeline.evaluate(el => { el.scrollTop = 0; });
+      await ui.capture('top');
+      await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await ui.capture('bottom');
+      if (ui.case === 'read-receipts-attachments') {
+        await page.setViewportSize({ width: 340, height: 860 });
+        await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        const narrowCheck = await page.evaluate(() => ['rra-image-text', 'rra-image-only', 'rra-image-thread'].map(id => {
+          const row = document.querySelector(`[data-bot-group-message-id="${id}"]`);
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const covers = [...attachments.querySelectorAll('img')].some(img => {
+            const r = img.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          return { id, inside: m.right <= b.right && m.bottom <= b.bottom + 1, covers };
+        }));
+        assert.ok(narrowCheck.every(item => item.inside && !item.covers),
+          `narrow viewport wraps read tail below full-width image instead of overlapping: ${JSON.stringify(narrowCheck)}`);
+        await ui.capture('narrow-340');
       }
       return;
     }

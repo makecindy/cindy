@@ -112,7 +112,7 @@ describe('startup binary update policy forwarding', () => {
     await expect(binaries.peekNeedsDownload('claude-code', options)).resolves.toBe(false);
     await expect(binaries.prepare('claude-code', options)).resolves.toEqual({ ready: true, path: binaryPath, downloaded: false });
     expect(manifestService.fetchManifest).toHaveBeenCalledOnce();
-    expect(findUsableLinuxRuntimeFallbackBinary).toHaveBeenCalledWith('claude-code', undefined);
+    expect(findUsableLinuxRuntimeFallbackBinary).toHaveBeenCalledWith('claude-code', expect.any(AbortSignal));
     expect(cdndProvisioner.prepare).not.toHaveBeenCalled();
     expect(prepareLinuxRuntimeFallback).not.toHaveBeenCalled();
     expect(binaries.getReadyBinaryPath('claude-code')).toBe(binaryPath);
@@ -137,7 +137,7 @@ describe('startup binary update policy forwarding', () => {
     cdndProvisioner.prepare.mockResolvedValue({ ready: true, binaryPath: repairedPath });
     await expect(binaries.prepare('claude-code', { checkForUpdates: false }))
       .resolves.toMatchObject({ ready: true, path: repairedPath });
-    expect(findUsableLinuxRuntimeFallbackBinary).toHaveBeenCalledWith('claude-code', undefined);
+    expect(findUsableLinuxRuntimeFallbackBinary).toHaveBeenCalledWith('claude-code', expect.any(AbortSignal));
     expect(cdndProvisioner.prepare).toHaveBeenCalledOnce();
   });
 
@@ -246,7 +246,7 @@ describe('packaged Linux agent binary prepare', () => {
     });
     expect(cdndProvisioner.prepare).toHaveBeenCalled();
     expect(prepareLinuxRuntimeFallback).toHaveBeenCalledWith('claude-code', {
-      signal: undefined,
+      signal: expect.any(AbortSignal),
       onProgress: expect.any(Function),
       onRetry: expect.any(Function),
       onVerifying: expect.any(Function),
@@ -264,17 +264,21 @@ describe('packaged Linux agent binary prepare', () => {
     });
     await binaries.prepare('codex', { signal: controller.signal });
     expect(prepareLinuxRuntimeFallback).toHaveBeenNthCalledWith(1, 'claude-code', {
-      signal: undefined,
+      signal: expect.any(AbortSignal),
       onProgress: expect.any(Function),
       onRetry: expect.any(Function),
       onVerifying: expect.any(Function),
     });
     expect(prepareLinuxRuntimeFallback).toHaveBeenNthCalledWith(2, 'codex', {
-      signal: controller.signal,
+      signal: expect.any(AbortSignal),
       onProgress: expect.any(Function),
       onRetry: expect.any(Function),
       onVerifying: expect.any(Function),
     });
+    const codexSignal = prepareLinuxRuntimeFallback.mock.calls[1][1].signal as AbortSignal;
+    expect(codexSignal.aborted).toBe(false);
+    controller.abort();
+    expect(codexSignal.aborted).toBe(true);
   });
 
   it('prefers the CDN chain when the manifest publishes a linux asset, without touching the fallback', async () => {
@@ -367,12 +371,14 @@ describe('packaged Linux agent binary prepare', () => {
 
     expect(result.ready).toBe(true);
     const cdnArgs = cdndProvisioner.prepare.mock.calls[0][0];
+    const fallbackArgs = prepareLinuxRuntimeFallback.mock.calls[0][1];
     expect(cdnArgs.signal).toBeInstanceOf(AbortSignal);
+    expect(fallbackArgs.signal).toBeInstanceOf(AbortSignal);
     expect(cdnArgs.signal).not.toBe(controller.signal);
-    expect(prepareLinuxRuntimeFallback).toHaveBeenCalledWith(
-      'claude-code',
-      expect.objectContaining({ signal: controller.signal }),
-    );
+    expect(cdnArgs.signal).not.toBe(fallbackArgs.signal);
+    expect(fallbackArgs.signal.aborted).toBe(false);
+    controller.abort();
+    expect(fallbackArgs.signal.aborted).toBe(true);
   });
 });
 

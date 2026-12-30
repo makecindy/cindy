@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
+import { normalizeInputProjection } from '@/session/inputProjection';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
@@ -77,6 +79,58 @@ it('preserves explicit Codex model access denial in live and saved errors', asyn
   expect(humanizeOutboxFailureError(error)).toBe(expected);
   expect(localizeUnclassifiedAgentError('[MODEL_SELECTION_UNAVAILABLE] HTTP 403: Forbidden'))
     .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
+});
+
+describe.each(SUPPORTED_LOCALES)('an ended remote run in %s', locale => {
+  const ended = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const expected = (key: string) => {
+    expect(i18n.exists(`session.tail.${key}`, { lngs: [locale], fallbackLng: false })).toBe(true);
+    return i18n.t(`session.tail.${key}`);
+  };
+  const showLive = (projection: Record<string, unknown>) => act(async () => root.render(<InlineQueueSection
+    projection={normalizeInputProjection({ sessionId: 's', error: ended, ...projection })}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onCancelUsageLimitWait={vi.fn()} />));
+
+  it('promises automatic recovery only while the host is waiting for the computer', async () => {
+    await i18n.changeLanguage(locale);
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'remote-device' } });
+    expect(host.textContent).toContain(expected('remoteRunWaiting'));
+    await showLive({ errorReason: REMOTE_RUN_ENDED_REASON });
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+    await showLive({ error: manual, errorReason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
+    expect(host.textContent).toContain(expected('remoteRunManual'));
+    expect(host.textContent).not.toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+    await showLive({ errorReason: 'remote_agent_closed' });
+    expect(host.textContent).toContain(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
+  });
+
+  it('keeps the original notice when the reason comes without the run-ended code', async () => {
+    await i18n.changeLanguage(locale);
+    for (const [error, networkRecoveryWait] of [
+      ['Waiting for the remote device to reconnect', { expiresAt: Date.now() + 60_000, reason: 'remote-device' }],
+      ['The original remote run was cancelled.', null],
+    ] as const) {
+      await showLive({ error, errorReason: REMOTE_RUN_ENDED_REASON, networkRecoveryWait });
+      const shown = host.textContent;
+      expect(shown).not.toContain(expected('remoteRunWaiting'));
+      expect(shown).not.toContain(expected('remoteRunEnded'));
+      await showLive({ error, networkRecoveryWait });
+      expect(shown).toBe(host.textContent);
+      const saved = (reason?: string) => normalizeRemoteMessages([{ ...row(error), content: JSON.stringify({ message: error, reason }) }])[0]?.body;
+      expect(saved(REMOTE_RUN_ENDED_REASON)).toBe(saved());
+    }
+  });
+
+  it('keeps the reason in history and the restored banner', async () => {
+    await i18n.changeLanguage(locale);
+    const saved = { ...row(ended), content: JSON.stringify({ message: ended, reason: REMOTE_RUN_ENDED_REASON }) };
+    expect(normalizeRemoteMessages([saved])[0]?.body).toBe(expected('remoteRunEnded'));
+    const state = resolveSessionTailBanner({ messages: [saved], session: null, projection: { error: null, credentialSwitchWait: null },
+      isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    await act(async () => root.render(<SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+    expect(host.textContent).toContain(expected('remoteRunEnded'));
+  });
 });
 
 const row = (text: string): RemoteMessage => ({ id: 'error', clientId: 'error', sessionId: 's', role: 'error', content: JSON.stringify({ message: text }), toolUseId: null, agentMeta: null, createdAt: '2026-09-23T04:13:00Z' });
@@ -238,6 +292,45 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
 });
 
+it.each([
+  ['codex_compaction_not_converging', '原因尚未确定'],
+  ['codex_compaction_not_converging_model_switch', '切回原模型'],
+] as const)('explains %s in the live queue, restored tail and history without resending', async (reason, detail) => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'Codex kept compacting the context without making progress — 3 compactions over 75s; ' +
+    'the latest reported input size was about 286253 tokens. It was interrupted automatically to stop the loop.\n' +
+    (reason === 'codex_compaction_not_converging'
+      ? 'Compaction did not sufficiently reduce the reported context size. The cause has not been determined.'
+      : 'This session switched model from "model-a" to "model-b" mid-conversation, and Codex keeps evaluating the context limit against the previous model\'s window. Switch back to "model-a" to continue here, or start a new task with "model-b".');
+  const projection = normalizeInputProjection({
+    error: message, errorReason: reason, queuePaused: false,
+    pendingQueue: [{ clientId: 'queued', text: '继续', persistedContent: '继续', model: 'gpt-6.3-astra',
+      workingDir: '', createOpts: {}, chatMessage: { role: 'user' } }],
+  });
+  const resume = vi.fn();
+  await act(async () => root.render(<InlineQueueSection projection={projection}
+    onRetryError={resume} onContinueAfterError={resume} onClearError={vi.fn()} onResume={resume} />));
+  const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
+  const [history] = normalizeRemoteMessages([errorRow]);
+  expect(history.body).toContain('Codex 反复压缩上下文');
+  expect(history.body).toContain(detail);
+  expect(history.body).toContain('排队消息');
+  expect(history.body).toContain('只读');
+  expect(history.body).toContain('不要重复提交');
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  await act(async () => root.render(<SessionTailBanner state={state!} onContinue={resume} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(history.body);
+  expect(host.textContent).not.toContain('286253');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain('286253');
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
   await i18n.changeLanguage('en');
   const reason = 'codex_reconnect_stalled';
@@ -325,6 +418,18 @@ it('shows buddy model setup in the live send error and waits for an explicit ret
 });
 
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
+  it('distinguishes a Codex compaction stop from a model switch and an unknown error', async () => {
+    await i18n.changeLanguage(locale);
+    const generic = localizeAgentError('codex_compaction_not_converging', null);
+    const switched = localizeAgentError('codex_compaction_not_converging_model_switch', null);
+    expect(generic).toContain('Codex');
+    expect(switched).toContain('Codex');
+    expect(generic).not.toBe(switched);
+    expect(generic).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConverging'));
+    expect(switched).toBe(i18n.getResource(locale, 'common', 'session.tail.codexCompactionNotConvergingModelSwitch'));
+    expect(localizeAgentError(null, null, 'Codex kept compacting the context')).toBeNull();
+  });
+
   it.each(['live', 'tail'] as const)('offers explicit %s recovery without automatically retrying', async surface => {
     await i18n.changeLanguage(locale);
     const recover = vi.fn();

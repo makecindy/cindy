@@ -77,6 +77,7 @@ describe('startDirExport', () => {
       expect.any(String),
       expect.any(Function),
       expect.any(AbortSignal),
+      expect.any(Function),
     );
     expect(deps.removeRemote).not.toHaveBeenCalled();
     expect(await fsp.readdir(deps.temps)).toEqual([]);
@@ -106,5 +107,99 @@ describe('startDirExport', () => {
 
   it('未知 transfer 返回 null', () => {
     expect(getDirExportStatus('dir_missing')).toBeNull();
+  });
+
+  it('仅发起方控制端与当前账号可查询目录导出状态，其他控制端查询不续期', async () => {
+    const dir = path.join(tmp, 'src');
+    await fsp.mkdir(dir);
+    await fsp.writeFile(path.join(dir, 'big.bin'), Buffer.alloc(10_000, 7));
+    const deps = makeDeps();
+    await fsp.mkdir(deps.temps);
+
+    let activeOwner = 'cloud:owner-a:1';
+    const id = startDirExport(dir, 'ctrl-1', deps, {
+      ownerScope: 'cloud:owner-a:1',
+      isCurrent: () => activeOwner === 'cloud:owner-a:1',
+    });
+    const job = __dirExportTesting.jobs.get(id)!;
+    await job.settled;
+
+    job.polledAt = 1234;
+    expect(
+      getDirExportStatus(id, { controller: 'ctrl-2', ownerScope: 'cloud:owner-a:1' }),
+    ).toBeNull();
+    expect(job.polledAt).toBe(1234);
+
+    expect(
+      getDirExportStatus(id, { controller: 'ctrl-1', ownerScope: 'cloud:owner-a:1' }),
+    ).toMatchObject({ state: 'done' });
+    expect(job.polledAt).toBeGreaterThan(1234);
+
+    expect(
+      getDirExportStatus(id, { controller: 'ctrl-1', ownerScope: 'cloud:owner-b:2' }),
+    ).toBeNull();
+
+    activeOwner = 'cloud:owner-b:2';
+    expect(
+      getDirExportStatus(id, { controller: 'ctrl-1', ownerScope: 'cloud:owner-a:1' }),
+    ).toBeNull();
+  });
+
+  it('账号切换时中止进行中的目录导出、清理本地临时目录且不以新账号删远端对象', async () => {
+    const dir = path.join(tmp, 'src');
+    await fsp.mkdir(dir);
+    await fsp.writeFile(path.join(dir, 'big.bin'), Buffer.alloc(10_000, 7));
+    let activeOwner = 'cloud:owner-a:1';
+    const invalidatedListeners = new Set<() => void>();
+    let firstPartSignal: AbortSignal | undefined;
+    let releaseFirstPart!: () => void;
+    let sendCalls = 0;
+
+    const deps = makeDeps({
+      onInvalidated: (listener) => {
+        invalidatedListeners.add(listener);
+        return () => {
+          invalidatedListeners.delete(listener);
+        };
+      },
+      sendPart: vi.fn(async (_controller, file: string, _onProgress, signal, assertCurrent) => {
+        sendCalls += 1;
+        assertCurrent?.();
+        if (sendCalls === 1) {
+          const size = (await fsp.stat(file)).size;
+          return { ref: 'r-1', size, sha256: 'a'.repeat(64), ossKey: 'owner-a-key-1' };
+        }
+        firstPartSignal = signal;
+        await new Promise<void>((resolve) => {
+          releaseFirstPart = resolve;
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        assertCurrent?.();
+        throw new Error('should have aborted');
+      }),
+    });
+    await fsp.mkdir(deps.temps);
+
+    const id = startDirExport(dir, 'ctrl-1', deps, {
+      ownerScope: 'cloud:owner-a:1',
+      isCurrent: () => activeOwner === 'cloud:owner-a:1',
+    });
+
+    await vi.waitFor(() => expect(firstPartSignal).toBeDefined());
+    activeOwner = 'cloud:owner-b:2';
+    for (const listener of invalidatedListeners) listener();
+    releaseFirstPart();
+
+    const job = __dirExportTesting.jobs.get(id)!;
+    await job.settled;
+
+    expect(firstPartSignal?.aborted).toBe(true);
+    expect(job.state).toBe('error');
+    expect(sendCalls).toBe(2);
+    expect(deps.removeRemote).not.toHaveBeenCalled();
+    expect(await fsp.readdir(deps.temps)).toEqual([]);
+    expect(
+      getDirExportStatus(id, { controller: 'ctrl-1', ownerScope: 'cloud:owner-a:1' }),
+    ).toBeNull();
   });
 });

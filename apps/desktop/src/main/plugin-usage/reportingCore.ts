@@ -128,7 +128,7 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
     async resolveEncoding(target, signal, assertCurrent) {
       const capabilities = await api.usageCapabilities(bucketContext(target, signal, assertCurrent));
       return {
-        format: capabilities?.bucketFormat ?? PLUGIN_USAGE_BUCKET_FORMAT,
+        format: capabilities?.callBucketFormat ?? capabilities?.bucketFormat ?? PLUGIN_USAGE_BUCKET_FORMAT,
         failedCount: capabilities?.failedCountSchemaVersion === 1,
         ...(capabilities?.batchUsageVersion === 1 && sendBatch && source.batchAllowed?.() ? { batch: true } : {}),
       };
@@ -167,9 +167,11 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
     async send(target, buckets, signal, assertCurrent, format = PLUGIN_USAGE_BUCKET_FORMAT) {
       const request = bucketContext(target, signal, assertCurrent);
       try {
-        return await api.reportUsageBuckets(target.pluginId, buckets, request, format);
+        const rows = format === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? buckets.map(row =>
+          'kind' in row && row.kind === 'tool' ? { ...row, source: 'unspecified' as const } : row) : buckets;
+        return await api.reportUsageBuckets(target.pluginId, rows, request, format);
       } catch (error) {
-        if (format === PLUGIN_USAGE_BUCKET_FORMAT_V2 && (error as { statusCode?: unknown } | null)?.statusCode === 400)
+        if (format !== PLUGIN_USAGE_BUCKET_FORMAT && (error as { statusCode?: unknown } | null)?.statusCode === 400)
           api.invalidateUsageCapabilities?.(request);
         throw error;
       }

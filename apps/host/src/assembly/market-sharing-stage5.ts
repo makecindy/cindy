@@ -1,13 +1,13 @@
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 import { marketOperation, runMarketOperation, type MarketAuthority, type MarketScope } from '../../../desktop/src/main/plugin-market/stage5MarketCatalogCore.js';
 import { readOnlyMarketSources } from '../../../desktop/src/main/plugin-market/sources/index.js';
-import { createLocalMarketSharing, marketPackageReads, prepareMarketShare, type LocalMarketSharePorts,
+import { createLocalMarketSharing, marketPackageReads, prepareMarketShare, readMarketSharePreview, type LocalMarketSharePorts,
   type MarketSharePorts } from '../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import type { PluginMarketService } from '../../../desktop/src/main/plugin-market/service.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
-type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' |
-  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'myReview' | 'putMyReview' | 'localIcons'>;
+type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' | 'organizationPreviews' |
+  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'reviewsV4' | 'feedback' | 'writeFeedback' | 'myReview' | 'putMyReview' | 'localIcons'>;
 
 export function assembleMarketSharing(runtime: {
   current(): MarketScope & { holdGeneration: number; revision: string };
@@ -33,16 +33,21 @@ export function assembleMarketSharing(runtime: {
       'plugin-market:snapshot': bindCommand(() => view.snapshot({ discoveryOnly: true })),
       'plugin-market:query': bindCommand(view.query.bind(view)),
       'plugin-market:recommendations': bindCommand((ids?: unknown) => view.recommendations(ids, 'public')),
+      'plugin-market:organization-previews': bindCommand(view.organizationPreviews.bind(view)),
       'plugin-market:lookup': bindCommand(view.lookup.bind(view)),
       'plugin-market:detail': bindCommand(view.detail.bind(view)),
       'plugin-market:consume-removal-notice': bindCommand(view.consumeRemovalNotice.bind(view)),
+      'plugin-market:feedback': bindCommand(view.feedback.bind(view)),
+      'plugin-market:feedback-write': bindCommand(view.writeFeedback.bind(view)),
       'plugin-market:review-target': bindCommand(view.reviewTarget.bind(view)),
       'plugin-market:reviews': bindCommand(view.reviews.bind(view)),
       'plugin-market:reviews:v2': bindCommand(view.reviews.bind(view)),
       'plugin-market:reviews:v3': bindCommand(view.reviewsV3.bind(view)),
+      'plugin-market:reviews:v4': bindCommand(view.reviewsV4.bind(view)),
       'plugin-market:my-review': bindCommand(view.myReview.bind(view)),
       'plugin-market:put-my-review': bindCommand(view.putMyReview.bind(view)),
       'plugin-market:prepare-share': bindCommand((id: unknown, options?: unknown) => prepareMarketShare(runtime.share, id, options)),
+      'plugin-market:public-share-preview': bindCommand((url: string) => readMarketSharePreview(runtime.share, url)),
       'plugin-market:local-share-detail': bindCommand(local.readLocalPluginShare),
       'plugin-market:prepare-local-share': bindCommand(local.prepareLocalPluginShare.bind(null, document.caller)),
       'plugin-market:release-local-share': bindCommand(local.releaseLocalPluginShare.bind(null, document.caller)),

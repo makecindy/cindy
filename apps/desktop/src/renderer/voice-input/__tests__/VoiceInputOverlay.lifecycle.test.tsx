@@ -43,7 +43,7 @@ function draft(runId: string, text: string): VoiceInputRendererEvent {
 }
 
 function mount(options?: { platform?: string; supportsGlobalShortcut?: boolean; soundOnStart?: boolean }) {
-  let command!: (value: { type: 'start' | 'submit' | 'cancel' }) => void;
+  let command!: (value: { type: 'start' | 'submit' } | { type: 'cancel'; restorePasteTarget?: boolean }) => void;
   let receive!: (value: VoiceInputRendererEvent) => void;
   const engines: Array<{ stop: ReturnType<typeof vi.fn>; drainBufferedAudio: ReturnType<typeof vi.fn> }> = [];
   const captures: any[] = [];
@@ -75,7 +75,15 @@ function mount(options?: { platform?: string; supportsGlobalShortcut?: boolean; 
   };
   vi.stubGlobal('electronAPI', { platform: options?.platform ?? 'darwin', voiceInput: api });
   const view = render(<VoiceInputOverlay />);
-  return { ...view, api, engines, captures, command: (type: 'start' | 'submit' | 'cancel') => command({ type }), receive: (event: VoiceInputRendererEvent) => receive(event) };
+  return {
+    ...view,
+    api,
+    engines,
+    captures,
+    command: (type: 'start' | 'submit' | 'cancel', extra?: { restorePasteTarget?: boolean }) =>
+      command(type === 'cancel' ? { type, ...extra } : { type }),
+    receive: (event: VoiceInputRendererEvent) => receive(event),
+  };
 }
 
 async function flushAsync(rounds = 20): Promise<void> {
@@ -596,5 +604,16 @@ describe('system interruption while dictating', () => {
     await h.interrupt();
     expect(h.api.recordOverlayHistory).not.toHaveBeenCalled();
     expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+  });
+
+  it('forwards restorePasteTarget false on chord cancel while keeping default focus restore on plain cancel', async () => {
+    const chord = await listen();
+    await act(async () => { chord.command('cancel', { restorePasteTarget: false }); await flushAsync(); });
+    expect(chord.api.closeGlobalOverlay).toHaveBeenCalledExactlyOnceWith({ restorePasteTarget: false });
+    chord.unmount();
+
+    const manual = await listen();
+    await act(async () => { manual.command('cancel'); await flushAsync(); });
+    expect(manual.api.closeGlobalOverlay).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 });

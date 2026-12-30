@@ -317,6 +317,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         throw error;
       }
       await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
+      fence.assertCurrent();
       await backupTeammateProject(ownerScopedUserDataPath(), botId, target);
       fence.assertCurrent();
       return target;

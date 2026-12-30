@@ -1807,6 +1807,8 @@ function runDeployJob(plan: DeployJobPlan, work: (onStep: (step: SelfHostedRelay
     .finally(() => { if (isCurrent()) emitChanged(); });
 }
 
+const UPDATE_TOUCHED_STEPS = new Set<RelayDeployStep>(['configure', 'certificate', 'verify']);
+
 function deploy(input: { sshHostId: string; address: string; name: string; replaceExisting: boolean }, action: 'deploy' | 'upgrade'): CommandResult {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
@@ -1842,9 +1844,19 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
       removeRelayIdentity(old.relayId);
     }
     if (!reuse) writeRelaySecrets(relayId, secrets);
-    if (!(action === 'upgrade' && old?.relayId === relayId)) writeRelayConfig({ ...config, deployments: withDeployment(config.deployments, record) });
+    const preserveCompleted = Boolean(old && old.relayId === relayId && old.complete);
+    if (!preserveCompleted) writeRelayConfig({ ...config, deployments: withDeployment(config.deployments, record) });
     if (deployJob) deployJob = { ...deployJob, serverChanged: true };
     if (replacedActive) restartDeviceLinkForRelayChange();
+  };
+  const markUpdateIncomplete = () => {
+    const config = readRelayConfig();
+    const old = findDeployment(config, relayId);
+    if (!old?.complete || old.updateIncomplete) return;
+    writeRelayConfig({
+      ...config,
+      deployments: withDeployment(config.deployments, { ...old, updateIncomplete: true }),
+    });
   };
   const plan: DeployJobPlan = {
     action,
@@ -1867,7 +1879,11 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
       agentNetAuthIssuer: sharingAuth.issuer, agentNetAuthRegion: sharingAuth.region, agentNetAuthPeer: sharingAuth.peers?.[0],
       verifyAgentNet: async (baseUrl) => { assertOwner(); await agentNetClientForRelay(relayId, baseUrl).directory(); assertOwner(); },
       preferMirror: providerShareLinkApp() === 'cindycn',
-      onStep,
+      onStep: (step) => {
+        assertOwner();
+        if (UPDATE_TOUCHED_STEPS.has(step)) markUpdateIncomplete();
+        onStep(step);
+      },
       onProgress,
       assertCurrent: assertOwner,
       onServerChange: () => {
@@ -1877,7 +1893,7 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
     });
     onStep('finish');
     const config = readRelayConfig();
-    const name = findDeployment(config, relayId)?.name ?? record.name;
+    const name = deployJob?.relayId === relayId && deployJob.target ? deployJob.target.name : record.name;
     const done: RelayDeployment = { ...record, name, relayVersion, deployedAt: new Date().toISOString(), complete: true };
     const inUse = config.active?.relayId === relayId;
     writeRelayConfig({
@@ -1967,7 +1983,11 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
     active: wasActive ? null : config.active,
     deployments: removeIdentity
       ? config.deployments.filter((item) => item.relayId !== deployment.relayId)
-      : config.deployments.map((item) => (item.relayId === deployment.relayId ? { ...item, complete: false } : item)),
+      : config.deployments.map((item) => {
+          if (item.relayId !== deployment.relayId) return item;
+          const { updateIncomplete: _ignored, ...rest } = item;
+          return { ...rest, complete: false };
+        }),
   });
   if (wasActive) restartDeviceLinkForRelayChange();
 }

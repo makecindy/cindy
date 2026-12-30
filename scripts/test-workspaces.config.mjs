@@ -70,6 +70,7 @@ const desktopE2eInclude = [
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
   'src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
+  'src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
@@ -123,6 +124,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'scripts/windows-installer-host-stop.guard.test.mjs',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/main/security/__tests__/appWindowNavigation.guard.test.ts',
@@ -157,6 +159,7 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/typographyDiscipline.test.ts',
   'src/renderer/__tests__/designEffectsDiscipline.test.ts',
   'src/renderer/__tests__/modalBlockingLayer.guard.test.ts',
+  'src/renderer/__tests__/silentTurnsFoldMotion.guard.test.ts',
   'src/renderer/__tests__/motionDiscipline.test.ts',
   'src/renderer/__tests__/windowBackdropAcrylic.test.ts',
   'src/main/__tests__/providerImportWiring.test.ts',

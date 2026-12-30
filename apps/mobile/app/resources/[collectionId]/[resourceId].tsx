@@ -1,3 +1,5 @@
+import { useIsFocused } from 'expo-router/react-navigation';
+import { usePendingOpenArrival } from '@/session/pendingOpen';
 import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
 import { inheritSessionEntry } from '@/session/taskListNavigationPolicy';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -59,6 +61,7 @@ function RemoteResourceResolverScreenContent() {
     sessionEntry?: string;
     taskListEntry?: string;
   }>();
+  usePendingOpenArrival(params, useIsFocused());
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);

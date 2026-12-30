@@ -2,7 +2,7 @@ import { GroupManagement } from './groupManagement';
 import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
-import { resolveHomeAvatarConnection } from './protocol.generated';
+import { isQueueMoveAnchorStaleError, resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement, managementText } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { SettingsService } from './settingsService';
@@ -26,6 +26,7 @@ import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
 import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
+import { HomeAccess } from './homeAccess';
 import { readHomeDisplay, homeTask, cachedHomeTitle, isHomeTaskListSession } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParameters, needsRetainedModel, orderProviderCatalog, retainedRoute, selectedModel } from './modelPicker';
@@ -72,6 +73,7 @@ export class Workspace {
   constructor(changed, taskHome = false) {
     this.taskHome = taskHome;
     this.home = taskHome ? new HomeDevices(this) : null;
+    this.homeAccess = new HomeAccess();
     this.openWork = new Set();
     this.management=new HomeManagement(this);
     this.guestTasks = new GuestTasks(this);
@@ -183,6 +185,10 @@ export class Workspace {
       this.state.avatarConnection = resolveHomeAvatarConnection(this.state.networkUnavailable === true, this.state.relay || 'connecting',
         issueKind || undefined, devices.map(row => ({ canOpen: !row.offline, device: { deviceId: row.id } })),
         id => this.homePresence?.get(id) ?? true);
+    }
+    if (this.home && ('devices' in patch || 'relay' in patch || 'directoryStatus' in patch)) {
+      this.state.homeGuide = this.directoryReady && !this.state.devices.some(row => !row.offline)
+        ? this.homeAccess.guide(this.locale) : undefined;
     }
     if (this.home) {
       const live = [...this.home.peers.values()].filter(peer => peer.loaded);
@@ -421,6 +427,7 @@ export class Workspace {
   setLocale(locale) {
     if (!locale || locale === this.locale) return;
     this.locale = locale;
+    if (this.state.homeGuide) this.show({ homeGuide: this.homeAccess.guide(locale) });
     if (this.state.task) this.show({ messages: this.state.messages });
     if (this.companions?.open) this.companions.present(this.companions.open);
   }
@@ -729,6 +736,7 @@ export class Workspace {
     const client = relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
       { active: () => epoch === this.authEpoch, options: official }) : new DeviceLinkClient(official);
     this.client = client;
+    this.homeAccess = new HomeAccess();
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
     this.peerRecovery = new PeerRecoveryScheduler(id => this.restoreHomePeer(client, id));
@@ -740,7 +748,7 @@ export class Workspace {
       if (this.client === client) this.peerClosed(deviceId, 'transport-timeout');
     });
     client.onConnectionIssue?.(() => { if (this.client === client) this.show({ connectionSignal: true }); });
-    this.show({ account: this.session.name, error: '', ...this.readCompanionDisplay() });
+    this.show({ account: this.session.name, error: '', directoryStatus: 'loading', ...this.readCompanionDisplay() });
     const nameRevision = this.nameRevision;
     this.cache.read(this.key('self-device-name', this.id, '')).then(name => {
       if (name && this.client === client && this.nameRevision === nameRevision) this.show({ selfName: name });
@@ -764,7 +772,7 @@ export class Workspace {
       this.version++;
       this.callController?.handleHostDisconnected();
       this.directoryReady = false;
-      this.directoryRead = this.directoryFlight = undefined;
+      this.directoryRead = this.directoryFlight = this.accessCheck = undefined;
       this.homeReturn = undefined;
       this.homePresence.clear();
       this.peerRecovery.clear();
@@ -775,9 +783,19 @@ export class Workspace {
       this.cancelTransfer();
       this.discardFailed();
       if(status!=='online' && this.guestTasks.active) { this.guestTasks.lost(); }
-      this.show({ relay: status, linked: false, cards: [], running: false, activity: '', paused: false,
+      this.show({ relay: status, directoryStatus: 'loading', linked: false, cards: [], running: false, activity: '', paused: false,
         ...(status !== 'online' ? { manualUnsyncedHosts: [] } : {}) });
-      if (status === 'online') this.recover().catch(e => { if (this.client === client) this.report(e); });
+      if (status === 'online') this.recover().catch(error => {
+        if (this.client !== client) return;
+        if (this.home && this.state.directoryStatus === 'failed') {
+          if (this.state.homeIndex?.length || this.state.companions?.length) {
+            this.show({ error: managementText(this.locale, 'connectionNotice.syncFailed') }, 'directory');
+          }
+          return;
+        }
+        if (this.state.homeGuide && ['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return;
+        this.report(error);
+      });
     });
     client.onFrame(env => {
       if (client !== this.client || !env.src) return;
@@ -810,7 +828,7 @@ export class Workspace {
     if (selected) this.callController?.handleHostDisconnected();
     this.home?.drop(id);
     if (reason === 'revoked' || reason === 'toggle-off') {
-      this.forgetHost(id).catch(error => this.report(error));
+      this.forgetHost(id, reason === 'revoked' ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED').catch(error => this.report(error));
       return;
     }
     if (selected) {
@@ -870,10 +888,24 @@ export class Workspace {
     if (!id || id === this.id || isScopedPeer(id) || isMobilePlatform(snapshot.platform)) return;
     const device = this.state.devices.find(row => row.id === id);
     const online = snapshot.online === true && snapshot.remoteControlEnabled !== false;
-    this.directoryFlight?.presence.set(id, online);
+    this.directoryFlight?.presence.set(id, snapshot);
+    const known = this.homeAccess.computers.get(id);
+    const wasDisabled = known?.remoteControlEnabled === false;
+    const changed = this.homeAccess.presence(snapshot);
     if (!device) {
-      if (!online) { this.homePresence.delete(id); this.discovery?.ids.delete(id); }
-      else if (this.home && snapshot.remoteControlEnabled === true && !this.suppressedPeers.has(id) && !this.homePresence.get(id)) {
+      if (changed && !online && this.state.homeGuide) this.show({ homeGuide: this.homeAccess.guide(this.locale) });
+      if (wasDisabled && online && snapshot.remoteControlEnabled === true && !this.homeAccess.revoked.has(id)) {
+        this.suppressedPeers?.delete(id);
+      }
+      if (this.home && !known && snapshot.online && snapshot.remoteControlEnabled === false && !this.suppressedPeers.has(id)) {
+        if (this.homePresence.get(id) !== false) {
+          this.homePresence.set(id, false);
+          this.discoverHomePeer(id);
+        }
+      } else if (!online) {
+        this.homePresence.delete(id);
+        this.discovery?.ids.delete(id);
+      } else if (this.home && snapshot.remoteControlEnabled === true && !this.suppressedPeers.has(id) && !this.homePresence.get(id)) {
         this.homePresence.set(id, true);
         this.discoverHomePeer(id);
       }
@@ -881,7 +913,10 @@ export class Workspace {
     }
     const previous = this.homePresence.get(id);
     const offline = !online;
-    if (previous === online && Boolean(device.offline) === offline) return;
+    if (previous === online && Boolean(device.offline) === offline) {
+      if (changed && this.state.homeGuide) this.show({ homeGuide: this.homeAccess.guide(this.locale) });
+      return;
+    }
     this.homePresence.set(id, online);
     if (!this.home || !this.directoryReady) { this.show({ connectionSignal: true }); return; }
     if (!online) {
@@ -909,7 +944,9 @@ export class Workspace {
         if (this.discovery !== batch) return;
         pending = [...batch.ids];
         batch.ids.clear();
-        if (pending.some(host => !this.available(host))) await this.devices(false);
+        const needsDirectory = pending.some(host => this.homePresence.get(host) === false
+          ? !this.homeAccess.computers.has(host) : !this.available(host));
+        if (needsDirectory) await this.devices(false);
         if (this.discovery !== batch) return;
         for (const host of pending) if (!this.home.peers.get(host)?.loaded) this.requestPeerRecovery(host);
       } catch (error) {
@@ -933,19 +970,25 @@ export class Workspace {
   guard(version) {
     if (version !== this.version || !this.session) throw new Error('任务连接已变更');
   }
-  async forgetHost(host, directoryUpdate = false) {
+  async forgetHost(host, reason = '') {
+    const directoryUpdate = reason === 'directory';
     if (!this.session) return;
     const owner = this.session.id;
     this.peerRecovery?.cancel(host);
-    if (!directoryUpdate) this.suppressedPeers?.add(host);
+    if (!directoryUpdate) {
+      this.suppressedPeers?.add(host);
+      this.homePresence?.delete(host);
+      if (this.home) this.homeAccess.deny(host, reason);
+      this.directoryRead?.add(host);
+    }
     const lostScope = this.home?.scope === host;
-    this.directoryRead?.add(host);
     this.home?.drop(host, true);
     if (this.state.device === host) {
       this.version++;
       this.cancelDraftTimer();
+      const wasViewingTask = !!this.state.task || !!this.newDraft;
       this.resetTask();
-      this.show({ ...hostView, error: '电脑远程访问权限已关闭' });
+      this.show({ ...hostView, error: this.home && !wasViewingTask ? '' : '电脑远程访问权限已关闭' }, 'access');
     }
     const devices = this.state.devices.filter(d => d.id !== host);
     this.show({ devices });
@@ -953,13 +996,28 @@ export class Workspace {
     await Promise.all([this.cache.forget(owner, host), this.cache.write([owner, '', '', 'devices'], devices)]);
     if (lostScope && !directoryUpdate && this.session?.id === owner && this.directoryReady) await this.home.sync();
   }
+  checkHomeAccess(revokedIds) {
+    if (this.accessCheck) return this.accessCheck.promise;
+    const check = this.accessCheck = {};
+    const current = () => this.accessCheck === check;
+    const guide = this.state.homeGuide;
+    const targets = revokedIds ?? (guide?.reason === 'accessRevoked' ? guide.devices.map(row => row.deviceId) : undefined);
+    const operation = targets ? this.homeAccess.retry(this, targets, current) : this.devices();
+    check.promise = operation.catch(() => {
+      if (current()) throw feedbackError('network_retry');
+    }).finally(() => { if (current()) this.accessCheck = undefined; });
+    return check.promise;
+  }
   async devices(syncHome = true) {
     const client = this.client;
     if (syncHome) this.suppressedPeers?.clear();
     let flight = this.directoryFlight;
     if (!flight || flight.client !== client) {
       flight = this.directoryFlight = { client, presence: new Map() };
-      flight.promise = this.readDirectory(flight);
+      flight.promise = this.readDirectory(flight).catch(error => {
+        if (this.directoryFlight === flight && !this.directoryReady) this.show({ directoryStatus: 'failed' });
+        throw error;
+      });
     }
     try {
       if (await flight.promise === false || this.client !== client) return false;
@@ -997,7 +1055,8 @@ export class Workspace {
         if (host && !this.home && this.state.linked) client.closeLink(host, 'user');
         this.cancelDraftTimer();
         this.resetTask();
-        this.show({ ...hostView, devices: [], error: '当前账号无法访问设备目录' });
+        this.homeAccess = new HomeAccess();
+        this.show({ ...hostView, devices: [], directoryStatus: 'failed', error: '当前账号无法访问设备目录' }, 'directory');
         await this.cache.forget(account);
       }
       throw error;
@@ -1012,8 +1071,12 @@ export class Workspace {
       await this.publishSelfName(self.name);
       if (!current()) return false;
     }
-    const online = device => presence.get(device.deviceId) ?? device.online;
-    const roster = result.devices.map(d => ({ ...d, name: d.name || '', isSelf: !!d.isSelf || d.deviceId === this.id, online: !!online(d), busy: !!d.busy, lastSeenAt: d.lastSeenAt ?? null, platform: d.platform ?? null, remoteControlEnabled: !!d.remoteControlEnabled }));
+    const roster = result.devices.map(d => {
+      const fresh = presence.get(d.deviceId);
+      return { ...d, name: d.name || '', isSelf: !!d.isSelf || d.deviceId === this.id, online: !!(fresh?.online ?? d.online),
+        busy: !!d.busy, lastSeenAt: d.lastSeenAt ?? null, platform: d.platform ?? null,
+        remoteControlEnabled: !!d.remoteControlEnabled && !(fresh?.online && fresh.remoteControlEnabled === false) };
+    });
     const computers = toDeviceListItems(roster, Date.now(), revoked);
     const unnamed = managementText(this.locale, 'unnamed') || 'Unnamed Computer';
     const nameSources = computers.map(item => ({ deviceId: item.device.deviceId, name: item.device.name }));
@@ -1029,13 +1092,15 @@ export class Workspace {
       }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
-        await this.forgetHost(d.id, true);
+        await this.forgetHost(d.id, 'directory');
         if (!current()) return false;
       }
     }
-    const devices = listed.filter(d => !revoked.has(d.id) && !this.suppressedPeers?.has(d.id));
+    if (this.home) this.homeAccess.replace(computers, revoked, this.suppressedPeers);
+    const devices = listed.filter(d => !revoked.has(d.id) && !this.suppressedPeers?.has(d.id) && !this.homeAccess.revoked.has(d.id));
     this.directoryReady = true;
-    this.show({ devices });
+    this.show({ devices, directoryStatus: 'ready',
+      ...(['directory', 'access'].includes(this.errorSource) ? { error: '' } : {}) });
     await this.cache.write(key, devices);
     return current();
   }
@@ -1045,7 +1110,7 @@ export class Workspace {
     try {
       return await this.requestHost(this.client, host, channel, args, () => this.guard(version));
     } catch (error) {
-      if (version === this.version && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.forgetHost(host);
+      if (version === this.version && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.forgetHost(host, error.code);
       throw error;
     }
   }
@@ -1059,6 +1124,9 @@ export class Workspace {
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
+      if (channel === 'maker:input:move' && code === 'PRECONDITION_FAILED' && isQueueMoveAnchorStaleError(response.error.message)) {
+        error.queueMoveAnchorStale = true;
+      }
       throw error;
     }
     return response.result;
@@ -1068,7 +1136,9 @@ export class Workspace {
     if (this.notification && !this.notification.chatActorId) return this.openNotification();
     if (await this.devices(false) === false) return;
     const { device, task } = this.state;
+    const retryIds = [...this.homeAccess.revoked.keys()].filter(id => this.homeAccess.computers.get(id)?.online);
     const syncing = this.home?.sync(true);
+    if (this.home && retryIds.length) this.checkHomeAccess(retryIds).catch(() => {});
     if (version !== this.version) return syncing;
     if (this.taskHome && !device) {
       const preferred = await this.cache.read(this.key('home-device', '', ''));
@@ -1102,7 +1172,7 @@ export class Workspace {
       this.guard(version);
       this.peerHistory = accepted?.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1);
     } catch (error) {
-      if (version === this.version && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.forgetHost(id);
+      if (version === this.version && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.forgetHost(id, error.code);
       throw error;
     }
     this.guard(version);
@@ -4131,7 +4201,8 @@ export class Workspace {
     this.peerRecovery?.clear();
     this.homeReturn = undefined;
     this.refreshAfterTask = false;
-    this.directoryRead = this.directoryFlight = undefined;
+    this.directoryRead = this.directoryFlight = this.accessCheck = undefined;
+    this.homeAccess = new HomeAccess();
     if (this.home) this.home.status = 'active';
     this.home?.clear(false);
     this.directoryReady = false;

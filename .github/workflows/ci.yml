@@ -840,6 +840,8 @@ jobs:
         run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
+      # List every step below, with its shard and time per OS, in
+      # apps/host/scripts/host-shard-steps.ts. host-regressions.test.mjs fails otherwise.
       - name: Run Host companion integration
         if: matrix.shard == 5
         run: pnpm --filter @cindy/host test:companion-integration

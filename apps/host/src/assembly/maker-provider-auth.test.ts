@@ -157,6 +157,7 @@ async function fixture(t: TestContext) {
     assertHostIpcWritable: lease.assertCurrent, captureWave4: owners.capture,
     hostProviderSettings: { broadcastProviderChanged() { state.changes++; },
       providerSettingsQueues: createProviderSettingsQueues(), withAvailabilityPolicyMutation: (_: string, run: () => unknown) => run(),
+      stageClearRemoteProviderAccess: () => () => true,
       broadcastReferenceModelPricingChanged() {} },
     hostProviderGroups: { readProviderGroup: () => null }, hostLog: { warn() {} },
   };
@@ -665,6 +666,31 @@ test('OAuth import requires fresh confirmation from the logout window for the sa
   assert.deepEqual(await f.a.send(login, f.args), { ok: true });
   assert.deepEqual(f.restarts, ['prepare', 'finalize', 'prepare', 'cancel']);
   assert.equal(f.connected(), true);
+});
+
+test('Codex OAuth distinguishes unavailable CLI, failed retries and cancellation in the original window', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-extra';
+  await createCustomProvider({ id, name: 'Extra account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses', models: [] } } });
+  await f.providerConfig.list({ migrate: false });
+  const attempt = () => a.send(login, [id, { ownerId: randomUUID() }]);
+  const unavailable = await attempt();
+  let reason = 'login_failed';
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async () => ({ ok: false, reason }));
+  const failed = await attempt();
+  reason = 'invalid_account';
+  const invalid = await attempt();
+  reason = 'login_cancelled';
+  const cancelled = await attempt();
+  assert.deepEqual([unavailable, failed, invalid, cancelled], [
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_cancelled' },
+  ]);
+  assert.equal(f.state.changes, 0);
 });
 
 test('OAuth import rolls back Codex credentials when the capabilities transaction fails', async t => {

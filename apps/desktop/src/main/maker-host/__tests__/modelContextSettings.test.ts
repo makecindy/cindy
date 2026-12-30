@@ -4,6 +4,7 @@ import { BUNDLED_CATALOG, type AgentKind, type Catalog, type CustomProviderConfi
 const state = vi.hoisted(() => ({
   claudeOAuth: false, codexOAuth: false, gateway: true,
   limits: new Map<string, number>(),
+  poolProviders: new Set<string>(),
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => state.gateway ? 'fixture-key' : null,
@@ -17,8 +18,17 @@ vi.mock('../model-context-limit-store.js', () => ({
   readModelContextLimit: (agent: string, provider: string, model: string) =>
     state.limits.get(`${agent}:${provider}:${model}`) ?? null,
 }));
+vi.mock('../../subscription-accounts/placement.js', () => ({
+  isSubscriptionAccountPoolProvider: (providerId: string | null | undefined) =>
+    Boolean(providerId && state.poolProviders.has(providerId)),
+}));
 
-import { resolveConfiguredContextWindow, resolveDesktopModelContextProviderId, resolveDesktopModelEfforts } from '../model-context-settings.js';
+import {
+  resolveConfiguredContextWindow,
+  resolveDesktopModelContextProviderId,
+  resolveDesktopModelEfforts,
+  resolveSessionContextWindowBounds,
+} from '../model-context-settings.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders } from '../active-catalog.js';
 import { shouldRebuildForModelWindowSwitch } from '../../maker-ipc/contextOverflowRollover.js';
 
@@ -38,6 +48,7 @@ beforeEach(() => {
   state.codexOAuth = false;
   state.gateway = true;
   state.limits.clear();
+  state.poolProviders.clear();
 });
 
 describe('implicit context settings use the startup source in history protection', () => {
@@ -191,5 +202,37 @@ describe('custom fallback capacity provenance through the active catalog', () =>
     expect(maximumOnly.contextWindowVerified).toBe(false);
     expect(maximumOnly.contextWindowMax).toBe(600_000);
     expect(resolveConfiguredContextWindow(catalog, agent, config.id, maximumOnly.id, 1_000_000)).toBe(600_000);
+  });
+
+  it('excludes API-key multi-account pool roots in the active catalog from custom modelLimit overrides', () => {
+    const modelId = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const config: CustomProviderConfig = {
+      id: 'api-key-pool-root',
+      name: 'API Key Pool Root',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: modelId, name: modelId, contextWindow: 262_144 }],
+        },
+      },
+    };
+    setActiveCatalog(BUNDLED_CATALOG);
+    setCustomProviderConfigs([config]);
+    const catalog = getActiveCatalog();
+    state.limits.set(`pi:${config.id}:${modelId}`, 524_288);
+
+    expect(resolveConfiguredContextWindow(catalog, 'pi', config.id, modelId)).toBe(524_288);
+    expect(
+      resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: config.id, modelId }),
+    ).toMatchObject({ defaultEffectiveWindow: 524_288, maxEffectiveWindow: 524_288 });
+
+    state.poolProviders.add(config.id);
+    expect(resolveConfiguredContextWindow(catalog, 'pi', config.id, modelId)).toBe(262_144);
+    expect(resolveConfiguredContextWindow(catalog, 'pi', config.id, modelId, 400_000)).toBe(262_144);
+    expect(
+      resolveSessionContextWindowBounds({ catalog, agent: 'pi', providerId: config.id, modelId, budget: 400_000 }),
+    ).toMatchObject({ defaultEffectiveWindow: 262_144, maxEffectiveWindow: 262_144, modelLimit: 524_288 });
   });
 });

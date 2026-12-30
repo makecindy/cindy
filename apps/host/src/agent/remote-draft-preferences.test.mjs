@@ -186,10 +186,36 @@ test('persists and clears local custom modelGroup defaults across restarts and r
     }),
     /INVALID_PARAMS/,
   );
-  await assert.rejects(
-    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'src:merged:opus' } }),
-    /INVALID_PARAMS/,
+  const expandedAttached = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:opus' },
+  });
+  assert.deepEqual(expandedAttached.selectedModelGroup, { type: 'route', id: 'src:merged:opus' });
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.deepEqual(
+    (await getHostNewMakerDefaults('claude-code')).selectedModelGroup,
+    { type: 'route', id: 'src:merged:opus' },
   );
+
+  const acpWithExpanded = await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-4-neon',
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:neon' },
+  });
+  assert.deepEqual(acpWithExpanded.selectedModelGroup, { type: 'route', id: 'src:merged:neon' });
+  assert.equal(acpWithExpanded.selectedPluginEngine?.modelId, 'gemini-4-neon');
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'src:merged:neon' },
+  });
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloadedAcpWithExpanded = await getHostNewMakerDefaults('claude-code');
+  assert.deepEqual(reloadedAcpWithExpanded.selectedModelGroup, { type: 'route', id: 'src:merged:neon' });
+  assert.equal(reloadedAcpWithExpanded.selectedPluginEngine?.modelId, 'gemini-4-neon');
+
   await assert.rejects(
     applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'auto:openai' } }),
     /INVALID_PARAMS/,
@@ -233,6 +259,19 @@ test('persists selectedPluginEngine across restarts, clears on mutually exclusiv
     effort: 'high',
     deviceId: 'studio-mac',
   });
+
+  const speedPref = { agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', deviceId: 'studio-mac', active: true };
+  await applyHostNewMakerDraftPref({ ...speedPref, fast: 'ultrafast' });
+  await applyHostNewMakerDraftPref({ ...speedPref, effort: 'low' });
+  await applyHostNewMakerDraftPref({ active: true, permissionMode: 'auto' });
+  resetHostDraftPreferencesReadCacheForTest();
+  const speedReloaded = await getHostNewMakerDefaults('codex');
+  assert.deepEqual(speedReloaded.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', permissionMode: 'auto', effort: 'low', fastMode: 'ultrafast', deviceId: 'studio-mac',
+  });
+  const speedReset = await applyHostNewMakerDraftPref({ ...speedPref, fast: false });
+  assert.equal(speedReset.selectedPluginEngine.fastMode, undefined);
+  await assert.rejects(applyHostNewMakerDraftPref({ ...speedPref, fast: 'turbo' }), /INVALID_PARAMS/);
 
   const builtIn = await applyHostNewMakerDraftPref({
     agent: 'claude-code',

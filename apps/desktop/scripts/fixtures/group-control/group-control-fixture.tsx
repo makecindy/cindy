@@ -2,7 +2,9 @@ import answerPicture from '../../../src/renderer/assets/cindy-share-character.jp
 import answerVideo from '../../../src/renderer/assets/wallpapers/cindy-window.mp4?url';
 import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?url';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { botGroupSidebarSessionId, hydrateGroupThreadTabState } from '../../../src/renderer/features/bots/botGroupSidebarSession';
+import { GroupThreadTabBody } from '../../../src/renderer/features/right-sidebar/plugins/group-thread/GroupThreadTabBody';
 import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -71,6 +73,7 @@ interface GroupData {
   settings?: boolean;
   threadUnread?: boolean;
   threadPanel?: boolean;
+  threadFocusReturn?: boolean;
   threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
@@ -78,6 +81,8 @@ interface GroupData {
   readReceiptsFill?: boolean;
   readReceiptsMask?: boolean;
   readReceiptsTeammates?: boolean;
+  readReceiptsLargeGroup?: boolean;
+  readReceiptsAttachments?: boolean | 'files' | 'images';
   topicMode?: 'open' | 'managers-only' | 'v2-manager' | 'v2-slowmode';
 }
 
@@ -114,6 +119,19 @@ function bodyMessages() {
   ];
 }
 
+const READ_RECEIPT_PREVIEW_IMAGE = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="280" height="140"><rect width="280" height="140" rx="12" fill="#f7f7f5"/><rect x="16" y="16" width="120" height="14" rx="4" fill="#d4d4d0"/><rect x="16" y="42" width="248" height="12" rx="4" fill="#e5e5e0"/><rect x="16" y="64" width="216" height="12" rx="4" fill="#e5e5e0"/><rect x="16" y="102" width="96" height="10" rx="4" fill="#d4d4d0"/></svg>',
+);
+const READ_RECEIPT_PORTRAIT_IMAGE = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="140" height="180"><rect width="140" height="180" rx="12" fill="#dce7f2"/><rect x="16" y="20" width="84" height="14" rx="4" fill="#9fb8d1"/><rect x="16" y="48" width="108" height="10" rx="4" fill="#b8cbe0"/><rect x="16" y="70" width="92" height="10" rx="4" fill="#b8cbe0"/><circle cx="70" cy="132" r="24" fill="#89a8c9"/></svg>',
+);
+const READ_RECEIPT_LONG_IMAGE = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="480"><rect width="120" height="480" fill="#eef2e6"/><rect x="14" y="20" width="92" height="16" rx="4" fill="#b4c49b"/><rect x="14" y="54" width="84" height="12" rx="4" fill="#cbd6b8"/><rect x="14" y="84" width="92" height="12" rx="4" fill="#cbd6b8"/><rect x="14" y="120" width="92" height="110" rx="8" fill="#d9e2c9"/></svg>',
+);
+const READ_RECEIPT_COMPACT_IMAGE = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="96"><rect width="200" height="96" rx="12" fill="#efe6dc"/><rect x="14" y="16" width="96" height="12" rx="4" fill="#cab8a3"/><rect x="14" y="40" width="172" height="10" rx="4" fill="#dccfc0"/><rect x="14" y="60" width="140" height="10" rx="4" fill="#dccfc0"/></svg>',
+);
+
 function readReceiptMessages(fill = false) {
   const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
     message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
@@ -139,6 +157,77 @@ function readReceiptMessages(fill = false) {
   ];
 }
 
+function attachmentReadReceiptMessages(kind: boolean | 'files' | 'images' = true) {
+  const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
+    message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
+  if (kind === 'files') {
+    return [
+      mine('rra-file-only', 1, '', true, { attachments: [
+        { id: 'rra-file-1', name: '发版说明-草稿.pdf', category: 'pdf', mimeType: 'application/pdf', size: 20480, url: null, path: '/tmp/release-notes.pdf' }] }),
+      mine('rra-files-multi', 2, '', true, { attachments: [
+        { id: 'rra-file-2a', name: '设计规范.pdf', category: 'pdf', mimeType: 'application/pdf', size: 10240, url: null, path: '/tmp/design.pdf' },
+        { id: 'rra-file-2b', name: '接口文档.md', category: 'text', mimeType: 'text/markdown', size: 4096, url: null, path: '/tmp/api.md' },
+        { id: 'rra-file-2c', name: 'release-v2.json', category: 'code', mimeType: 'application/json', size: 2048, url: null, path: '/tmp/release-v2.json' },
+        { id: 'rra-file-2d', name: 'Q4-产品发布汇总报告-最终版.xlsx', category: 'file', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 40960, url: null, path: '/tmp/q4-summary.xlsx' }] }),
+      mine('rra-file-text', 3, '这是最新的变更清单，大家帮看下。', false, { attachments: [
+        { id: 'rra-file-3', name: 'changelog.md', category: 'text', mimeType: 'text/markdown', size: 4096, url: null, path: '/tmp/changelog.md' }] }),
+      mine('rra-file-pending', 4, '', true, { attachments: [
+        { id: 'rra-file-4a', name: '录音纪要.m4a', category: 'file', mimeType: 'audio/mp4', size: 81920, url: null, path: null, state: 'loading' },
+        { id: 'rra-file-4b', name: '故障日志.log', category: 'file', mimeType: 'text/plain', size: 16384, url: null, path: null, state: 'unavailable' }] }),
+      mine('rra-img-then-file', 5, '截图和原文件一起发出来了', true, { attachments: [
+        { id: 'rra-mix-1a', name: 'compact.png', category: 'image', mimeType: 'image/png', size: 8192, url: READ_RECEIPT_COMPACT_IMAGE, path: null },
+        { id: 'rra-mix-1b', name: '原稿.fig', category: 'file', mimeType: 'application/octet-stream', size: 65536, url: null, path: '/tmp/source.fig' }] }),
+      mine('rra-file-then-img', 6, '', false, { attachments: [
+        { id: 'rra-mix-2a', name: '对照表.csv', category: 'text', mimeType: 'text/csv', size: 4096, url: null, path: '/tmp/table.csv' },
+        { id: 'rra-mix-2b', name: 'compact-2.png', category: 'image', mimeType: 'image/png', size: 8192, url: READ_RECEIPT_COMPACT_IMAGE, path: null }] }),
+    ];
+  }
+  if (kind === 'images') {
+    return [
+      mine('rra-image-text', 1, '用不完，真的用不完了，对应北京时间，今早重置的', true, { attachments: [
+        { id: 'rra-img-1', name: 'status-card.png', category: 'image', mimeType: 'image/png', size: 18432, url: READ_RECEIPT_PREVIEW_IMAGE, path: null }] }),
+      mine('rra-short-portrait', 2, '竖图效果', true, { attachments: [
+        { id: 'rra-img-2', name: 'portrait.png', category: 'image', mimeType: 'image/png', size: 10240, url: READ_RECEIPT_PORTRAIT_IMAGE, path: null }] }),
+      mine('rra-long-image', 3, '', false, { attachments: [
+        { id: 'rra-img-3', name: 'long-page.png', category: 'image', mimeType: 'image/png', size: 32768, url: READ_RECEIPT_LONG_IMAGE, path: null }] }),
+      mine('rra-multi-image', 4, '', true, { attachments: [
+        { id: 'rra-img-4a', name: 'shot-1.png', category: 'image', mimeType: 'image/png', size: 8192, url: READ_RECEIPT_COMPACT_IMAGE, path: null },
+        { id: 'rra-img-4b', name: 'shot-2.png', category: 'image', mimeType: 'image/png', size: 8192, url: READ_RECEIPT_COMPACT_IMAGE, path: null }] }),
+      mine('rra-image-failed', 5, '', true, { attachments: [
+        { id: 'rra-img-5', name: 'expired-preview.png', category: 'image', mimeType: 'image/png', size: 12288, url: null, path: null, state: 'unavailable' }] }),
+      mine('rra-image-edited', 6, '补了一句说明并重新编辑过', true, {
+        edited: true,
+        revision: 2,
+        attachments: [
+          { id: 'rra-img-6', name: 'edited-card.png', category: 'image', mimeType: 'image/png', size: 8192, url: READ_RECEIPT_COMPACT_IMAGE, path: null },
+        ],
+      }),
+    ];
+  }
+  return [
+    mine('rra-file-only', 1, '', true, { attachments: [
+      { id: 'rra-file-1', name: '发版说明-草稿.pdf', category: 'pdf', mimeType: 'application/pdf', size: 20480, url: null, path: '/tmp/release-notes.pdf' }] }),
+    mine('rra-file-text', 2, '这是最新的变更清单，大家帮看下。', false, { attachments: [
+      { id: 'rra-file-2', name: 'changelog.md', category: 'text', mimeType: 'text/markdown', size: 4096, url: null, path: '/tmp/changelog.md' }] }),
+    mine('rra-image-text', 3, '用不完，真的用不完了，对应北京时间，今早重置的', true, { attachments: [
+      { id: 'rra-img-1', name: 'status-card.png', category: 'image', mimeType: 'image/png', size: 18432, url: READ_RECEIPT_PREVIEW_IMAGE, path: null }] }),
+    mine('rra-image-only', 4, '', false, { attachments: [
+      { id: 'rra-img-2', name: 'preview-card.png', category: 'image', mimeType: 'image/png', size: 12288, url: READ_RECEIPT_PREVIEW_IMAGE, path: null }] }),
+    mine('rra-image-thread', 5, '顺便附上截图，细节在话题里讨论。', true, {
+      attachments: [
+        { id: 'rra-img-3', name: 'thread-card.png', category: 'image', mimeType: 'image/png', size: 12288, url: READ_RECEIPT_PREVIEW_IMAGE, path: null },
+      ],
+      replyCount: 2,
+      threadPreview: {
+        replies: [
+          { id: 'rrat-1', authorKind: 'user', authorBotId: null, authorName: 'Me', isSelf: true, text: '细节看这里', attachments: [], createdAt: T0 + 10 * MINUTE },
+        ],
+        responders: [{ id: 'rrat-1', authorKind: 'user', authorBotId: null, authorName: 'Me' }],
+      },
+    }),
+  ];
+}
+
 function maskReceiptMessages() {
   const attribution = { self: { id: 'me', name: 'You', avatarUrl: null }, companion: { id: 'a', name: 'Aster', avatarUrl: null }, sourceMessageId: 'mk-peer' };
   const mask = (id: string, sequence: number, content: string, readByOthers: boolean) =>
@@ -160,6 +249,29 @@ function teammateReadMessages() {
     mine('tr-read', 1, '帮我整理一下周五评审前要确认的事。', true),
     mine('tr-sent', 2, '再补一条：设计稿也一起看。', false),
     mine('tr-mixed', 3, '评审会的结论我整理好了，大家看一下。', true),
+  ];
+}
+
+function largeGroupReadMessages(withThread = false) {
+  const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
+    message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
+  return [
+    mine('rrl-mixed', 1, '@Ada @Kai 帮确认一下发版说明，抄送群管理。', true, {
+      mentions: { all: false, botIds: ['g', 'h'] },
+      ...(withThread ? {
+        replyCount: 2,
+        threadPreview: {
+          replies: [
+            { id: 'rrl-t-peer', authorKind: 'user', authorBotId: 'g', authorName: 'Ada', isSelf: false, text: '我这边已核对主干改动，没问题。', attachments: [], createdAt: T0 + 2 * MINUTE },
+            { id: 'rrl-t-self', authorKind: 'user', authorBotId: null, authorName: 'You', isSelf: true, text: '@Kai 补充了回滚预案，群管理也确认一下。', attachments: [], createdAt: T0 + 3 * MINUTE },
+          ],
+          responders: [{ id: 'rrl-t-peer', authorKind: 'user', authorBotId: 'g', authorName: 'Ada' }],
+        },
+      } : {}),
+    }),
+    mine('rrl-all-unread', 2, '@Kai 这个设计稿有空看一下。', true, { mentions: { all: false, botIds: ['h'] } }),
+    mine('rrl-all-read', 3, '群公告已经同步到共享文档里了。', true),
+    mine('rrl-legacy', 4, '旧版服务端仅返回已读总数的兼容回退。', true),
   ];
 }
 
@@ -385,7 +497,7 @@ function threadSummaries() {
 
 function groupFrom(data: GroupData) {
   const bubbles = data.reactionHover ? reactionHoverMessages() : data.narrowBubbles ? narrowBubbleMessages() : data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
-  const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
+  const receipts = data.readReceipts ? (data.readReceiptsLargeGroup ? largeGroupReadMessages(Boolean(data.threadPanel)) : data.readReceiptsAttachments ? attachmentReadReceiptMessages(data.readReceiptsAttachments) : data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
     id: 'fixture-group', supportsOwnedStop: true,
@@ -706,6 +818,15 @@ void mountPage({
       return { ok: true, following };
     };
     const thread = async (input: { rootId: string }) => {
+      if (data.threadFocusReturn) return {
+        ok: true, following, hasMore: false,
+        root: message({ id: input.rootId, sequence: 1, authorName: 'Nana', content: '本周项目进度', createdAt: T0 }),
+        replies: Array.from({ length: 40 }, (_, i) => message({
+          id: 'reply-' + i, sequence: i + 2, threadRootId: input.rootId, authorName: 'Aster',
+          content: '进度更新 ' + (i + 1) + (i === 39 ? ' · 最新回复' : i === 4 ? ' · 历史定位' : ''),
+          createdAt: T0 + (i + 1) * MINUTE,
+        })),
+      };
       if (data.topicPreview) return { ok: true, root: message({ id: input.rootId, content: '请核对这次问题的描述。' }),
         replies: [message({ id: group.lastMessage!.messageId, threadRootId: input.rootId, authorName: 'Cindy', content: group.lastMessage!.preview })], hasMore: false, following: false };
       const root = group.messages.find(m => m.id === input.rootId);
@@ -714,7 +835,11 @@ void mountPage({
         authorName: reply.authorName, isSelf: reply.isSelf, content: reply.text, createdAt: reply.createdAt,
       }));
       const receipts = (data as GroupData).readReceipts;
-      const marked = receipts ? replies.map((reply, index) => ({ ...reply, readByOthers: index === 0, serverSequence: String(100 + index) })) : replies;
+      const marked = receipts ? replies.map((reply, index) => ({
+        ...reply,
+        readByOthers: data.readReceiptsLargeGroup ? reply.isSelf === true : index === 0,
+        serverSequence: String(100 + index),
+      })) : replies;
       return { ok: true, root: receipts ? { ...root, readByOthers: true } : root, replies: marked, hasMore: false, following };
     };
     return {
@@ -784,7 +909,45 @@ void mountPage({
             if (input.messageId === 'tr-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 3, readCount: 2, listed: true,
               readers: [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }, { actorId: 'a', name: 'Aster', readAt: null, formerMember: false }] } };
             if (input.messageId === 'tr-sent') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 0, listed: true, readers: [] } };
-            if (input.messageId === 'rr-list') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [] } };
+            if (input.messageId === 'rr-list' || input.messageId === 'rrl-legacy') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [] } };
+            if (input.messageId === 'rrl-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 37, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: T0 + 6 * MINUTE, formerMember: false },
+                ],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'd', name: 'Mira', readAt: null, formerMember: false },
+                ],
+              } } };
+            if (input.messageId === 'rrl-all-unread') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 12, listed: false, readers: [],
+              relevant: {
+                readers: [],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: null, formerMember: false },
+                ],
+              } } };
+            if (input.messageId === 'rrl-all-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 84, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: T0 + 7 * MINUTE, formerMember: false },
+                ],
+                unread: [],
+              } } };
+            if (input.messageId === 'rrl-t-self') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 180, readCount: 19, listed: false, readers: [],
+              relevant: {
+                readers: [
+                  { actorId: 'g', name: 'Ada', readAt: T0 + 6 * MINUTE, formerMember: false },
+                ],
+                unread: [
+                  { actorId: 'h', name: 'Kai', readAt: null, formerMember: false },
+                  { actorId: 'c', name: 'Leo', readAt: null, formerMember: false },
+                  { actorId: 'd', name: 'Mira', readAt: null, formerMember: false },
+                ],
+              } } };
             const readers = input.messageId === 'rr-many' || input.messageId === 'mk-long'
               ? ['g', 'h', 'c', 'd'].map((actorId, index) => ({ actorId, name: ['Ada', 'Kai', 'Leo', 'Mira'][index]!, readAt: T0 + (5 + index) * MINUTE, formerMember: false }))
               : input.messageId.endsWith('short-sent') ? [] : [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }];
@@ -860,6 +1023,7 @@ void mountPage({
   },
   render: (ctx) => {
     const data = ctx.data as unknown as GroupData;
+    if (data.threadFocusReturn) return <ThreadFocusReturn />;
     const sidebar = data.controlled && data.sidebar ? (
       <div className="mt-auto flex justify-end p-3"><DeviceConnectionIndicator variant="sidebar" /></div>
     ) : data.topicPreview ? <TopicPreviewSidebar data={data} /> : data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
@@ -933,6 +1097,23 @@ function SeedProcessNotes() {
   return null;
 }
 
+
+function ThreadFocusReturn() {
+  const [state, setState] = useState(() => hydrateGroupThreadTabState({
+    groupId: 'fixture-group', rootId: 'topic', focusMessageId: 'reply-4', focusNonce: 1,
+  }));
+  return <AppFrame header={false}><Routes>
+    <Route path="/bots/groups/:groupId" element={<>
+      <Link hidden data-testid="leave-group" to="/session/fixture" />
+      <GroupThreadTabBody state={state} ctx={{
+        tabId: 'topic', sessionId: botGroupSidebarSessionId(state.groupId), workdir: '', remoteHostId: null,
+        patchState: patch => setState(prev => hydrateGroupThreadTabState({ ...prev, ...patch as object })),
+        onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {},
+      }} />
+    </>} />
+    <Route path="/session/fixture" element={<Link data-testid="return-group" to="/bots/groups/fixture-group">Group</Link>} />
+  </Routes></AppFrame>;
+}
 
 function TopicPreviewSidebar({ data }: { data: GroupData }) {
   const navigate = useNavigate();

@@ -244,6 +244,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       const dial = socket.transport.dial as { udp?: { port: number } };
       if (options.bindings.createDiscovery && options.lanDiscovery !== false && dial.udp && !options.client.delegation) {
         socket.lan = options.bindings.createDiscovery({ networkId: options.client.certificate.networkId, port: dial.udp.port,
+          peers: () => socket.discoveryPeers(),
           certificateFor: (id) => socket.authorized(id) ? socket.roster.get(id)?.certificate : undefined,
           onCandidate(id, address) {
             if (!socket.authorized(id)) return;
@@ -527,25 +528,35 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const budget = this.relayDialBudget(deviceId);
     const relayTimeout = budget.timeoutMs === DEFAULT_DIAL_TIMEOUT_MS ? {} : { timeoutMs: budget.timeoutMs };
     let route: PeerDialReport['route'] = lan ? 'lan' : 'relay';
+    let lanTried = lan !== undefined;
+    let lanTimeoutMs = remembered ? REMEMBERED_CANDIDATE_DIAL_MS : DEFAULT_DIAL_TIMEOUT_MS;
     const entry: RosterEntry = { id: keyHex(key), dial: { relayId: deviceId,
       ...(lan
         ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) }
         : relayTimeout) } };
     const report = (outcome: PeerDialReport['outcome'], error?: unknown) => this.reportDial(deviceId, {
-      outcome, route, lanTried: lan !== undefined, elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
-      timeoutMs: route === 'relay' ? budget.timeoutMs : remembered ? REMEMBERED_CANDIDATE_DIAL_MS : DEFAULT_DIAL_TIMEOUT_MS,
+      outcome, route, lanTried, elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      timeoutMs: route === 'relay' ? budget.timeoutMs : lanTimeoutMs,
       timeoutBasis: route === 'relay' ? budget.basis : 'default', rttMs: budget.rttMs,
       reason: outcome === 'connected' ? null : dialFailureReason(error),
     });
-    const connect = async () => {
-      try { return await this.transport.connect(entry); }
+    const connect = async (attempt: RosterEntry = entry, candidate = lan, retry = true): Promise<PeerChannel> => {
+      try { return await this.transport.connect(attempt); }
       catch (error) {
-        if (lan && this.lanCandidates.get(deviceId) === lan) {
+        const latest = this.lanCandidates.get(deviceId);
+        if (latest && (latest.address !== candidate?.address || latest.port !== candidate?.port)) {
+          if (retry && !this.peers.has(deviceId) && this.authorized(deviceId) && this.transportKeyHex(deviceId) === entry.id) {
+            route = 'lan';
+            lanTried = true;
+            lanTimeoutMs = DEFAULT_DIAL_TIMEOUT_MS;
+            return connect({ id: entry.id, dial: { relayId: deviceId, udp: latest, preferUdp: true } }, latest, false);
+          }
+        } else if (candidate) {
           this.lanCandidates.delete(deviceId);
           this.rememberedCandidates.delete(deviceId);
         }
-        if (lan && !this.uplink && this.openingRelay) await this.openingRelay;
-        if (!lan || !this.uplink || !this.authorized(deviceId) || keyHex(this.transportKey(deviceId)!) !== entry.id) throw error;
+        if (candidate && !this.uplink && this.openingRelay) await this.openingRelay;
+        if (!candidate || !this.uplink || this.peers.has(deviceId) || !this.authorized(deviceId) || this.transportKeyHex(deviceId) !== entry.id) throw error;
         route = 'relay';
         return this.transport.connect({ id: entry.id, dial: { relayId: deviceId, ...relayTimeout } });
       }
@@ -679,6 +690,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;
     return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
+  }
+  private discoveryPeers() {
+    const peers = new Map<string, 'direct' | 'online' | 'offline'>();
+    for (const [id, view] of this.roster) {
+      if (!this.authorized(id)) continue;
+      peers.set(id, this.peers.get(id)?.channel.path?.() === 'direct' ? 'direct' : view.online ? 'online' : 'offline');
+    }
+    return peers;
   }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
@@ -823,6 +842,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.initialDialFailures.delete(id);
       this.pendingInitialRetryPeers.delete(id);
     }
+    this.lan?.syncPeers?.();
   }
   private dialRoster(): void {
     if (!this.ready) return;
@@ -901,6 +921,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed) return;
+    this.lan?.networkChanged?.();
     this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.(options);
     if (!this.uplink) this.reconnectRelayNow(false);
@@ -936,6 +957,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   replaceRelayConnection(options?: NetworkChangedOptions): void {
     if (this.closed) return;
+    this.lan?.networkChanged?.();
     this.retryMs = 500;
     this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.(options);
@@ -1041,11 +1063,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
               if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
-              if (code !== null) {
-                this.options.onIdentityRefused?.(message);
-                return 1006;
-              }
-              return 1006;
+              return code === null ? 1006 : this.identityRefusalCode(message);
             }));
             const confirmedCode = await refusal;
             if (confirmedCode === 'DEVICE_REVOKED') throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
@@ -1339,6 +1357,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       if (this.peers.get(deviceId) === peer) {
         this.peers.delete(deviceId);
+        this.lan?.syncPeers?.();
         this.syncRecoveryCheck();
         this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_RETRY_FAILURES);
         this.pendingInitialRetryPeers.delete(deviceId);
@@ -1418,6 +1437,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (attached?.peer === peer) attached.session.dispose(replaced ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE');
       if (this.peers.get(deviceId) !== peer) return;
       this.peers.delete(deviceId);
+      this.lan?.syncPeers?.();
       this.initialDialFailures.set(deviceId, INITIAL_ONLINE_DIAL_RETRY_FAILURES);
       this.pendingInitialRetryPeers.delete(deviceId);
       this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
@@ -1490,8 +1510,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const direct = channel.directAddress?.();
     if (direct) this.options.onDirectAddress?.(deviceId, direct);
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);
+    this.lan?.syncPeers?.();
     channel.onPathChange?.((path) => {
       if (this.peers.get(deviceId) !== peer) return;
+      this.lan?.syncPeers?.();
       const updated = channel.directAddress?.();
       if (updated) this.options.onDirectAddress?.(deviceId, updated);
       this.options.onPathChanged?.(deviceId, path);
@@ -1662,7 +1684,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.close(this.identityRefusalCode(reason));
   }
   private identityRefusalCode(reason: string): number {
-    return this.options.onIdentityRefused?.(reason) === true ? 1006 : 4410;
+    const handled = this.options.onIdentityRefused?.(reason) === true;
+    return reason === 'AGENT_NET_CLOSED_4410' && !handled ? 4410 : 1006;
   }
   private async confirmRevocation(): Promise<'DEVICE_REVOKED' | 'PROOF_INVALID' | 'CERTIFICATE_INVALID' | 'DEVICE_UNKNOWN' | null> {
     try { await this.options.client.directory?.(AbortSignal.timeout(3_000)); }

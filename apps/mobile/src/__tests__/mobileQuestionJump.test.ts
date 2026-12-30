@@ -470,3 +470,11 @@ it.each(['another reading window', 'another jump in the same window'])(
       await act(async () => { next.resolve([]); await second; });
     } finally { await act(async () => root.unmount()); }
   });
+
+it('finds a linked early message through the question jump once the first history page is ready', async () => {
+  const { input, tail, mergeRaw } = harness();
+  await tail.refresh();
+  const result = await locateMobileQuestion(input);
+  expect(result?.kind).toBe('section');
+  expect(mergeRaw).not.toHaveBeenCalled();
+});

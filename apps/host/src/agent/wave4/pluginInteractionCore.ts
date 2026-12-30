@@ -277,6 +277,11 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
     const handle = runtime.mountCardDelivery(delivery => {
       const cards = createPluginCards({
         ...delivery,
+        send(id, generation, event) {
+          const sent = delivery.send(id, generation, event);
+          if (sent && event.name === 'card-action' && !event.formChange) runtime.recordPluginCall?.(id, 'card-action', 'user');
+          return sent;
+        },
         admission: () => ports.lease(),
         holdGeneration: () => ports.admission.profileHoldGeneration(),
         usage: { recordAccepted: mailPicker.recordAccepted },

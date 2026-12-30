@@ -32,6 +32,7 @@ export interface HostPluginTargetProjects {
   }, guard: () => void): Promise<void>;
   assertDispatch(pluginId: string, taskId: string, guard: () => void): Promise<void>;
   scheduleAutoTitle(pluginId: string, taskId: string, text: string): void;
+  supportsDefaultRoute?(): boolean;
 }
 
 type TaskSession = PluginTaskView & { hidden: boolean };
@@ -57,6 +58,7 @@ export function createHostPluginTargetProjects(deps: {
   const taskDefaults = (pluginId: string) =>
     pluginTaskDefaultsOf(deps.getGhost(pluginId), readPluginTaskConfig(pluginId, { allowMigrate: false }));
   return {
+    supportsDefaultRoute: () => Boolean(deps.execution()?.defaultRoute),
     assertCreatePermission(pluginId, permissionMode, guard) {
       guard();
       assertTaskApproval(pluginId);

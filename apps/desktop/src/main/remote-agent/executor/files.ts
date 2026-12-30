@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -173,9 +173,10 @@ export interface RipgrepRunner {
   (args: string[], cwd: string, opts: { maxLines: number; signal?: AbortSignal }): Promise<string[]>;
 }
 
-export function createRipgrepRunner(rgPath: string): RipgrepRunner {
+export function createRipgrepRunner(rgPath: string, onLocalProcess?: (child: ChildProcess) => void): RipgrepRunner {
   return (args, cwd, { maxLines, signal }) => new Promise((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
+    onLocalProcess?.(child);
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;

@@ -22,6 +22,7 @@ import {
 import { and, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
+import { parseStoredContent } from './mapper.js';
 import { messages, sessions, subagentRunAliases, subagentRuns } from './schema.js';
 
 import { persistSubagentTranscript } from './subagentTranscriptStore.js';
@@ -1065,8 +1066,7 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
   const page = rows.slice(0, limit);
   const tailCursor = String(page.at(-1)?.index ?? after);
   const entries: SubagentTranscriptEntry[] = page.flatMap((row): SubagentTranscriptEntry[] => {
-    let content;
-    try { content = JSON.parse(row.content); } catch { content = row.content; }
+    const content = parseStoredContent(row.role, row.content);
     const base = { id: row.id, sequence: row.index, occurredAt: row.time };
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse({ role: row.role, content, toolUseId: row.toolId });
@@ -1074,12 +1074,13 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
       return [{ ...base, role: 'tool', toolName: tool.toolName, content: tool.toolName,
         toolCallId: row.toolId ?? undefined, toolPhase: 'start', toolInputJson: truncateUtf8(JSON.stringify(tool.input ?? {}), 16384).value }];
     }
+    const fields = content && typeof content === 'object' ? content as Record<string, unknown> : undefined;
     const text = typeof content === 'string' ? content : Array.isArray(content)
       ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n')
-      : content?.text ?? content?.content ?? '';
+      : fields?.text ?? fields?.content ?? '';
     if (typeof text !== 'string') return [];
     if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
-      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
+      content: truncateUtf8(text, 16384).value, isError: fields?.isError === true || isSubagentResultError(text) }];
     return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
   });
   return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };

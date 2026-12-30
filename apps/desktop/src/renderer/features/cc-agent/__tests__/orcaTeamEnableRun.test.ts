@@ -7,7 +7,7 @@ import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride 
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
-import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
+import { createOrcaEnableRequest, requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type OrcaMemberCreationQueueSnapshot } from '../orcaMemberCreationQueue';
 import { createdTeamWorkerIds, getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
@@ -851,6 +851,39 @@ describe('Orca team enable progress', () => {
       }
     },
   );
+
+  it.each([
+    { code: 'ORCA_ENABLE_ROLLED_BACK', retryable: true },
+    { code: 'INTERNAL', retryable: false },
+    { code: 'DEVICE_LINK_TIMEOUT', retryable: false },
+  ])('only unlocks first enable after an explicit rollback receipt ($code)', async ({ code, retryable }) => {
+    const append = hostCreation();
+    const leadSessionId = 'local-first-' + code;
+    const enableOrca = vi.fn().mockRejectedValue(new Error(`Error invoking remote method 'maker:session:enable-orca': Error: [${code}] failed`));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    const readActiveTeamState = vi.fn(async () => noTeam);
+    const input = {
+      translate: (key: string) => key, leadSessionId, members, readActiveTeamState,
+      enableFirst: createOrcaEnableRequest(), append: requestCreateOrcaMember,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members.map(member => member.progress.status))
+      .toEqual([retryable ? 'not-created' : 'uncertain', 'not-started']);
+    expect(run.queue.canEditFailedEnable()).toBe(retryable);
+    expect(run.queue.canRetry('first')).toBe(retryable);
+    expect(isTeamEnableRunBlocking(run)).toBe(!retryable);
+    expect(await orcaTeamEnableRuns.complete(run, viewId)).toBe(true);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+    readActiveTeamState.mockResolvedValue(teamWithFirst());
+    const reopened = orcaTeamEnableRuns.start({ ...input, single: true, members: members.slice(0, 1) }, draft, undefined, { viewId });
+    expect(!!reopened).toBe(retryable);
+    await reopened?.queue.start();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+  });
 
   it.each(['leave', 'reopen', 'switch view', 'switch owner', 'stay'] as const)(
     'only completes the original progress view after the team check (%s)', async (action) => {
