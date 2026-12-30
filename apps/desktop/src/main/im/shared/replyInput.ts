@@ -1,6 +1,7 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { readForwardedRequestSource, type AgentRequestReceipt } from '../../../shared/forwardedRequest';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
+import { createLogger } from '../../logger';
 import { getDbClient } from '../../localDb/client/current';
 import { messages } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../../maker-ipc/channelReplyRequest';
@@ -8,14 +9,24 @@ import { captureImAccountGeneration, isImAccountGenerationCurrent, ImAccountScop
 
 type ReplyInputMeta = { imSource?: ImMessageSource; autoReviewUserText?: AgentRequestReceipt };
 const voiceTaskPrefix = 'voice-task:';
+const log = createLogger('im-reply-input');
+let lastInvalidMetadataWarning: number | undefined;
+
+function warnInvalidMetadata(): void {
+  const now = Date.now();
+  if (lastInvalidMetadataWarning !== undefined && now >= lastInvalidMetadataWarning
+    && now - lastInvalidMetadataWarning < 60_000) return;
+  lastInvalidMetadataWarning = now;
+  log.warn('legacy voice reply metadata invalid', { stage: 'parse', code: 'INVALID_JSON' });
+}
 
 async function readLegacyVoiceReplyInput(
   db: ReturnType<typeof getDbClient>, sessionId: string, clientId: string,
 ): Promise<ReplyInputMeta | null> {
   const suffix = `:${clientId}`;
   const rows = await db.drizzle.select({
-    clientId: messages.clientId, rewindAt: messages.rewindAt, agentMeta: messages.agentMeta,
-  }).from(messages).where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
+    clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt, agentMeta: messages.agentMeta,
+  }).from(messages).where(and(eq(messages.sessionId, sessionId), or(eq(messages.role, 'user'), eq(messages.role, 'message_tombstone')),
     sql`${messages.clientId} GLOB ${voiceTaskPrefix + '*'} AND instr(${messages.clientId}, ${suffix}) > 0`));
   const handoffs = new Map<string, ReplyInputMeta | null>();
   for (const row of rows) {
@@ -25,11 +36,18 @@ async function readLegacyVoiceReplyInput(
       if (retryAt < 0 || !/^[^:]+$/.test(baseId.slice(retryAt + ':retry:'.length))) continue;
       baseId = baseId.slice(0, retryAt);
     }
-    if (!baseId.endsWith(suffix) || baseId.length <= voiceTaskPrefix.length + suffix.length || !row.agentMeta) continue;
+    if (!baseId.endsWith(suffix) || baseId.length <= voiceTaskPrefix.length + suffix.length) continue;
+    if (row.role === 'message_tombstone') {
+      if (!handoffs.has(baseId)) handoffs.set(baseId, null);
+      continue;
+    }
+    if (!row.agentMeta) continue;
     let meta: ReplyInputMeta | null;
     try {
       meta = JSON.parse(row.agentMeta) as ReplyInputMeta | null;
     } catch {
+      warnInvalidMetadata();
+      if (!handoffs.has(baseId)) handoffs.set(baseId, null);
       continue;
     }
     const receipt = meta?.autoReviewUserText;

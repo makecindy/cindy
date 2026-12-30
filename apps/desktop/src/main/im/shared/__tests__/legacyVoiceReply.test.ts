@@ -13,6 +13,13 @@ import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import { createImOrchestrator } from '../orchestrator';
 import type { ImChannelAdapter } from '../types';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../../logger', async importOriginal => {
+  const original = await importOriginal<typeof import('../../../logger')>();
+  return { ...original, createLogger: (scope: string) => scope === 'im-reply-input'
+    ? { warn } : original.createLogger(scope) };
+});
+
 const session = { id: 'voice-owner' } as Session;
 const request = { sessionId: session.id, clientId: 'asr:1' };
 const handoffId = `voice-task:call-a:${request.clientId}`;
@@ -138,4 +145,47 @@ it('keeps scheduled lookups exact and refuses to replace a rewound exact source'
   sqlite.prepare('UPDATE messages SET rewind_at = 2 WHERE id = ?').run('exact');
   await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   expect(attach).not.toHaveBeenCalled();
+});
+
+it('blocks a deleted handoff when another call reuses its ID and allows its valid retry', async () => {
+  const { sqlite, addMessage, publish } = fixture('feishu');
+  const local = JSON.stringify({ autoReviewUserText: { kind: 'agent-request', request: { ...request, plainBody: true } } });
+  addMessage('first', handoffId, local);
+  addMessage('second', `voice-task:call-b:${request.clientId}`, local);
+  await publish();
+  sqlite.prepare("UPDATE messages SET role = 'message_tombstone', agent_meta = NULL, rewind_at = 2 WHERE id = 'first'").run();
+  await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  addMessage('retry', `${handoffId}:retry:first`, local);
+  await publish();
+});
+
+it('accepts a valid handoff regardless of whether its deleted retry appears first', async () => {
+  const { sqlite, addMessage, publish } = fixture('feishu');
+  const local = JSON.stringify({ autoReviewUserText: { kind: 'agent-request', request: { ...request, plainBody: true } } });
+  addMessage('retry', `${handoffId}:retry:first`, local);
+  sqlite.prepare("UPDATE messages SET role = 'message_tombstone', agent_meta = NULL, rewind_at = 2 WHERE id = 'retry'").run();
+  addMessage('first', handoffId, local);
+  await publish();
+  sqlite.prepare("UPDATE messages SET role = 'message_tombstone', agent_meta = NULL, rewind_at = 3 WHERE id = 'first'").run();
+  await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+});
+
+it('reports malformed legacy metadata with a throttled controlled diagnostic', async () => {
+  const { addMessage, publish } = fixture('feishu');
+  warn.mockClear();
+  vi.useFakeTimers({ toFake: ['Date'], now: 1000 });
+  try {
+    addMessage('corrupt', handoffId, '{private text');
+    addMessage('other-call', `voice-task:call-b:${request.clientId}`, JSON.stringify({
+      autoReviewUserText: { kind: 'agent-request', request: { ...request, plainBody: true } },
+    }));
+    await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(warn.mock.calls).toEqual([['legacy voice reply metadata invalid', { stage: 'parse', code: 'INVALID_JSON' }]]);
+    vi.setSystemTime(61000);
+    await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
