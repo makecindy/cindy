@@ -312,6 +312,17 @@ async function handleTabOpRequest(
       await api.tabOpResult(result);
       return;
     }
+    if (req.op === 'confirm-pin') {
+      const entry = browserWebviewPool.peek(req.tabId);
+      const ready = entry?.webview.getWebContentsId() === req.webContentsId
+        && browserWebviewPool.isPinnedForAutomation(req.tabId)
+        && getComputedStyle(entry.webview).visibility === 'visible';
+      result = ready
+        ? { reqId, ok: true }
+        : { reqId, ok: false, error: 'browser guest has not resumed for automation' };
+      await api.tabOpResult(result);
+      return;
+    }
     if (req.op === 'list') {
       const sessionTabs = await readSessionTabs(req.sessionId);
       if (sessionTabs === null) {
