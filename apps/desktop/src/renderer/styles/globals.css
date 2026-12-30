@@ -1853,7 +1853,7 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 [data-message-scrolling] .msg-stream-items,
-[data-message-scrolling] .msg-stream-items * {
+[data-message-scrolling] .msg-stream-items *:not(.moves-while-scrolling) {
   transition-property: none;
 }
 
