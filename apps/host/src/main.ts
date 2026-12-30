@@ -529,7 +529,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
-import { completeHostInboxSession } from './agent/inbox-completion.js';
+import { completeHostInboxSessions } from './agent/inbox-completion.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -2087,9 +2087,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     sessionTools: {
+      isCallerBlocked: id =>
+        isSharedGuestTurnActive(id)
+        || isSessionSharedTaskActive(id)
+        || (inputQueue.activeInputClientIds(id).length > 0 && !inputQueue.isActiveInputAccountScoped(id)),
       updateSession: (sessionId, patch, options, assertWriteAllowed, onWriteDispatched) =>
         serverDeps.updateSession(sessionId, patch, options, assertWriteAllowed, onWriteDispatched),
-      completeSession: (sessionId, assertAccess, callerSessionId) => completeHostInboxSession(sessionId, {
+      completeSessions: (sessionIds, assertAccess, callerSessionId) => completeHostInboxSessions(sessionIds, {
         patch: (id, patch, assertCommit, onWriteDispatched, options) =>
           serverDeps.updateSession(id, patch, options, assertCommit, onWriteDispatched),
         waitForError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
@@ -2101,6 +2105,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         callerSessionId,
       }),
       isBusyForArchive: isHostTaskBusyForArchive,
+      isWaitingOrPending: hibernation.isSessionWaitingOrPending,
       isSessionRunning: id => inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
       onManualTitleWrite: id => hostAutoTitle.markManuallyRenamed(id),
       publish: event => eventHub.publish(event),

@@ -110,7 +110,7 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
-  sessionTools?: Omit<HostHelperSessionToolsPorts, 'current' | 'owner' | 'profileHold' | 'isCallerBlocked' | 'withAccountDataAccess'>;
+  sessionTools?: Omit<HostHelperSessionToolsPorts, 'current' | 'owner' | 'profileHold' | 'withAccountDataAccess'>;
   t(key: string): string;
 }
 
@@ -152,10 +152,27 @@ export function createHostToolService(options: Options) {
       getSession: options.getSession, confirm: createTaskActionConfirmation({ getSession: options.getSession, t: options.t }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
+  const isSessionLifecycleBlocked = (sessionId: string): boolean => {
+    if (options.sessionTools?.isCallerBlocked) {
+      if (options.sessionTools.isCallerBlocked(sessionId)) return true;
+    } else if (options.isSessionCallerBlocked?.(sessionId)) {
+      return true;
+    }
+    const sessionInstanceId = options.getSession(sessionId)?.instanceId;
+    const scope = readChannelToolScope({ sessionId, sessionInstanceId });
+    if (!scope) return false;
+    if (scope.requesterIsOwner === false) return true;
+    try {
+      scope.assertCurrent?.();
+      return false;
+    } catch {
+      return true;
+    }
+  };
   const authorizeCall: ToolCallAuthorizer = async call => {
     if (
       call.server === 'cindy_helper' && call.sessionId &&
-      SESSION_LIFECYCLE_TOOLS.has(call.tool) && options.isSessionCallerBlocked?.(call.sessionId)
+      SESSION_LIFECYCLE_TOOLS.has(call.tool) && isSessionLifecycleBlocked(call.sessionId)
     ) {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Caller is not authorized for this tool.' };
     }
@@ -331,7 +348,7 @@ export function createHostToolService(options: Options) {
             current,
             owner: options.owner,
             profileHold: options.profileHold,
-            isCallerBlocked: options.isSessionCallerBlocked,
+            isCallerBlocked: isSessionLifecycleBlocked,
             withAccountDataAccess,
           })
         : {}),
