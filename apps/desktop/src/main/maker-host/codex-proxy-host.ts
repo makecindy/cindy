@@ -4296,7 +4296,7 @@ function resolveCodexCustomProviderRoutingDecision(
   };
 }
 
-const namespacedResponsesTransforms = new WeakSet<RequestTransform>();
+const namespacedResponsesExcludedTransforms = new WeakSet<RequestTransform>();
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
@@ -4360,13 +4360,10 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
-  namespacedResponsesTransforms.add(providerRequestTransform);
-  namespacedResponsesTransforms.add(execFunctionAdapterTransform);
   const byteDanceSeedResponsesCompatTransform = createByteDanceSeedResponsesCompatTransform();
-  namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
   const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
-  namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
-  namespacedResponsesTransforms.add(replayedToolsTransform);
+  const providerModelRewriteTransform = createProviderModelRewriteTransform(frozenAuthInjection);
+  namespacedResponsesExcludedTransforms.add(providerModelRewriteTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4411,7 +4408,7 @@ function createTransformRequestChain(
     createGatewayGrokResponsesCompatTransform(frozenAuthInjection),
     byteDanceSeedResponsesCompatTransform,
     miniMaxResponsesCompatTransform,
-    createProviderModelRewriteTransform(frozenAuthInjection),
+    providerModelRewriteTransform,
     providerRequestTransform,
     createArmedHttpRecoveryStripTransform(true),
     createActiveStripTransform({
@@ -5178,13 +5175,8 @@ async function createCodexProxyHandle(
           if (crossProviderRequests.has(ctx.headers)) {
             return transform(body, { ...ctx, url: '/responses' });
           }
-          if (isCodexCustomProviderNamespacePath(ctx.url)) {
-            if (transform === normalizeResponsesToolItemIds) return transform(body, ctx);
-            if (namespacedResponsesTransforms.has(transform) && isNamespacedCustomResponsesPath(ctx.url)) {
-              return transform(body, ctx);
-            }
-            return null;
-          }
+          if (isCodexCustomProviderNamespacePath(ctx.url)
+            && (!isNamespacedCustomResponsesPath(ctx.url) || namespacedResponsesExcludedTransforms.has(transform))) return null;
           return transform(body, ctx);
         };
         scoped.errorMode = transform.errorMode;

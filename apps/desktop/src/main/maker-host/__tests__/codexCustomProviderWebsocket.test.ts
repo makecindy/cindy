@@ -90,6 +90,18 @@ async function startWsUpstream(allowUpgrade = true, text = 'ws-ok') {
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {};
     httpRequests.push({ url: req.url ?? '', headers: { ...req.headers }, body });
+    if (req.url?.endsWith('/chat/completions')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-fixture',
+        object: 'chat.completion',
+        created: 1,
+        model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'chat-ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const event of responseEvents(body, text)) res.write(`data: ${JSON.stringify(event)}\n\n`);
     res.end();
@@ -143,7 +155,7 @@ function createHost() {
     isOpenAiSubscriptionProviderId: (id?: string | null) => id === 'openai',
     createXaiProxyAuthInvalidationObserver: () => () => null,
     resolveDesktopOutboundProxy: async () => null,
-    outboundFetch: async () => new Response(null),
+    outboundFetch: async (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
     readSilentEncryptedRetrySettings: () => ({ enabled: false }),
     recordXaiRateLimitSnapshot: () => {},
     CODEX_IMAGE_GENERATION_ACTOR_HEADER: 'x-openai-actor-authorization',
@@ -268,6 +280,51 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(upstream.messages).toHaveLength(2);
     expect(upstream.messages.map((message) => message.input)).toEqual(['one', 'two']);
     expect(upstream.messages[0]).not.toHaveProperty('reasoning');
+  });
+
+  it('routes same-provider Chat subagents through the Chat bridge after HTTP fallback', async () => {
+    const upstream = await startWsUpstream();
+    const provider = buildUserProvider({
+      id: 'ws-provider', name: 'WebSocket Provider', runtimes: { codex: {
+        baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [
+          { id: 'chat-text', name: 'Chat Text' },
+          { id: 'child-chat', name: 'Child Chat', route: { baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-chat' } },
+        ],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviders([provider]);
+    setCustomProviderKeyReader(() => 'fixture-provider-key');
+    setCustomProviderHeaderReader(() => ({ 'x-vendor-token': 'fixture-header' }));
+    const routes = deriveCodexCustomProviderRoutes(catalog);
+    setCodexAppliedCustomProviderRoutes(routes);
+    const host = createHost();
+    await host.ensureCodexProxyReady();
+    setSessionProvider('session-chat-subagent', 'ws-provider');
+    host.registerComposed('session-chat-subagent', 'chat-subagent-parent', '', {
+      subagentRoute: { providerId: 'ws-provider', catalogModel: 'child-chat', reasoningEffort: null },
+    });
+    const response = await fetch(
+      `${host.getCodexProxyEndpoint()}/_cindy/custom-provider/${routes[0]!.routeId}/responses`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer codex-placeholder',
+          'content-type': 'application/json',
+          'thread-id': 'chat-subagent-child',
+          'x-codex-parent-thread-id': 'chat-subagent-parent',
+          'x-openai-subagent': 'collab_spawn',
+        },
+        body: JSON.stringify({ model: 'chat-text', input: 'hello', stream: true }),
+      },
+    );
+    await response.text();
+    expect(response.status).toBe(200);
+    expect(upstream.httpRequests).toHaveLength(1);
+    expect(upstream.httpRequests[0]!.url).toBe('/v1/chat/completions');
+    expect(upstream.httpRequests[0]!.body.model).toBe('child-chat');
   });
 
   it('applies configured subagent routing before validating custom provider frames', async () => {

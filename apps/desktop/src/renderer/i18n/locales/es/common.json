@@ -5083,7 +5083,7 @@
 
           "runtimeSupportsWebSockets": "Usar transporte WebSocket de Responses",
 
-          "runtimeSupportsWebSocketsHint": "Actívalo solo si el upstream admite Codex Responses WebSocket. Si el upstream rechaza la mejora, las solicitudes vuelven automáticamente a HTTP.",
+          "runtimeSupportsWebSocketsHint": "Actívalo solo si el upstream admite de forma nativa Codex Responses WebSocket y el formato de herramientas personalizadas de Codex. Si el upstream no admite la mejora, las solicitudes vuelven automáticamente a HTTP.",
           "modelSupportsReasoning": "Admite razonamiento",
           "modelSupportsReasoningHelp": "Actívalo solo si el modelo acepta intensidad de razonamiento y luego selecciona todos los niveles admitidos. Los cambios se aplican en la siguiente sesión Pi Agent.",
           "modelReasoningEfforts": "Niveles de intensidad de razonamiento admitidos",

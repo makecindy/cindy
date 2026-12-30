@@ -5083,7 +5083,7 @@
 
           "runtimeSupportsWebSockets": "Usar transporte WebSocket de Responses",
 
-          "runtimeSupportsWebSocketsHint": "Ative apenas quando o upstream oferecer suporte a Codex Responses WebSocket. Se o upstream recusar a atualização, as solicitações voltam automaticamente para HTTP.",
+          "runtimeSupportsWebSocketsHint": "Ative apenas quando o upstream oferecer suporte nativo a Codex Responses WebSocket e ao formato de ferramentas personalizadas do Codex. Se o upstream não oferecer suporte à atualização, as solicitações voltam automaticamente para HTTP.",
           "modelSupportsReasoning": "Oferece suporte a raciocínio",
           "modelSupportsReasoningHelp": "Ative apenas quando o modelo aceitar esforço de raciocínio e selecione todos os níveis aceitos. As alterações entram em vigor na próxima sessão do Pi Agent.",
           "modelReasoningEfforts": "Níveis de esforço de raciocínio aceitos",

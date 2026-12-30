@@ -11579,8 +11579,14 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
           { type: 'compaction', encrypted_content: 'opaque' },
         ],
       };
-      const repaired = { ...body, reasoning: { summary: 'auto', ...(expected ? { effort: expected } : {}) }, input: body.input.map((item, index) => index < 2
-        ? { ...item, id: index === 0 ? 'ctc_legacy' : 'ctco_legacy' } : item) };
+      const repaired = { ...body, reasoning: { summary: 'auto', ...(expected ? { effort: expected } : {}) }, input: body.input.map((item, index) => {
+        if (index < 2) return { ...item, id: index === 0 ? 'ctc_legacy' : 'ctco_legacy' };
+        if (index === 3) return {
+          type: 'message', role: 'user',
+          content: [{ type: 'input_text', text: '[context note] Earlier conversation history was compacted into an encrypted snapshot by the previous Codex backend and is not readable on the current model provider. Treat the conversation from this point on as the available context; ask the user if earlier details are needed.' }],
+        };
+        return item;
+      }) };
       const post = async (path: string, raw: string) => {
         const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/${path}`, {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: raw,
@@ -11948,7 +11954,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(received.at(-1)?.body).toEqual(parentBody);
       expect(await post(namespace, parentBody, 'same-provider')).toBe(200);
       expect(received.at(-1)?.body).toEqual(parentBody);
-      expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
+      expect(mockState.injectionTransform).toHaveBeenCalledTimes(4);
       for (const change of ['mutation', 'unregister'] as const) {
         host.unregister('wire-source'); register();
         let entered!: () => void;
@@ -11964,7 +11970,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         release();
         expect(await pending).toBe(503);
         expect(received).toHaveLength(count);
-        expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
+        expect(mockState.injectionTransform).toHaveBeenCalledTimes(4);
       }
       host.unregister('wire-source'); register();
       mockState.injectionTransform.mockImplementationOnce(() => {
@@ -11974,7 +11980,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       const count = received.length;
       expect(await post(namespace, body, 'transform-race')).toBe(503);
       expect(received).toHaveLength(count);
-      expect(mockState.injectionTransform).toHaveBeenCalledTimes(3);
+      expect(mockState.injectionTransform).toHaveBeenCalledTimes(5);
       expect(readOAuth).toHaveBeenCalledTimes(5);
     } finally {
       release(); host.unregister('wire-source'); sessions.clearSessionProvider('wire-source');

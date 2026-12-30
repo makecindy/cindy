@@ -5013,7 +5013,7 @@
 
           "runtimeSupportsWebSockets": "Responses-WebSocket-Übertragung verwenden",
 
-          "runtimeSupportsWebSocketsHint": "Nur aktivieren, wenn das Upstream Codex Responses WebSocket unterstützt. Lehnt das Upstream das Upgrade ab, fallen Anfragen automatisch auf HTTP zurück.",
+          "runtimeSupportsWebSocketsHint": "Nur aktivieren, wenn das Upstream Codex Responses WebSocket und das Codex-Format für benutzerdefinierte Tools nativ unterstützt. Unterstützt das Upstream das Upgrade nicht, fallen Anfragen automatisch auf HTTP zurück.",
           "modelSupportsReasoning": "Unterstützt Denkprozesse",
           "modelSupportsReasoningHelp": "Nur aktivieren, wenn das Modell Denkintensität unterstützt, und dann alle unterstützten Stufen auswählen. Änderungen gelten ab der nächsten Pi Agent-Sitzung.",
           "modelReasoningEfforts": "Unterstützte Stufen der Denkintensität",

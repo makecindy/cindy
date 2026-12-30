@@ -4999,7 +4999,7 @@
 
           "runtimeSupportsWebSockets": "Gunakan transport WebSocket Responses",
 
-          "runtimeSupportsWebSocketsHint": "Aktifkan hanya jika upstream mendukung Codex Responses WebSocket. Jika upstream menolak peningkatan koneksi, permintaan otomatis kembali ke HTTP.",
+          "runtimeSupportsWebSocketsHint": "Aktifkan hanya jika upstream mendukung secara native Codex Responses WebSocket dan format alat kustom Codex. Jika upstream tidak mendukung peningkatan koneksi, permintaan otomatis kembali ke HTTP.",
           "modelSupportsReasoning": "Mendukung penalaran",
           "modelSupportsReasoningHelp": "Aktifkan hanya jika model menerima tingkat penalaran, lalu centang semua tingkat yang benar-benar didukung. Berlaku pada sesi Pi Agent berikutnya setelah disimpan.",
           "modelReasoningEfforts": "Tingkat penalaran yang didukung",

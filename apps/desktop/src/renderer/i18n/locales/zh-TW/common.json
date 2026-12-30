@@ -4953,7 +4953,7 @@
 
           "runtimeSupportsWebSockets": "支援 Responses WebSocket 傳輸",
 
-          "runtimeSupportsWebSocketsHint": "僅在上游支援 Codex Responses WebSocket 時開啟。上游拒絕升級時，請求會自動回退到 HTTP。",
+          "runtimeSupportsWebSocketsHint": "僅在上游原生支援 Codex Responses WebSocket 和 Codex 自訂工具格式時開啟。上游不支援升級時，請求會自動回退到 HTTP。",
           "modelSupportsReasoning": "支援推理",
           "modelSupportsReasoningHelp": "僅在該模型接受推理強度時開啟，並勾選它實際支援的所有檔位。儲存後，下一個 Pi Agent 會話生效。",
           "modelReasoningEfforts": "支援的推理強度",

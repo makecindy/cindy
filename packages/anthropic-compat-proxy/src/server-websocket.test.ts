@@ -329,6 +329,22 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(upstream.requests).toHaveLength(0);
   });
 
+  it.each(['not a url', 'ws://upstream.invalid/v1'])('closes the client with 500 for invalid prepared upstream %s', async (upstreamUrl) => {
+    const upstream = await startUpgradeUpstream();
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid', transformRequest: [],
+      resolveWebSocketUpstream: () => upstream.url,
+      prepareWebSocketRequest: async ({ headers }) => ({
+        headers: { ...headers },
+        upstreamUrl,
+        signal: new AbortController().signal,
+      }),
+    });
+    const response = await openUpgrade(proxy.url);
+    expect(response.head).toContain('500 Internal Server Error');
+    expect(upstream.requests).toHaveLength(0);
+  });
+
   it('rechecks live authorization on reused sockets while preserving compression negotiation', async () => {
     const upstream = await startUpgradeUpstream();
     let authorized = true;

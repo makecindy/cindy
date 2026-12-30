@@ -5013,7 +5013,7 @@
 
           "runtimeSupportsWebSockets": "Use Responses WebSocket transport",
 
-          "runtimeSupportsWebSocketsHint": "Turn on only when the upstream supports Codex Responses WebSocket. If the upstream refuses the upgrade, requests fall back to HTTP automatically.",
+          "runtimeSupportsWebSocketsHint": "Turn on only when the upstream natively supports Codex Responses WebSocket and the Codex custom tool format. When the upstream does not support the upgrade, requests fall back to HTTP automatically.",
           "modelSupportsReasoning": "Supports reasoning",
           "modelSupportsReasoningHelp": "Enable only when the model accepts reasoning effort, then select every supported level. Changes take effect in the next Pi Agent session.",
           "modelReasoningEfforts": "Supported reasoning effort levels",

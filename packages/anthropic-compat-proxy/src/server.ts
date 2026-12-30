@@ -3928,8 +3928,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             try {
               attemptTarget = parseUpstream(prepared.upstreamUrl);
             } catch {
-              settle('invalid-prepared-upstream', 'failed', 500);
-              return;
+              throw new Error('prepareWebSocketRequest returned an invalid upstreamUrl');
             }
           }
           if (prepared.upstreamPath !== undefined) {
