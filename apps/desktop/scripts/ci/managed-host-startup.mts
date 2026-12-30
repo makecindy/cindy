@@ -361,3 +361,26 @@ export function buildStartupCommand(input: {
   }
   return command;
 }
+
+export function writeDisabledHardwareAccelerationPolicy(
+  profileDir: string,
+  now: Date = new Date(),
+): string {
+  const filePath = path.join(profileDir, 'gpu-rendering-policy.json');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify(
+      {
+        version: 1,
+        disableHardwareAcceleration: true,
+        reason: 'user',
+        updatedAt: now.toISOString(),
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf8',
+  );
+  return filePath;
+}

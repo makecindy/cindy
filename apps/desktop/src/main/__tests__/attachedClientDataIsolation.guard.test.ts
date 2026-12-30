@@ -9,22 +9,29 @@ describe('attached client data isolation source contracts', () => {
   const bootstrapSrc = readFileSync(path.join(mainDir, 'bootstrap-electron.ts'), 'utf8').replace(/\r\n/g, '\n');
   const lifecycleSrc = readFileSync(path.join(mainDir, 'lifecycle.ts'), 'utf8').replace(/\r\n/g, '\n');
 
-  it('exits window 1 on coordinate before preparing or applying attached client data isolation', () => {
+  it('binds pre-ready attached isolation before await, exits window 1 on coordinate, and guards post-ready relaunch before bootstrap', () => {
+    const preReadyBindIdx = indexSrc.indexOf('const earlyBound = bindPreReadyAttachedClient({');
+    const enterManagedIdx = indexSrc.indexOf('await enterManagedDesktop(');
     const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
-    const prepareIdx = indexSrc.indexOf('prepareAttachedClientDataDir(');
+    const verifyPrepareIdx = indexSrc.indexOf('const verifiedLayout = prepareAttachedClientDataDir(attachedInput);');
+    const relaunchGuardIdx = indexSrc.indexOf('hasPreReadyRelaunchArg(process.argv)');
     const loggerIdx = indexSrc.indexOf('initLogger({');
-    const configureUserDataIdx = indexSrc.indexOf("configureUserDataDir(app.getPath('userData'));");
-    const applyIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
+    const configureUserDataIdx = indexSrc.indexOf('configureUserDataDir(businessUserDataDir);');
+    const applyFallbackIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
     const compileIdx = indexSrc.indexOf('startMainCompileCache({');
 
-    expect(coordIdx).toBeGreaterThan(-1);
+    expect(preReadyBindIdx).toBeGreaterThan(-1);
+    expect(enterManagedIdx).toBeGreaterThan(preReadyBindIdx);
+    expect(coordIdx).toBeGreaterThan(enterManagedIdx);
     expect(attachIdx).toBeGreaterThan(coordIdx);
-    expect(prepareIdx).toBeGreaterThan(attachIdx);
-    expect(loggerIdx).toBeGreaterThan(prepareIdx);
+    expect(verifyPrepareIdx).toBeGreaterThan(attachIdx);
+    expect(relaunchGuardIdx).toBeGreaterThan(verifyPrepareIdx);
+    expect(loggerIdx).toBeGreaterThan(relaunchGuardIdx);
     expect(configureUserDataIdx).toBeGreaterThan(loggerIdx);
-    expect(applyIdx).toBeGreaterThan(configureUserDataIdx);
-    expect(compileIdx).toBeGreaterThan(applyIdx);
+    expect(applyFallbackIdx).toBeGreaterThan(configureUserDataIdx);
+    expect(compileIdx).toBeGreaterThan(applyFallbackIdx);
+    expect(indexSrc).toContain("resolveBusinessUserDataDir(app.getPath('userData'), attachedClientData)");
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
   });
 

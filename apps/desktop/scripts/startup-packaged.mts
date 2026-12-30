@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
@@ -20,6 +20,7 @@ import {
   requestControlledBundledHostStop,
   resolveBundledHostPaths,
   verifyHostHealth,
+  writeDisabledHardwareAccelerationPolicy,
   type HostIdentityExpectation,
   type VerifiedHostEndpoint,
 } from './ci/managed-host-startup.mts';
@@ -384,6 +385,13 @@ try {
   const bundle = launchableBundle();
   if (managedHost) {
     const firstLaunchMs = await verifyLaunch(bundle.executable, 'first-launch', 'login');
+    const gpuPolicyPath = writeDisabledHardwareAccelerationPolicy(profile);
+    let hwAccelDisabledLaunchMs: number;
+    try {
+      hwAccelDisabledLaunchMs = await verifyLaunch(bundle.executable, 'hw-accel-disabled', 'workspace');
+    } finally {
+      rmSync(gpuPolicyPath, { force: true });
+    }
     const { host, startedMs: hostStartMs } = await startBundledHost(bundle.root);
     let relaunchMs: number;
     try {
@@ -395,12 +403,13 @@ try {
     if (values.report) {
       writeFileSync(values.report, JSON.stringify({
         firstLaunchMs,
+        hwAccelDisabledLaunchMs,
         hostStartMs,
         relaunchMs,
         managedHostMode: 'bundled-host-attach',
       }));
     }
-    console.log('[startup] PASS: the managed-Host packaged app reaches the workspace, starts its bundled Host, and opens a Host-connected window');
+    console.log('[startup] PASS: the managed-Host packaged app reaches the workspace (with and without hardware acceleration), starts its bundled Host, and opens a Host-connected window');
   } else {
     const firstLaunchMs = await verifyLaunch(bundle.executable, 'first-launch', 'login');
     const relaunchMs = await verifyLaunch(bundle.executable, 'relaunch', 'workspace');

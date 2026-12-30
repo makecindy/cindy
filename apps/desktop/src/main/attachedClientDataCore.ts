@@ -5,6 +5,19 @@ import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { recoveryFailure } from './handoverFailureCore.js';
 
 export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
+export const PRE_READY_RELAUNCH_ARG = '--cindy-pre-ready-relaunch=1';
+
+export function hasPreReadyRelaunchArg(argv: readonly string[]): boolean {
+  return argv.includes(PRE_READY_RELAUNCH_ARG);
+}
+
+export function buildPreReadyRelaunchArgs(argv: readonly string[]): string[] {
+  const cleaned = argv.filter(
+    (arg) => !arg.startsWith('--profile-handover-result=') && arg !== PRE_READY_RELAUNCH_ARG,
+  );
+  cleaned.push(PRE_READY_RELAUNCH_ARG);
+  return cleaned;
+}
 
 export interface AttachedClientDataLayout {
   readonly unattendedService?: true;
@@ -180,6 +193,45 @@ export interface AttachedClientDataInput {
   sameDirectoryCutover: boolean;
   unattendedService?: true;
   expectedScope?: string;
+}
+
+export function peekAttachedClientDataRoot(input: {
+  appDataDir: string;
+  profileDir: string;
+  region: CindyRegion;
+  platform: NodeJS.Platform;
+  sameDirectoryCutover?: boolean;
+  unattendedService?: true;
+}): string | null {
+  if (!input.unattendedService && (!input.sameDirectoryCutover || input.platform === 'linux')) return null;
+  if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') return null;
+  try {
+    const { realDir: realProfile, scope } = directoryScope(input.profileDir);
+    const realAppData = realpathSync.native(input.appDataDir);
+    verifyOwnedRealDirectory(realAppData, false);
+    if (isSameOrDescendantPath(realProfile, realAppData, input.platform)) return null;
+    const parent = path.join(realAppData, ATTACHED_CLIENT_DATA_PARENT);
+    if (!lstatSync(parent, { bigint: true, throwIfNoEntry: false })) return null;
+    const verifiedParent = verifyOwnedRealDirectory(parent, true);
+    if (
+      isSameOrDescendantPath(realProfile, verifiedParent, input.platform)
+      || isSameOrDescendantPath(verifiedParent, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    const root = path.join(verifiedParent, `${input.region}-${scope.slice(0, 16)}`);
+    if (!lstatSync(root, { bigint: true, throwIfNoEntry: false })) return null;
+    const verifiedRoot = verifyOwnedRealDirectory(root, true);
+    if (
+      isSameOrDescendantPath(realProfile, verifiedRoot, input.platform)
+      || isSameOrDescendantPath(verifiedRoot, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    return verifiedRoot;
+  } catch {
+    return null;
+  }
 }
 
 export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): AttachedClientDataPlan | null {

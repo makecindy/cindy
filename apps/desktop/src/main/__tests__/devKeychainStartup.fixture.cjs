@@ -7,22 +7,95 @@ const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
 if (scenario) Object.defineProperty(process, 'platform', { value: 'darwin' });
 let userData = defaultDir;
+let sessionData = defaultDir;
+let crashDumps = path.join(defaultDir, 'Crashpad');
 let appName = 'Cindy';
 let admitted;
+let appReady = false;
+let disableHwCalls = 0;
+let disableHwCalledAfterReady = false;
+let skiaDisabledBeforeReady = false;
+let configuredBusinessUserDataDir = null;
+let acquiredBusinessDirs = [];
+const relaunchCalls = [];
+const exitCalls = [];
+const setPathCalls = [];
+const gpuCalls = [];
 const v8Flags = [];
 const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
+const isGpuScenario = typeof scenario === 'string' && scenario.startsWith('gpu-');
+if (isGpuScenario && process.env.CINDY_TEST_EXTRA_ARGV) {
+  process.argv.push(...JSON.parse(process.env.CINDY_TEST_EXTRA_ARGV));
+}
 const app = {
-  isPackaged: !!scenario, commandLine: {
-    appendSwitch: (name, value = '') => { switches.set(name, value); },
+  isPackaged: !!scenario,
+  isReady: () => appReady,
+  disableHardwareAcceleration: () => {
+    if (appReady) {
+      disableHwCalledAfterReady = true;
+      throw new Error('app.disableHardwareAcceleration() can only be called before app is ready');
+    }
+    disableHwCalls += 1;
+  },
+  relaunch: (options) => {
+    relaunchCalls.push(options ?? {});
+  },
+  exit: (code = 0) => {
+    exitCalls.push(code);
+    if (isGpuScenario) {
+      writeFileSync(receipt, JSON.stringify({
+        exitedVia: 'app.exit',
+        exitCode: code,
+        appReady,
+        userData,
+        sessionData,
+        crashDumps,
+        configuredBusinessUserDataDir,
+        acquiredBusinessDirs,
+        disableHwCalls,
+        disableHwCalledAfterReady,
+        skiaDisabledBeforeReady,
+        relaunchCalls,
+        setPathCalls,
+        gpuCalls,
+      }), { flag: 'wx' });
+    }
+    process.exit(code);
+  },
+  commandLine: {
+    appendSwitch: (name, value = '') => {
+      if (name === 'disable-features' && String(value).split(',').includes('SkiaGraphite') && !appReady) {
+        skiaDisabledBeforeReady = true;
+      }
+      switches.set(name, value);
+    },
     hasSwitch: name => switches.has(name),
     getSwitchValue: name => switches.get(name) ?? '',
   },
-  getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
+  getVersion: () => '1.2.3',
+  getPath: key => {
+    if (key === 'appData') return path.dirname(defaultDir);
+    if (key === 'sessionData') return sessionData;
+    if (key === 'crashDumps') return crashDumps;
+    return userData;
+  },
   getName: () => appName,
   setName: name => { appName = name; },
-  setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
+  setPath: (key, dir) => {
+    if (isGpuScenario) {
+      setPathCalls.push({ key, dir, appReady });
+      if (key === 'userData') userData = dir;
+      else if (key === 'sessionData') sessionData = dir;
+      else if (key === 'crashDumps') crashDumps = dir;
+      return;
+    }
+    assert.equal(key, 'userData');
+    assert.equal(dir, admitted);
+    userData = dir;
+  },
   getAppPath() {
+    if (isGpuScenario) return path.dirname(defaultDir);
     const { getLogDir } = require(path.join(path.dirname(entry), 'logger.ts'));
     writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir(), v8Flags }), { flag: 'wx' });
     process.exit(0);
@@ -61,6 +134,22 @@ const boundaries = {
     clearInheritedServiceAttachment: noop, installedService: () => null,
     attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
   },
+  './attachedClientDataCore.js': {
+    prepareAttachedClientDataDir: () => null,
+    resolveAttachedClientDataPlan: () => null,
+    peekAttachedClientDataRoot: () => null,
+    ensureAttachedClientDataDirs: () => null,
+    applyAttachedClientElectronPaths: noop,
+    resolveBusinessUserDataDir: dir => dir,
+    hasPreReadyRelaunchArg: () => false,
+    buildPreReadyRelaunchArgs: argv => argv,
+  },
+  './attachedWindowDataCopyCore.js': {
+    copyAttachedWindowDataOnce: noop,
+    runAttachedWindowDataStartupCopy: async () => 'continue',
+    formatWindowDataCopyErrorCode: () => 'ERR',
+    stripHandoverResultArg: argv => argv,
+  },
 };
 const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
@@ -72,7 +161,10 @@ if (scenario) {
   boundaries['../shared/brandRegion.js'] = { CURRENT_CINDY_REGION: 'global' };
   boundaries['@cindy/maker-core/handover-gate'] = gate;
   boundaries['./hostAttachConsistencyCore.js'] = { readPackagedDesktopExpectedRelease: () => null };
-  boundaries['./gpuRenderingPolicy.js'] = { configureGpuRenderingPolicy: noop };
+  boundaries['./gpuRenderingPolicy.js'] = {
+    configureGpuRenderingPolicy: noop,
+    collectPreReadyGpuPolicyDirs: () => [],
+  };
   boundaries['./host-cutover-launch.js'].attachAdoptedDesktop = () => {
     throw new gate.AdmissionError('HANDOVER_UNVERIFIED');
   };
@@ -93,6 +185,135 @@ if (scenario) {
   if (scenario === 'sqlite') {
     require('node:sqlite').DatabaseSync.prototype.prepare = () => {
       throw Object.assign(new Error('private-sqlite-sentinel'), { code: 'ERR_SQLITE_ERROR', errcode: 10 });
+    };
+  }
+  if (isGpuScenario) {
+    process.resourcesPath = path.dirname(defaultDir);
+    const realGpu = require(path.join(path.dirname(entry), 'gpuRenderingPolicy.ts'));
+    const realAttached = require(path.join(path.dirname(entry), 'attachedClientDataCore.ts'));
+    boundaries['./gpuRenderingPolicy.js'] = {
+      ...realGpu,
+      configureGpuRenderingPolicy(options) {
+        gpuCalls.push({
+          appReady,
+          repairBackup: options.repairBackup,
+          userDataDir: options.userDataDir ?? null,
+          userDataDirs: options.userDataDirs ? [...options.userDataDirs] : null,
+        });
+        return realGpu.configureGpuRenderingPolicy(options);
+      },
+    };
+    boundaries['./attachedClientDataCore.js'] = realAttached;
+    const serviceProfileDir = process.env.CINDY_TEST_SERVICE_PROFILE || '';
+    boundaries['./unattendedDesktop.js'].installedService = () => (
+      scenario === 'gpu-unattended-service' && serviceProfileDir
+        ? { profile: serviceProfileDir, region: 'global' }
+        : null
+    );
+    boundaries['./unattendedDesktop.js'].attachUnattendedDesktop = async () => {
+      appReady = true;
+      return realAttached.resolveAttachedClientDataPlan({
+        appDataDir: path.dirname(defaultDir),
+        profileDir: serviceProfileDir,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: false,
+        unattendedService: true,
+      }).scope;
+    };
+    boundaries['@cindy/maker-core/handover-gate'] = {
+      AdmissionError: gate.AdmissionError,
+      isHostProfileAdopted: () => (
+        scenario === 'gpu-managed-attached-only'
+        || scenario === 'gpu-managed-primary-only'
+        || (appReady && (scenario === 'gpu-relaunch-when-late-ready' || scenario === 'gpu-relaunch-fail-closed-second-time'))
+      ),
+      enterLegacyWriter: () => ({ release: noop }),
+    };
+    boundaries['./host-cutover-launch.js'] = {
+      authenticatedClientSingleton: (dir) => {
+        acquiredBusinessDirs.push(dir);
+        return null;
+      },
+      attachAdoptedDesktop: async () => { appReady = true; },
+      cutoverScope: dir => realAttached.resolveAttachedClientDataPlan({
+        appDataDir: path.dirname(defaultDir),
+        profileDir: dir,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: true,
+      }).scope,
+    };
+    boundaries['./attachedWindowDataCopyCore.js'] = {
+      copyAttachedWindowDataOnce: () => ({ status: 'skipped-existing' }),
+      runAttachedWindowDataStartupCopy: async () => 'continue',
+      formatWindowDataCopyErrorCode: () => 'ERR',
+      stripHandoverResultArg: argv => argv,
+    };
+    if (scenario !== 'gpu-unmanaged') {
+      if (scenario === 'gpu-switch-off') {
+        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'off';
+      } else if (scenario === 'gpu-switch-on-not-cutover') {
+        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'on';
+      }
+      boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        appReady = true;
+        return Object.assign(noop, { release: { version: '1.2.3', commit: 'a'.repeat(40), region: 'global' } });
+      };
+      boundaries['./profileHandoverLauncher.js'] = {
+        managedHandoverStarted: () => (
+          scenario !== 'gpu-switch-off' && scenario !== 'gpu-switch-on-not-cutover'
+        ),
+        async enterManagedDesktop(_input, _resources, verify) {
+          await verify();
+          if (
+            scenario === 'gpu-managed-attached-only'
+            || scenario === 'gpu-managed-primary-only'
+            || scenario === 'gpu-relaunch-when-late-ready'
+            || scenario === 'gpu-relaunch-fail-closed-second-time'
+          ) {
+            return 'attach';
+          }
+          return 'continue';
+        },
+      };
+    } else {
+      boundaries['./profileHandoverLauncher.js'] = {
+        managedHandoverStarted: () => false,
+      };
+    }
+    boundaries['./betaRecoveryAdmission.js'] = { acquirePendingBetaProfile: () => undefined };
+    boundaries['./userDataPath.js'] = {
+      configureUserDataDir: (dir) => { configuredBusinessUserDataDir = dir; },
+      configureAppDataDir: noop,
+    };
+    boundaries['./authBoundaryQuarantine.js'] = { configureProjectionBoundaryPassive: noop };
+    boundaries['./utils/pinnedDirectory.js'] = { configureWindowsDirectoryPin: noop };
+    boundaries['./windowsAtomicRename.js'] = { configureWindowsAtomicRename: noop };
+    boundaries['@cindy/browser-control-runtime/config-dir'] = { refreshBrowserRuntimeConfigDir: noop };
+    boundaries['./mainCompileCache.js'] = {
+      mainBundleBuildId: () => 'test-build',
+      startMainCompileCache: () => {
+        writeFileSync(receipt, JSON.stringify({
+          exitedVia: 'compile-cache',
+          appReady,
+          userData,
+          sessionData,
+          crashDumps,
+          configuredBusinessUserDataDir,
+          acquiredBusinessDirs,
+          disableHwCalls,
+          disableHwCalledAfterReady,
+          skiaDisabledBeforeReady,
+          disableFeatures: switches.get('disable-features') ?? '',
+          relaunchCalls,
+          setPathCalls,
+          gpuCalls,
+          activePolicy: realGpu.getActiveGpuRenderingPolicy(),
+        }), { flag: 'wx' });
+        process.exit(0);
+      },
     };
   }
 }
@@ -120,7 +341,16 @@ if (scenario === 'open-url') {
   const startup = require(versionEntry);
   boundaries['@cindy/maker-core/handover-gate'] = { isHostProfileAdopted: () => true };
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: noop, cutoverScope: noop };
-  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
+  boundaries['./attachedClientDataCore.js'] = {
+    prepareAttachedClientDataDir: () => null,
+    resolveAttachedClientDataPlan: () => null,
+    peekAttachedClientDataRoot: () => null,
+    ensureAttachedClientDataDirs: () => null,
+    applyAttachedClientElectronPaths: noop,
+    resolveBusinessUserDataDir: dir => dir,
+    hasPreReadyRelaunchArg: () => false,
+    buildPreReadyRelaunchArgs: argv => argv,
+  };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
     await new Promise(resolve => setImmediate(resolve));
     events.emit('open-url', { preventDefault: noop }, 'cindy://session/task-1?device=desktop&message=m%202');
@@ -155,7 +385,16 @@ if (scenario === 'handover-switch') {
   boundaries['./profileHandoverRecovery.js'].recoveryMessage = recoveryMessage;
   const steps = [];
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: () => { steps.push('attached'); }, cutoverScope: noop };
-  boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
+  boundaries['./attachedClientDataCore.js'] = {
+    prepareAttachedClientDataDir: () => null,
+    resolveAttachedClientDataPlan: () => null,
+    peekAttachedClientDataRoot: () => null,
+    ensureAttachedClientDataDirs: () => null,
+    applyAttachedClientElectronPaths: noop,
+    resolveBusinessUserDataDir: dir => dir,
+    hasPreReadyRelaunchArg: () => false,
+    buildPreReadyRelaunchArgs: argv => argv,
+  };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => unused ? undefined : async () => {
     steps.push('checked');
     return noop;
