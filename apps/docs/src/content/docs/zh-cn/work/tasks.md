@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -343,6 +345,12 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
 
 如果伙伴把工作交给了另一个任务，点击 **交给任务** 后面的任务标题，或展开回信后点击 **打开任务**。任务会在新窗口打开，原来的话题仍留在侧栏。也可以按 Tab 选中标题，再按 Enter 打开。
+
+## 在主对话里处理等你决定的事
+
+在桌面端的伙伴主对话中，如果伙伴的话题或任务在等你回答或授权，输入框上方会显示「N 件等你定」；有任务出错时，同一处显示「N 件出错了」。点开后可以直接选择答案、补一句条件，或选择**允许这一次**、**不允许**。需要看图或内容较长时，点 **看图再选** 或 **看原话题** 去原处处理。
+
+如果显示「还没确认是否送到」，说明 Cindy 还不清楚你的选择有没有送到。请先等它核对，或到原话题看结果，不要重复提交。
 
 ## 更换伙伴的主力电脑
 
