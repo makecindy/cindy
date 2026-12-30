@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import {
   VoiceCallContext,
   buildCompactActiveTasksSummary,
@@ -376,6 +377,55 @@ function formatMainChatTurnTime(
   } catch {
     return new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
   }
+}
+
+function remoteSpeechPrompt(prompt: string): string {
+  if (prompt.length <= REMOTE_TEXT_INPUT_CHARS) return prompt;
+  const context: {
+    reference: string;
+    conversation: { role: string; text: string }[];
+    handoffs: { result?: string }[];
+    taskResult?: string;
+  } = JSON.parse(prompt);
+  let size = prompt.length;
+  const repeated = context.handoffs.findLast(item => item.result === context.taskResult);
+  if (repeated && context.taskResult !== undefined) {
+    size -= JSON.stringify(context.taskResult).length + ',"result":'.length;
+    delete repeated.result;
+  }
+  for (const handoff of context.handoffs) {
+    if (size <= REMOTE_TEXT_INPUT_CHARS) break;
+    if (handoff.result === undefined) continue;
+    size -= JSON.stringify(handoff.result).length + ',"result":'.length;
+    delete handoff.result;
+  }
+  if (size > REMOTE_TEXT_INPUT_CHARS) {
+    size -= JSON.stringify(context.reference).length - 2;
+    context.reference = '';
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.conversation.length > 1) {
+    size -= JSON.stringify(context.conversation.shift()).length + 1;
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.handoffs.length) {
+    size -= JSON.stringify(context.handoffs.shift()).length + (context.handoffs.length ? 1 : 0);
+  }
+  const shorten = (text: string) => {
+    const chars = Array.from(text);
+    return chars.slice(Math.ceil(chars.length / 2)).join('');
+  };
+  let bounded = JSON.stringify(context);
+  while (bounded.length > REMOTE_TEXT_INPUT_CHARS) {
+    const latest = context.conversation.at(-1);
+    if (context.taskResult && context.taskResult.length > (latest?.text.length ?? 0)) {
+      context.taskResult = shorten(context.taskResult);
+    } else if (latest?.text) {
+      latest.text = shorten(latest.text);
+    } else {
+      throw new Error('call_response_failed');
+    }
+    bounded = JSON.stringify(context);
+  }
+  return bounded;
 }
 
 type VoiceRoute = NonNullable<Awaited<ReturnType<typeof readVoiceCompanionRoute>>>;
@@ -948,7 +998,7 @@ export class CompanionCallDialogue {
             },
           };
           if (route.agentDeviceId) {
-            return requestRemoteText(prompt, { ...options, agentDeviceId: route.agentDeviceId });
+            return requestRemoteText(remoteSpeechPrompt(prompt), { ...options, agentDeviceId: route.agentDeviceId });
           }
           const result = await requestExplicitUtilityText(prompt, {
             source: 'voice-dialogue',

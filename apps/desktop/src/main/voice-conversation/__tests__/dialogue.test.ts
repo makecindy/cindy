@@ -1,3 +1,4 @@
+import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -929,6 +930,47 @@ it('generates a speech reply once on the model computer without local generation
     agentDeviceId: 'other-device', providerId: 'selected', model: 'chosen', agentKind: 'codex',
     systemPrompt: expect.any(String), signal: expect.any(AbortSignal), onText: expect.any(Function),
   });
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('keeps remote result and follow-up prompts valid without shrinking the call record', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  h.remote.mockResolvedValue('{"say":"Done."}');
+  const call = await start();
+  for (let i = 0; i < 5; i++) {
+    const content = 'Result ' + i + 'x'.repeat(31_992);
+    await call.submit('input-' + i, 'Check task ' + i, true);
+    const clientId = h.dispatch.mock.calls[i][0].clientId;
+    await messageStore.createMessage('main', { clientId, role: 'user', content: 'Check task ' + i });
+    await messageStore.createMessage('main', {
+      clientId: 'final-' + i, role: 'assistant', content,
+      agentMeta: { replyToClientId: clientId, assistantPhase: 'final_answer', turnCompleted: true },
+    });
+    await vi.advanceTimersByTimeAsync(650);
+    expect(h.remote).toHaveBeenCalledTimes(i + 1);
+    const prompt = h.remote.mock.calls[i][0];
+    expect(JSON.parse(prompt).taskResult).toBe(content);
+    expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  }
+  await call.submit('follow-up', 'What changed?', false);
+  await vi.waitFor(() => expect(h.remote).toHaveBeenCalledTimes(6));
+  const prompt = h.remote.mock.calls[5][0];
+  expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  expect(JSON.parse(prompt).conversation.at(-1).text).toBe('What changed?');
+  expect(JSON.parse(prompt).handoffs.at(-1).result).toMatch(/^Result 4/);
+  expect(storedRecord()?.record.handoffs[0].result).toHaveLength(32_000);
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('budgets JSON escaping in a remote voice turn', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  h.remote.mockResolvedValueOnce('{"say":"Done."}');
+  const call = await start();
+  await call.submit('escaped', 'Start' + '\u0001'.repeat(31_990) + 'End', false);
+  await vi.waitFor(() => expect(h.remote).toHaveBeenCalledOnce());
+  const prompt = h.remote.mock.calls[0][0];
+  expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  expect(JSON.parse(prompt).conversation.at(-1).text).toMatch(/End$/);
   expect(h.generate).not.toHaveBeenCalled();
 });
 
