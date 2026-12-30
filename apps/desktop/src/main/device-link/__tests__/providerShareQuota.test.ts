@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   endpoint: 'region-a',
 }));
 const remote = vi.hoisted(() => vi.fn());
-const readers = vi.hoisted(() => ({ claude: vi.fn(), xai: vi.fn(), codex: vi.fn(), plugin: vi.fn() }));
+const readers = vi.hoisted(() => ({ claude: vi.fn(), xai: vi.fn(), codex: vi.fn(), codexCached: vi.fn(), plugin: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(state.owner),
   isAppSessionBoundaryPending: () => false,
@@ -32,6 +32,9 @@ vi.mock('../../maker-host/plugin-engine-prefs-store.js', () => ({
 }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolAccountUsages: (...args: unknown[]) => readers.plugin(...args),
+}));
+vi.mock('../../usageBroadcaster.js', () => ({
+  readCodexAccountUsageSnapshot: (...args: unknown[]) => readers.codexCached(...args),
 }));
 vi.mock('../../maker-ipc/usage.js', () => ({
   readClaudeSubscriptionUsageSnapshotForDeviceLink: readers.claude,
@@ -55,6 +58,7 @@ import {
   createDesktopShareQuotaReader,
   readProviderShareQuotaAccount,
   readProviderShareQuotaAccountResult,
+  readProviderShareQuotaAccounts,
 } from '../providerShareQuota';
 const readReshare = vi.fn();
 const readProviderShareQuota = createDesktopShareQuotaReader(readReshare);
@@ -783,5 +787,44 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
       state: 'ready',
       windows: [{ kind: 'week', remainingPercent: 60 }],
     });
+  });
+
+  it('passes cacheOnly to Claude, xAI, plugin engines, and uses cached Codex in local-only reads', async () => {
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    readers.claude.mockReset().mockResolvedValue(null);
+    const claudeAccounts = await readProviderShareQuotaAccounts('anthropic', { cacheOnly: true });
+    expect(claudeAccounts).toHaveLength(1);
+    expect(claudeAccounts[0].state).toBe('unavailable');
+    expect(readers.claude).toHaveBeenCalledTimes(1);
+    expect(readers.claude).toHaveBeenCalledWith('anthropic', { cacheOnly: true });
+
+    state.providers = [{ id: 'xai', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'xai' } }];
+    const xaiNow = Date.now();
+    readers.xai.mockReset().mockResolvedValue({
+      updatedAt: xaiNow,
+      creditUsagePercent: 35,
+      resetsAt: Math.floor(xaiNow / 1000) + 3_600,
+    });
+    const xaiAccounts = await readProviderShareQuotaAccounts('xai', { cacheOnly: true });
+    expect(readers.xai).toHaveBeenCalledTimes(1);
+    expect(readers.xai).toHaveBeenCalledWith('xai', { cacheOnly: true });
+    expect(xaiAccounts[0]).toMatchObject({ state: 'ready', windows: [{ remainingPercent: 65 }] });
+
+    state.pluginPool = [{ usage: { updatedAt: 1_700_000_000_000, windows: [{ label: '5h', remainingPercent: 88 }] } }];
+    const pluginAccounts = await readProviderShareQuotaAccounts('acp-plugin:ag:main', { cacheOnly: true });
+    expect(readers.plugin).toHaveBeenCalledWith('acp-plugin:ag:main', { cacheOnly: true });
+    expect(pluginAccounts[0]).toMatchObject({ state: 'ready', windows: [{ label: '5h', remainingPercent: 88 }] });
+
+    state.providers = [{ id: 'openai', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'codex' } }];
+    readers.codex.mockReset();
+    const codexNow = Date.now();
+    readers.codexCached.mockReset().mockResolvedValue({
+      updatedAt: codexNow,
+      primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: Math.floor(codexNow / 1000) + 3_600 },
+    });
+    const codexAccounts = await readProviderShareQuotaAccounts('openai', { cacheOnly: true });
+    expect(readers.codex).toHaveBeenCalledTimes(0);
+    expect(readers.codexCached).toHaveBeenCalledWith('openai');
+    expect(codexAccounts[0]).toMatchObject({ state: 'ready', windows: [{ remainingPercent: 75 }] });
   });
 });

@@ -1002,6 +1002,17 @@ export function isImSidebarSession(
   return getImSidebarSessionChannel(session) !== null;
 }
 
+export function isGroupChatSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'companion' | 'createdBySession'>,
+): boolean {
+  if (session.source === 'bot' && session.companion?.role === 'group') return true;
+  const origin = session.createdBySession;
+  if (!origin) return false;
+  if (typeof origin.groupId === 'string' && origin.groupId.trim().length > 0) return true;
+  if (typeof origin.groupName === 'string' && origin.groupName.trim().length > 0) return true;
+  return false;
+}
+
 export function belongsInImSidebarGroup(
   session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion' | 'workspaceKind'>,
   inProjectGroup: boolean,

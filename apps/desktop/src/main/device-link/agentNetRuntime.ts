@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { AgentNetDialFailures, type AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import { agentNetMediaPeerUnavailable, type MediaSlotFailure } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
@@ -155,9 +156,28 @@ export function agentNetDeviceAccepted(deviceId: string): boolean {
   return !rule || (!rule.refused.includes(deviceId) && (rule.allowed === null || rule.allowed.includes(deviceId)));
 }
 const scopedSockets = new Set<AgentNetAppSocket>();
+const MAX_HOST_SHARING_DIAGNOSTICS = 512;
 function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
+  const diagnostics = new Map<string, ReturnType<typeof createAgentNetSharingDiagnostics>>();
+  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task'; resourceId: string }) => {
+    const key = `${request.kind}:${request.resourceId}`;
+    let emit = diagnostics.get(key);
+    if (emit) {
+      diagnostics.delete(key);
+      diagnostics.set(key, emit);
+      return emit;
+    }
+    emit = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    while (diagnostics.size >= MAX_HOST_SHARING_DIAGNOSTICS) {
+      const oldest = diagnostics.keys().next().value;
+      if (oldest === undefined) break;
+      diagnostics.delete(oldest);
+    }
+    diagnostics.set(key, emit);
+    return emit;
+  };
   return createDelegationApprover(api, assertCurrent, async request => {
-    const diagnostic = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    const diagnostic = diagnosticFor(request);
     const context = { requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion };
     const startedAt = Date.now();
     diagnostic({ ...context, stage: 'authorize', outcome: 'started' });
@@ -170,10 +190,10 @@ function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => voi
     }
   }, (_code, request, error, phase) => {
     if (phase !== 'issue') return;
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
+    diagnosticFor(request)({ stage: 'issue', outcome: 'failed',
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
   }, (request, delegation) => {
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'ok', grant: delegation,
+    diagnosticFor(request)({ stage: 'issue', outcome: 'ok', grant: delegation,
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion });
   });
 }
@@ -215,6 +235,7 @@ export function useAgentNetSessions(config: SessionConfig): void {
 }
 export function agentNetSession(peer: string): SessionHandle | null { return sessionSocket(peer)?.session?.(peer) ?? null; }
 const peerConnectedAt = new WeakMap<AgentNetAppSocket, Map<string, number>>();
+const peerDialFailures = new WeakMap<AgentNetAppSocket, AgentNetDialFailures>();
 const notifyCoverage = new WeakMap<AgentNetAppSocket, Set<string>>();
 export function agentNetNotifyCoverage(): ReadonlySet<string> | null {
   const covered = current ? notifyCoverage.get(current) ?? null : null;
@@ -599,6 +620,9 @@ export async function createAgentNetOrLegacySocket<T>(
 }
 export function agentNetShouldUseLegacyPeer(id: string): boolean { return (current ?? previousSocket)?.knowsPeer(id) === false; }
 export function agentNetShouldProbeLegacyPeer(id: string): boolean { return !!current?.knowsPeer(id) && !current.supports(id); }
+export function agentNetDialEvidence(deviceId: string): AgentNetDialEvidence | null {
+  return current ? peerDialFailures.get(current)?.read(deviceId, current) ?? null : null;
+}
 export function agentNetPeerSnapshot(id: string) { return current?.peerSnapshot(id) ?? null; }
 export function agentNetPeerRoutes() {
   return current?.peerRoutes().filter(({ deviceId }) => !isScopedPeer(deviceId) && agentNetDeviceAccepted(deviceId)) ?? [];
@@ -987,6 +1011,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
   let approver = sharingDelegationApprover(api, assertOwner);
   const connectedAt = new Map<string, number>();
+  const dialFailures = new AgentNetDialFailures((message) => agentNetLog.warn(message));
   const notifyCovered = new Set<string>();
   const checkRemoval = async () => {
     try { await api.directory(AbortSignal.timeout(3000)); }
@@ -1017,7 +1042,11 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
           ? [{ deviceId: device.certificate.deviceId, isSelf: true as const, selfName: device.selfName }] : []);
       });
     } } : {}),
-    onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); },
+    onPathChanged(deviceId, route) {
+      if (route) { connectedAt.set(deviceId, performance.now()); dialFailures.forget(deviceId); }
+      else connectedAt.delete(deviceId);
+    },
+    onPeerDial(deviceId, report) { dialFailures.note(deviceId, report, socket); },
     onDirectory(directory) {
       assertOwner();
       liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
@@ -1047,6 +1076,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
+  peerDialFailures.set(socket, dialFailures);
   notifyCoverage.set(socket, notifyCovered);
   const previous = current;
   current = socket;
