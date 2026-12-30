@@ -3264,7 +3264,9 @@ export class Workspace {
         fastMode: intent.options?.fastMode ?? (resolvedGroupRoute?.fastMode ?? (defaultModel ? defaults.fastMode : undefined)),
         permissionMode: permissionModeOrAsk(intent.options?.permission || defaults.permissionMode),
       };
-      if (intent.failed) {
+      const hadUncertain = !!intent.uncertain;
+      if (!intent.uncertain || intent.failed) {
+        intent.uncertain = true;
         delete intent.failed;
         await this.cache.write(key, intent);
         this.guard(version);
@@ -3273,13 +3275,9 @@ export class Workspace {
       try {
         result = await this.invoke('maker:create-session', [createPayload], version);
       } catch (error) {
-        if (this.version === version) {
-          if (DEFINITIVE_CREATE_FAILURE_CODES.has(error?.code) && !intent.uncertain && !intent.treeRequest && !intent.treePath) {
-            intent.failed = true;
-          } else {
-            intent.uncertain = true;
-            delete intent.failed;
-          }
+        if (this.version === version && DEFINITIVE_CREATE_FAILURE_CODES.has(error?.code) && !hadUncertain && !intent.treeRequest && !intent.treePath) {
+          delete intent.uncertain;
+          intent.failed = true;
           await this.cache.write(key, intent).catch(() => {});
         }
         throw error;

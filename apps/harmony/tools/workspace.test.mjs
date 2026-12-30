@@ -12174,6 +12174,44 @@ test('new task retry uses updated input while keeping session id when host has n
     assert.equal(fx.app.state.draft, '第二次');
     assert.match(fx.app.state.error, /已恢复上次创建的任务/);
   }
+
+  {
+    let disconnectedRequest = null;
+    const defaults = { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' };
+    const fx = await createFixture(
+      'retry-disconnect-version-bump-then-preflight-failure',
+      defaults,
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!disconnectedRequest) {
+            disconnectedRequest = { ...payload };
+            fx.app.version += 1;
+            throw Object.assign(new Error('link closed'), { code: 'LINK_NOT_OPEN' });
+          }
+          if (!rows.has(disconnectedRequest.id)) {
+            created.push(disconnectedRequest);
+            rows.set(disconnectedRequest.id, { ...disconnectedRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /link closed/);
+    assert.equal(fx.created.length, 0);
+    defaults.model = '';
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /默认模型/);
+    defaults.model = 'gpt-x';
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
 });
 
 test('new task refreshes displayed default permission on engine switches unless user picked permission', async t => {
