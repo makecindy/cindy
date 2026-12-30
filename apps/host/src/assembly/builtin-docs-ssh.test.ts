@@ -1397,3 +1397,93 @@ test('Host cindy_docs close() force-kills an unresponsive writer child after wri
   assert.equal(killSignals.includes('SIGKILL'), true, JSON.stringify(killSignals));
   await docsBundle.close();
 });
+
+test('Host cindy_docs close() catches early PDF dispose rejection while draining writer child and rethrows original error', async (context) => {
+  const t = lifoCleanup(context);
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-pdf-err-')));
+  const profileDir = path.join(root, 'profile');
+  const workDir = path.join(root, 'workspace');
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ownerId = 'docs-pdf-err-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  setCurrentDbClient({ userId: ownerId } as any, ownerId);
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => {
+    process.off('unhandledRejection', onUnhandled);
+  });
+
+  const pdfFailure = new Error('pdf dispose failed early');
+  const emitters: EventEmitter[] = [];
+  const docsBundle = createHostBuiltinDocsProvider({
+    current: () => true,
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    isSharedGuest: () => false,
+    platformClient: () => null,
+    writerDrainTimeoutMs: 5_000,
+    createPdfRuntime: () => ({
+      inspector: () => async () => {
+        throw new Error('unused');
+      },
+      dispose: () => Promise.reject(pdfFailure),
+    }),
+    forkDocsOutputWriter: (): HostDocsOutputWriterChildLike => {
+      const emitter = new EventEmitter();
+      emitters.push(emitter);
+      queueMicrotask(() => emitter.emit('message', { type: 'ready' }));
+      return {
+        pid: 23456,
+        postMessage(message) {
+          if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'write') {
+            queueMicrotask(() => emitter.emit('message', { ok: true }));
+          }
+        },
+        on(event, listener) {
+          emitter.on(event, listener);
+        },
+        kill() {
+          return true;
+        },
+        stderr: null,
+      };
+    },
+    getPluginRegistry: createPluginRegistry,
+  });
+
+  const server = (docsBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-pdf-err',
+    sessionInstanceId: 'inst-pdf-err',
+    agentKind: 'claude-code',
+    workingDir: workDir,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const writeRes = parseToolText(await client.callTool({
+    name: 'make_docx',
+    arguments: { outPath: 'documents/pdf-err.docx', markdown: '# Err' },
+  }));
+  assert.equal(writeRes.ok, true, JSON.stringify(writeRes));
+  assert.equal(emitters.length, 1);
+
+  const closePromise = docsBundle.close();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(unhandled, []);
+
+  emitters[0]!.emit('exit', 0);
+  await assert.rejects(closePromise, (err) => err === pdfFailure);
+  assert.deepEqual(unhandled, []);
+});

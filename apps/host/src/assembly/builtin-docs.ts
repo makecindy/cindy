@@ -84,6 +84,7 @@ export interface HostBuiltinDocsPorts {
   isCallerBlocked?: (sessionId: string | undefined) => boolean;
   platformClient(): Pick<ReturnType<typeof createPlatformClientBridge>, 'renderDocsPdf'> | null;
   reviewPdf?: Pick<ReturnType<typeof createHostReviewPdf>, 'inspector'>;
+  createPdfRuntime?: () => Pick<ReturnType<typeof createHostReviewPdf>, 'inspector' | 'dispose'>;
   writeDocsOutput?: WriteDocsOutputFn;
   forkDocsOutputWriter?: (rootDir: string) => HostDocsOutputWriterChildLike;
   writerDrainTimeoutMs?: number;
@@ -142,7 +143,7 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
   };
   const baseWriteDocsOutput = ports.writeDocsOutput ?? createDocsOutputWriter(trackedForkWriter);
   const getPluginRegistry = ports.getPluginRegistry ?? createPluginRegistry;
-  const ownedPdfRuntime = ports.reviewPdf ? null : createHostReviewPdf();
+  const ownedPdfRuntime = ports.reviewPdf ? null : (ports.createPdfRuntime ? ports.createPdfRuntime() : createHostReviewPdf());
   const pdfRuntime = ports.reviewPdf ?? ownedPdfRuntime!;
 
   function assertPluginCurrent(plugin = getPluginHostToolCaller()): boolean {
@@ -316,7 +317,15 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
         lifetime.abort(new Error('OWNER_SCOPE_CHANGED'));
       }
       closing ??= (async () => {
-        const pdfDispose = ownedPdfRuntime ? ownedPdfRuntime.dispose() : Promise.resolve();
+        let pdfDispose: Promise<{ ok: true } | { ok: false; error: unknown }>;
+        try {
+          pdfDispose = (ownedPdfRuntime ? ownedPdfRuntime.dispose() : Promise.resolve()).then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, error }),
+          );
+        } catch (error) {
+          pdfDispose = Promise.resolve({ ok: false as const, error });
+        }
         const writers = [...activeWriters];
         for (const writer of writers) {
           if (!activeWriters.has(writer)) continue;
@@ -345,7 +354,8 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
             }
           }
         }
-        await pdfDispose;
+        const pdfOutcome = await pdfDispose;
+        if (!pdfOutcome.ok) throw pdfOutcome.error;
       })();
       return closing;
     },
