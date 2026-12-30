@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
-import { SESSION_READ_BATCH_LIMIT } from '../../shared/sessionRead';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
+import { SESSION_READ_BATCH_LIMIT } from '../../shared/sessionRead';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -47,6 +47,17 @@ afterEach(() => {
 });
 
 describe('remote task read evidence', () => {
+  it.each([
+    ['[DEVICE_LINK_ACCESS_REVOKED] revoked', 'revoked'],
+    ['[DEVICE_LINK_TIMEOUT] mention DEVICE_LINK_ACCESS_REVOKED', 'gave-up'],
+  ] as const)('classifies the schedule read by its leading code: %s', async (message, expected) => {
+    const device = did();
+    invoke.mockRejectedValue(new Error(message));
+    await expect(refreshRemoteDeviceSessions(device, 'Remote', {
+      scope: 'schedule', maxAttempts: 1,
+    })).resolves.toBe(expected);
+  });
+
   it('honors device revocation before a coalesced rerun in the same grant', async () => {
     const id = did();
     const first = Promise.withResolvers<Session[]>();

@@ -17,7 +17,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { captureTaskReadGrant, recordTaskRead, reportTaskReadRevocation, taskReadFailure } from './remoteTaskReads';
 import { createLogger } from '@/lib/logger';
 import { deviceLinkReadCode, deviceLinkReadMessage } from '@/lib/deviceLinkReadError';
-import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
@@ -723,8 +723,8 @@ async function runRefreshRemoteDeviceSessions(
 }
 
 function scheduleDeviceFailure(error: unknown): 'revoked' | 'gave-up' | undefined {
-  const code = deviceLinkReadCode(error);
-  if (code === ACCESS_REVOKED_MARKER) return 'revoked';
+  const code = extractIpcError(error)?.code;
+  if (deviceLinkReadCode(error) === ACCESS_REVOKED_MARKER) return 'revoked';
   if (code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE') return 'gave-up';
   if (isPeerUpstreamDisconnectedError(error)) return 'gave-up';
   return undefined;

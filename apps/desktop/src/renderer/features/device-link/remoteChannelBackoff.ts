@@ -5,6 +5,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { deviceLinkReadCode } from '@/lib/deviceLinkReadError';
+import { extractIpcError } from '@/utils/ipcError';
 import { remoteProjectsStore } from './remoteProjectsStore';
 
 const UNSUPPORTED_CHANNEL_BACKOFF_MS = 10 * 60_000;
