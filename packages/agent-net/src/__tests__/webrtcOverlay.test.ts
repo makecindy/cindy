@@ -3839,6 +3839,71 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       }
     });
 
+    it.each(['in-flight retry', 'slow streak', 'soft recovery'] as const)(
+      'isolates keepalive samples across network changes with %s',
+      async (scenario) => {
+        vi.useFakeTimers();
+        const pongs: Array<() => void> = [];
+        const runtime: AgentNetRtcRuntime = {
+          create: (_id, events) => ({
+            offer: async () => 'v=0\r\n',
+            accept: async () => 'v=0\r\n',
+            answer: async () => events.open({ route: 'direct' }),
+            send(frame) {
+              if (frame[0] === 0x01) {
+                const pong = Uint8Array.of(0x02, ...frame.subarray(1));
+                pongs.push(() => events.datagram(pong));
+              }
+              return true;
+            },
+            close: () => {},
+          }),
+        };
+        const overlay = new AgentNetWebRtcOverlay({ runtime, role: 'initiator', now: Date.now, offerStaggerMs: 0 });
+        try {
+          overlay.attachPeer('peer', {
+            sendControl: (message) => {
+              const signal = parseAgentNetRtcSignal(message.rtcSignal);
+              if (signal?.action === 'offer') {
+                overlay.onControl('peer', { rtcSignal: { v: 1, id: signal.id, action: 'answer', sdp: 'v=0\r\n' } });
+              }
+            },
+            deliverDatagram: () => {},
+            relayRttMs: () => 25,
+          });
+          overlay.onControl('peer', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await vi.advanceTimersByTimeAsync(5);
+          pongs.shift()!();
+          expect(overlay.isActive('peer')).toBe(true);
+          await vi.advanceTimersByTimeAsync(5_100);
+          if (scenario === 'in-flight retry') {
+            await vi.advanceTimersByTimeAsync(1_650);
+            expect(pongs).toHaveLength(2);
+          } else {
+            pongs.shift()!();
+            await vi.advanceTimersByTimeAsync(4_900);
+          }
+          overlay.networkChanged({ resetBackoff: scenario !== 'soft recovery' });
+          await vi.advanceTimersByTimeAsync(105);
+          pongs.shift()!();
+          if (scenario === 'in-flight retry') pongs.shift()!();
+          if (scenario === 'soft recovery') {
+            expect(overlay.isActive('peer')).toBe(false);
+            return;
+          }
+          expect(overlay.rttMs('peer')).toBe(scenario === 'in-flight retry' ? 5 : 100);
+          pongs.shift()!();
+          expect(overlay.isActive('peer')).toBe(true);
+          await vi.advanceTimersByTimeAsync(5_000);
+          pongs.shift()!();
+          expect(overlay.isActive('peer')).toBe(false);
+        } finally {
+          overlay.close();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('downgrades active webrtc(direct) after repeated slow pongs but refreshes its relay baseline on network reset', async () => {
       vi.useFakeTimers();
       try {

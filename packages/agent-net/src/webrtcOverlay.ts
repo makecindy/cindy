@@ -828,7 +828,6 @@ export class AgentNetWebRtcOverlay {
     }
     for (const peer of this.peers.values()) {
       if (resetBackoff) {
-        if (peer.active && peer.attempt) peer.attempt.baselineRelayRttMs = peer.port.relayRttMs();
         this.clearRetryBackoff(peer);
         peer.negotiationFailures = 0;
         this.resetRelayTlsState(peer);
@@ -838,6 +837,13 @@ export class AgentNetWebRtcOverlay {
         if (peer.retryTimer) {
           clearTimeout(peer.retryTimer);
           peer.retryTimer = null;
+        }
+        const attempt = peer.attempt;
+        if (attempt && attempt.open && this.options.role === 'initiator') {
+          const replaceProbe = attempt.pingTimeout !== null || attempt.pendingPings.size > 0;
+          this.resetPathProbes(attempt);
+          if (peer.active) attempt.baselineRelayRttMs = peer.port.relayRttMs();
+          if (replaceProbe) this.sendPing(peer, attempt);
         }
       }
       if (
@@ -1246,20 +1252,8 @@ export class AgentNetWebRtcOverlay {
           }
           if (attempt.route === normalized && !pairChanged) return;
           attempt.route = normalized;
-          attempt.consecutiveSlowPongs = 0;
-          attempt.pendingPings.clear();
-          if (attempt.pingRetryTimer) {
-            clearTimeout(attempt.pingRetryTimer);
-            attempt.pingRetryTimer = null;
-          }
-          if (attempt.pingTimeout) {
-            clearTimeout(attempt.pingTimeout);
-            attempt.pingTimeout = null;
-          }
-          attempt.probeStallSince = null;
+          this.resetPathProbes(attempt);
           if (!attempt.verified && attempt.open && this.options.role === 'initiator') {
-            attempt.verifySamplesCollected = 0;
-            attempt.verifyBestRttMs = null;
             this.sendPing(peer, attempt);
           }
           if (peer.active) {
@@ -1377,15 +1371,7 @@ export class AgentNetWebRtcOverlay {
       const nowMs = this.now();
       const previousPongAt = attempt.lastPongAt;
       attempt.lastPongAt = nowMs;
-      attempt.probeStallSince = null;
-      if (attempt.pingRetryTimer) {
-        clearTimeout(attempt.pingRetryTimer);
-        attempt.pingRetryTimer = null;
-      }
-      if (attempt.pingTimeout) {
-        clearTimeout(attempt.pingTimeout);
-        attempt.pingTimeout = null;
-      }
+      this.clearPingTimers(attempt);
       const rttMs = Math.max(1, Math.round(nowMs - pending.sentAt));
 
       if (!attempt.verified && this.options.role === 'initiator') {
@@ -1564,6 +1550,26 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
+  private clearPingTimers(attempt: ActiveAttempt): void {
+    attempt.probeStallSince = null;
+    if (attempt.pingRetryTimer) {
+      clearTimeout(attempt.pingRetryTimer);
+      attempt.pingRetryTimer = null;
+    }
+    if (attempt.pingTimeout) {
+      clearTimeout(attempt.pingTimeout);
+      attempt.pingTimeout = null;
+    }
+  }
+
+  private resetPathProbes(attempt: ActiveAttempt): void {
+    this.clearPingTimers(attempt);
+    attempt.pendingPings.clear();
+    attempt.consecutiveSlowPongs = 0;
+    attempt.verifySamplesCollected = 0;
+    attempt.verifyBestRttMs = null;
+  }
+
   private sendPing(peer: PeerRtcState, attempt: ActiveAttempt): void {
     if (attempt.closed || !attempt.open) return;
     const seq = ++this.nextPingSeq;
@@ -1685,19 +1691,12 @@ export class AgentNetWebRtcOverlay {
       clearInterval(attempt.pingInterval);
       attempt.pingInterval = null;
     }
-    if (attempt.pingRetryTimer) {
-      clearTimeout(attempt.pingRetryTimer);
-      attempt.pingRetryTimer = null;
-    }
-    if (attempt.pingTimeout) {
-      clearTimeout(attempt.pingTimeout);
-      attempt.pingTimeout = null;
-    }
+    this.clearPingTimers(attempt);
+    attempt.pendingPings.clear();
     if (attempt.responderIdleTimer) {
       clearTimeout(attempt.responderIdleTimer);
       attempt.responderIdleTimer = null;
     }
-    attempt.pendingPings.clear();
     if (peer.attempt === attempt) peer.attempt = null;
     this.setPeerActive(peer, false, null, null);
     const closeStartedAt = this.now();
