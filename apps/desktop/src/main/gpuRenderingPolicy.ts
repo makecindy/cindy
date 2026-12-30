@@ -43,6 +43,7 @@ export interface CollectPreReadyGpuPolicyDirsInput {
   sourceDir: string;
   serviceProfileDir?: string | null;
   linuxTargetDir?: string | null;
+  includeAttachedSource?: boolean;
   peekAttachedRoot: (profileDir: string, unattendedService: boolean) => string | null;
 }
 
@@ -71,7 +72,9 @@ export function collectPreReadyGpuPolicyDirs(input: CollectPreReadyGpuPolicyDirs
     return dirs;
   }
   add(input.sourceDir);
-  add(input.peekAttachedRoot(input.sourceDir, false));
+  if (input.includeAttachedSource !== false) {
+    add(input.peekAttachedRoot(input.sourceDir, false));
+  }
   return dirs;
 }
 

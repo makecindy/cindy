@@ -63,6 +63,7 @@ async function runElectronAsync(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   timeoutMs = 45_000,
+  onStdoutLine?: (line: string) => void,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
     const child = spawn(binary, [...args], {
@@ -71,9 +72,18 @@ async function runElectronAsync(
     });
     let stdout = '';
     let stderr = '';
+    let lineBuf = '';
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+      if (onStdoutLine) {
+        lineBuf += chunk;
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? '';
+        for (const line of lines) onStdoutLine(line);
+      }
+    });
     child.stderr.on('data', (chunk: string) => { stderr += chunk; });
     const timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch {}
@@ -440,6 +450,242 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         snapshotDirectoryTree(profileDir),
         initialSnapshot,
         `Original profile directory must stay untouched after run ${runNum}`,
+      );
+    }
+  });
+
+  await t.test('并发双实例实测：A 开着窗口期间 B 同目录启动就绪 10 秒后退出，A 续写并重启两次数据均保留', async (st) => {
+    assert.ok(electronBinary);
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-concurrent-')));
+    st.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body>cindy-concurrent-test</body></html>');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    st.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const appDir = path.join(root, 'app');
+    const appData = path.join(root, 'appData');
+    const profileDir = path.join(appData, 'CindyGlobal');
+    const aReadyFlag = path.join(root, 'a-ready.flag');
+    const bDoneFlag = path.join(root, 'b-done.flag');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(path.join(profileDir, 'settings.json'), '{"theme":"dark"}\n', 'utf8');
+    const initialSnapshot = snapshotDirectoryTree(profileDir);
+
+    fs.writeFileSync(
+      path.join(appDir, 'package.json'),
+      JSON.stringify({ name: 'cindy-pre-ready-concurrent-test', version: '1.2.3', main: 'main.cjs' }),
+    );
+    const tsxCjs = localRequire.resolve('tsx/cjs');
+    const attachedCoreModule = path.join(repoRoot, 'apps/desktop/src/main/attachedClientDataCore.ts');
+    const unattendedService = process.platform === 'linux';
+
+    fs.writeFileSync(
+      path.join(appDir, 'main.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "const { app, BrowserWindow, session } = require('electron');",
+        `require(${JSON.stringify(tsxCjs)});`,
+        `const { applyAttachedClientElectronPaths, prepareAttachedClientDataDir } = require(${JSON.stringify(attachedCoreModule)});`,
+        'if (app.dock && typeof app.dock.hide === "function") app.dock.hide();',
+        'app.on("window-all-closed", () => {});',
+        'setTimeout(() => { process.stderr.write("ELECTRON_CONCURRENT_TIMEOUT\\n"); app.exit(124); }, 55000).unref();',
+        'const appDataDir = process.env.CINDY_TEST_APP_DATA;',
+        'const profileDir = process.env.CINDY_TEST_PROFILE_DIR;',
+        'const resultFile = process.env.CINDY_TEST_RESULT_FILE;',
+        'const origin = process.env.CINDY_TEST_ORIGIN;',
+        'const role = process.env.CINDY_TEST_ROLE;',
+        'const aReadyFlag = process.env.CINDY_TEST_A_READY_FLAG;',
+        'const bDoneFlag = process.env.CINDY_TEST_B_DONE_FLAG;',
+        'const openWindow = process.env.CINDY_TEST_OPEN_WINDOW === "1";',
+        `const unattendedService = ${JSON.stringify(unattendedService)};`,
+        'app.setPath("userData", profileDir);',
+        'async function waitForFile(filePath, timeoutMs) {',
+        '  const deadline = Date.now() + timeoutMs;',
+        '  while (Date.now() < deadline) {',
+        '    if (fs.existsSync(filePath)) return;',
+        '    await new Promise((resolve) => setTimeout(resolve, 100));',
+        '  }',
+        '  throw new Error(`Timed out waiting for ${filePath}`);',
+        '}',
+        'async function start() {',
+        '  const initialIsReady = app.isReady();',
+        '  const layout = prepareAttachedClientDataDir({',
+        '    appDataDir,',
+        '    profileDir,',
+        "    region: 'global',",
+        '    platform: process.platform,',
+        '    sameDirectoryCutover: !unattendedService,',
+        '    ...(unattendedService ? { unattendedService: true } : {}),',
+        '  });',
+        '  if (!layout) throw new Error("Expected attached client data layout");',
+        '  applyAttachedClientElectronPaths(app, layout);',
+        '  await app.whenReady();',
+        '  const ses = session.defaultSession;',
+        '  if (role === "B") {',
+        '    const startedAt = Date.now();',
+        '    await new Promise((resolve) => setTimeout(resolve, 10000));',
+        '    fs.writeFileSync(resultFile, JSON.stringify({',
+        '      role,',
+        '      initialIsReady,',
+        '      storagePath: ses.getStoragePath(),',
+        '      waitedMs: Date.now() - startedAt,',
+        '    }));',
+        '    app.quit();',
+        '    return;',
+        '  }',
+        '  if (role === "A") {',
+        '    await ses.cookies.set({',
+        '      url: origin,',
+        '      name: "cindy_conc_c1",',
+        '      value: "from-a-before-b",',
+        '      httpOnly: true,',
+        '      expirationDate: Math.floor(Date.now() / 1000) + 86400,',
+        '    });',
+        '    let win = null;',
+        '    if (openWindow) {',
+        '      win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: { contextIsolation: true } });',
+        '      await win.loadURL(origin);',
+        '      await win.webContents.executeJavaScript("localStorage.setItem(\\"cindy_conc_ls1\\", \\"ls-a-before-b\\");");',
+        '    }',
+        '    ses.flushStorageData();',
+        '    fs.writeFileSync(aReadyFlag, "ready");',
+        '    process.stdout.write("CINDY_CONCURRENT_A_READY\\n");',
+        '    await waitForFile(bDoneFlag, 35000);',
+        '    await ses.cookies.set({',
+        '      url: origin,',
+        '      name: "cindy_conc_c2",',
+        '      value: "from-a-after-b",',
+        '      httpOnly: true,',
+        '      expirationDate: Math.floor(Date.now() / 1000) + 86400,',
+        '    });',
+        '    let lsValues = null;',
+        '    if (win) {',
+        '      lsValues = await win.webContents.executeJavaScript("localStorage.setItem(\\"cindy_conc_ls2\\", \\"ls-a-after-b\\"); [localStorage.getItem(\\"cindy_conc_ls1\\"), localStorage.getItem(\\"cindy_conc_ls2\\")];");',
+        '      win.close();',
+        '      await new Promise((resolve) => setTimeout(resolve, 150));',
+        '    }',
+        '    ses.flushStorageData();',
+        '    await new Promise((resolve) => setTimeout(resolve, 300));',
+        '    const cookieValues = (await ses.cookies.get({ url: origin })).map((c) => `${c.name}=${c.value}`).sort();',
+        '    fs.writeFileSync(resultFile, JSON.stringify({',
+        '      role,',
+        '      initialIsReady,',
+        '      storagePath: ses.getStoragePath(),',
+        '      cookieValues,',
+        '      lsValues,',
+        '    }));',
+        '    app.quit();',
+        '    return;',
+        '  }',
+        '  const cookieValues = (await ses.cookies.get({ url: origin })).map((c) => `${c.name}=${c.value}`).sort();',
+        '  let lsValues = null;',
+        '  if (openWindow) {',
+        '    const win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: { contextIsolation: true } });',
+        '    await win.loadURL(origin);',
+        '    lsValues = await win.webContents.executeJavaScript("[localStorage.getItem(\\"cindy_conc_ls1\\"), localStorage.getItem(\\"cindy_conc_ls2\\")];");',
+        '    win.close();',
+        '    await new Promise((resolve) => setTimeout(resolve, 150));',
+        '  }',
+        '  fs.writeFileSync(resultFile, JSON.stringify({',
+        '    role,',
+        '    initialIsReady,',
+        '    storagePath: ses.getStoragePath(),',
+        '    expectedSessionDir: layout.sessionDataDir,',
+        '    cookieValues,',
+        '    lsValues,',
+        '  }));',
+        '  app.quit();',
+        '}',
+        'start().catch((err) => { process.stderr.write(String(err && err.stack || err) + "\\n"); app.exit(1); });',
+      ].join('\n'),
+    );
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CINDY_TEST_APP_DATA: appData,
+      CINDY_TEST_PROFILE_DIR: profileDir,
+      CINDY_TEST_ORIGIN: origin,
+      CINDY_TEST_A_READY_FLAG: aReadyFlag,
+      CINDY_TEST_B_DONE_FLAG: bDoneFlag,
+      CINDY_TEST_OPEN_WINDOW: openWindowInTest ? '1' : '0',
+    };
+    delete baseEnv.ELECTRON_RUN_AS_NODE;
+
+    const aResultFile = path.join(root, 'concurrent-a.json');
+    const bResultFile = path.join(root, 'concurrent-b.json');
+    let markAReady: () => void = () => {};
+    let failAReady: (err: Error) => void = () => {};
+    const aReadyPromise = new Promise<void>((resolve, reject) => {
+      markAReady = resolve;
+      failAReady = reject;
+    });
+    const runAPromise = runElectronAsync(
+      electronBinary,
+      buildElectronArgs(appDir),
+      { ...baseEnv, CINDY_TEST_ROLE: 'A', CINDY_TEST_RESULT_FILE: aResultFile },
+      60_000,
+      (line) => {
+        if (line.trim() === 'CINDY_CONCURRENT_A_READY') markAReady();
+      },
+    );
+    void runAPromise.then(
+      (res) => failAReady(new Error(`Instance A exited before ready (status=${res.status}): ${res.stderr}`)),
+      (err) => failAReady(err instanceof Error ? err : new Error(String(err))),
+    );
+    await aReadyPromise;
+
+    const runB = await runElectronAsync(
+      electronBinary,
+      buildElectronArgs(appDir),
+      { ...baseEnv, CINDY_TEST_ROLE: 'B', CINDY_TEST_RESULT_FILE: bResultFile },
+      35_000,
+    );
+    assert.equal(runB.status, 0, `Instance B exited with ${runB.status}: ${runB.stderr}`);
+    const bRes = JSON.parse(fs.readFileSync(bResultFile, 'utf8')) as { waitedMs: number };
+    assert.ok(bRes.waitedMs >= 9500, `Expected instance B to wait ~10s, got ${bRes.waitedMs}ms`);
+
+    fs.writeFileSync(bDoneFlag, 'done');
+    const runA = await runAPromise;
+    assert.equal(runA.status, 0, `Instance A exited with ${runA.status}: ${runA.stderr}`);
+    assert.doesNotMatch(runA.stderr, /Simple Cache Backend: wrong file structure on disk/);
+
+    for (const verifyRun of [1, 2]) {
+      const verifyFile = path.join(root, `concurrent-verify-${verifyRun}.json`);
+      const run = await runElectronAsync(
+        electronBinary,
+        buildElectronArgs(appDir),
+        { ...baseEnv, CINDY_TEST_ROLE: `VERIFY_${verifyRun}`, CINDY_TEST_RESULT_FILE: verifyFile },
+        45_000,
+      );
+      assert.equal(run.status, 0, `Concurrent verify run ${verifyRun} failed (${run.status}): ${run.stderr}`);
+      assert.doesNotMatch(run.stderr, /Simple Cache Backend: wrong file structure on disk/);
+      const res = JSON.parse(fs.readFileSync(verifyFile, 'utf8')) as {
+        initialIsReady: boolean;
+        storagePath: string;
+        expectedSessionDir: string;
+        cookieValues: string[];
+        lsValues: [string | null, string | null] | null;
+      };
+      assert.equal(res.initialIsReady, false);
+      assert.equal(res.storagePath, res.expectedSessionDir);
+      assert.deepEqual(res.cookieValues, [
+        'cindy_conc_c1=from-a-before-b',
+        'cindy_conc_c2=from-a-after-b',
+      ]);
+      if (openWindowInTest) {
+        assert.deepEqual(res.lsValues, ['ls-a-before-b', 'ls-a-after-b']);
+      }
+      assert.deepEqual(
+        snapshotDirectoryTree(profileDir),
+        initialSnapshot,
+        `Original profile directory must stay untouched after concurrent verify run ${verifyRun}`,
       );
     }
   });

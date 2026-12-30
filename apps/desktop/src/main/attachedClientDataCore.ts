@@ -6,17 +6,57 @@ import { recoveryFailure } from './handoverFailureCore.js';
 
 export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
 export const PRE_READY_RELAUNCH_ARG = '--cindy-pre-ready-relaunch=1';
+export const FIRST_SERVICE_CONNECTION_RELAUNCH_ARG = '--cindy-first-service-connection-relaunch=1';
 
 export function hasPreReadyRelaunchArg(argv: readonly string[]): boolean {
   return argv.includes(PRE_READY_RELAUNCH_ARG);
 }
 
-export function buildPreReadyRelaunchArgs(argv: readonly string[]): string[] {
+export function takePreReadyRelaunchFlags(argv: string[]): {
+  relaunched: boolean;
+  firstServiceConnection: boolean;
+} {
+  let relaunched = false;
+  let firstServiceConnection = false;
+  let write = 0;
+  for (let read = 0; read < argv.length; read += 1) {
+    const arg = argv[read]!;
+    if (arg === PRE_READY_RELAUNCH_ARG) {
+      relaunched = true;
+    } else if (arg === FIRST_SERVICE_CONNECTION_RELAUNCH_ARG) {
+      firstServiceConnection = true;
+    } else {
+      argv[write] = arg;
+      write += 1;
+    }
+  }
+  argv.length = write;
+  return { relaunched, firstServiceConnection };
+}
+
+export function buildPreReadyRelaunchArgs(
+  argv: readonly string[],
+  options?: { firstServiceConnection?: boolean },
+): string[] {
   const cleaned = argv.filter(
-    (arg) => !arg.startsWith('--profile-handover-result=') && arg !== PRE_READY_RELAUNCH_ARG,
+    (arg) =>
+      !arg.startsWith('--profile-handover-result=')
+      && arg !== PRE_READY_RELAUNCH_ARG
+      && arg !== FIRST_SERVICE_CONNECTION_RELAUNCH_ARG,
   );
   cleaned.push(PRE_READY_RELAUNCH_ARG);
+  if (options?.firstServiceConnection) {
+    cleaned.push(FIRST_SERVICE_CONNECTION_RELAUNCH_ARG);
+  }
   return cleaned;
+}
+
+export function withFirstServiceConnection(layout: AttachedClientDataLayout): AttachedClientDataLayout {
+  if (layout.firstServiceConnection) return layout;
+  return Object.freeze({
+    ...layout,
+    firstServiceConnection: true as const,
+  });
 }
 
 export interface AttachedClientDataLayout {

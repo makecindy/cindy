@@ -15,10 +15,10 @@ describe('attached client data isolation source contracts', () => {
     const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
     const verifyPrepareIdx = indexSrc.indexOf('const verifiedLayout = prepareAttachedClientDataDir(attachedInput);');
-    const relaunchGuardIdx = indexSrc.indexOf('hasPreReadyRelaunchArg(process.argv)');
+    const relaunchGuardIdx = indexSrc.indexOf('if (preReadyRelaunch.relaunched)');
     const loggerIdx = indexSrc.indexOf('initLogger({');
     const configureUserDataIdx = indexSrc.indexOf('configureUserDataDir(businessUserDataDir);');
-    const applyFallbackIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
+    const applyFallbackIdx = indexSrc.lastIndexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
     const compileIdx = indexSrc.indexOf('startMainCompileCache({');
 
     expect(preReadyBindIdx).toBeGreaterThan(-1);
@@ -31,7 +31,7 @@ describe('attached client data isolation source contracts', () => {
     expect(configureUserDataIdx).toBeGreaterThan(loggerIdx);
     expect(applyFallbackIdx).toBeGreaterThan(configureUserDataIdx);
     expect(compileIdx).toBeGreaterThan(applyFallbackIdx);
-    expect(indexSrc).toContain("resolveBusinessUserDataDir(app.getPath('userData'), attachedClientData)");
+    expect(indexSrc).toContain("const businessUserDataDir = attachedClientData ? businessProfileDir : app.getPath('userData');");
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
   });
 

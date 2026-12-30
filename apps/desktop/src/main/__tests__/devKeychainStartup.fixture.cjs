@@ -5,7 +5,9 @@ const path = require('node:path');
 
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
-if (scenario) Object.defineProperty(process, 'platform', { value: 'darwin' });
+if (scenario) Object.defineProperty(process, 'platform', {
+  value: typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin',
+});
 let userData = defaultDir;
 let sessionData = defaultDir;
 let crashDumps = path.join(defaultDir, 'Crashpad');
@@ -21,6 +23,11 @@ const relaunchCalls = [];
 const exitCalls = [];
 const setPathCalls = [];
 const gpuCalls = [];
+const dialogMessages = [];
+let enterManagedCalls = 0;
+let userDataAtReady = null;
+let adoptedCheckCount = 0;
+let startupCopyCalls = 0;
 const v8Flags = [];
 const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
@@ -31,6 +38,7 @@ if (isGpuScenario && process.env.CINDY_TEST_EXTRA_ARGV) {
 const app = {
   isPackaged: !!scenario,
   isReady: () => appReady,
+  whenReady: async () => { appReady = true; },
   disableHardwareAcceleration: () => {
     if (appReady) {
       disableHwCalledAfterReady = true;
@@ -49,8 +57,10 @@ const app = {
         exitCode: code,
         appReady,
         userData,
+        userDataAtReady,
         sessionData,
         crashDumps,
+        finalArgv: [...process.argv],
         configuredBusinessUserDataDir,
         acquiredBusinessDirs,
         disableHwCalls,
@@ -59,6 +69,8 @@ const app = {
         relaunchCalls,
         setPathCalls,
         gpuCalls,
+        dialogMessages,
+        startupCopyCalls,
       }), { flag: 'wx' });
     }
     process.exit(code);
@@ -105,7 +117,17 @@ function simulateArm64Startup() {
   Object.defineProperty(process, 'arch', { value: 'arm64' });
 }
 const boundaries = {
-  electron: { app, dialog: { showErrorBox: () => process.stderr.write('dialog-shown\n') }, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
+  electron: {
+    app,
+    dialog: {
+      showErrorBox: (_title, message) => {
+        dialogMessages.push(String(message ?? ''));
+        process.stderr.write('dialog-shown\n');
+        if (isGpuScenario && message) process.stderr.write(`${message}\n`);
+      },
+    },
+    protocol: { registerSchemesAsPrivileged: simulateArm64Startup },
+  },
   'fix-path': noop,
   './releaseHandoverCore.js': {
     coldStartVerifier(_io, pin, launch) {
@@ -142,6 +164,8 @@ const boundaries = {
     applyAttachedClientElectronPaths: noop,
     resolveBusinessUserDataDir: dir => dir,
     hasPreReadyRelaunchArg: () => false,
+    takePreReadyRelaunchFlags: () => ({ relaunched: false, firstServiceConnection: false }),
+    withFirstServiceConnection: layout => layout,
     buildPreReadyRelaunchArgs: argv => argv,
   },
   './attachedWindowDataCopyCore.js': {
@@ -189,8 +213,42 @@ if (scenario) {
   }
   if (isGpuScenario) {
     process.resourcesPath = path.dirname(defaultDir);
+    boundaries['original-fs'] = require('node:fs');
     const realGpu = require(path.join(path.dirname(entry), 'gpuRenderingPolicy.ts'));
     const realAttached = require(path.join(path.dirname(entry), 'attachedClientDataCore.ts'));
+    const realFailure = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
+    boundaries['./profileHandoverRecovery.js'] = {
+      resolveRestart: error => error,
+      recoveryMessage: realFailure.recoveryMessage,
+    };
+    if (scenario.startsWith('gpu-linux-')) {
+      const appDataDir = path.dirname(defaultDir);
+      const linuxParent = path.join(appDataDir, 'CindyHost');
+      const linuxPaths = {
+        source: defaultDir,
+        target: path.join(linuxParent, 'global'),
+        receipt: path.join(linuxParent, '.profile-handover-global'),
+      };
+      boundaries['./linuxCutoverBinding.js'] = {
+        linuxDesktopLaunchPaths: () => linuxPaths,
+        linuxDesktopTarget: (paths, src) => {
+          const hasReceipt = Boolean(lstatSync(paths.receipt, { throwIfNoEntry: false }));
+          if (!hasReceipt) return undefined;
+          const hasSealed = Boolean(lstatSync(path.join(paths.receipt, 'registry', 'sealed'), { throwIfNoEntry: false }));
+          if (src === paths.source && !hasSealed) {
+            throw new gate.AdmissionError('WRITER_RESTART_REQUIRED');
+          }
+          return hasSealed ? paths.target : undefined;
+        },
+      };
+      boundaries['./linuxInstallation.js'] = {
+        recognizeLinuxUserInstallation: () => null,
+        linuxUserDesktopName: () => null,
+      };
+      boundaries['./linuxDesktopName.js'] = {
+        recognizeLinuxDebDesktopName: () => null,
+      };
+    }
     boundaries['./gpuRenderingPolicy.js'] = {
       ...realGpu,
       configureGpuRenderingPolicy(options) {
@@ -205,13 +263,20 @@ if (scenario) {
     };
     boundaries['./attachedClientDataCore.js'] = realAttached;
     const serviceProfileDir = process.env.CINDY_TEST_SERVICE_PROFILE || '';
+    const isServiceScenario = scenario === 'gpu-unattended-service'
+      || scenario === 'gpu-unattended-service-first-fail'
+      || scenario === 'gpu-unattended-service-first-success';
     boundaries['./unattendedDesktop.js'].installedService = () => (
-      scenario === 'gpu-unattended-service' && serviceProfileDir
+      isServiceScenario && serviceProfileDir
         ? { profile: serviceProfileDir, region: 'global' }
         : null
     );
     boundaries['./unattendedDesktop.js'].attachUnattendedDesktop = async () => {
       appReady = true;
+      if (userDataAtReady === null) userDataAtReady = userData;
+      if (scenario === 'gpu-unattended-service-first-fail') {
+        throw realFailure.recoveryFailure('OFFLINE');
+      }
       return realAttached.resolveAttachedClientDataPlan({
         appDataDir: path.dirname(defaultDir),
         profileDir: serviceProfileDir,
@@ -221,13 +286,33 @@ if (scenario) {
         unattendedService: true,
       }).scope;
     };
+    if (scenario === 'gpu-mkdir-enospc-prompt') {
+      boundaries['./attachedClientDataCore.js'] = {
+        ...realAttached,
+        ensureAttachedClientDataDirs: () => {
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        },
+        prepareAttachedClientDataDir: () => {
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        },
+      };
+    }
     boundaries['@cindy/maker-core/handover-gate'] = {
       AdmissionError: gate.AdmissionError,
-      isHostProfileAdopted: () => (
-        scenario === 'gpu-managed-attached-only'
-        || scenario === 'gpu-managed-primary-only'
-        || (appReady && (scenario === 'gpu-relaunch-when-late-ready' || scenario === 'gpu-relaunch-fail-closed-second-time'))
-      ),
+      isHostProfileAdopted: () => {
+        adoptedCheckCount += 1;
+        if (scenario === 'gpu-adopted-flip-fail-closed') {
+          return adoptedCheckCount === 1;
+        }
+        return (
+          scenario === 'gpu-managed-attached-only'
+          || scenario === 'gpu-managed-primary-only'
+          || scenario === 'gpu-copy-ebusy-parks-temp'
+          || scenario === 'gpu-mkdir-enospc-prompt'
+          || scenario === 'gpu-version-startup-clobber-restore'
+          || (appReady && (scenario === 'gpu-relaunch-when-late-ready' || scenario === 'gpu-relaunch-fail-closed-second-time'))
+        );
+      },
       enterLegacyWriter: () => ({ release: noop }),
     };
     boundaries['./host-cutover-launch.js'] = {
@@ -235,7 +320,10 @@ if (scenario) {
         acquiredBusinessDirs.push(dir);
         return null;
       },
-      attachAdoptedDesktop: async () => { appReady = true; },
+      attachAdoptedDesktop: async () => {
+        appReady = true;
+        if (userDataAtReady === null) userDataAtReady = userData;
+      },
       cutoverScope: dir => realAttached.resolveAttachedClientDataPlan({
         appDataDir: path.dirname(defaultDir),
         profileDir: dir,
@@ -245,11 +333,27 @@ if (scenario) {
       }).scope,
     };
     boundaries['./attachedWindowDataCopyCore.js'] = {
-      copyAttachedWindowDataOnce: () => ({ status: 'skipped-existing' }),
-      runAttachedWindowDataStartupCopy: async () => 'continue',
+      copyAttachedWindowDataOnce: () => {
+        if (scenario === 'gpu-copy-ebusy-parks-temp') {
+          throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+        }
+        return { status: 'skipped-existing' };
+      },
+      runAttachedWindowDataStartupCopy: async () => {
+        startupCopyCalls += 1;
+        return 'continue';
+      },
       formatWindowDataCopyErrorCode: () => 'ERR',
       stripHandoverResultArg: argv => argv,
     };
+    if (scenario === 'gpu-version-startup-clobber-restore') {
+      boundaries['./cindy-make/versionStartup.js'] = {
+        bufferCindyVersionOpenEvents: noop,
+        prepareCindyVersionStartup: () => {
+          app.setPath('userData', defaultDir);
+        },
+      };
+    }
     if (scenario !== 'gpu-unmanaged') {
       if (scenario === 'gpu-switch-off') {
         globalThis.__CINDY_PACKAGED_HANDOVER__ = 'off';
@@ -259,17 +363,33 @@ if (scenario) {
       boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
         await new Promise(resolve => setImmediate(resolve));
         appReady = true;
+        if (userDataAtReady === null) userDataAtReady = userData;
         return Object.assign(noop, { release: { version: '1.2.3', commit: 'a'.repeat(40), region: 'global' } });
       };
       boundaries['./profileHandoverLauncher.js'] = {
         managedHandoverStarted: () => (
           scenario !== 'gpu-switch-off' && scenario !== 'gpu-switch-on-not-cutover'
         ),
-        async enterManagedDesktop(_input, _resources, verify) {
+        async enterManagedDesktop(_input, _resources, verify, handoverResult) {
+          enterManagedCalls += 1;
           await verify();
+          if (scenario === 'gpu-linux-mid-cutover-coordinate') {
+            writeFileSync(receipt, JSON.stringify({
+              exitedVia: 'coordinate',
+              enterManagedCalls,
+              dialogMessages,
+            }), { flag: 'wx' });
+            return 'coordinate';
+          }
+          if (scenario === 'gpu-linux-mid-cutover-offline') {
+            throw realFailure.recoveryFailure(handoverResult || 'OFFLINE');
+          }
           if (
             scenario === 'gpu-managed-attached-only'
             || scenario === 'gpu-managed-primary-only'
+            || scenario === 'gpu-copy-ebusy-parks-temp'
+            || scenario === 'gpu-mkdir-enospc-prompt'
+            || scenario === 'gpu-version-startup-clobber-restore'
             || scenario === 'gpu-relaunch-when-late-ready'
             || scenario === 'gpu-relaunch-fail-closed-second-time'
           ) {
@@ -299,8 +419,10 @@ if (scenario) {
           exitedVia: 'compile-cache',
           appReady,
           userData,
+          userDataAtReady,
           sessionData,
           crashDumps,
+          finalArgv: [...process.argv],
           configuredBusinessUserDataDir,
           acquiredBusinessDirs,
           disableHwCalls,
@@ -310,6 +432,9 @@ if (scenario) {
           relaunchCalls,
           setPathCalls,
           gpuCalls,
+          dialogMessages,
+          startupCopyCalls,
+          activeAttachedClientData: realAttached.getActiveAttachedClientData(),
           activePolicy: realGpu.getActiveGpuRenderingPolicy(),
         }), { flag: 'wx' });
         process.exit(0);
@@ -349,6 +474,8 @@ if (scenario === 'open-url') {
     applyAttachedClientElectronPaths: noop,
     resolveBusinessUserDataDir: dir => dir,
     hasPreReadyRelaunchArg: () => false,
+    takePreReadyRelaunchFlags: () => ({ relaunched: false, firstServiceConnection: false }),
+    withFirstServiceConnection: layout => layout,
     buildPreReadyRelaunchArgs: argv => argv,
   };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
@@ -393,6 +520,8 @@ if (scenario === 'handover-switch') {
     applyAttachedClientElectronPaths: noop,
     resolveBusinessUserDataDir: dir => dir,
     hasPreReadyRelaunchArg: () => false,
+    takePreReadyRelaunchFlags: () => ({ relaunched: false, firstServiceConnection: false }),
+    withFirstServiceConnection: layout => layout,
     buildPreReadyRelaunchArgs: argv => argv,
   };
   boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => unused ? undefined : async () => {

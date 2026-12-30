@@ -6,7 +6,11 @@ import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { PRE_READY_RELAUNCH_ARG, prepareAttachedClientDataDir } from '../attachedClientDataCore.js';
+import {
+  FIRST_SERVICE_CONNECTION_RELAUNCH_ARG,
+  PRE_READY_RELAUNCH_ARG,
+  prepareAttachedClientDataDir,
+} from '../attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../gpuRenderingPolicy.js';
 
 const mainDir = path.resolve(__dirname, '..');
@@ -439,4 +443,302 @@ describe('pre-ready GPU policy during managed-host startup', () => {
     expect(gpuCalls[0]?.repairBackup).toBe(expectedRepairBackup);
     expect(result.skiaDisabledBeforeReady).toBe(true);
   }, 15_000);
+
+  it('does not let unsealed Linux mid-cutover receipt bypass enterManagedDesktop or mask handover result', () => {
+    const appData = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-linux-mid-')));
+    const profile = path.join(appData, 'CindyGlobal');
+    const linuxReceiptDir = path.join(appData, 'CindyHost', '.profile-handover-global');
+    mkdirSync(profile, { recursive: true });
+    mkdirSync(linuxReceiptDir, { recursive: true });
+    const receiptCoord = path.join(appData, 'receipt-coord.json');
+    const receiptOffline = path.join(appData, 'receipt-offline.json');
+    try {
+      const coord = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptCoord, 'gpu-linux-mid-cutover-coordinate',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (coord.error) throw coord.error;
+      expect(coord.status, coord.stderr).toBe(0);
+      const coordRes = JSON.parse(readFileSync(receiptCoord, 'utf8'));
+      expect(coordRes.enterManagedCalls).toBe(1);
+      expect(coordRes.dialogMessages).toEqual([]);
+
+      const offline = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptOffline, 'gpu-linux-mid-cutover-offline',
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CINDY_TEST_EXTRA_ARGV: JSON.stringify(['--profile-handover-result=OFFLINE']),
+          CINDY_HOST_API: '',
+          CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '',
+        },
+      });
+      if (offline.error) throw offline.error;
+      expect(offline.status).toBe(1);
+      expect(offline.stderr).toContain('[PH-OFFLINE]');
+      expect(offline.stderr).not.toContain('[PH-REBOOT]');
+    } finally {
+      rmSync(appData, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('strips pre-ready relaunch flags from process.argv on startup so later relaunches do not inherit them', () => {
+    const appData = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-strip-argv-')));
+    const profile = path.join(appData, 'CindyGlobal');
+    mkdirSync(profile, { recursive: true });
+    const receipt = path.join(appData, 'receipt.json');
+    try {
+      prepareAttachedClientDataDir({
+        appDataDir: appData,
+        profileDir: profile,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: true,
+      });
+      const child = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'gpu-managed-primary-only',
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CINDY_TEST_EXTRA_ARGV: JSON.stringify([PRE_READY_RELAUNCH_ARG, FIRST_SERVICE_CONNECTION_RELAUNCH_ARG, '--keep-me']),
+          CINDY_HOST_API: '',
+          CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '',
+        },
+      });
+      if (child.error) throw child.error;
+      expect(child.status, child.stderr).toBe(0);
+      const res = JSON.parse(readFileSync(receipt, 'utf8'));
+      expect(res.finalArgv).not.toContain(PRE_READY_RELAUNCH_ARG);
+      expect(res.finalArgv).not.toContain(FIRST_SERVICE_CONNECTION_RELAUNCH_ARG);
+      expect(res.finalArgv).toContain('--keep-me');
+      expect(res.relaunchCalls).toEqual([]);
+    } finally {
+      rmSync(appData, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('parks Electron in a temp dir when pre-ready copy throws EBUSY and shows error box on ENOSPC mkdir failure', () => {
+    const appData = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-park-')));
+    const profile = path.join(appData, 'CindyGlobal');
+    mkdirSync(profile, { recursive: true });
+    const receiptEbusy = path.join(appData, 'receipt-ebusy.json');
+    const receiptEnospc = path.join(appData, 'receipt-enospc.json');
+    try {
+      const ebusy = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptEbusy, 'gpu-copy-ebusy-parks-temp',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (ebusy.error) throw ebusy.error;
+      expect(ebusy.status, ebusy.stderr).toBe(0);
+      const ebusyRes = JSON.parse(readFileSync(receiptEbusy, 'utf8'));
+      expect(ebusyRes.userDataAtReady).not.toBe(profile);
+      expect(String(ebusyRes.userDataAtReady)).toContain('cindy-pre-ready-park-');
+      expect(ebusyRes.startupCopyCalls).toBe(1);
+      expect(ebusyRes.relaunchCalls).toHaveLength(1);
+      expect(ebusyRes.relaunchCalls[0].args).toContain(PRE_READY_RELAUNCH_ARG);
+
+      const enospc = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptEnospc, 'gpu-mkdir-enospc-prompt',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (enospc.error) throw enospc.error;
+      expect(enospc.status).toBe(1);
+      const enospcRes = JSON.parse(readFileSync(receiptEnospc, 'utf8'));
+      expect(enospcRes.userDataAtReady).not.toBe(profile);
+      expect(String(enospcRes.userDataAtReady)).toContain('cindy-pre-ready-park-');
+      expect(enospcRes.dialogMessages).toContain('profileHandover.WINDOW_DATA_COPY_FAILED');
+    } finally {
+      rmSync(appData, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('preserves the original logical symlink path string for business userDataDir while isolating Electron paths', () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-symlink-')));
+    const appData = path.join(root, 'appData');
+    const realTarget = path.join(root, 'external-profile');
+    const linkProfile = path.join(appData, 'CindyGlobal');
+    mkdirSync(appData, { recursive: true });
+    mkdirSync(realTarget, { recursive: true });
+    symlinkSync(realTarget, linkProfile, process.platform === 'win32' ? 'junction' : undefined);
+    const receipt = path.join(root, 'receipt.json');
+    try {
+      const layout = prepareAttachedClientDataDir({
+        appDataDir: appData,
+        profileDir: linkProfile,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: true,
+      });
+      expect(layout).not.toBeNull();
+      const child = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), linkProfile, receipt, 'gpu-managed-primary-only',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (child.error) throw child.error;
+      expect(child.status, child.stderr).toBe(0);
+      const res = JSON.parse(readFileSync(receipt, 'utf8'));
+      expect(res.userData).toBe(layout!.root);
+      expect(res.configuredBusinessUserDataDir).toBe(linkProfile);
+      expect(res.acquiredBusinessDirs).toEqual([linkProfile]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('avoids creating CindyClient before unattended service attach succeeds and preserves firstServiceConnection across pre-ready relaunch', () => {
+    const appData = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-first-svc-')));
+    const profile = path.join(appData, 'CindyGlobal');
+    const serviceProfile = path.join(appData, 'CindyHost', 'global');
+    mkdirSync(profile, { recursive: true });
+    mkdirSync(serviceProfile, { recursive: true });
+    const receiptFail = path.join(appData, 'receipt-fail.json');
+    const receiptFirst = path.join(appData, 'receipt-first.json');
+    const receiptSecond = path.join(appData, 'receipt-second.json');
+    try {
+      const failed = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptFail, 'gpu-unattended-service-first-fail',
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CINDY_TEST_SERVICE_PROFILE: serviceProfile,
+          CINDY_HOST_API: '',
+          CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '',
+        },
+      });
+      if (failed.error) throw failed.error;
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain('[PH-OFFLINE]');
+      expect(existsSync(path.join(appData, 'CindyClient'))).toBe(false);
+
+      const first = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptFirst, 'gpu-unattended-service-first-success',
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CINDY_TEST_SERVICE_PROFILE: serviceProfile,
+          CINDY_HOST_API: '',
+          CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '',
+        },
+      });
+      if (first.error) throw first.error;
+      expect(first.status, first.stderr).toBe(0);
+      const firstRes = JSON.parse(readFileSync(receiptFirst, 'utf8'));
+      expect(firstRes.exitedVia).toBe('app.exit');
+      expect(firstRes.relaunchCalls).toHaveLength(1);
+      expect(firstRes.relaunchCalls[0].args).toContain(PRE_READY_RELAUNCH_ARG);
+      expect(firstRes.relaunchCalls[0].args).toContain(FIRST_SERVICE_CONNECTION_RELAUNCH_ARG);
+      expect(String(firstRes.userDataAtReady)).toContain('cindy-pre-ready-park-');
+
+      const second = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptSecond, 'gpu-unattended-service-first-success',
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          CINDY_TEST_SERVICE_PROFILE: serviceProfile,
+          CINDY_TEST_EXTRA_ARGV: JSON.stringify([PRE_READY_RELAUNCH_ARG, FIRST_SERVICE_CONNECTION_RELAUNCH_ARG]),
+          CINDY_HOST_API: '',
+          CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '',
+        },
+      });
+      if (second.error) throw second.error;
+      expect(second.status, second.stderr).toBe(0);
+      const secondRes = JSON.parse(readFileSync(receiptSecond, 'utf8'));
+      expect(secondRes.exitedVia).toBe('compile-cache');
+      expect(secondRes.relaunchCalls).toEqual([]);
+      expect(secondRes.finalArgv).not.toContain(PRE_READY_RELAUNCH_ARG);
+      expect(secondRes.finalArgv).not.toContain(FIRST_SERVICE_CONNECTION_RELAUNCH_ARG);
+      expect(secondRes.activeAttachedClientData?.firstServiceConnection).toBe(true);
+    } finally {
+      rmSync(appData, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('fails closed if isHostProfileAdopted flips false after pre-ready binding, restores clobbered userData, and ignores stale attached GPU policy when unadopted', () => {
+    const appData = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-gpu-guards-')));
+    const profile = path.join(appData, 'CindyGlobal');
+    mkdirSync(profile, { recursive: true });
+    const receiptFlip = path.join(appData, 'receipt-flip.json');
+    const receiptClobber = path.join(appData, 'receipt-clobber.json');
+    try {
+      const layout = prepareAttachedClientDataDir({
+        appDataDir: appData,
+        profileDir: profile,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: true,
+      });
+      expect(layout).not.toBeNull();
+
+      const flipped = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptFlip, 'gpu-adopted-flip-fail-closed',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (flipped.error) throw flipped.error;
+      expect(flipped.status).toBe(1);
+      expect(flipped.stderr).toContain('[PH-VERIFY]');
+      expect(existsSync(receiptFlip)).toBe(false);
+
+      const clobbered = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receiptClobber, 'gpu-version-startup-clobber-restore',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '', XDT_USER_DATA_DIR: '' },
+      });
+      if (clobbered.error) throw clobbered.error;
+      expect(clobbered.status, clobbered.stderr).toBe(0);
+      const clobberRes = JSON.parse(readFileSync(receiptClobber, 'utf8'));
+      expect(clobberRes.userData).toBe(layout!.root);
+      expect(clobberRes.configuredBusinessUserDataDir).toBe(profile);
+
+      const staleRes = runGpuScenario('gpu-switch-on-not-cutover', (staleAppData, staleProfile) => {
+        const staleLayout = prepareAttachedClientDataDir({
+          appDataDir: staleAppData,
+          profileDir: staleProfile,
+          region: 'global',
+          platform: 'darwin',
+          sameDirectoryCutover: true,
+        });
+        expect(staleLayout).not.toBeNull();
+        writeFileSync(
+          path.join(staleLayout!.root, GPU_RENDERING_POLICY_FILE),
+          JSON.stringify({ version: 1, disableHardwareAcceleration: true, reason: 'user', updatedAt: '2026-12-31T00:00:00.000Z' }),
+        );
+      }) as Record<string, unknown>;
+      expect(staleRes.disableHwCalls).toBe(0);
+      expect(staleRes.skiaDisabledBeforeReady).toBe(true);
+    } finally {
+      rmSync(appData, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

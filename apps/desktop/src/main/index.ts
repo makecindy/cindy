@@ -28,11 +28,11 @@ import {
   applyAttachedClientElectronPaths,
   buildPreReadyRelaunchArgs,
   ensureAttachedClientDataDirs,
-  hasPreReadyRelaunchArg,
   peekAttachedClientDataRoot,
   prepareAttachedClientDataDir,
   resolveAttachedClientDataPlan,
-  resolveBusinessUserDataDir,
+  takePreReadyRelaunchFlags,
+  withFirstServiceConnection,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
 import {
@@ -98,6 +98,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const preReadyRelaunch = takePreReadyRelaunchFlags(process.argv);
   const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
@@ -158,18 +159,21 @@ async function startDesktop(): Promise<void> {
       : 'SharedArrayBuffer',
   );
   const source = app.getPath('userData');
+  let businessProfileDir = source;
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
   const configureEarlyGpu = (
     sourceDir: string,
     serviceProfileDir: string | null,
     linuxTargetDir?: string | null,
+    includeAttachedSource = false,
   ) => {
     if (earlyGpuPolicy) return earlyGpuPolicy;
     const dirs = collectPreReadyGpuPolicyDirs({
       sourceDir,
       serviceProfileDir,
       linuxTargetDir,
+      includeAttachedSource,
       peekAttachedRoot: (profileDir, unattendedService) => peekAttachedClientDataRoot({
         appDataDir: app.getPath('appData'),
         profileDir,
@@ -185,6 +189,21 @@ async function startDesktop(): Promise<void> {
   let attachedClientData: AttachedClientDataLayout | null = null;
   let preReadyElectronPathBound = false;
   let preReadyLinuxTarget: string | null = null;
+  let parkedPreReadyDir: string | null = null;
+  const parkPreReadyElectronPaths = (): void => {
+    if (preReadyElectronPathBound || app.isReady() || parkedPreReadyDir) return;
+    try {
+      const dir = originalFs.mkdtempSync(path.join(os.tmpdir(), `cindy-pre-ready-park-${process.pid}-`));
+      parkedPreReadyDir = dir;
+      process.once('exit', () => {
+        try { originalFs.rmSync(dir, { recursive: true, force: true }); } catch {}
+      });
+      app.setPath('userData', dir);
+      app.setPath('sessionData', path.join(dir, 'session'));
+      app.setPath('crashDumps', path.join(dir, 'Crashpad'));
+    } catch {
+    }
+  };
   const bindPreReadyAttachedClient = (input: {
     appDataDir: string;
     sourceDir: string;
@@ -198,9 +217,20 @@ async function startDesktop(): Promise<void> {
       return { layout: null, linuxTarget: input.linuxTargetDir };
     }
     if (input.serviceProfileDir) {
-      let layout: AttachedClientDataLayout | null = null;
+      const existingRoot = peekAttachedClientDataRoot({
+        appDataDir: input.appDataDir,
+        profileDir: input.serviceProfileDir,
+        region: CURRENT_CINDY_REGION,
+        platform: process.platform,
+        sameDirectoryCutover: false,
+        unattendedService: true,
+      });
+      if (!existingRoot) {
+        parkPreReadyElectronPaths();
+        return null;
+      }
       try {
-        layout = prepareAttachedClientDataDir({
+        const layout = prepareAttachedClientDataDir({
           appDataDir: input.appDataDir,
           profileDir: input.serviceProfileDir,
           region: CURRENT_CINDY_REGION,
@@ -208,31 +238,39 @@ async function startDesktop(): Promise<void> {
           sameDirectoryCutover: false,
           unattendedService: true,
         });
+        if (!layout) {
+          parkPreReadyElectronPaths();
+          return null;
+        }
+        const effectiveLayout = preReadyRelaunch.firstServiceConnection
+          ? withFirstServiceConnection(layout)
+          : layout;
+        applyAttachedClientElectronPaths(app, effectiveLayout);
+        return { layout: effectiveLayout, linuxTarget: null };
       } catch {
+        parkPreReadyElectronPaths();
         return null;
       }
-      if (!layout) return null;
-      applyAttachedClientElectronPaths(app, layout);
-      return { layout, linuxTarget: null };
     }
     if (!input.alreadyAdopted) return null;
-    const plan = resolveAttachedClientDataPlan({
-      appDataDir: input.appDataDir,
-      profileDir: input.sourceDir,
-      region: CURRENT_CINDY_REGION,
-      platform: process.platform,
-      sameDirectoryCutover: true,
-    });
-    if (!plan) return null;
     try {
+      const plan = resolveAttachedClientDataPlan({
+        appDataDir: input.appDataDir,
+        profileDir: input.sourceDir,
+        region: CURRENT_CINDY_REGION,
+        platform: process.platform,
+        sameDirectoryCutover: true,
+      });
+      if (!plan) return null;
       copyAttachedWindowDataOnce(plan, { platform: process.platform });
+      const layout = ensureAttachedClientDataDirs(plan, process.platform);
+      applyAttachedClientElectronPaths(app, layout);
+      return { layout, linuxTarget: null };
     } catch (error) {
       if (error instanceof AdmissionError) throw error;
+      parkPreReadyElectronPaths();
       return null;
     }
-    const layout = ensureAttachedClientDataDirs(plan, process.platform);
-    applyAttachedClientElectronPaths(app, layout);
-    return { layout, linuxTarget: null };
   };
   const defaultDesktop = usesDefaultDesktop({
     packaged: app.isPackaged, customInstance: !!instanceConfig, platform: process.platform,
@@ -272,16 +310,22 @@ async function startDesktop(): Promise<void> {
         source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
       }, handover.record);
       if (switching || handoverSwitch.open()) {
-        configureEarlyGpu(source, null, linuxPaths?.target ?? null);
         const earlyLinuxTarget = linuxPaths && resetId === undefined
-          ? linuxDesktopTarget(linuxPaths, source)
+          ? (() => {
+            try {
+              return linuxDesktopTarget(linuxPaths, source) ?? null;
+            } catch {
+              return null;
+            }
+          })()
           : null;
         const earlyAdopted = !linuxPaths && app.isPackaged && !instanceConfig && isHostProfileAdopted(source, handover.record);
+        configureEarlyGpu(source, null, earlyLinuxTarget, earlyAdopted);
         const earlyBound = bindPreReadyAttachedClient({
           appDataDir: appData,
           sourceDir: source,
           serviceProfileDir: null,
-          linuxTargetDir: earlyLinuxTarget ?? null,
+          linuxTargetDir: earlyLinuxTarget,
           alreadyAdopted: earlyAdopted,
         });
         if (earlyBound) {
@@ -316,7 +360,7 @@ async function startDesktop(): Promise<void> {
       handover.select(service ? 'unattended' : linuxTarget ? 'linux-cutover' : 'adopted');
       if (service && (linuxTarget || isHostProfileAdopted(source, handover.record) || isHostProfileAdopted(service.profile, handover.record)))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
-      configureEarlyGpu(source, service?.profile ?? null, linuxTarget ?? null);
+      configureEarlyGpu(source, service?.profile ?? null, linuxTarget ?? null, !service && !linuxTarget);
       if (!preReadyElectronPathBound) {
         const earlyBound = bindPreReadyAttachedClient({
           appDataDir: appData,
@@ -342,11 +386,12 @@ async function startDesktop(): Promise<void> {
         ) ?? undefined;
       }
       const businessProfile = service?.profile ?? linuxTarget ?? source;
+      businessProfileDir = businessProfile;
       let attachedScope: string | undefined;
       if (service) {
         const release = expectedRelease ?? desktopServiceRelease(process.resourcesPath, app.getVersion(), service.region, handover.record);
         attachedScope = await attachUnattendedDesktop(service, release, process.env, undefined, handover.record);
-        if (!preReadyElectronPathBound) app.setPath('userData', service.profile);
+        if (!preReadyElectronPathBound && !parkedPreReadyDir) app.setPath('userData', service.profile);
       } else {
         handover.checking('adopted-attachment');
         await attachAdoptedDesktop(businessProfile, process.env, expectedRelease);
@@ -374,10 +419,10 @@ async function startDesktop(): Promise<void> {
           expectedScope: attachedScope ?? cutoverScope(businessProfile),
         };
         if (!service) {
-          const plan = resolveAttachedClientDataPlan(attachedInput);
-          if (plan && !(preReadyElectronPathBound && attachedClientData?.root === plan.root)) {
-            let copyOutcome: 'continue' | 'relaunch' | 'abort' = 'continue';
-            try {
+          let copyOutcome: 'continue' | 'relaunch' | 'abort' = 'continue';
+          try {
+            const plan = resolveAttachedClientDataPlan(attachedInput);
+            if (plan && !(preReadyElectronPathBound && attachedClientData?.root === plan.root)) {
               copyOutcome = await runAttachedWindowDataStartupCopy({
                 plan,
                 platform: process.platform,
@@ -406,41 +451,73 @@ async function startDesktop(): Promise<void> {
                   ensureAttachedClientDataDirs(plan, process.platform);
                 },
               });
-            } catch (error) {
-              if (error instanceof AdmissionError) throw error;
-              const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-              await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
-              app.exit(1);
-              return;
             }
-            if (copyOutcome === 'relaunch') {
-              app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
-              app.exit(0);
-              return;
-            }
-            if (copyOutcome === 'abort') {
-              app.exit(0);
-              return;
-            }
+          } catch (error) {
+            if (error instanceof AdmissionError) throw error;
+            const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+            await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
+            app.exit(1);
+            return;
+          }
+          if (copyOutcome === 'relaunch') {
+            app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
+            app.exit(0);
+            return;
+          }
+          if (copyOutcome === 'abort') {
+            app.exit(0);
+            return;
           }
         }
-        const verifiedLayout = prepareAttachedClientDataDir(attachedInput);
+        let nextLayout: AttachedClientDataLayout | null = null;
+        try {
+          const verifiedLayout = prepareAttachedClientDataDir(attachedInput);
+          nextLayout = verifiedLayout
+            && (attachedClientData?.firstServiceConnection || preReadyRelaunch.firstServiceConnection)
+            ? withFirstServiceConnection(verifiedLayout)
+            : verifiedLayout;
+        } catch (error) {
+          if (error instanceof AdmissionError) throw error;
+          if (!service) {
+            const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+            await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
+            app.exit(1);
+            return;
+          }
+          throw recoveryFailure('DIRECTORY');
+        }
         if (
           preReadyElectronPathBound
-          && (!verifiedLayout || verifiedLayout.root !== attachedClientData?.root || verifiedLayout.scope !== attachedClientData?.scope)
+          && (!nextLayout || nextLayout.root !== attachedClientData?.root || nextLayout.scope !== attachedClientData?.scope)
         ) {
           preReadyElectronPathBound = false;
         }
-        attachedClientData = verifiedLayout;
+        attachedClientData = nextLayout;
       }
-      if ((attachedClientData || (linuxPaths && linuxTarget)) && !preReadyElectronPathBound && app.isReady()) {
-        if (hasPreReadyRelaunchArg(process.argv)) {
-          throw recoveryFailure('VERIFY');
+      if ((attachedClientData || (linuxPaths && linuxTarget)) && !preReadyElectronPathBound) {
+        if (!app.isReady()) {
+          if (attachedClientData) {
+            applyAttachedClientElectronPaths(app, attachedClientData);
+          } else if (linuxTarget) {
+            app.setPath('userData', linuxTarget);
+            preReadyLinuxTarget = linuxTarget;
+          }
+          preReadyElectronPathBound = true;
+        } else {
+          if (preReadyRelaunch.relaunched) {
+            throw recoveryFailure('VERIFY');
+          }
+          app.relaunch({
+            args: buildPreReadyRelaunchArgs(process.argv.slice(1), {
+              firstServiceConnection: Boolean(attachedClientData?.firstServiceConnection),
+            }),
+          });
+          app.exit(0);
+          return;
         }
-        app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });
-        app.exit(0);
-        return;
       }
+    } else if (preReadyElectronPathBound || attachedClientData || parkedPreReadyDir) {
+      throw recoveryFailure('VERIFY');
     }
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
@@ -454,7 +531,9 @@ async function startDesktop(): Promise<void> {
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
-    directory = resolveBusinessUserDataDir(directory, attachedClientData);
+    if (attachedClientData && directory === attachedClientData.root) {
+      directory = businessProfileDir;
+    }
     const admission = profileDiagnostics('profile-admission', 'profile-selection', 'client-singleton');
     try {
       const clientRegistry = authenticatedClientSingleton(directory, process.env);
@@ -637,7 +716,7 @@ async function startDesktop(): Promise<void> {
     delete process.env.XDT_UI_MOCK;
   }
 
-  const businessUserDataDir = resolveBusinessUserDataDir(app.getPath('userData'), attachedClientData);
+  const businessUserDataDir = attachedClientData ? businessProfileDir : app.getPath('userData');
   const desktopDevInstanceOptions = (() => {
     const rootDir = app.isPackaged
       ? path.resolve(app.getAppPath())
@@ -695,7 +774,7 @@ async function startDesktop(): Promise<void> {
   }
   if (baselineCodeFlushing) log.info('V8 baseline machine code flushing requested on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
-  if (attachedClientData && !preReadyElectronPathBound) {
+  if (attachedClientData && (!preReadyElectronPathBound || app.getPath('userData') !== attachedClientData.root)) {
     applyAttachedClientElectronPaths(app, attachedClientData);
   }
   configureWindowsDirectoryPin(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'tools/windows-directory-pin/directory_pin.node'));
