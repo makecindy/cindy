@@ -927,6 +927,10 @@ const CAPABILITIES: Capabilities = {
   writableDirs: { supported: true },
 };
 
+const ORCA_COLLAB_PROMPT_MARKER = 'use start_team on cindy_orca';
+const ORCA_WORKER_DISCOVERY_PROMPT =
+  'When a Lead message ends with "(Queue note: ...)" and you need to read those queued Lead messages now, the cindy_orca tool steer_queued_message is not directly declared: call cindy_orca list_tools({name:"steer_queued_message"}) once for its schema, then call cindy_orca call_tool({name:"steer_queued_message", args:{queued_message_id}}). Use it only for queued Lead messages in your own queue; keep sending reports and questions to the Lead with orca_worker_bridge send_to_lead.';
+
 export class ClaudeCodeAgent extends BaseAgent {
   readonly kind = 'claude-code' as const;
   readonly capabilities: Capabilities;
@@ -4476,8 +4480,15 @@ export class ClaudeCodeAgent extends BaseAgent {
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
             const userPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt;
-            const compactOrcaLead = !reviewMode && vo.orcaRole === 'lead' && localToolSearch() === 'false'
+            const compactOrca = !reviewMode && localToolSearch() === 'false'
               && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
+            const compactOrcaLead = compactOrca && vo.orcaRole === 'lead';
+            const compactOrcaWorker = compactOrca && vo.orcaRole === 'worker';
+            const compactOrcaOrdinary = compactOrca && !vo.orcaRole && !isolatedBotProfile(opts.botRuntimeProfile)
+              && userPrompt?.includes(ORCA_COLLAB_PROMPT_MARKER) === true;
+            const orcaDiscovery = compactOrcaLead || compactOrcaOrdinary
+              ? ORCA_DISCOVERY_PROMPT
+              : compactOrcaWorker ? ORCA_WORKER_DISCOVERY_PROMPT : undefined;
             const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
@@ -4488,8 +4499,8 @@ export class ClaudeCodeAgent extends BaseAgent {
               botProfileContextPrompt:
                 reviewMode ? undefined : opts.botProfileContextPrompt,
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: compactOrcaLead
-                ? [userPrompt, ORCA_DISCOVERY_PROMPT].filter(Boolean).join('\n')
+              userPrompt: orcaDiscovery
+                ? [userPrompt, orcaDiscovery].filter(Boolean).join('\n')
                 : userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
@@ -8401,11 +8412,22 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     const forkOnce = async (sourceJsonlPath: string) => {
       await assertClaudeSessionJsonlWithinForkLimit(sourceJsonlPath);
-      return sdkForkSession(opts.sourceSdkSessionId, {
-        ...(sessionStore ? { sessionStore, dir: opts.workingDir } : {}),
+      const { workingDir, sourceSdkSessionId } = opts;
+      const forkOptions = {
         upToMessageId: opts.upToMessageId,
         title: opts.title,
-      });
+      };
+      if (sessionStore) return sdkForkSession(sourceSdkSessionId, { ...forkOptions, sessionStore, dir: workingDir });
+      if (workingDir) {
+        try {
+          return await sdkForkSession(sourceSdkSessionId, { ...forkOptions, dir: workingDir });
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== `Session ${sourceSdkSessionId} not found in project directory for ${workingDir}`) {
+            throw error;
+          }
+        }
+      }
+      return sdkForkSession(sourceSdkSessionId, forkOptions);
     };
     log.info('forkSdkSession ▶', {
       sourceSdkSessionId: opts.sourceSdkSessionId,

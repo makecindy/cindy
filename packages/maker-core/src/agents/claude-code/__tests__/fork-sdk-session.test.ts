@@ -19,6 +19,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent } from '../index.js';
+import { sanitizeClaudeProjectKey } from '../claude-projects-fs.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -102,6 +103,43 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent.forkSdkSession', () => {
+  it.each([true, false])('forks after a working directory change (current transcript exists: %s)', async (hasCurrentTranscript) => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const oldDir = path.join(configDir, 'a-original');
+    const currentDir = path.join(configDir, 'z-current');
+    const projectsRoot = path.join(configDir, 'projects');
+    const oldProject = path.join(projectsRoot, sanitizeClaudeProjectKey(oldDir));
+    const currentProject = path.join(projectsRoot, sanitizeClaudeProjectKey(currentDir));
+    const sourceSessionId = '99999999-9999-4999-8999-999999999999';
+    const userUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const replyUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const timestamp = new Date().toISOString();
+    const user = { type: 'user', uuid: userUuid, parentUuid: null, sessionId: sourceSessionId,
+      cwd: oldDir, timestamp, message: { role: 'user', content: 'Before the move' } };
+    const reply = { type: 'assistant', uuid: replyUuid, parentUuid: userUuid, sessionId: sourceSessionId,
+      cwd: currentDir, timestamp, message: { role: 'assistant', content: [{ type: 'text', text: 'After the move' }] } };
+    await fs.mkdir(oldProject, { recursive: true });
+    await fs.writeFile(path.join(oldProject, `${sourceSessionId}.jsonl`), `${line(user)}\n`);
+    if (hasCurrentTranscript) {
+      await fs.mkdir(currentProject, { recursive: true });
+      await fs.writeFile(path.join(currentProject, `${sourceSessionId}.jsonl`), `${line(user)}\n${line(reply)}\n`);
+    }
+    const sdk = await vi.importActual<typeof import('@anthropic-ai/claude-agent-sdk')>('@anthropic-ai/claude-agent-sdk');
+    sdkMock.forkSession.mockImplementation(sdk.forkSession);
+
+    const { newSdkSessionId } = await new ClaudeCodeAgent(createDeps()).forkSdkSession({
+      sourceSdkSessionId: sourceSessionId,
+      workingDir: currentDir,
+      upToMessageId: hasCurrentTranscript ? replyUuid : userUuid,
+      title: 'Side chat',
+    });
+
+    const child = await readJsonl(path.join(currentProject, `${newSdkSessionId}.jsonl`));
+    expect(child.findLast((entry) => entry.type === 'user' || entry.type === 'assistant')?.message)
+      .toEqual(hasCurrentTranscript ? reply.message : user.message);
+  });
+
   it('clears dangling source compact metadata before SDK fork', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -242,6 +280,7 @@ describe('ClaudeCodeAgent.forkSdkSession', () => {
 
     expect(invalidRefsAtSdkFork).toBe(0);
     expect(sdkMock.forkSession).toHaveBeenCalledWith(sourceSessionId, {
+      dir: workingDir,
       upToMessageId: tailSource,
       title: '[Fork] source',
     });

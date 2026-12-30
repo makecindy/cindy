@@ -786,6 +786,16 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   async function cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string },
     assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
     if (!scope) return contributions.cancelPluginReview(pluginId, release, assertCaller);
+    return (await writableQueries(scope, assertCaller)).cancelPluginReview(pluginId, release);
+  }
+
+  async function delistPlugin(input: Parameters<typeof contributions.delistPlugin>[0],
+    assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
+    if (!scope) return contributions.delistPlugin(input, assertCaller);
+    return (await writableQueries(scope, assertCaller)).delistPlugin(input);
+  }
+
+  async function writableQueries(scope: ContributionRuntimeScope, assertCaller?: () => Promise<void>) {
     const writable = () => {
       scope.assertCurrent();
       if (ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance for publishing');
@@ -825,7 +835,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
           return ports.fetch(url, init);
         },
       },
-    }).cancelPluginReview(pluginId, release);
+    });
   }
 
   const authorApi = () => new PluginAuthorApi({
@@ -880,7 +890,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   }
 
   return { api, prepared: trackedPrepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates, reviewUpdates, markReviewRead },
-    authorReviewUpdates, contributions: { ...contributions, submitContribution, cancelContribution, abortAllSubmissions, abortForeignSubmissions, cancelPluginReview },
+    authorReviewUpdates, contributions: { ...contributions, submitContribution, cancelContribution, abortAllSubmissions, abortForeignSubmissions, cancelPluginReview, delistPlugin },
     publisher, drainContributions, dispose };
 }
 

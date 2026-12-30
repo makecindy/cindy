@@ -78,6 +78,30 @@ export function Sidebar({
       : CHROME_ACTIONS_GEOMETRY.defaultLeft;
 
   const isPeek = peekState != null;
+  const [retainDockedContent, setRetainDockedContent] = useState(!isCollapsed && !isPeek);
+  useLayoutEffect(() => {
+    if (!isCollapsed || isPeek) {
+      setRetainDockedContent(!isPeek);
+      return;
+    }
+    if (!retainDockedContent) return;
+    const collapse = sidebarRef.current?.getAnimations?.().find(
+      (animation) => 'transitionProperty' in animation && animation.transitionProperty === 'width',
+    );
+    if (!collapse) {
+      setRetainDockedContent(false);
+      return;
+    }
+    let current = true;
+    const release = () => {
+      if (current) setRetainDockedContent(false);
+    };
+    void collapse.finished.then(release, release);
+    return () => {
+      current = false;
+    };
+  }, [isCollapsed, isPeek, retainDockedContent]);
+
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
   const projectFolderRegistration = useProjectFolderRegistration();
@@ -89,6 +113,7 @@ export function Sidebar({
     !!projectSettings ||
     !!projectFolderRegistration ||
     pendingProjectRestoreSeq > 0 ||
+    retainDockedContent ||
     !isCollapsed ||
     isPeek;
 
@@ -130,6 +155,7 @@ export function Sidebar({
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
       aria-hidden={isCollapsed && !isPeek}
+      inert={isCollapsed && !isPeek}
       className={cn(
         'flex flex-col bg-sidebar overflow-hidden',
         isPeek

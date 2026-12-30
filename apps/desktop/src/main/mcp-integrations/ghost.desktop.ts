@@ -75,7 +75,8 @@ const gateway = createGhostGateway({
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
-  callCindyMedia: (request, context, sessionId, observeResponse) => callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver()),
+  callCindyMedia: (request, context, sessionId, observeResponse, _settlementObserver, resolveOptions) =>
+    callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver(), resolveOptions),
   resolveGhostAttachmentUrl: (...args) => resolveGhostAttachmentUrl(...args),
   forkForgeIconConversionHost: (...args) => forkForgeIconConversionHost(...args),
   t: (...args) => t(...args),
