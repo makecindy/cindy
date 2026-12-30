@@ -282,7 +282,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     payload: unknown,
     timeoutMs: number | undefined,
     primary: () => Promise<LinkAcceptPayload>,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (this.stopped) return primary();
@@ -434,7 +434,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
@@ -446,6 +446,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const deadline = performance.now() + timeout;
     for (;;) {
       options?.preSend?.();
+      options?.beforeDispatch?.();
       const remaining = Math.round(deadline - performance.now());
       if (remaining <= 0) throw new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open');
       const session = this.requireSession(dst);

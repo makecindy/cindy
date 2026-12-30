@@ -85,7 +85,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
-  followUpEvent?: { agentText: string };
+  followUpEvent?: { agentText: string; preserveTools?: true };
   verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
@@ -635,7 +635,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       });
       if (params.followUpEvent) {
         queued.durableDelivery = true;
-        queued.toolsDisabled = true;
+        if (params.followUpEvent.preserveTools !== true) {
+          queued.toolsDisabled = true;
+        }
       } else if (peerCollabActive) {
         queued.orcaPeerDelivery = peerDeliveryPayload();
       } else if (params.source === 'worker' && params.workerId) {
