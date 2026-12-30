@@ -1105,7 +1105,7 @@ import {
   chatFileChipMenuTitle,
   type ChatFileChipMenuActionKey,
 } from '@/session/chatFileChipMenuModel';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { appendPathToComposerDocument, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowserGrid';
 import * as Clipboard from 'expo-clipboard';
@@ -13472,6 +13472,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       case 'sendToSession': {
         const editingOtherMessage = Boolean(queueEditingRef.current || messageEditingRef.current);
+        if (editingOtherMessage) {
+          const next = appendPathToComposerDocument(composerDocumentRef.current, (target.scope ? null : target.relPath) ?? target.absPath, target.kind === 'directory' ? 'dir' : 'file');
+          if (next !== composerDocumentRef.current) applyComposerDocument(next, { persist: false });
+          composerInputRef.current?.applyDocumentAndSetSelectionToEnd(composerDocumentRef.current);
+          setChipMenuTarget(null);
+          return;
+        }
         const canSyncDraft = !editingOtherMessage
           && isComposerDraftResidentSync(sessionId)
           && (readComposerDraftSync(sessionId) ?? '') === draftRef.current

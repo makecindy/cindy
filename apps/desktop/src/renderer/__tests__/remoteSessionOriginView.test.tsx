@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { Profiler } from 'react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+import { HISTORY_VIEW_VERSION, projectHistoryView } from '@cindy/maker-shared/message-window';
 import * as focusScroll from '@/components/chat/animateFocusScroll';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -36,6 +38,14 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
+import { createIpcError } from '../../shared/ipc-errors';
+import { IpcHarness } from '../../main/maker-ipc/__tests__/helpers/ipcHarness';
+import { testModelChoiceStore } from '../../main/maker-ipc/__tests__/helpers/modelChoiceStore';
+import { MAKER_INVOKE } from '../../main/maker-ipc/channels';
+import {
+  applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, registerMakerSessionAgentSwitchHandler,
+  withdrawFailedAgentSwitch, type MakerSessionAgentSwitchHandlerDeps,
+} from '../../main/maker-ipc/sessionAgentSwitchHandler';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../packages/maker-core/src/agents/pi/translator.js';
@@ -53,6 +63,9 @@ import {
 } from '../../main/maker-host/claude-session-background-activity';
 import type { Session } from '@/lib/ccAgent.types';
 import type { BotProfile } from '@/features/bots/botStore';
+import { BotDmThreadPanel } from '@/features/bots/BotDmThreadViews';
+import { useRemoteBotSync } from '@/features/bots/useRemoteBots';
+import { getRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
 
@@ -66,7 +79,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/AuthContext', async original => ({
   ...await original<typeof import('@/contexts/AuthContext')>(),
-  useAuth: () => ({ dataOwnerId: h.owner, dataOwnerGeneration: getDataOwnerGeneration().generation }),
+  useAuth: () => ({ dataOwnerId: h.owner, isAuthenticated: true, dataOwnerGeneration: getDataOwnerGeneration().generation }),
 }));
 vi.mock('@/hooks/useAgentCapabilities', async original => ({
   ...await original<typeof import('@/hooks/useAgentCapabilities')>(),
@@ -1862,6 +1875,84 @@ it('prefers persisted ACP usageResetAt over relative text when reopening an acti
   }
 });
 
+it.each(['restored', 'failed'])('lets the user keep Pi without resending paused text after a %s Codex switch', async state => {
+  const row: Session = {
+    ...session('Previous task'), id: `keep-pi-${state}`, source: 'desktop', agentKind: 'pi', model: 'pi-model', providerId: 'pi-provider',
+  };
+  const { id } = row;
+  const store = testModelChoiceStore(() => h.owner);
+  const open = () => {
+    const ipc = new IpcHarness();
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
+    const deps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches, enableFailedSwitchWithdrawal: true,
+      getSessionRow: async () => ({
+        id, source: row.source, agentKind: row.agentKind, model: row.model, providerId: row.providerId ?? null,
+        status: row.status, sdkSessionId: row.sdkSessionId, remoteHostId: null, orcaRole: null, agentDeviceId: null,
+      }),
+      getLiveSession: () => null, closeSession: vi.fn(), listMessagesForHandoff: async () => [],
+      assertStoredLocalModelAvailable: async () => {
+        if (state === 'failed') throw createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'Unknown context usage');
+      },
+      applyAgentSwitchToDb: async (_id, patch, commit) => {
+        if (commit) store.land(id, commit);
+        Object.assign(row, patch);
+      },
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    registerMakerSessionAgentSwitchHandler(ipc, deps, vi.fn());
+    return { ipc, pendingSwitches, deps };
+  };
+  await expect(open().ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, id, 'codex', 'gpt-6.3-astra', 'openai'))
+    .resolves.toMatchObject({ deferred: true });
+  const restored = open();
+  if (state === 'failed') {
+    await expect(applyPendingAgentSwitchIfIdle(restored.deps, id)).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  }
+  const { enqueue } = installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row),
+    message: { id: 'stored', sessionId: id, clientId: 'prior', role: 'assistant', content: 'Previous reply', createdAt: row.createdAt } });
+  const maker = window.electronAPI.maker;
+  const opts = { model: row.model, effort: row.effort, permissionMode: row.permissionMode, workingDir: '/fixture' };
+  const paused: AgentInputProjection = {
+    ...await maker.input.getProjection(id), queuePaused: true, queueExpanded: true,
+    pendingQueue: [{
+      ...opts, clientId: 'queued', text: '继续检查', persistedContent: '继续检查', createOpts: { ...opts, agentKind: 'pi' },
+      chatMessage: { clientId: 'queued', role: 'user', content: '继续检查', createdAt: row.updatedAt },
+    }],
+  };
+  maker.input.getProjection = async () => paused;
+  maker.input.resume = vi.fn(async () => paused);
+  maker.getSessionAgentSwitchIntent = sid =>
+    restored.ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, sid) as ReturnType<typeof maker.getSessionAgentSwitchIntent>;
+  maker.withdrawFailedAgentSwitch = (sid, token) => withdrawFailedAgentSwitch(restored.pendingSwitches, sid, token,
+    sessionId => makerChatStore.mirrorAgentSwitchIntent(sessionId, null));
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${id}`]}>
+        <CCAgentSessionView sessionIdProp={id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByRole('button', { name: '继续发送' });
+    await waitFor(() => expect(makerChatStore.getAgentSwitchIntent(id)?.model).toBe('gpt-6.3-astra'));
+    const keep = { name: /保留当前模型|撤销切换|取消切换/ };
+    await userEvent.setup().click(await view.findByRole('button', keep));
+    await waitFor(() => expect(view.queryByRole('button', keep)).toBeNull());
+    expect(await open().ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, id)).toBeNull();
+    expect(row).toMatchObject({ agentKind: 'pi', model: 'pi-model' });
+    expect(view.getByText('Previous reply')).toBeTruthy();
+    expect(view.getByText('继续检查')).toBeTruthy();
+    expect(view.getByRole('button', { name: '继续发送' })).toBeTruthy();
+    expect(maker.input.resume).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(id);
+  }
+});
+
 it.each([
   { status: 'active', orcaRemoteLead: { ...remoteLead, releasedAt: 0 } },
   { status: 'archived', orcaRemoteLead: remoteLead },
@@ -1964,4 +2055,587 @@ it.each([
     detail.resolve(row);
     sessionsStore.reset();
   }
+});
+
+describe('a companion topic of another computer that loses the connection', () => {
+  const topicId = 'remote-topic';
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 11, 0, 0, second)).toISOString();
+  const row = (clientId: string, role: string, content: string, second: number, turnCompleted?: boolean) => ({
+    id: `row-${clientId}`, sessionId: topicId, clientId, role, content, createdAt: at(second),
+    ...(turnCompleted === undefined ? {} : { agentMeta: { turnCompleted } }),
+  });
+  const question = row('ask', 'user', 'Question', 1);
+  const reply = (content: string, turnCompleted?: boolean) => row('reply', 'assistant', content, 2, turnCompleted);
+  const listeners = new Set<(state: { status: string; dataPathChangedDeviceId?: string }) => void>();
+  const pushes = new Set<Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]>();
+  const reopened = new Set<(peer: { deviceId: string }) => void>();
+  const responsive = new Set<(peer: { deviceId: string; unresponsive: boolean }) => void>();
+  let messages: Array<ReturnType<typeof row>>;
+  let unread: number;
+  let linked: boolean;
+  let holdHistory: Promise<void> | null;
+  let holdRoster: Promise<void> | null;
+  let historyFails: boolean | Error;
+  let historyPages: boolean;
+  let readFails: boolean;
+  let invoke: Mock<(device: string, channel: string, ...rest: unknown[]) => Promise<unknown>>;
+  const reports = () => invoke.mock.calls.filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL)
+    .map(([, , args]) => (args as Array<{ input: unknown }>)[0]!.input);
+  const seen = { at: Date.parse(at(2)), threadSessionId: topicId };
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  const link = async (up: boolean) => {
+    linked = up;
+    act(() => { for (const notify of [...listeners]) notify({ status: up ? 'online' : 'reconnecting' }); });
+    await settle();
+  };
+  function Roster() { useRemoteBotSync(); return null; }
+  const screenWith = (open: boolean, roster = true) => (
+    <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
+        {roster ? <Roster /> : null}
+        {open ? <BotDmThreadPanel bot={{ id: 'writer', name: 'Writer', deviceId: 'new-home' }} deviceId="new-home"
+          rootSessionId="migrated-canonical" rootClientId="root" state={{ kind: 'ready', sessionId: topicId }}
+          mentions={[]} onRetry={() => {}} onClose={() => {}} /> : null}
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>
+  );
+  const openTopic = async (text: string) => {
+    const view = render(screenWith(true));
+    await screen.findByText(text);
+    await waitFor(() => expect(getRemoteBotsSnapshot()[0]).toMatchObject({ online: true, topicUnreadCount: 1 }));
+    await settle();
+    return { leave: async () => { view.rerender(screenWith(false)); await settle(); } };
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    listeners.clear();
+    reopened.clear();
+    responsive.clear();
+    messages = [question];
+    unread = 1;
+    linked = true;
+    holdHistory = null;
+    holdRoster = null;
+    historyFails = false;
+    historyPages = false;
+    pushes.clear();
+    readFails = false;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const topic = { ...session('Topic'), id: topicId };
+    invoke = installSessionViewApi(undefined, topic).invoke as unknown as typeof invoke;
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device: string, channel: string, ...rest: unknown[]) => {
+      if (!linked) throw new Error('offline');
+      if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+        await holdRoster;
+        return { collectionId: 'teammates', items: [{
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+          display: { title: 'Writer', lastReplyAt: 1, lastReadAt: 1, unreadCount: 0, topicUnreadCount: unread },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'migrated-canonical' } }],
+        }] };
+      }
+      if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+        if (readFails) throw new Error('timeout');
+        const { input } = (rest[0] as Array<{ input: { at: number } }>)[0]!;
+        unread = 0;
+        return { effects: [], lastReadAt: input.at };
+      }
+      if (channel === 'local-db:messages:view' && historyPages) {
+        const items = projectHistoryView(messages.map((message) => ({ ...message })), false);
+        await holdHistory;
+        if (historyFails) throw historyFails === true ? new Error('timeout') : historyFails;
+        return { version: HISTORY_VIEW_VERSION, items, nextCursor: null, hasMore: false };
+      }
+      if (channel === 'local-db:messages:list') {
+        const topicRead = (rest[0] as unknown[])[0] === topicId;
+        await holdHistory;
+        if (historyFails && topicRead) throw historyFails === true ? new Error('timeout') : historyFails;
+        return (rest[0] as unknown[])[0] === topicId ? messages : [];
+      }
+      return base(device, channel);
+    });
+    Object.assign(window.electronAPI.deviceLink, {
+      onStatusChanged: (listener: (state: { status: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onRemotePush: (listener: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]) => {
+        pushes.add(listener);
+        return () => pushes.delete(listener);
+      },
+      onResponsivenessChanged: (listener: (peer: { deviceId: string; unresponsive: boolean }) => void) => {
+        responsive.add(listener);
+        return () => responsive.delete(listener);
+      },
+      onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: (listener: (peer: { deviceId: string }) => void) => {
+        reopened.add(listener);
+        return () => reopened.delete(listener);
+      },
+    });
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [topic]);
+    await i18n.changeLanguage('en');
+  });
+  afterEach(() => {
+    cleanup();
+    makerChatStore.purgeSession(topicId);
+    makerChatStore.__teardownGlobalListeners();
+    window.history.replaceState(null, '', '/');
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const unreadHere = () => getRemoteBotsSnapshot()[0]?.topicUnreadCount;
+  const lookAway = () => vi.mocked(document.hasFocus).mockReturnValue(false);
+  const lookBack = async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+  };
+
+  it('reports a normally stopped reply at once while connected', async () => {
+    messages = [question, reply('Stopped here', false)];
+    await openTopic('Stopped here');
+    expect(reports()).toEqual([seen]);
+  });
+
+  it('keeps a half reply unread when its ending arrives after the topic was left', async () => {
+    messages = [question, reply('Half of', false)];
+    readFails = true;
+    const { leave } = await openTopic('Half of');
+    expect(reports()).toEqual([seen]);
+    await link(false);
+    await leave();
+    messages = [question, reply('Half of the whole reply', false)];
+    readFails = false;
+    await link(true);
+    await link(false);
+    await link(true);
+    expect(reports()).toEqual([seen]);
+    expect(unreadHere()).toBe(1);
+  });
+
+  it.each([
+    ['history', 'roster'],
+    ['roster', 'history'],
+  ])('reports once by itself after the ending is on screen when %s comes back before %s', async (first) => {
+    messages = [question, reply('Half of', false)];
+    readFails = true;
+    await openTopic('Half of');
+    await link(false);
+    const sent = reports().length;
+    messages = [question, reply('Half of the whole reply', false)];
+    readFails = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    if (first === 'history') holdRoster = held;
+    else holdHistory = held;
+    await link(true);
+    expect(reports()).toHaveLength(sent);
+    await act(async () => release());
+    await screen.findByText('Half of the whole reply');
+    await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    expect(reports().at(-1)).toEqual(seen);
+    await settle();
+    expect(reports()).toHaveLength(sent + 1);
+  });
+
+  it.each([
+    ['reports a finished reply once', true, [seen]],
+    ['leaves an unfinished reply unread', false, []],
+  ])('%s after reconnecting when it was read offline and the topic was left', async (_label, turnCompleted, expected) => {
+    lookAway();
+    messages = [question, reply('Answer', turnCompleted)];
+    const { leave } = await openTopic('Answer');
+    await link(false);
+    await lookBack();
+    await leave();
+    expect(reports()).toEqual([]);
+    await link(true);
+    await link(false);
+    await link(true);
+    expect(reports()).toEqual(expected);
+  });
+
+  const lines = ['reopened', 'moved from direct to relay'] as const;
+  const switchLine = async (how: typeof lines[number]) => {
+    act(() => {
+      if (how === 'reopened') for (const notify of [...reopened]) notify({ deviceId: 'new-home' });
+      else for (const notify of [...listeners]) notify({ status: 'online', dataPathChangedDeviceId: 'new-home' });
+    });
+    await settle();
+    await settle();
+  };
+  const readsContent = (channel: string, args: unknown) =>
+    channel === (historyPages ? 'local-db:messages:view' : 'local-db:messages:list') && (args as unknown[])[0] === topicId;
+  const contentReads = () => invoke.mock.calls.filter(([, channel, args]) => readsContent(channel, args)).length;
+  const hold = () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    return { held, release: async () => { await act(async () => release()); await settle(); } };
+  };
+  const openHalfReply = async (content = 'Half of') => {
+    messages = [question, reply(content, false)];
+    readFails = true;
+    const topic = await openTopic(content);
+    await link(true);
+    await settle();
+    readFails = false;
+    return { ...topic, sent: reports().length };
+  };
+  const whole = (content = 'Half of the whole reply') => { messages = [question, reply(content, false)]; };
+  const endings = [['longer', 'Half of the whole reply'], ['equally long', 'Half on'], ['shorter', 'Half']];
+  const push = (channel: string, payload: unknown) => {
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    const stamp = { dataOwnerId: dataOwnerId!, ownerGeneration: generation };
+    act(() => { for (const notify of [...pushes]) notify({ deviceId: 'new-home', channel, payload, ownerStamp: stamp }, stamp); });
+  };
+  const pushReply = () => push('local-db:messages:created', { sessionId: topicId, message: messages[1] });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const reportsOnceWhole = async (sent: number, page: ReturnType<typeof hold>, content = 'Half of the whole reply') => {
+    await pass(1_000);
+    expect(reports()).toHaveLength(sent);
+    expect(screen.queryByText(content)).toBeNull();
+    await page.release();
+    await screen.findByText(content);
+    await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    await pass(3_000);
+    expect(reports()).toHaveLength(sent + 1);
+    expect(unread).toBe(0);
+  };
+
+  it.each(endings)('waits for the page when a %s ending is pushed while the other computer is being read again on the same line', async (_label, ending) => {
+    historyPages = true;
+    makerChatStore.initGlobalListeners();
+    const { sent } = await openHalfReply();
+    const early = hold();
+    holdHistory = early.held;
+    for (const unresponsive of [true, false]) {
+      act(() => { for (const notify of [...responsive]) notify({ deviceId: 'new-home', unresponsive }); });
+      await settle();
+    }
+    whole(ending);
+    pushReply();
+    const page = hold();
+    holdHistory = page.held;
+    await early.release();
+    await reportsOnceWhole(sent, page, ending);
+  });
+
+  describe.each(lines)('whose line %s without going offline', (how) => {
+    it.each(['roster', 'content'])('reports an unfinished reply only after its ending is on screen when the %s comes back first', async (first) => {
+      const { sent } = await openHalfReply();
+      whole();
+      const late = hold();
+      if (first === 'roster') holdHistory = late.held;
+      else holdRoster = late.held;
+      await switchLine(how);
+      expect(reports()).toHaveLength(sent);
+      expect(!!screen.queryByText('Half of the whole reply')).toBe(first === 'content');
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      await settle();
+      expect(reports()).toHaveLength(sent + 1);
+      expect(unread).toBe(0);
+    });
+
+    it('keeps the ending unread when the topic is left during the check', async () => {
+      const { sent, leave } = await openHalfReply();
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      await leave();
+      await late.release();
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+    });
+
+    it('waits for the window to come back when it lost focus during the check', async () => {
+      const { sent } = await openHalfReply();
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      lookAway();
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      expect(reports()).toHaveLength(sent);
+      await lookBack();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it.each(['message lists', 'history pages'])('drops the check of %s when the line changes again before it ends', async (source) => {
+      historyPages = source === 'history pages';
+      const { sent } = await openHalfReply();
+      const early = hold();
+      holdHistory = early.held;
+      await switchLine(how);
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      whole();
+      await early.release();
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it.each(['message lists', 'history pages'])('stops after one failed check of %s and reports the reply after the window is looked at again', async (source) => {
+      historyPages = source === 'history pages';
+      const { sent } = await openHalfReply();
+      const reads = contentReads();
+      const subscribe = vi.spyOn(window.electronAPI.deviceLink, 'subscribe');
+      historyFails = true;
+      await switchLine(how);
+      await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+      expect(contentReads()).toBe(reads + 1);
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+      historyFails = false;
+      whole();
+      await lookBack();
+      await settle();
+      await screen.findByText('Half of the whole reply');
+      expect(contentReads()).toBe(reads + 2);
+      expect(reports()).toHaveLength(sent + 1);
+    });
+
+    it('reads at most once for each line change or look while the check keeps failing', async () => {
+      const { sent } = await openHalfReply();
+      const reads = contentReads();
+      historyFails = true;
+      for (let turn = 1; turn <= 3; turn++) {
+        await switchLine(how);
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(contentReads()).toBe(reads + turn * 2 - 1);
+        await lookBack();
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(contentReads()).toBe(reads + turn * 2);
+      }
+      expect(reports()).toHaveLength(sent);
+    });
+
+    it('checks once more when the ending is pushed after a failed check', async () => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      historyFails = true;
+      await switchLine(how);
+      await pass(60_000);
+      historyFails = false;
+      whole();
+      pushReply();
+      await pass(5_000);
+      expect(screen.queryByText('Half of the whole reply')).not.toBeNull();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
+    it('stops reading when the check says this computer has no access any more', async () => {
+      const { sent } = await openHalfReply();
+      historyFails = new Error('[PERMISSION_DENIED] revoked');
+      await switchLine(how);
+      expect(reports()).toHaveLength(sent);
+      await screen.findByText(i18n.t('ccAgent.remoteSession.syncHalted'));
+    });
+
+    it.each(['message lists', 'history pages'])('has the ending on screen when a push completes the reply during the check of %s', async (source) => {
+      historyPages = source === 'history pages';
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      const shown: boolean[] = [];
+      const answer = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (device, channel, ...rest) => {
+        if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) shown.push(!!screen.queryByText('Half of the whole reply'));
+        return answer(device, channel, ...rest);
+      });
+      const late = hold();
+      holdHistory = late.held;
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads + 1);
+      whole();
+      pushReply();
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      await late.release();
+      if (!historyPages) expect(contentReads()).toBe(reads + 1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(screen.queryByText('Half of the whole reply')).not.toBeNull();
+      expect(shown[0]).toBe(true);
+      expect(unread).toBe(0);
+    });
+
+    it.each(endings)('waits for the page when a %s ending is pushed after the check has ended', async (_label, ending) => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      const roster = hold();
+      holdRoster = roster.held;
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads + 1);
+      const page = hold();
+      holdHistory = page.held;
+      whole(ending);
+      pushReply();
+      await pass(1_000);
+      await roster.release();
+      await reportsOnceWhole(sent, page, ending);
+    });
+
+    const stopWithOlderCopy = async (kept: string, notice: boolean) => {
+      historyPages = true;
+      makerChatStore.initGlobalListeners();
+      await openHalfReply(kept);
+      readFails = true;
+      pushReply();
+      await pass(1_000);
+      readFails = false;
+      const sent = reports().length;
+      whole('Half of the');
+      const page = hold();
+      holdHistory = page.held;
+      await switchLine(how);
+      if (notice) push('maker:interaction-dismissed', { sessionId: topicId, requestId: 'other' });
+      await page.release();
+      await screen.findByText('Half of the');
+      expect(makerChatStore.getSnapshot(topicId).messages.at(-1)?.content).toBe(kept);
+      return sent;
+    };
+
+    it.each(['Half', 'Half of the reply'])('clears a stopped reply at once when this computer keeps the older copy "%s"', async (kept) => {
+      const sent = await stopWithOlderCopy(kept, false);
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
+    it.each([
+      ['Half', 'the page is read again'],
+      ['Half', 'the window is looked at again'],
+      ['Half of the reply', 'the page is read again'],
+      ['Half of the reply', 'the window is looked at again'],
+    ])('keeps a stopped reply unread after an unrelated notice while the older copy is "%s", until %s', async (kept, until) => {
+      const sent = await stopWithOlderCopy(kept, true);
+      await pass(1_000);
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+      if (until === 'the page is read again') push('maker:history-view-changed', { sessionId: topicId });
+      else await lookBack();
+      await pass(1_000);
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
+    const failNextRead = (error: string) => {
+      const failure = hold();
+      const answer = invoke.getMockImplementation()!;
+      let next = true;
+      invoke.mockImplementation(async (device, channel, ...rest) => {
+        if (!next || !readsContent(channel, rest[0])) return answer(device, channel, ...rest);
+        next = false;
+        await failure.held;
+        throw new Error(error);
+      });
+      return failure;
+    };
+
+    it('keeps reading on the new line when a check of the earlier line ends without access', async () => {
+      historyPages = true;
+      const { sent } = await openHalfReply();
+      const early = failNextRead('[PERMISSION_DENIED] revoked');
+      await switchLine(how);
+      await switchLine(how);
+      whole();
+      await early.release();
+      await pass(1_000);
+      expect(screen.queryByText(i18n.t('ccAgent.remoteSession.syncHalted'))).toBeNull();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it('does not take a failed check for a good one while the next read is on its way', async () => {
+      historyPages = true;
+      const { sent } = await openHalfReply();
+      const early = failNextRead('timeout');
+      await switchLine(how);
+      const page = hold();
+      holdHistory = page.held;
+      whole();
+      await lookBack();
+      await early.release();
+      await reportsOnceWhole(sent, page);
+    });
+
+    it('still clears a normally stopped reply, reading it once and without a syncing notice', async () => {
+      const { sent } = await openHalfReply('Stopped here');
+      const reads = contentReads();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      await settle();
+      await settle();
+      expect(contentReads()).toBe(reads + 1);
+      expect(screen.queryByText(i18n.t('ccAgent.remoteSession.syncing'))).toBeNull();
+      await late.release();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      await settle();
+      expect(contentReads()).toBe(reads + 1);
+      expect(unread).toBe(0);
+    });
+
+    it('does not read an unfinished reply again once the other computer has nothing left to clear', async () => {
+      messages = [question, reply('Stopped here', false)];
+      await openTopic('Stopped here');
+      await link(true);
+      expect(unread).toBe(0);
+      await switchLine(how);
+      expect(unreadHere()).toBe(0);
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads);
+      expect(reports()).toEqual([seen]);
+    });
+
+    it('reports a finished reply without reading it again', async () => {
+      messages = [question, reply('Answer', true)];
+      readFails = true;
+      await openTopic('Answer');
+      await link(true);
+      await settle();
+      readFails = false;
+      const reads = contentReads();
+      await switchLine(how);
+      await waitFor(() => expect(unread).toBe(0));
+      expect(contentReads()).toBe(reads);
+    });
+
+    it('checks an unfinished reply in a popped-out window before passing the read on', async () => {
+      window.history.replaceState(null, '', '?sidebarWindow=1');
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      const passed = () => setItem.mock.calls.filter(([key]) => key === 'cindy.remoteTopicRead.v1').map(([, value]) => JSON.parse(value).at);
+      messages = [question, reply('Half of', false)];
+      render(screenWith(true, false));
+      await screen.findByText('Half of');
+      await settle();
+      await link(true);
+      await settle();
+      const before = passed().length;
+      expect(passed().at(-1)).toBe(seen.at);
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      expect(passed()).toHaveLength(before);
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(passed().length).toBeGreaterThan(before));
+      expect(reports()).toEqual([]);
+    });
+  });
 });

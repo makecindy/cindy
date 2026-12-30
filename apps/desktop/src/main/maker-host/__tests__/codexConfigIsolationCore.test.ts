@@ -20,6 +20,7 @@ import {
   reportCodexNonOfficialModelsFilteredOnce,
   resetCodexConfigIsolationDiagnosticsForTest,
 } from '../codexConfigIsolationCore.js';
+import { readCodexDiscoveredModelsFromHome } from '../codexModelDiscoveryCore.js';
 import { CODEX_OAUTH_UPSTREAM } from '../codex-gateway-config.js';
 
 const tempRoots: string[] = [];
@@ -36,6 +37,20 @@ async function makeTempDir(): Promise<string> {
 }
 
 describe('codexConfigIsolationCore', () => {
+  it('filters third-party cache entries and ignores the cache entirely under external overrides', async () => {
+    const home = await makeTempDir();
+    const options = { userDataDir: home, warn: vi.fn() };
+    await fs.writeFile(path.join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture' } }));
+    await fs.writeFile(path.join(home, 'models_cache.json'), JSON.stringify({
+      models: ['gpt-5.5', 'vendor/gpt-5.5'].map(slug => ({ slug, visibility: 'list', supported_in_api: true })),
+    }));
+    const models = await readCodexDiscoveredModelsFromHome(home, true, options);
+    expect(models?.map(model => model.id)).toEqual(['gpt-5.5']);
+    await fs.writeFile(path.join(home, 'config.toml'), 'model_provider = "external"');
+    await expect(readCodexDiscoveredModelsFromHome(home, true, options)).resolves.toBeNull();
+    await expect(readCodexDiscoveredModelsFromHome(home, false, options)).resolves.toEqual([]);
+  });
+
   it('classifies official OpenAI/ChatGPT base URLs and rejects third-party gateways', () => {
     expect(isOfficialOpenAiBaseUrl('https://chatgpt.com/backend-api/codex')).toBe(true);
     expect(isOfficialOpenAiBaseUrl('https://api.openai.com/v1')).toBe(true);

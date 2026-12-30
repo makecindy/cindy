@@ -54,6 +54,7 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/ma
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
+import { StartupQueuedInputResumeRunner } from '../startupQueuedInputResume.js';
 import { HOST_STARTUP_ERROR_REASON, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
@@ -19462,6 +19463,73 @@ describe('AgentInputCoordinator queue mutations', () => {
 });
 
 describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', () => {
+  it('leaves the same text paused on later restarts if startup dispatch never finished', async () => {
+    const sid = 'interrupted-startup-send';
+    const now = 10_000_000;
+    const item = makeItem('queued-text', '继续', { hostAcceptedAtMs: now - 60_000, model: 'pi-model' });
+    item.createOpts = { ...item.createOpts, agentKind: 'pi', model: item.model };
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'startup-send');
+    try {
+      await saveAgentInputQueueSnapshot(sid, [item]);
+      const restart = async (minutes: number) => {
+        const h = createHarness({
+          now: () => now + minutes * 60_000, awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+        });
+        h.setAgentKind('pi');
+        h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+        h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+        h.sendToAgent.mockImplementation(() => new Promise<never>(() => {}));
+        const resume = vi.fn((id: string) => h.coordinator.resumeRestoredQueueForStartup(id));
+        const runner = new StartupQueuedInputResumeRunner({
+          isCurrent: () => true, listCandidateSessionIds: async () => [sid], isEligible: async () => true,
+          ensureQueueRestored: id => h.coordinator.ensureQueueRestored(id),
+          resumeSessionQueue: resume,
+          setTimer: vi.fn(), clearTimer: vi.fn(), log: vi.fn(),
+        });
+        await runner.run();
+        await vi.waitFor(() => expect(resume).toHaveBeenCalledWith(sid));
+        if (!h.coordinator.getProjection(sid).queuePaused) {
+          await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+        }
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        return h;
+      };
+      const first = await restart(0);
+      const second = await restart(4);
+      const third = await restart(8);
+      expect([first, second, third].map(h => h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)))
+        .toEqual([[item.clientId], [], []]);
+      for (const h of [second, third]) {
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          queuePaused: true, pendingQueue: [{ clientId: item.clientId, text: item.text }],
+        });
+      }
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+  });
+
+  it('lets the user retrieve and remove restored text while paused without sending it', async () => {
+    const sid = 'take-back-restored-text';
+    const now = 10_000_000;
+    const h = createHarness({ now: () => now });
+    h.setLoadQueueSnapshot(async () => [makeItem('queued-text', '继续', { hostAcceptedAtMs: now - 60_000 })]);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.coordinator.resumeRestoredQueueForStartup(sid);
+    await flush();
+    const { pendingQueue, queuePaused } = h.coordinator.getProjection(sid);
+    expect(queuePaused).toBe(true);
+    expect(pendingQueue).toMatchObject([{ clientId: 'queued-text', text: '继续' }]);
+    expect(h.coordinator.remove(sid, pendingQueue[0]!.clientId).pendingQueue).toEqual([]);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
+  });
+
   it('refreshes a queued route and its crash snapshot after a model switch (#6793)', async () => {
     const sid = 'queued-route-switch';
     const h = createHarness();
@@ -25235,6 +25303,40 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'next heartbeat' });
     expect(h.sendToAgent.mock.calls[1]?.[3]?.origin).toEqual({ ...origin, runId: 'run-2' });
     expect(h.onUiRetry).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('releases only the failed scheduler startup after network recovery ends (scheduled=%s)', async scheduled => {
+    const onWait = vi.fn<NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>>();
+    const h = createHarness({ onNetworkRecoverableError: onWait });
+    const { schedulerBridge } = createInputEnqueueHarness(h.coordinator);
+    const sid = 'scheduler-resume-timeout';
+    const origin = { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run-1' } as const;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED',
+      '[PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/resume did not answer within 60000 ms. Check your network or proxy settings and retry in this session.'));
+    h.coordinator.enqueue(sid, makeItem('original', 'first input', scheduled ? { origin } : {}));
+    await flush();
+    expect(onWait).toHaveBeenCalledOnce();
+    const token = onWait.mock.calls[0][3];
+    expect(schedulerBridge.hasQueuedPrompt(sid, origin.scheduleId)).toBe(scheduled);
+    h.coordinator.releaseScheduledNetworkRecovery(sid, origin.runId);
+    expect(h.coordinator.hasNetworkRecoveryCandidate(sid, token)).toBe(true);
+    h.coordinator.cancelNetworkRecoveryWait(sid, token);
+    h.coordinator.releaseScheduledNetworkRecovery(sid, 'other-run');
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'original' });
+
+    h.coordinator.releaseScheduledNetworkRecovery(sid, origin.runId);
+    if (!scheduled) {
+      expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original' }]);
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
+      return;
+    }
+    expect(schedulerBridge.hasQueuedPrompt(sid, origin.scheduleId)).toBe(false);
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+    h.coordinator.enqueue(sid, makeItem('next', 'next check', { origin: { ...origin, runId: 'run-2' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1][1]).toEqual({ type: 'user', content: 'next check' });
   });
 
   it('scheduler 自动恢复失败且没有排队项时，下一次触发不再被判忙', async () => {

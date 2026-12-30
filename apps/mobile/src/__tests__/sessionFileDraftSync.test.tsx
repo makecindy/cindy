@@ -43,10 +43,11 @@ import {
   saveComposerDocumentDraft,
   saveComposerDraft,
 } from '@/session/composerDraftStore';
-import {
+import * as fileBrowserActions from '@/session/fileBrowserActions';
+const {
   mergePathIntoComposerDraft,
   mergePathIntoComposerDraftAfterSyncLoad,
-} from '@/session/fileBrowserActions';
+} = fileBrowserActions;
 import {
   hasSyncedComposerDraft,
   isSyncedComposerDraftObserved,
@@ -134,8 +135,8 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   const routeFocusComposerRequestKey = params.focusComposerRequestKey ?? null;
   const preserveLocalDraftOnRebind = false;
   const auth = { deviceId: 'mobile-phone' };
-  const queueEditing = false;
-  const messageEditing = false;
+  const [queueEditing, setQueueEditing] = useState(false);
+  const [messageEditing, setMessageEditing] = useState(false);
   const isCompanionSubpage = false;
   const deviceName = 'Mac';
   const [attachments, setAttachments] = useState([]);
@@ -157,6 +158,8 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
     composerDraftHydrated,
     composerDraftSource,
     handleChipMenuAction,
+    setQueueEditing,
+    setMessageEditing,
     syncedComposerDraft,
     attachments,
   };
@@ -200,6 +203,8 @@ interface SessionHarnessState {
   composerDraftHydrated: boolean;
   composerDraftSource: ComposerDraftSource;
   handleChipMenuAction: (key: ChatFileChipMenuActionKey, target: ChatFilePathTarget) => void;
+  setQueueEditing: (active: boolean) => void;
+  setMessageEditing: (active: boolean) => void;
   syncedComposerDraft: UseSyncedComposerDraftResult;
   attachments: RemoteSerializedAttachment[];
 }
@@ -355,6 +360,7 @@ async function mountSyncedSession(
     preserveRecoveredLocalDraft,
     readSyncedComposerDraft,
     useSyncedComposerDraft,
+    appendPathToComposerDocument: (fileBrowserActions as Record<string, unknown>).appendPathToComposerDocument,
     mergePathIntoComposerDraft,
     isSharedTaskPeer: () => false,
     parentRelPath: () => '',
@@ -488,7 +494,7 @@ async function mountSyncedSession(
       await render({ params: navigatedParams! });
       await settleAsync(500);
     },
-    longPressChatFile: async (relPath: string, kind: 'file' | 'directory' = 'file') => {
+    longPressChatFile: async (relPath: string, kind: 'file' | 'directory' = 'file', waitMs = 0) => {
       act(() => {
         current().handleChipMenuAction('sendToSession', {
           absPath: `/repo/${relPath}`,
@@ -496,7 +502,52 @@ async function mountSyncedSession(
           kind,
         });
       });
+      await settleAsync(waitMs);
+    },
+    beginEdit: async (mode: 'queue' | 'message', editingText: string) => {
+      const stashedDocument = current().composerDraftSource.getSnapshot().document;
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = { clientId: `${mode}-1`, stashedDocument };
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(true);
+        else current().setMessageEditing(true);
+        current().applyComposerDocument(textComposerDocument(editingText), { persist: false });
+      });
       await settleAsync();
+      return stashedDocument;
+    },
+    cancelEdit: async (mode: 'queue' | 'message', stashedDocument: ComposerDocument) => {
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = null;
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(false);
+        else current().setMessageEditing(false);
+        current().applyComposerDocument(stashedDocument);
+      });
+      await settleAsync(500);
+    },
+    saveEdit: async (mode: 'queue' | 'message', stashedDocument: ComposerDocument) => {
+      const submittedDocument = current().composerDraftSource.getSnapshot().document;
+      const submittedText = composerDocumentProjectedText(submittedDocument);
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = null;
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(false);
+        else current().setMessageEditing(false);
+        current().applyComposerDocument(stashedDocument);
+      });
+      await settleAsync(500);
+      return { submittedText, submittedDocument };
+    },
+    switchSession: async (nextSessionId: string) => {
+      queueEditingRef.current = null;
+      messageEditingRef.current = null;
+      act(() => {
+        current().setQueueEditing(false);
+        current().setMessageEditing(false);
+      });
+      await render({ sessionId: nextSessionId, params: {} });
+      await settleAsync(500);
     },
     disconnect: async () => {
       await render({ remoteHistoryAvailable: false });
@@ -2205,5 +2256,115 @@ describe('session file send draft sync', () => {
 
     expect(reopened.inputText()).toBe('rewritten body @src/a.ts ');
     expect(host.drafts.get(sessionId)?.text).toBe('rewritten body @src/a.ts ');
+  });
+
+  describe('sendToSession file chip while editing queued or sent messages', () => {
+    it.each(['queue', 'message'] as const)(
+      'appends file reference to active %s edit without overwriting or mutating non-empty stashed draft, and restores original draft on cancel',
+      async (mode) => {
+        const sessionId = `edit-${mode}-non-empty-stash`;
+        const host = createHostDraftBackend();
+        const session = await mountSyncedSession(sessionId, host);
+
+        await session.typeDocument(textComposerDocument('stashed normal draft'));
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+
+        const stashed = await session.beginEdit(mode, 'fix login bug');
+        expect(session.inputText()).toBe('fix login bug');
+
+        await session.longPressChatFile('src/auth.ts');
+        expect(session.inputText()).toBe('fix login bug @src/auth.ts ');
+        expect(session.mentions()).toMatchObject([{ kind: 'file', raw: '@src/auth.ts' }]);
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+
+        await session.cancelEdit(mode, stashed);
+        expect(session.inputText()).toBe('stashed normal draft');
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+      },
+    );
+
+    it.each(['queue', 'message'] as const)(
+      'appends file reference to active %s edit when stashed draft is empty and submits edited body plus mention on save',
+      async (mode) => {
+        const sessionId = `edit-${mode}-empty-stash-save`;
+        const host = createHostDraftBackend();
+        const session = await mountSyncedSession(sessionId, host);
+
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+        const stashed = await session.beginEdit(mode, 'update readme');
+
+        await session.longPressChatFile('README.md');
+        expect(session.inputText()).toBe('update readme @README.md ');
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+        expect(host.drafts.get(sessionId)).toBeUndefined();
+
+        const { submittedText, submittedDocument } = await session.saveEdit(mode, stashed);
+        expect(submittedText).toBe('update readme @README.md ');
+        expect(submittedDocument.nodes.filter((node) => node.type === 'mention')).toMatchObject([
+          { kind: 'file', raw: '@README.md' },
+        ]);
+        expect(session.inputText()).toBe('');
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+      },
+    );
+
+    it('appends two files consecutively without duplicating an already-present path, and handles directories, spaces, and Chinese paths', async () => {
+      const sessionId = 'edit-queue-multi-special-paths';
+      const host = createHostDraftBackend();
+      const session = await mountSyncedSession(sessionId, host);
+
+      await session.typeDocument(textComposerDocument('原草稿'));
+      const stashed = await session.beginEdit('queue', '核对修改');
+
+      await session.longPressChatFile('src/a.ts');
+      await session.longPressChatFile('src/b.ts');
+      await session.longPressChatFile('src/a.ts');
+      await session.longPressChatFile('src/utils', 'directory');
+      await session.longPressChatFile('docs/my notes.md');
+      await session.longPressChatFile('文档/设计 方案.md');
+
+      const expected = '核对修改 @src/a.ts @src/b.ts @src/utils/ @"docs/my notes.md" @"文档/设计 方案.md" ';
+      expect(session.inputText()).toBe(expected);
+      expect(session.mentions()).toMatchObject([
+        { kind: 'file', raw: '@src/a.ts' },
+        { kind: 'file', raw: '@src/b.ts' },
+        { kind: 'dir', raw: '@src/utils/' },
+        { kind: 'file', raw: '@"docs/my notes.md"' },
+        { kind: 'file', raw: '@"文档/设计 方案.md"' },
+      ]);
+      expect(readComposerDraftSync(sessionId)).toBe('原草稿');
+      expect(host.drafts.get(sessionId)?.text).toBe('原草稿');
+
+      const { submittedText } = await session.saveEdit('queue', stashed);
+      expect(submittedText).toBe(expected);
+      expect(session.inputText()).toBe('原草稿');
+      expect(readComposerDraftSync(sessionId)).toBe('原草稿');
+    });
+
+    it('resumes normal sendToSession behavior after switching sessions mid-edit without polluting the previous session draft', async () => {
+      const sessionA = 'edit-switch-session-a';
+      const sessionB = 'edit-switch-session-b';
+      const host = createHostDraftBackend();
+      const session = await mountSyncedSession(sessionA, host);
+
+      await session.typeDocument(textComposerDocument('A normal draft'));
+      await session.beginEdit('queue', 'A queued edit');
+      await session.longPressChatFile('src/a.ts');
+      expect(session.inputText()).toBe('A queued edit @src/a.ts ');
+      expect(readComposerDraftSync(sessionA)).toBe('A normal draft');
+
+      await session.switchSession(sessionB);
+      await session.typeDocument(textComposerDocument('B normal draft'));
+      await session.longPressChatFile('src/b.ts', 'file', 500);
+
+      expect(session.inputText()).toBe('B normal draft @src/b.ts ');
+      expect(readComposerDraftSync(sessionB)).toBe('B normal draft @src/b.ts ');
+      expect(host.drafts.get(sessionB)?.text).toBe('B normal draft @src/b.ts ');
+      expect(readComposerDraftSync(sessionA)).toBe('A normal draft');
+      expect(host.drafts.get(sessionA)?.text).toBe('A normal draft');
+    });
   });
 });

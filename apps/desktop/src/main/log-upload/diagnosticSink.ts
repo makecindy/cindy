@@ -8,6 +8,7 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog.js';
 import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 import { METADATA_SCOPE_CHANGED_MESSAGE, metadataScopeChangeOf, type MetadataScopeChange } from '../device-link/metadataScopeChange.js';
@@ -91,6 +92,31 @@ const IPC_CAUSE_CODES = new Set<string>([
 ]);
 
 const IPC_CAUSE_SCAN_CHARS = 160;
+
+const MODEL_CATALOG_CAUSES = new Map([
+  ['[PRECONDITION_FAILED] Model source is unavailable on the task computer', 'SOURCE_NOT_LISTED'],
+  ['[PRECONDITION_FAILED] Model source is no longer available', 'SOURCE_UNLISTED_DURING_READ'],
+  ['[PRECONDITION_FAILED] Model source refused access on the task computer', 'SOURCE_ACCESS_REFUSED'],
+  ['[PRECONDITION_FAILED] Model source is currently unavailable', 'SOURCE_READ_REJECTED'],
+  ['[PRECONDITION_FAILED] Same-account remote control required', 'SAME_ACCOUNT_REQUIRED'],
+  ['[PRECONDITION_FAILED] Model catalog account changed', 'CATALOG_ACCOUNT_CHANGED'],
+  ['[MODEL_VISIBILITY_NOT_READY] Model source directory is temporarily unavailable', 'SOURCE_DIRECTORY_DEGRADED'],
+]);
+
+const MODEL_CATALOG_CAUSE_CODES = new Set([
+  'REMOTE_AGENT_SHARE_UNAVAILABLE', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+  'DEVICE_LINK_TIMEOUT', 'DEVICE_LINK_DEVICE_OFFLINE', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_BUSY',
+  'DEVICE_LINK_DEVICE_UNRESPONSIVE', 'DEVICE_LINK_ACCESS_REVOKED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+]);
+
+function modelCatalogCause(rawError: string): string | undefined {
+  const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
+  const known = MODEL_CATALOG_CAUSES.get(text);
+  if (known) return known;
+  const code = /^\[([A-Z_]{1,64})\]/.exec(text)?.[1];
+  return code && MODEL_CATALOG_CAUSE_CODES.has(code) ? code : undefined;
+}
 
 const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
 const REDACTED_CHANNEL = 'UNKNOWN';
@@ -180,6 +206,8 @@ function syncFailureCause(code: string, channel: string, rawError?: string): str
   if (code === 'BACKPRESSURE') return backpressureCause(rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
+  const catalogCause = channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? modelCatalogCause(text) : undefined;
+  if (catalogCause) return catalogCause;
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
   if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
   if (head.startsWith("[NOT_FOUND] no local IPC handler for channel '")) return 'NO_LOCAL_HANDLER';

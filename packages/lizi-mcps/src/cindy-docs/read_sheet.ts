@@ -274,6 +274,7 @@ const MAX_QUEUED_XLSX_TASKS = 4;
 let queuedXlsxTasks = 0;
 let activeWorker: Worker | null = null;
 let workerIdleTimer: NodeJS.Timeout | undefined;
+let nextTerminationWarningAt = 0;
 let nextTaskId = 0;
 let workerQueue: Promise<unknown> = Promise.resolve();
 
@@ -288,21 +289,35 @@ export const _testHooks = {
   MAX_QUEUED_XLSX_TASKS,
 };
 
-function terminateActiveWorker(): void {
+function releaseWorker(worker: Worker): void {
+  if (activeWorker !== worker) return;
+  activeWorker = null;
   if (workerIdleTimer) {
     clearTimeout(workerIdleTimer);
     workerIdleTimer = undefined;
   }
-  if (activeWorker) {
-    void activeWorker.terminate();
-    activeWorker = null;
-  }
+}
+
+function terminateActiveWorker(logger?: DocsMcpDeps['logger']): void {
+  const worker = activeWorker;
+  if (!worker) return;
+  releaseWorker(worker);
+  void Promise.resolve().then(() => worker.terminate()).catch(() => {
+    const now = Date.now();
+    if (!logger || now < nextTerminationWarningAt) return;
+    nextTerminationWarningAt = now + 60_000;
+    try {
+      logger.warn('read_sheet', { stage: 'terminate_worker', code: 'XLSX_WORKER_TERMINATION_FAILED' });
+    } catch {
+      return;
+    }
+  });
 }
 
 function getActiveWorker(): Worker {
   if (!activeWorker) {
     const requireFromHere = createRequire(import.meta.url);
-    activeWorker = new Worker(XLSX_WORKER_SOURCE, {
+    const worker = new Worker(XLSX_WORKER_SOURCE, {
       eval: true,
       workerData: {
         jszipPath: requireFromHere.resolve(READ_SHEET_RUNTIME_PACKAGES[0]),
@@ -310,7 +325,10 @@ function getActiveWorker(): Worker {
       },
       resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
     });
-    activeWorker.unref();
+    worker.on('error', () => releaseWorker(worker));
+    worker.once('exit', () => releaseWorker(worker));
+    worker.unref();
+    activeWorker = worker;
   }
   return activeWorker;
 }
@@ -323,6 +341,7 @@ function executeXlsxInWorker(
   startColumn: number,
   maxColumns: number,
   timeoutMs: number,
+  logger?: DocsMcpDeps['logger'],
 ): Promise<SheetRead> {
   const archiveBuffer = archive.buffer as ArrayBuffer;
   const archiveView = new Uint8Array(
@@ -352,16 +371,15 @@ function executeXlsxInWorker(
       if (settled) return;
       settled = true;
       cleanup();
+      fn();
       if (terminate) {
-        terminateActiveWorker();
-      } else {
-        if (workerIdleTimer) clearTimeout(workerIdleTimer);
+        terminateActiveWorker(logger);
+      } else if (activeWorker === worker) {
         workerIdleTimer = setTimeout(() => {
-          terminateActiveWorker();
+          terminateActiveWorker(logger);
         }, 15_000);
         workerIdleTimer.unref?.();
       }
-      fn();
     };
 
     timer = setTimeout(() => {
@@ -397,27 +415,31 @@ function executeXlsxInWorker(
       finish(() => resolve(message));
     };
 
-    const onError = (error: Error) => finish(() => reject(error), true);
+    const onError = (error: Error) => finish(() => reject(error));
     const onExit = (code: number) => {
-      if (code !== 0) finish(() => reject(new Error(`工作簿解析进程退出(${code})`)), true);
+      finish(() => reject(new Error(`工作簿解析进程退出(${code})`)));
     };
 
     worker.on('message', onMessage);
     worker.on('error', onError);
     worker.on('exit', onExit);
 
-    worker.postMessage(
-      {
-        id: taskId,
-        archive: archiveView,
-        sheetSelector,
-        startRow,
-        maxRows,
-        startColumn,
-        maxColumns,
-      },
-      [archiveBuffer],
-    );
+    try {
+      worker.postMessage(
+        {
+          id: taskId,
+          archive: archiveView,
+          sheetSelector,
+          startRow,
+          maxRows,
+          startColumn,
+          maxColumns,
+        },
+        [archiveBuffer],
+      );
+    } catch (error) {
+      finish(() => reject(error), true);
+    }
   });
 }
 
@@ -430,6 +452,7 @@ async function readXlsx(
   startColumn: number,
   maxColumns: number,
   readOptions?: ReturnType<typeof docsReadOptions>,
+  logger?: DocsMcpDeps['logger'],
 ): Promise<SheetRead> {
   if (queuedXlsxTasks >= MAX_QUEUED_XLSX_TASKS) {
     throw new DocsPathError(
@@ -498,6 +521,7 @@ async function readXlsx(
       startColumn,
       maxColumns,
       remainingAfterReadMs,
+      logger,
     );
   };
 
@@ -625,6 +649,7 @@ export function registerReadSheetTool(
           result = await readXlsx(
             root, abs, sheet, startRow, maxRows, startColumn, maxColumns,
             docsReadOptions(prepared),
+            logger,
           );
         } else if (ext === '.csv' || ext === '.tsv' || ext === '.tab' || ext === '.txt') {
           result = await readTextTable(
