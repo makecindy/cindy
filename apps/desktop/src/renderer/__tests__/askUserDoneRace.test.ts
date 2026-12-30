@@ -38,11 +38,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const logWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: logWarn,
     error: vi.fn(),
   }),
 }));
@@ -184,6 +186,7 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.__teardownGlobalListeners();
     makerChatStore.purgeSession(SESSION_ID);
     makerChatStore.initGlobalListeners();
+    logWarn.mockClear();
   });
 
   afterEach(() => {
@@ -407,6 +410,24 @@ describe('ask_user 与 done 的时序', () => {
     }
   });
 
+  it('logs only a safe diagnostic before reporting an unconfirmed supplement when formatting throws', async () => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', {
+      get 'Original?'(): string { throw new SyntaxError('private answer'); },
+    }, { onOutcome });
+
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledExactlyOnceWith('unconfirmed'));
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'prepare', code: 'SUPPLEMENT_REJECTED' }],
+    ]);
+    expect(logWarn).toHaveBeenCalledBefore(onOutcome);
+    expect(window.electronAPI.maker.resolveInteraction).not.toHaveBeenCalled();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
+  });
+
   it('keeps the same delivery ID when a supplemental receipt is lost and retried', async () => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
@@ -415,6 +436,9 @@ describe('ask_user 与 done 的时序', () => {
     vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(new Error('lost receipt'));
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'submit', code: 'SUPPLEMENT_UNCONFIRMED' }],
+    ]);
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
