@@ -801,7 +801,7 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
     const grown = result.served.channels.filter((entry) => entry.delta > 0);
     const names = [...new Set(grown.flatMap((entry) => entry.channels.map((channel) => channel.slice(channel.indexOf(':') + 1))))];
     const scope = hostImplementationFiles(repo, head, headSource, names);
-    result.served.hostChanges = changes.map((change) => change.to).filter((rel) => rel && scope.has(rel) && !isTestPath(rel));
+    result.served.hostChanges = changes.map((change) => change.to).filter((rel) => rel?.startsWith(HOST_SRC) && scope.has(rel) && !isTestPath(rel));
     const entry = { check: 'host-served', net: servedNet, files: servedGrowth, channels: grown.slice(0, 6), hostFiles: [...scope].filter((rel) => rel.startsWith('apps/host/')).slice(0, 4), hostChanges: result.served.hostChanges };
     if (result.served.hostChanges.length) result.notices.push(entry);
     else result.violations.push(entry);

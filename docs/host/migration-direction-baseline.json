@@ -19,6 +19,11 @@
       "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
       "check": "profile",
       "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
+    },
+    {
+      "file": "apps/desktop/src/main/awayGuardImage.ts",
+      "check": "profile",
+      "reason": "隐私屏自定义图片只在本机桌面窗口上显示，无头 Host 不显示隐私屏。"
     }
   ],
   "adoptable": [],

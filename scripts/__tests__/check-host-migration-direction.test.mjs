@@ -405,6 +405,16 @@ test('the same desktop growth passes with a reviewer note when the PR also chang
   }
 });
 
+test('touching a shared module the Host handler imports does not count as updating Host when the new logic stays in the desktop copy', () => {
+  const r = servedRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({
+    [IPC]: handler(grownBody),
+    [CORE]: 'export async function saveDemo(db: any, name: string) {\n  return db.insert(demoRows).values({ name: name.normalize() });\n}\nconst demoRows = {};\n',
+  }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations.map((v) => v.check), ['host-served']);
+  assert.deepEqual(result.served.hostChanges, []);
+});
+
 test('writing the new logic into the shared core, or registering a window-only exemption, passes the Host-served check', () => {
   const r = servedRepo();
   const shared = analyze({ repo: r.dir, base: r.base, head: r.change({
