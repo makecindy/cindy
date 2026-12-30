@@ -137,6 +137,20 @@ describe('idle-only batch permission commit', () => {
     expect(task.stored()).toBe('ask');
   });
 
+  it('rechecks a model-group binding under the batch lock', async () => {
+    const task = fixture();
+    const validateCurrent = vi.fn(() => { throw new Error('model group binding changed'); });
+    const guarded = batchPermissionGuard('task', expected, {
+      owner: () => expected,
+      busy: task.busy,
+      leased: task.leased,
+      validateCurrent,
+    });
+    await expect(guarded.run(async () => true)).rejects.toThrow('model group binding changed');
+    expect(validateCurrent).toHaveBeenCalledOnce();
+    expect(hasSendToSessionLock('task')).toBe(false);
+  });
+
   it('rejects a paused queue before runtime mutation even when no queue is loaded', async () => {
     const task = fixture();
     savePausedQueue();

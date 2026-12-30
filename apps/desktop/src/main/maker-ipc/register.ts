@@ -14396,6 +14396,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || !!maker.getSession(id)?.isTurnRunning() || !!maker.getSession(id)?.listBackgroundTasks().length
         || hasPendingAgentInteractionForSession(id) || inputCoordinator.hasPendingQueuedWork(id)
         || !!agentSwitchPending.get(id),
+      validateCurrent: () => {
+        if (readModelGroupSessionBinding(sessionId, { repair: false })) {
+          throwIpcError('PRECONDITION_FAILED', 'Task model group binding changed before batch update');
+        }
+      },
     });
   }
 

@@ -10,6 +10,7 @@ interface BatchPermissionPorts {
   owner: () => DataOwnerPushStamp;
   busy: (id: string) => boolean;
   leased?: (id: string) => Promise<boolean>;
+  validateCurrent?: () => void;
 }
 
 function isExpectation(value: unknown): value is BatchPermissionExpectation {
@@ -54,6 +55,7 @@ export function batchPermissionGuard(id: string, expected: BatchPermissionExpect
     if (!snapshot?.client || !await snapshot.client.queryOne(sql, params)) {
       throwIpcError('PRECONDITION_FAILED', 'Task changed before batch update');
     }
+    ports.validateCurrent?.();
     assertIdle();
   };
   return {
