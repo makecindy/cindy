@@ -32,6 +32,9 @@ import {
 
 import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 
 function validateInspectionSettings(raw: Record<string, unknown>): void {
   const nullableText = (value: unknown) => value === null || typeof value === 'string';
@@ -73,7 +76,7 @@ function inspectNormalizeDocument(raw: Record<string, unknown>): ImDefaultSettin
 export function inspectImDefaultSettings(ownerRoot: string, userDataPath: string) {
   const result = inspectSettingsJson(path.join(ownerRoot, 'im-default-settings.json'), inspectNormalizeDocument);
   if (result.status === 'ready' && result.missing && path.resolve(ownerRoot) !== path.resolve(userDataPath)) {
-    try { fs.lstatSync(path.join(userDataPath, 'im-default-settings.json')); return { status: 'migrationPending' as const }; }
+    try { fs.lstatSync(path.join(userDataPath, 'im-default-settings.json'), { bigint: true }); return { status: 'migrationPending' as const }; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { status: 'unreadable' as const }; }
   }
   return result.status === 'ready' ? { ...result, legacy: usesLegacyRootSettings(result.raw) } : result;
@@ -81,6 +84,8 @@ export function inspectImDefaultSettings(ownerRoot: string, userDataPath: string
 
 const log = desktopMakerLogger.child('im-default-settings-store');
 const SETTINGS_SCHEMA_VERSION = 3;
+const MAX_IM_DEFAULT_SETTINGS_BYTES = 64 * 1024;
+const CONTROLLED_ERRNO_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 
 interface ImDefaultSettingsDocument {
   schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
@@ -95,6 +100,24 @@ const IM_DEFAULT_SETTINGS_DOCUMENT: ImDefaultSettingsDocument = {
     IM_DEFAULT_SETTINGS_CHANNELS.map((channel) => [channel, cloneSettings(IM_DEFAULT_SETTINGS)]),
   ) as Record<ImDefaultSettingsChannel, ImDefaultSettings>,
 };
+
+function failClosedImDefaultSettings(): ImDefaultSettings {
+  return {
+    ...cloneSettings(IM_DEFAULT_SETTINGS),
+    permissionMode: 'ask',
+    groupPermissionMode: 'ask',
+  };
+}
+
+function cloneDocument(doc: ImDefaultSettingsDocument): ImDefaultSettingsDocument {
+  return {
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    global: cloneSettings(doc.global),
+    channels: Object.fromEntries(
+      IM_DEFAULT_SETTINGS_CHANNELS.map((channel) => [channel, cloneSettings(doc.channels[channel])]),
+    ) as Record<ImDefaultSettingsChannel, ImDefaultSettings>,
+  };
+}
 
 function normalizeSettings(raw: unknown): ImDefaultSettings {
   if (!raw || typeof raw !== 'object') return { ...IM_DEFAULT_SETTINGS };
@@ -263,20 +286,375 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+type StrictScopedDocumentInspection =
+  | { status: 'missing'; file: string; doc: ImDefaultSettingsDocument }
+  | { status: 'ready'; file: string; stat: fs.BigIntStats; bytes: Buffer; doc: ImDefaultSettingsDocument }
+  | { status: 'unreadable'; file: string; stage: string; code: string };
+
+type StrictScopedBaseline = Exclude<StrictScopedDocumentInspection, { status: 'unreadable' }>;
+
+function sanitizedErrorCode(fallback: string, error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && CONTROLLED_ERRNO_RE.test(code)) return code;
+  return fallback;
+}
+
+function lstatSafe(target: string): { ok: true; stat: fs.BigIntStats | undefined } | { ok: false; code: string } {
+  try {
+    return { ok: true, stat: fs.lstatSync(target, { bigint: true, throwIfNoEntry: false }) };
+  } catch (error) {
+    return { ok: false, code: sanitizedErrorCode('LSTAT_FAILED', error) };
+  }
+}
+
+function sameFileIdentity(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
+  if (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n) {
+    return (
+      left.dev === right.dev
+      && left.ino === right.ino
+      && left.mode === right.mode
+      && left.size === right.size
+      && left.mtimeNs === right.mtimeNs
+      && left.ctimeNs === right.ctimeNs
+    );
+  }
+  return (
+    left.mode === right.mode
+    && left.size === right.size
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs
+  );
+}
+
+function isSupportedSchemaVersion(raw: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(raw, 'schemaVersion') || raw.schemaVersion === undefined) return true;
+  return raw.schemaVersion === 1 || raw.schemaVersion === 2 || raw.schemaVersion === 3;
+}
+
+type ExplicitPermissionRead =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'valid'; value: ImDefaultPermissionMode };
+
+function readExplicitPermissionMode(r: Record<string, unknown>): ExplicitPermissionRead {
+  if (!Object.hasOwn(r, 'permissionMode') || r.permissionMode === undefined) {
+    return { kind: 'absent' };
+  }
+  return isImDefaultPermissionMode(r.permissionMode)
+    ? { kind: 'valid', value: r.permissionMode }
+    : { kind: 'invalid' };
+}
+
+function readExplicitGroupPermissionMode(r: Record<string, unknown>): ExplicitPermissionRead {
+  if (Object.hasOwn(r, 'groupPermissionMode') && r.groupPermissionMode !== undefined) {
+    return isImDefaultPermissionMode(r.groupPermissionMode)
+      ? { kind: 'valid', value: r.groupPermissionMode }
+      : { kind: 'invalid' };
+  }
+  if (Object.hasOwn(r, 'groupCtrPermissionMode') && r.groupCtrPermissionMode !== undefined) {
+    return isImDefaultPermissionMode(r.groupCtrPermissionMode)
+      ? { kind: 'valid', value: r.groupCtrPermissionMode }
+      : { kind: 'invalid' };
+  }
+  return { kind: 'absent' };
+}
+
+function resolveScopedPermission(
+  read: ExplicitPermissionRead,
+  fallback: ImDefaultPermissionMode,
+): ImDefaultPermissionMode {
+  if (read.kind === 'invalid') return 'ask';
+  if (read.kind === 'valid') return read.value;
+  return fallback;
+}
+
+function mergeMixedPermission(
+  rootRead: ExplicitPermissionRead,
+  channelRead: ExplicitPermissionRead,
+  fallback: ImDefaultPermissionMode,
+): ImDefaultPermissionMode {
+  if (rootRead.kind === 'invalid' || channelRead.kind === 'invalid') return 'ask';
+  if (rootRead.kind === 'valid' && rootRead.value === 'ask') return 'ask';
+  if (channelRead.kind === 'valid' && channelRead.value === 'ask') return 'ask';
+  if (rootRead.kind === 'absent') {
+    if (channelRead.kind === 'valid' && channelRead.value !== 'bypassPermissions') {
+      return channelRead.value;
+    }
+    return fallback;
+  }
+  return rootRead.value;
+}
+
+function normalizeScopedSettings(raw: unknown): ImDefaultSettings {
+  const base = normalizeSettings(raw);
+  if (!isRecord(raw)) return base;
+  return {
+    ...base,
+    permissionMode: resolveScopedPermission(
+      readExplicitPermissionMode(raw),
+      IM_DEFAULT_SETTINGS.permissionMode,
+    ),
+    groupPermissionMode: resolveScopedPermission(
+      readExplicitGroupPermissionMode(raw),
+      IM_DEFAULT_SETTINGS.groupPermissionMode,
+    ),
+  };
+}
+
+function tightenSlotPermissions(base: ImDefaultSettings): ImDefaultSettings {
+  return {
+    ...cloneSettings(base),
+    permissionMode: 'ask',
+    groupPermissionMode: 'ask',
+  };
+}
+
+function normalizeParsedScopedDocument(parsed: Record<string, unknown>): ImDefaultSettingsDocument {
+  const badGlobal = Object.hasOwn(parsed, 'global') && parsed.global !== undefined && !isRecord(parsed.global);
+  const badChannels = Object.hasOwn(parsed, 'channels') && parsed.channels !== undefined && !isRecord(parsed.channels);
+  const rawMerged: Record<string, unknown> = { ...IM_DEFAULT_SETTINGS_DOCUMENT, ...parsed };
+  const legacyBranch = usesLegacyRootSettings(rawMerged);
+  const rawChannels = isRecord(parsed.channels) ? parsed.channels : null;
+
+  if (legacyBranch) {
+    const legacyBase = normalizeScopedSettings(rawMerged);
+    const rootPerm = readExplicitPermissionMode(parsed);
+    const rootGroupPerm = readExplicitGroupPermissionMode(parsed);
+    return {
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      global: badGlobal ? tightenSlotPermissions(legacyBase) : cloneSettings(legacyBase),
+      channels: Object.fromEntries(
+        IM_DEFAULT_SETTINGS_CHANNELS.map((channel) => {
+          if (badChannels) return [channel, tightenSlotPermissions(legacyBase)];
+          if (rawChannels && Object.hasOwn(rawChannels, channel) && rawChannels[channel] !== undefined) {
+            const rawChannel = rawChannels[channel];
+            if (!isRecord(rawChannel)) return [channel, tightenSlotPermissions(legacyBase)];
+            if (badGlobal) {
+              const next = cloneSettings(legacyBase);
+              next.permissionMode = mergeMixedPermission(
+                rootPerm,
+                readExplicitPermissionMode(rawChannel),
+                IM_DEFAULT_SETTINGS.permissionMode,
+              );
+              next.groupPermissionMode = mergeMixedPermission(
+                rootGroupPerm,
+                readExplicitGroupPermissionMode(rawChannel),
+                IM_DEFAULT_SETTINGS.groupPermissionMode,
+              );
+              return [channel, next];
+            }
+          }
+          return [channel, cloneSettings(legacyBase)];
+        }),
+      ) as Record<ImDefaultSettingsChannel, ImDefaultSettings>,
+    };
+  }
+
+  return {
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    global: badGlobal ? failClosedImDefaultSettings() : normalizeScopedSettings(rawMerged.global),
+    channels: Object.fromEntries(
+      IM_DEFAULT_SETTINGS_CHANNELS.map((channel) => {
+        if (badChannels) return [channel, failClosedImDefaultSettings()];
+        if (rawChannels && Object.hasOwn(rawChannels, channel) && rawChannels[channel] !== undefined) {
+          const rawChannel = rawChannels[channel];
+          if (!isRecord(rawChannel)) return [channel, failClosedImDefaultSettings()];
+          return [channel, normalizeScopedSettings(rawChannel)];
+        }
+        return [channel, cloneSettings(IM_DEFAULT_SETTINGS)];
+      }),
+    ) as Record<ImDefaultSettingsChannel, ImDefaultSettings>,
+  };
+}
+
+function inspectStrictScopedDocument(file: string): StrictScopedDocumentInspection {
+  const before = lstatSafe(file);
+  if (!before.ok) return { status: 'unreadable', file, stage: 'lstat', code: before.code };
+  if (!before.stat) return { status: 'missing', file, doc: cloneDocument(IM_DEFAULT_SETTINGS_DOCUMENT) };
+  if (before.stat.isSymbolicLink()) return { status: 'unreadable', file, stage: 'lstat', code: 'ELOOP' };
+  if (!before.stat.isFile()) return { status: 'unreadable', file, stage: 'lstat', code: 'NOT_REGULAR_FILE' };
+  if (before.stat.size > BigInt(MAX_IM_DEFAULT_SETTINGS_BYTES)) {
+    return { status: 'unreadable', file, stage: 'size', code: 'FILE_TOO_LARGE' };
+  }
+
+  let bytes: Buffer | null;
+  try {
+    bytes = readBoundedFileNoFollowSync(file, MAX_IM_DEFAULT_SETTINGS_BYTES);
+  } catch (error) {
+    const code = sanitizedErrorCode('READ_FAILED', error);
+    if (code === 'ENOENT') {
+      const recheck = lstatSafe(file);
+      if (recheck.ok && !recheck.stat) {
+        return { status: 'missing', file, doc: cloneDocument(IM_DEFAULT_SETTINGS_DOCUMENT) };
+      }
+      return {
+        status: 'unreadable',
+        file,
+        stage: 'lstat',
+        code: recheck.ok && recheck.stat?.isSymbolicLink() ? 'ELOOP' : 'ENOENT_RACE',
+      };
+    }
+    return { status: 'unreadable', file, stage: 'read', code };
+  }
+  if (bytes === null) return { status: 'unreadable', file, stage: 'read', code: 'READ_REJECTED' };
+
+  const after = lstatSafe(file);
+  if (
+    !after.ok
+    || !after.stat
+    || after.stat.isSymbolicLink()
+    || !after.stat.isFile()
+    || !sameFileIdentity(before.stat, after.stat)
+  ) {
+    return { status: 'unreadable', file, stage: 'lstat', code: 'FILE_CHANGED' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    return { status: 'unreadable', file, stage: 'parse', code: 'INVALID_JSON' };
+  }
+  if (!isRecord(parsed)) {
+    return { status: 'unreadable', file, stage: 'root', code: 'INVALID_ROOT' };
+  }
+  if (!isSupportedSchemaVersion(parsed)) {
+    return { status: 'unreadable', file, stage: 'version', code: 'UNSUPPORTED_SCHEMA_VERSION' };
+  }
+
+  return {
+    status: 'ready',
+    file,
+    stat: after.stat,
+    bytes,
+    doc: normalizeParsedScopedDocument(parsed),
+  };
+}
+
+function unreadableScopedError(stage: string, code: string) {
+  return createIpcError(
+    'PRECONDITION_FAILED',
+    `IM default settings file is unreadable (${stage}:${code}); refusing to overwrite it`,
+  );
+}
+
+function assertStrictBaselineUnchanged(baseline: StrictScopedBaseline): void {
+  const current = inspectStrictScopedDocument(baseline.file);
+  if (current.status === 'unreadable') {
+    throw unreadableScopedError(current.stage, current.code);
+  }
+  if (baseline.status === 'missing') {
+    if (current.status !== 'missing') {
+      throw createIpcError('PRECONDITION_FAILED', 'IM default settings file changed before save');
+    }
+    return;
+  }
+  if (
+    current.status !== 'ready'
+    || !sameFileIdentity(current.stat, baseline.stat)
+    || !current.bytes.equals(baseline.bytes)
+  ) {
+    throw createIpcError('PRECONDITION_FAILED', 'IM default settings file changed before save');
+  }
+}
+
+function commitStrictScopedDocument(
+  file: string,
+  baseline: StrictScopedBaseline,
+  nextDoc: ImDefaultSettingsDocument,
+  assertPublish?: () => void,
+): void {
+  const overrides = documentOverrides(nextDoc, IM_DEFAULT_SETTINGS_DOCUMENT);
+  const checkPublish = () => {
+    assertPublish?.();
+    assertStrictBaselineUnchanged(baseline);
+  };
+
+  if (Object.keys(overrides).length === 0) {
+    checkPublish();
+    if (baseline.status === 'missing') return;
+    try {
+      fs.unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+    }
+    return;
+  }
+
+  const serialized = JSON.stringify(overrides, null, 2);
+  if (Buffer.byteLength(serialized, 'utf-8') > MAX_IM_DEFAULT_SETTINGS_BYTES) {
+    throw createIpcError(
+      'PRECONDITION_FAILED',
+      `IM default settings exceed ${MAX_IM_DEFAULT_SETTINGS_BYTES} byte limit`,
+    );
+  }
+
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  checkPublish();
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  const openFlags = fs.constants.O_WRONLY
+    | fs.constants.O_CREAT
+    | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(tmp, openFlags, 0o600);
+  let replaced = false;
+  let identity: fs.BigIntStats | undefined;
+  try {
+    try {
+      identity = fs.fstatSync(fd, { bigint: true });
+      checkPublish();
+      fs.writeFileSync(fd, serialized, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    renameSyncWithRetry(tmp, file, true, checkPublish);
+    replaced = true;
+  } finally {
+    if (!replaced && identity) {
+      try {
+        const entry = fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
+        if (entry && entry.dev === identity.dev && entry.ino === identity.ino && entry.ino !== 0n) {
+          fs.rmSync(tmp, { force: true });
+        }
+      } catch {
+      }
+    }
+  }
+}
+
 export function createImDefaultSettingsStore(settingsFilePath: () => string, prepareLockedWrite?: () => void) {
-  const store = createOverrideSettingsFile<ImDefaultSettingsDocument>({
-    filePath: settingsFilePath,
-    defaults: IM_DEFAULT_SETTINGS_DOCUMENT,
-    normalize: normalizeDocument,
-    mergeOverrides: ({ next, defaults }) => documentOverrides(next, defaults),
-    log,
-    label: 'im-default',
-  });
+  const warnDedupe = new Map<string, string>();
+
+  function warnUnreadableOnce(file: string, stage: string, code: string): void {
+    const sig = `${stage}\0${code}`;
+    if (warnDedupe.get(file) === sig) return;
+    warnDedupe.set(file, sig);
+    log.warn('im-default settings unreadable; using restricted defaults', { stage, code });
+  }
+
+  function inspectForRead(): StrictScopedDocumentInspection {
+    let file: string;
+    try {
+      file = settingsFilePath();
+    } catch (error) {
+      const code = sanitizedErrorCode('PATH_FAILED', error);
+      warnUnreadableOnce('<path>', 'path', code);
+      return { status: 'unreadable', file: '<path>', stage: 'path', code };
+    }
+    const inspected = inspectStrictScopedDocument(file);
+    if (inspected.status === 'unreadable') {
+      warnUnreadableOnce(file, inspected.stage, inspected.code);
+    } else {
+      warnDedupe.delete(file);
+    }
+    return inspected;
+  }
 
   function readImDefaultSettings(channel?: ImDefaultSettingsChannel): ImDefaultSettings {
-    store.invalidateIfChanged();
-    const document = store.read();
-    return cloneSettings(channel ? document.channels[channel] : document.global);
+    const inspected = inspectForRead();
+    if (inspected.status === 'unreadable') return failClosedImDefaultSettings();
+    return cloneSettings(channel ? inspected.doc.channels[channel] : inspected.doc.global);
   }
 
   function readImDefaultSettingsState(
@@ -285,25 +663,47 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return imDefaultSettingsState(readImDefaultSettings(channel));
   }
 
+  function readBaselineForWrite(file: string): StrictScopedBaseline {
+    const inspected = inspectStrictScopedDocument(file);
+    if (inspected.status === 'unreadable') {
+      warnUnreadableOnce(file, inspected.stage, inspected.code);
+      throw unreadableScopedError(inspected.stage, inspected.code);
+    }
+    warnDedupe.delete(file);
+    return inspected;
+  }
+
+  function applyPatchToDocument(
+    document: ImDefaultSettingsDocument,
+    patch: ImDefaultSettingsPatch,
+    channel?: ImDefaultSettingsChannel,
+  ): ImDefaultSettingsDocument {
+    const current = channel ? document.channels[channel] : document.global;
+    const next = mergeSettingsPatch(current, patch);
+    return channel
+      ? { ...document, channels: { ...document.channels, [channel]: next } }
+      : { ...document, global: next };
+  }
+
+  function applyResetToDocument(
+    document: ImDefaultSettingsDocument,
+    channel?: ImDefaultSettingsChannel,
+  ): ImDefaultSettingsDocument {
+    return channel
+      ? { ...document, channels: { ...document.channels, [channel]: cloneSettings(IM_DEFAULT_SETTINGS) } }
+      : { ...document, global: cloneSettings(IM_DEFAULT_SETTINGS) };
+  }
+
   function writeImDefaultSettingsPatch(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
   ): OverrideSettingsState<ImDefaultSettings> {
-    const document = store.read();
-    const current = channel ? document.channels[channel] : document.global;
-    const next = mergeSettingsPatch(current, patch);
-    if (channel) {
-      store.writePatch({
-        channels: {
-          ...document.channels,
-          [channel]: next,
-        },
-      });
-    } else {
-      store.writePatch({ global: next });
-    }
+    const file = settingsFilePath();
+    const baseline = readBaselineForWrite(file);
+    const nextDoc = applyPatchToDocument(baseline.doc, patch, channel);
+    commitStrictScopedDocument(file, baseline, nextDoc);
     log.info('im default settings written', { channel: channel ?? 'global', patch });
-    return readImDefaultSettingsState(channel);
+    return imDefaultSettingsState(cloneSettings(channel ? nextDoc.channels[channel] : nextDoc.global));
   }
 
   async function writeImDefaultSettingsPatchAtomic(
@@ -311,45 +711,104 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     channel?: ImDefaultSettingsChannel,
     options?: { assertWritable?: () => void },
   ): Promise<OverrideSettingsState<ImDefaultSettings>> {
-    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
-      const document = state.value;
-      const current = channel ? document.channels[channel] : document.global;
-      const next = mergeSettingsPatch(current, patch);
-      return channel
-        ? { channels: { ...document.channels, [channel]: next } }
-        : { global: next };
-    }, { assertWritable: options?.assertWritable, prepareLockedWrite });
+    const checkWritable = () => {
+      options?.assertWritable?.();
+    };
+    const file = settingsFilePath();
+    checkWritable();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let committed: ImDefaultSettingsDocument | undefined;
+    await withCrossProcessLock(
+      `${file}.lock`,
+      { label: 'im-default-settings', waitMs: 12_000, beforeAttempt: checkWritable },
+      async (status) => {
+        if (!status.held) {
+          throw new Error('im-default settings are busy in another process');
+        }
+        const assertScopeAndWritable = () => {
+          checkWritable();
+          if (settingsFilePath() !== file) {
+            throw new Error('im-default settings scope changed while waiting for the write lock');
+          }
+        };
+        assertScopeAndWritable();
+        prepareLockedWrite?.();
+        const baseline = readBaselineForWrite(file);
+        const nextDoc = applyPatchToDocument(baseline.doc, patch, channel);
+        commitStrictScopedDocument(file, baseline, nextDoc, assertScopeAndWritable);
+        committed = nextDoc;
+      },
+    );
     log.info('im default settings written', { channel: channel ?? 'global', patch });
-    return readImDefaultSettingsState(channel);
+    const value = committed
+      ? cloneSettings(channel ? committed.channels[channel] : committed.global)
+      : readImDefaultSettings(channel);
+    return imDefaultSettingsState(value);
   }
 
   async function resetImDefaultSettingsAtomic(
     channel?: ImDefaultSettingsChannel,
     options?: { assertWritable?: () => void },
   ): Promise<OverrideSettingsState<ImDefaultSettings>> {
-    await store.updateAtomic((state): Partial<ImDefaultSettingsDocument> => {
-      const document = state.value;
-      return channel
-        ? { channels: { ...document.channels, [channel]: cloneSettings(IM_DEFAULT_SETTINGS) } }
-        : { global: cloneSettings(IM_DEFAULT_SETTINGS) };
-    }, { assertWritable: options?.assertWritable, prepareLockedWrite });
+    const checkWritable = () => {
+      options?.assertWritable?.();
+    };
+    const file = settingsFilePath();
+    checkWritable();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let committed: ImDefaultSettingsDocument | undefined;
+    await withCrossProcessLock(
+      `${file}.lock`,
+      { label: 'im-default-settings', waitMs: 12_000, beforeAttempt: checkWritable },
+      async (status) => {
+        if (!status.held) {
+          throw new Error('im-default settings are busy in another process');
+        }
+        const assertScopeAndWritable = () => {
+          checkWritable();
+          if (settingsFilePath() !== file) {
+            throw new Error('im-default settings scope changed while waiting for the write lock');
+          }
+        };
+        assertScopeAndWritable();
+        prepareLockedWrite?.();
+        const baseline = readBaselineForWrite(file);
+        const nextDoc = applyResetToDocument(baseline.doc, channel);
+        commitStrictScopedDocument(file, baseline, nextDoc, assertScopeAndWritable);
+        committed = nextDoc;
+      },
+    );
     log.info('im default settings reset', { channel: channel ?? 'global' });
-    return readImDefaultSettingsState(channel);
+    const value = committed
+      ? cloneSettings(channel ? committed.channels[channel] : committed.global)
+      : readImDefaultSettings(channel);
+    return imDefaultSettingsState(value);
   }
 
   function previewImDefaultSettingsChange(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
   ): { current: ImDefaultSettings; next: ImDefaultSettings } {
-    const current = readImDefaultSettings(channel);
+    const inspected = inspectForRead();
+    if (inspected.status === 'unreadable') {
+      const restricted = failClosedImDefaultSettings();
+      return { current: restricted, next: cloneSettings(restricted) };
+    }
+    const current = cloneSettings(channel ? inspected.doc.channels[channel] : inspected.doc.global);
     return { current, next: mergeSettingsPatch(current, patch) };
   }
 
   function previewImDefaultSettingsReset(
     channel?: ImDefaultSettingsChannel,
   ): { current: ImDefaultSettings; next: ImDefaultSettings } {
+    const inspected = inspectForRead();
+    if (inspected.status === 'unreadable') {
+      const restricted = failClosedImDefaultSettings();
+      return { current: restricted, next: cloneSettings(restricted) };
+    }
+    const current = cloneSettings(channel ? inspected.doc.channels[channel] : inspected.doc.global);
     return {
-      current: readImDefaultSettings(channel),
+      current,
       next: cloneSettings(IM_DEFAULT_SETTINGS),
     };
   }
@@ -358,33 +817,38 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
   ): ImDefaultSettings {
-    const document = store.read();
-    const current = channel ? document.channels[channel] : document.global;
+    const inspected = inspectForRead();
+    if (inspected.status === 'unreadable') return failClosedImDefaultSettings();
+    const current = cloneSettings(channel ? inspected.doc.channels[channel] : inspected.doc.global);
     return mergeSettingsPatch(current, patch);
   }
 
   function resetImDefaultSettings(): ImDefaultSettings {
-    return store.reset().global;
+    const file = settingsFilePath();
+    const baseline = readBaselineForWrite(file);
+    commitStrictScopedDocument(file, baseline, cloneDocument(IM_DEFAULT_SETTINGS_DOCUMENT));
+    log.info('im default settings reset to defaults', { channel: 'all' });
+    return cloneSettings(IM_DEFAULT_SETTINGS);
   }
 
   function resetImDefaultSettingsGlobal(): OverrideSettingsState<ImDefaultSettings> {
-    store.writePatch({ global: cloneSettings(IM_DEFAULT_SETTINGS) });
+    const file = settingsFilePath();
+    const baseline = readBaselineForWrite(file);
+    const nextDoc = applyResetToDocument(baseline.doc);
+    commitStrictScopedDocument(file, baseline, nextDoc);
     log.info('im default settings reset', { channel: 'global' });
-    return readImDefaultSettingsState();
+    return imDefaultSettingsState(cloneSettings(nextDoc.global));
   }
 
   function resetImDefaultSettingsChannel(
     channel: ImDefaultSettingsChannel,
   ): OverrideSettingsState<ImDefaultSettings> {
-    const document = store.read();
-    store.writePatch({
-      channels: {
-        ...document.channels,
-        [channel]: cloneSettings(IM_DEFAULT_SETTINGS),
-      },
-    });
+    const file = settingsFilePath();
+    const baseline = readBaselineForWrite(file);
+    const nextDoc = applyResetToDocument(baseline.doc, channel);
+    commitStrictScopedDocument(file, baseline, nextDoc);
     log.info('im default settings reset', { channel });
-    return readImDefaultSettingsState(channel);
+    return imDefaultSettingsState(cloneSettings(nextDoc.channels[channel]));
   }
   return {
     readImDefaultSettings,
@@ -409,7 +873,7 @@ function imDefaultSettingsState(value: ImDefaultSettings): OverrideSettingsState
 const migrationPending = () => createIpcError('PRECONDITION_FAILED', '旧版 IM 默认设置尚未完成归属迁移，请在普通桌面模式完成迁移后重试');
 
 function imSettingsPathExists(file: string): boolean {
-  try { fs.lstatSync(file); return true; }
+  try { fs.lstatSync(file, { bigint: true }); return true; }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw migrationPending();
