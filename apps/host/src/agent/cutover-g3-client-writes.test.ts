@@ -607,8 +607,13 @@ test('G3 security control: real legacy business mutations, hold, and forbidden a
   await assert.rejects(sharedProfileFingerprint(f4.profile), denied);
 
   const f5 = createWindowsCutoverFixture(t);
+  const f5Before = await sharedProfileFingerprint(f5.profile);
   fs.mkdirSync(path.join(f5.profile, 'cindy-versions'), { recursive: true });
-  fs.writeFileSync(path.join(f5.profile, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  const selectedPath = path.join(f5.profile, 'cindy-versions', 'selected.json');
+  fs.writeFileSync(selectedPath, '{"id":"original"}\n');
+  assert.notEqual(await sharedProfileFingerprint(f5.profile), f5Before);
+  const hardlinkTarget = path.join(f5.profile, 'cindy-versions', 'selected-link.json');
+  fs.linkSync(selectedPath, hardlinkTarget);
   await assert.rejects(sharedProfileFingerprint(f5.profile), denied);
 
   const f6 = createWindowsCutoverFixture(t);

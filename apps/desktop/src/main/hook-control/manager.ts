@@ -225,6 +225,7 @@ export interface HookControlManager {
   revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean, assertRequest?: () => void): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
+  renewPendingBind(authorizeUrl: string): boolean;
   revokeAndDisconnect(): void;
   callSlackTool(
     tool: string,
@@ -1513,6 +1514,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!accountActive || generation !== accountGeneration) {
         return { ok: false, error: { code: 'NOT_BOUND', message: 'Feishu group settings changed.' } };
       }
+      const feishuLane = laneByProvider.get('feishu');
+      const bindings = feishuLane ? confirmedLaneBindings(feishuLane).filter((row) => row.scopeId === scopeId) : [];
+      if (bindings.length > 0 && bindings.every((row) => row.workingDevice?.isCurrent === false)) {
+        return { ok: true, result: null };
+      }
       const settings = store.get().feishuGroupSettings?.[scopeId] ?? DEFAULT_FEISHU_GROUP_SETTINGS;
       return manager.callOfficialImTool('feishu', FEISHU_GROUP_SETTINGS_SYNC, {
         scopeId, ...feishuGroupDecisionScope(settings),
@@ -1610,6 +1616,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         config.lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
       url: store.effectiveUrl(),
       workspaces: { ...config.workspaces },
+      removedProjects: { ...config.removedProjects },
       status: toViewStatus(status, config.enabled),
       lastError: config.enabled ? lastError : null,
       binding: multiTeamKnown() ? legacyBindingView() : binding,
@@ -2191,8 +2198,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           if (transport !== null && status === 'connected') {
             transport.send(makeBindRevoke({ pendingOnly: true }));
           }
+          const { purpose, teamId } = pendingBind;
           pendingBind = null;
           notifyStatus(toView());
+          deps.onSlackBindUpdate?.({
+            state: 'expired',
+            purpose,
+            teamId,
+            slackUserId: null,
+            slackUserName: null,
+            message: null,
+          });
           log.info('multi-team add-binding authorize timed out, pending cleared');
         } else {
           pendingBind = { ...pendingBind, state: 'expired', authorizeUrl: null };
@@ -3175,7 +3191,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     transport = null;
     status = null;
     lastError = null;
-    dispatcher?.onDisconnected(dispatchId('slack'));
+    dispatcher?.onDisconnected(dispatchId('slack'), true);
     drainPendingPrefs();
     drainPendingTools();
     t.dispose();
@@ -3211,7 +3227,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     lane.transport = null;
     lane.status = null;
     lane.lastError = null;
-    dispatcher?.onDisconnected(dispatchId(lane.config.provider));
+    dispatcher?.onDisconnected(dispatchId(lane.config.provider), true);
     lane.serverFeatures = [];
     lane.serverWelcomeReceived = false;
     drainLanePendingRequests(lane);
@@ -3538,6 +3554,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         transport.send(makeBindRevoke({ pendingOnly: true }));
       }
       notifyStatus(toView());
+      return true;
+    },
+    renewPendingBind(authorizeUrl) {
+      if (pendingBind?.state !== 'pending' || pendingBind.authorizeUrl !== authorizeUrl) return false;
+      armBindWatchdog();
       return true;
     },
     async setSlackCommunications(teamId, enabled, assertRequest) {

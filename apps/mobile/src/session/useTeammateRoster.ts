@@ -1,4 +1,4 @@
-import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_DISPLAY_REUSE_MS, REMOTE_MANIFEST_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -133,7 +133,7 @@ export function useTeammateRoster(enabled = true) {
       const reuseTarget = (deviceId: string) => {
         const entry = validatedHosts.current.at.get(deviceId);
         return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
-          : entry !== undefined && entry.epoch === hostEpoch(deviceId) && nowAtStart - entry.at < REMOTE_DISPLAY_REUSE_MS);
+          : entry !== undefined && entry.epoch === hostEpoch(deviceId) && nowAtStart - entry.at < REMOTE_MANIFEST_REUSE_MS);
       };
       const previousCreateIds = new Set((lastCreateTargets.current.binding === binding ? lastCreateTargets.current.targets : NO_TARGETS)
         .map(host => host.deviceId));

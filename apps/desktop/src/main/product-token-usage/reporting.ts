@@ -28,7 +28,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import { createLogger } from '../logger.js';
 import { normalizeHarness } from './dimensions.js';
 import {
-  inferPublicModelFamily,
+  publicModelFamily,
   publicModel,
   readLedger,
   resolveModelFamily,
@@ -46,7 +46,7 @@ function identity() {
 }
 let tasks = createReportingTasks();
 let delegated = false;
-let cleanupRequired: { account: string | null } | undefined;
+let cleanupRequired: { account: string | null; prepareRevision?: number } | undefined;
 function requireRevocation() {
   const account = identity();
   if (cleanupRequired && cleanupRequired.account !== account) throw new Error('Previous revocation is unresolved');
@@ -96,7 +96,17 @@ export function revokeAllTokenReporting() {
   }
   if (!snapshot) { cleanupRequired = undefined; return; }
   void tasks.run(() => deleteTokenReportingWindow(snapshot.client, verifyScope)).then(
-    () => { if (pending === cleanupRequired) cleanupRequired = undefined; },
+    () => {
+      if (pending !== cleanupRequired) return;
+      cleanupRequired = undefined;
+      if (pending.prepareRevision !== revision) return;
+      try {
+        verifyScope();
+        prepareTokenReporting();
+      } catch {
+        log.warn('Model usage baseline deferred');
+      }
+    },
     () => log.warn('Local first-day window cleanup deferred'),
   );
 }
@@ -159,13 +169,18 @@ function storeEnrollment(owner: string, value: TokenEnrollment, beforeWrite?: ()
 }
 
 export function prepareTokenReporting() {
-  if (!delegated && !tasks.closed()) void tasks.run(ensureBaseline).catch(() => log.warn('Model usage baseline deferred'));
+  if (delegated || tasks.closed()) return;
+  if (cleanupRequired) {
+    cleanupRequired.prepareRevision = revision;
+    return;
+  }
+  void tasks.run(ensureBaseline).catch(() => log.warn('Model usage baseline deferred'));
 }
 
 function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
   return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
-    (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
+    (model === 'other' || model === 'byok' || modelFamily !== publicModelFamily(model))
     ? `${base}:f:${modelFamily}`
     : base;
 }

@@ -38,6 +38,27 @@ function writeOwnerFile(value: unknown): string {
 }
 
 describe('model-catalog-override-store', () => {
+  it('keeps a positive integer Pi thinking budget across edits and owner changes', async () => {
+    owner.current = 'budget';
+    const target = { providerId: 'custom', modelId: 'reasoner', agent: 'pi' as const };
+    const key = 'custom:reasoner';
+    writeOwnerFile({ version: 1, patches: {
+      [key]: { perAgent: { pi: { thinkingTokenBudget: 8192 } } },
+      'custom:base': { base: { thinkingTokenBudget: 512 } },
+      'custom:codex': { perAgent: { codex: { thinkingTokenBudget: 512 } } },
+      ...Object.fromEntries([0, -1, 0.5, 2 ** 53, '512', null].map((thinkingTokenBudget, index) =>
+        ['custom:bad-' + index, { perAgent: { pi: { thinkingTokenBudget } } }])),
+    } });
+    expect(Object.keys(readModelCatalogOverrides().patches)).toEqual([key]);
+    await writeModelReasoningOverride([target], 'low-medium-high', async () => {});
+    owner.current = 'other-budget';
+    expect(readModelCatalogOverrides().patches).toEqual({});
+    owner.current = 'budget';
+    expect(readModelCatalogOverrides().patches[key].perAgent?.pi).toEqual({
+      thinkingTokenBudget: 8192, reasoningOverride: 'low-medium-high',
+    });
+  });
+
   it('retains an explicit Pi store capability when another setting is saved', async () => {
     owner.current = 'owner-pi-store';
     const key = 'custom-connection:gemini-4-hydrogen';

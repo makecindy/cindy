@@ -26,8 +26,9 @@ function storageKey(userId: string): string {
   return `${STORAGE_PREFIX}${userId}`;
 }
 
-function conversationSeenKey(deviceId: string, botId: string): string {
-  return JSON.stringify(['conversation-seen', deviceId, botId]);
+function hasLegacyConversationSeen(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.keys(value).some((key) => key.startsWith(CONVERSATION_SEEN_PREFIX));
 }
 
 function normalizeAckMap(value: unknown): Record<string, number> {
@@ -35,7 +36,13 @@ function normalizeAckMap(value: unknown): Record<string, number> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return normalized;
   const entries: Array<[string, number]> = [];
   for (const [key, timestamp] of Object.entries(value)) {
-    if (key && typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
+    if (
+      key
+      && !key.startsWith(CONVERSATION_SEEN_PREFIX)
+      && typeof timestamp === 'number'
+      && Number.isFinite(timestamp)
+      && timestamp > 0
+    ) {
       entries.push([key, Math.floor(timestamp)]);
     }
   }
@@ -86,6 +93,7 @@ function hydrateUserAckMap(userId: string): void {
           parsed = null;
         }
       }
+      const hadLegacySeen = hasLegacyConversationSeen(parsed);
       const persisted = normalizeAckMap(parsed);
       const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
       const merged = mergeAckMaps(current, persisted);
@@ -93,7 +101,7 @@ function hydrateUserAckMap(userId: string): void {
         memoryByUser.set(bucket, Object.keys(merged).length > 0 ? merged : EMPTY_ACK_MAP);
         emit();
       }
-      if (!sameAckMaps(persisted, merged) && Object.keys(merged).length > 0) {
+      if (hadLegacySeen || (!sameAckMaps(persisted, merged) && Object.keys(merged).length > 0)) {
         void AsyncStorage.setItem(storageKey(userId), JSON.stringify(merged)).catch(() => undefined);
       }
     })
@@ -135,43 +143,6 @@ function commitUserAckMap(userId: string, bucket: string, nextMap: Readonly<Reco
   } else {
     hydrateUserAckMap(userId);
   }
-}
-
-export function recordMobilePartnerConversationSeen(
-  userId: string,
-  deviceId: string,
-  botId: string,
-  seenAtMs: number,
-): void {
-  if (!userId || !deviceId || !botId || !Number.isFinite(seenAtMs) || seenAtMs <= 0) return;
-  const bucket = userBucketKey(userId);
-  const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
-  const key = conversationSeenKey(deviceId, botId);
-  const seenAt = Math.floor(seenAtMs);
-  if ((current[key] ?? 0) >= seenAt) return;
-  commitUserAckMap(userId, bucket, normalizeAckMap({ ...current, [key]: seenAt }));
-}
-
-export function getMobilePartnerConversationSeenAt(userId: string, deviceId: string, botId: string): number {
-  return getMobilePartnerTaskDoneAckMap(userId)[conversationSeenKey(deviceId, botId)] ?? 0;
-}
-
-function conversationSeenSignature(userId: string): string {
-  const map = getMobilePartnerTaskDoneAckMap(userId);
-  return Object.keys(map)
-    .filter((key) => key.startsWith(CONVERSATION_SEEN_PREFIX))
-    .sort()
-    .map((key) => `${key}=${map[key]}`)
-    .join('\n');
-}
-
-export function useMobilePartnerConversationSeenSignature(userId: string): string {
-  useEffect(() => {
-    hydrateUserAckMap(userId);
-  }, [userId]);
-
-  const getSnapshot = useCallback(() => conversationSeenSignature(userId), [userId]);
-  return useSyncExternalStore(subscribeMobilePartnerTaskDoneAck, getSnapshot, getSnapshot);
 }
 
 export function subscribeMobilePartnerTaskDoneAck(listener: () => void): () => void {

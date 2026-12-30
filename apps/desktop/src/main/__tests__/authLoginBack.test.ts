@@ -51,6 +51,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     isOwnerChangeShellPending: () => false,
     hostNotStartedInClientMode: () => false,
     stopColdStartRecovery: () => {},
+    localSessionBlock: undefined,
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
     hasPotentiallyPersistedAuthCredentials: () => false,

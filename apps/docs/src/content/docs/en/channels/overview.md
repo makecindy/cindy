@@ -5,8 +5,10 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/WechatBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
@@ -32,9 +34,19 @@ Open the desktop IM bot settings and select your platform. Available connection 
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
 
+## Keep direct messages in separate threads
+
+In the reply settings for your Feishu or Lark connection, turn on **Direct message threads**. Send a new message in the main chat to start a separate conversation. Reply inside a thread to continue it. This setting is off by default and does not affect groups.
+
 ## Enable cards for a custom Feishu or Lark bot
 
 Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
+
+## How do I include a quoted video in a Feishu group thread?
+
+Go to **Settings → IM bots → Feishu / Lark → Your own bot** and choose **Start new sessions**. Under **Groups and DMs**, expand the group and enable **Receive videos quoted in threads**. The default is off, so the usual recent-message window still applies.
+
+Reply directly to a video in the same thread and @mention the bot. Cindy prioritizes that video, including videos shared as files, within the existing file count and 30 MiB per-file limits. Existing permissions to ask questions and read resources still apply. A video alone does not start a session. Ordinary group replies outside threads are unchanged. The video is an attachment. Whether it can be analyzed depends on your model and tools.
 
 ## How do I send several attachments in Feishu, Slack, or Discord?
 
@@ -50,13 +62,19 @@ The personal bot sends MP4s as videos by default. To get the original file, ask 
 
 ## What if an engine cannot confirm permissions in a Telegram group?
 
-Group messages can include posts and attachments from other members. When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
+Group messages can include posts and attachments from other members. In Feishu / Lark groups, attachments on the current message and on the message you reply to go straight to Cindy. Earlier attachments are only listed by name and source message, and Cindy reads them when needed. To have Cindy look at an image or listen to audio directly, reply to that message with your question.
+
+When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
 
 If the error persists, open the task in the Cindy desktop app, click **Choose another model** on the latest error card, and select a different engine such as Codex. Resend the message in the original group. Switching models within the same engine may not help.
 
 ## Where can I find a Feishu topic startup error?
 
 Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
+
+## How do I turn off progress reminders in personal WeChat?
+
+Turn off **Long-running request reminders** in your personal WeChat settings to stop periodic “still working on it” messages. You’ll still see the typing indicator and receive replies, questions, approval requests, and completion or failure notices. Reminders are on by default.
 
 ## What if a queued WeChat message expires?
 

@@ -9,10 +9,12 @@ import {
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
+import { compareSessionListStrings } from '@cindy/maker-shared/session-list';
 import {
   getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import {
@@ -33,9 +35,9 @@ import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environm
 import {
   sessionNaturalPriorityRank,
   sessionPriorityRank,
-  sortSessionsForMainList,
   type MainListPriorityContext,
 } from '../lib/mainListModel';
+import { sessionInboxActivityMs } from '../lib/dateSessionGrouping';
 import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
@@ -126,6 +128,7 @@ export function TaskInbox({
   const { t } = useTranslation();
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const autoRunsFor = useInboxAutoRuns();
   const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
@@ -171,24 +174,12 @@ export function TaskInbox({
     }
   }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
-  const runningRecencyContext = useMemo<MainListPriorityContext | undefined>(() => {
-    if (!inboxContext.runningActivityAtByRow?.size) return undefined;
-    return {
-      runningSessionIds: inboxContext.runningSessionIds,
-      remoteRunningRows: inboxContext.remoteRunningRows,
-      remotePriorityByRow: inboxContext.remotePriorityByRow,
-      runningActivityAtByRow: inboxContext.runningActivityAtByRow,
-      attentionSessionIds: new Set<string>(),
-    };
-  }, [
-    inboxContext.runningSessionIds,
-    inboxContext.remoteRunningRows,
-    inboxContext.remotePriorityByRow,
-    inboxContext.runningActivityAtByRow,
-  ]);
   const sortedSessions = useMemo(
-    () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
-    [sessions, runningRecencyContext],
+    () => sessions
+      .map((session) => ({ session, activityAt: sessionInboxActivityMs(session) }))
+      .sort((a, b) => b.activityAt - a.activityAt || compareSessionListStrings(a.session.id, b.session.id))
+      .map(({ session }) => session),
+    [sessions],
   );
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
@@ -214,6 +205,7 @@ export function TaskInbox({
           projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
             localSnapshot: localProjectInfo,
           }),
+          autoRuns: autoRunsFor(session),
         },
         now,
       );
@@ -223,7 +215,7 @@ export function TaskInbox({
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+  }, [sortedSessions, inboxContext, now, followingSessions, autoRunsFor, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});

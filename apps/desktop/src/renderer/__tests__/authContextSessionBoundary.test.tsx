@@ -360,6 +360,67 @@ describe('AuthContext session cache boundaries', () => {
     await waitFor(() => expect(mocks.reset).toHaveBeenCalledTimes(1));
   });
 
+  describe('when an expiry prompt is still open', () => {
+    const signedInAgain = (id: string) => ({ ...authState(id), ownerGeneration: 3 });
+
+    async function openPrompt() {
+      const confirmed: Array<() => void> = [];
+      mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { confirmed.push(() => resolve(true)); }));
+      const view = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+      act(() => mocks.emitAuth(authState(null)));
+      act(() => mocks.emitExpired());
+      expect(confirmed).toHaveLength(1);
+      mocks.reset.mockClear();
+      mocks.clearWorkersCache.mockClear();
+      const click = (index = 0) => act(async () => { confirmed[index]!(); });
+      return { view, confirmed, click };
+    }
+
+    afterEach(() => { mocks.confirm.mockImplementation(async () => true); });
+
+    it.each([
+      ['the same account', signedInAgain('account-a'), 'account-a'],
+      ['another account', signedInAgain('account-b'), 'account-b'],
+      ['local mode', localAuthState(), 'local-v1'],
+    ])('keeps the newer sign-in when another window already entered %s', async (_label, next, ownerId) => {
+      const { view, confirmed, click } = await openPrompt();
+      act(() => mocks.emitAuth(next));
+      mocks.reset.mockClear();
+      mocks.clearWorkersCache.mockClear();
+      await click();
+      expect(view.result.current).toMatchObject({
+        canEnterApp: true, dataOwnerId: ownerId, mode: next.mode, isAuthenticated: next.isAuthenticated,
+      });
+      expect(view.result.current.user?.id ?? null).toBe(next.user?.id ?? null);
+      expect(getDataOwnerGeneration()).toMatchObject({ dataOwnerId: ownerId, generation: 3 });
+      expect(mocks.reset).not.toHaveBeenCalled();
+      expect(mocks.clearWorkersCache).not.toHaveBeenCalled();
+
+      act(() => mocks.emitExpired());
+      expect(confirmed).toHaveLength(2);
+      await click(1);
+      expect(view.result.current).toMatchObject({ canEnterApp: false, mode: 'signed-out', dataOwnerId: null });
+    });
+
+    it('still signs out when the newer sign-in has expired as well', async () => {
+      const { view, confirmed, click } = await openPrompt();
+      act(() => mocks.emitAuth(signedInAgain('account-a')));
+      act(() => mocks.emitExpired());
+      expect(confirmed).toHaveLength(1);
+      expect(getDataOwnerGeneration().dataOwnerId).toBeNull();
+      await click();
+      expect(view.result.current).toMatchObject({ canEnterApp: false, mode: 'signed-out', dataOwnerId: null });
+    });
+
+    it('still signs out while the account teardown has not finished', async () => {
+      const { view, click } = await openPrompt();
+      act(() => mocks.emitAuth({ ...authState('account-a'), user: null, isAuthenticated: false }));
+      await click();
+      expect(view.result.current).toMatchObject({ canEnterApp: false, mode: 'signed-out', dataOwnerId: null });
+    });
+  });
+
   it.each([
     ['logout', 'account-a', authState('account-a')],
     ['enterLocalMode', 'account-a', authState('account-a')],

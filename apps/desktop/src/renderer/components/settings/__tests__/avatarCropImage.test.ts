@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { avatarCropDrawRect, avatarOutputSize, type AvatarCrop } from '../avatarCropGeometry';
@@ -138,6 +139,30 @@ describe('avatarCropImage', () => {
     expect((await loadAvatarSource(dataUrl)).animatedWebp).toBeUndefined();
     expect((await loadAvatarSource(DATA_URL, { detectAnimation: true })).animatedWebp).toBeUndefined();
     expect(decoder).toHaveBeenCalledOnce();
+  });
+
+  it.each([1, 70])('checks the native GIF frame count before offering animation (%i frames)', async (frameCount) => {
+    stubDecoder({ width: 256, height: 256 });
+    const close = vi.fn();
+    const decoder = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount, animated: frameCount > 1 } };
+      close = close;
+      constructor(options: ImageDecoderInit) {
+        decoder(options.type);
+      }
+    });
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 4, background: '#123456' } }).gif().toBuffer();
+    const dataUrl = 'data:image/gif;base64,' + bytes.toString('base64');
+    const source = await loadAvatarSource(dataUrl, { detectAnimation: true });
+    expect(source.animatedGif).toEqual(frameCount > 1 ? { dataUrl, byteLength: bytes.length } : undefined);
+    expect(source.animatedWebp).toBeUndefined();
+    expect(decoder).toHaveBeenCalledExactlyOnceWith('image/gif');
+    expect(close).toHaveBeenCalledOnce();
+    const mislabeled = await loadAvatarSource('data:image/png;base64,' + bytes.toString('base64'), { detectAnimation: true });
+    expect(mislabeled.animatedGif).toEqual(frameCount > 1 ? { dataUrl, byteLength: bytes.length } : undefined);
+    expect((await loadAvatarSource(dataUrl)).animatedGif).toBeUndefined();
+    expect((await loadAvatarSource(DATA_URL, { detectAnimation: true })).animatedGif).toBeUndefined();
   });
 
   it('classifies mislabeled images by content before probing WebP tracks', async () => {

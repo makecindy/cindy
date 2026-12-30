@@ -6,9 +6,11 @@ import {
 
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland';
 import type { Session } from '@/lib/ccAgent.types';
+import { createPacedNotifier } from '@/lib/pacedNotifier';
 import { firstRunningActivityTimes } from './runningActivityTimes';
 
 const RUNNING_ACTIVITY_RECENCY_MIN_STEP_MS = 1_000;
+export const ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS = 500;
 const EMPTY_RUNNING_ACTIVITY_AT: ReadonlyMap<string, number> = new Map();
 
 let activityMap: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
@@ -21,26 +23,22 @@ const listeners = new Set<() => void>();
 const runningActivityListeners = new Set<() => void>();
 let subscribed = false;
 
-function emit(): void {
+const activityNotifier = createPacedNotifier(() => {
   for (const l of listeners) l();
-}
+}, ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS);
 
 function emitRunningActivity(): void {
   for (const l of runningActivityListeners) l();
 }
 
-function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivity): boolean {
+function sameActivityState(a: AgentIslandSessionActivity, b: AgentIslandSessionActivity): boolean {
   return (
     a.phase === b.phase &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
-    a.workingPhase === b.workingPhase &&
     a.recordStatus === b.recordStatus &&
-    a.compactDetail === b.compactDetail &&
-    a.currentActionSummary === b.currentActionSummary &&
     a.interactionKind === b.interactionKind &&
     a.attention === b.attention &&
     a.startedAtMs === b.startedAtMs &&
-    a.lastActivityAtMs === b.lastActivityAtMs &&
     a.workflow?.key === b.workflow?.key &&
     a.workflow?.label === b.workflow?.label &&
     a.workflow?.waitingOn === b.workflow?.waitingOn &&
@@ -50,19 +48,33 @@ function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivi
   );
 }
 
+function sameActivityProgress(a: AgentIslandSessionActivity, b: AgentIslandSessionActivity): boolean {
+  return (
+    a.workingPhase === b.workingPhase &&
+    a.compactDetail === b.compactDetail &&
+    a.currentActionSummary === b.currentActionSummary &&
+    a.lastActivityAtMs === b.lastActivityAtMs
+  );
+}
+
 function applyList(list: AgentIslandSessionActivity[]): void {
   const next = new Map<string, AgentIslandSessionActivity>();
   const actionable = new Map<string, AgentIslandSessionActivity>();
   const policies = new Map<string, TurnInboxPolicy>();
   const nextRunningActivity = new Map<string, number>();
   const restarted = new Set<string>();
-  let changed = list.length !== activityMap.size;
+  let stateChanged = list.length !== activityMap.size;
+  let changed = stateChanged;
   for (const incoming of list) {
     if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);
     const prev = activityMap.get(incoming.sessionId);
-    const chosen = prev && sameActivity(prev, incoming) ? prev : incoming;
+    const sameState = prev !== undefined && sameActivityState(prev, incoming);
+    const chosen = sameState && sameActivityProgress(prev, incoming) ? prev : incoming;
     next.set(incoming.sessionId, chosen);
-    if (chosen !== prev) changed = true;
+    if (chosen !== prev) {
+      changed = true;
+      if (!sameState || chosen.phase !== 'running') stateChanged = true;
+    }
     if (isSessionRightStatusWaitingOrError(resolveSessionRightStatus(chosen))) {
       actionable.set(chosen.sessionId, chosen);
     }
@@ -88,6 +100,7 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   if (!changed) {
     for (const id of activityMap.keys()) {
       if (!next.has(id)) {
+        stateChanged = true;
         changed = true;
         break;
       }
@@ -115,7 +128,8 @@ function applyList(list: AgentIslandSessionActivity[]): void {
     localRunningActivityAt = nextRunningActivity.size === 0 ? EMPTY_RUNNING_ACTIVITY_AT : nextRunningActivity;
     localFirstRunningActivityAt = firstRunningActivityTimes(localFirstRunningActivityAt, localRunningActivityAt, restarted);
   }
-  emit();
+  if (stateChanged) activityNotifier.now();
+  else activityNotifier.soon();
   if (runningActivityChanged) emitRunningActivity();
 }
 
@@ -235,7 +249,7 @@ export function __resetAgentIslandActivityForTests(): void {
   inboxPolicies = new Map();
   localRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
   localFirstRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
-  emit();
+  activityNotifier.now();
   emitRunningActivity();
 }
 

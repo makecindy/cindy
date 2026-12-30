@@ -100,6 +100,31 @@ describe('mobile tool projection', () => {
     expect(projectMobileToolPush('maker:event', push)).toBe(push);
   });
 
+  it('preserves strict cindy_orca call_tool inputs for create_worker, create_workers, and send_to_worker while projecting malformed payloads', () => {
+    const largeArgs = { initial_task: 'x'.repeat(20_000), message: 'x'.repeat(20_000) };
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
+        const row = tool(toolName, { name: inner, args: largeArgs });
+        expect(projectMobileToolMessage(row)).toBe(row);
+        const push = { sessionId: 's', event: { type: 'tool_use', data: row.content } };
+        expect(projectMobileToolPush('maker:event', push)).toBe(push);
+      }
+    }
+
+    for (const [toolName, input] of [
+      ['mcp__cindy_orca__call_tool', { name: ' create_worker', args: largeArgs }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: largeArgs, extra: true }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: ['x'.repeat(20_000)] }],
+      ['mcp__cindy_orca__call_tool', { name: 'list_workers', args: largeArgs }],
+      ['mcp__other__call_tool', { name: 'create_worker', args: largeArgs }],
+    ] as const) {
+      const row = tool(toolName, input);
+      expect(projectMobileToolMessage(row)).toHaveProperty('mobileToolInputProjection');
+      const push = { sessionId: 's', event: { type: 'tool_use', data: row.content } };
+      expect(projectMobileToolPush('maker:event', push)).not.toBe(push);
+    }
+  });
+
   it('bounds plain results on UTF-8 boundaries and marks shortened rows', () => {
     const text = '中文😀'.repeat(10_000);
     const result = projectMobileToolResult(text) as string;

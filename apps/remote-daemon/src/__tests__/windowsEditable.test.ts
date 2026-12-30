@@ -203,3 +203,43 @@ it('uses acknowledged pixels from the native bridge and rejects stale or replaye
     service.dispose();
   }
 });
+
+it('checks a new tap while an earlier editable query is still in flight', async () => {
+  acknowledge([], () => true);
+  const pending: Array<{ finish: (reply: string) => void }> = [];
+  native.exec.mockImplementation((_file, args, _options, done) => {
+    if (args[0] === '--editable-at') pending.push({ finish: (reply) => done(null, reply) });
+    else done(null, args[0] === '--editable-check' ? 'editable-v1' : 'ready\n');
+    return { stdin: { end: vi.fn() } };
+  });
+  const service = fixture();
+  try {
+    await service.handleRequest('phone', { op: 'capabilities' });
+    const { lease } = await service.handleRequest('phone', {
+      op: 'start', displayId: 'left', control: true, lockOnExit: false,
+    }) as RemoteDesktopLease;
+    const events = (x: number) => [true, false].map((down) => ({
+      kind: 'button', button: 0, down, x, y: 0.5,
+    }));
+    await service.handleRequest('phone', { op: 'input', lease, sequence: 1, events: events(0.4) });
+    const first = service.handleRequest('phone', { op: 'editableClick', lease, sequence: 1 });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await service.handleRequest('phone', { op: 'input', lease, sequence: 2, events: events(0.6) });
+    const second = service.handleRequest('phone', { op: 'editableClick', lease, sequence: 2 });
+    void first.catch(() => {});
+    void second.catch(() => {});
+    let secondResult: unknown;
+    void second.then((result) => { secondResult = result; });
+    await vi.waitFor(() => {
+      if (pending.length < 2 && secondResult === undefined) throw new Error('waiting');
+    });
+    if (pending.length < 2) pending[0].finish('editable');
+    expect(pending).toHaveLength(2);
+    pending[1].finish('editable');
+    pending[0].finish('editable');
+    expect(await first).toEqual({ editable: false });
+    expect(await second).toEqual({ editable: true });
+  } finally {
+    service.dispose();
+  }
+});

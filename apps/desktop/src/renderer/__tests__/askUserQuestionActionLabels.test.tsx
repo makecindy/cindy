@@ -11,7 +11,7 @@ import i18n from '@/i18n';
 import type { PendingAskUser } from '@/lib/makerChatStore';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
-import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
+import { AskUserQuestionBubble, toAskQuestionContextMessages } from '../components/chat/AskUserQuestionBubble';
 import { BotGroupPendingInteraction } from '../features/bots/BotGroupPendingInteraction';
 import { Tooltip } from '@/components/ui/tooltip';
 import '@/components/chat/TextLightbox';
@@ -64,6 +64,43 @@ function renderAskUser(
 }
 
 describe('AskUserQuestionPrompt action labels', () => {
+  it.each([false, true])('does not activate a dragged option and still accepts keyboard clicks (multi=%s)', (multiSelect) => {
+    const onAnswer = vi.fn();
+    const view = renderAskUser({
+      requestId: 'copy',
+      questions: [{ question: 'Which?', multiSelect, options: [{ label: 'Blue', description: 'Cool tone' }] }],
+    }, onAnswer);
+    const label = view.getByText('Blue');
+    const description = view.getByText('Cool tone');
+    const selection = document.getSelection()!;
+    fireEvent.mouseDown(label, { clientY: 10 });
+    selection.setBaseAndExtent(label, 0, description, 1);
+    fireEvent.mouseUp(description, { clientY: 30 });
+    fireEvent.click(description, { detail: 1, clientY: 30 });
+    expect(onAnswer).not.toHaveBeenCalled();
+    if (multiSelect) {
+      const checkbox = view.getByRole('checkbox', { name: /Blue/ }) as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+      fireEvent.mouseDown(checkbox, { clientX: 10 });
+      fireEvent.mouseUp(checkbox, { clientX: 11 });
+      fireEvent.click(checkbox, { detail: 1, clientX: 11 });
+      expect(checkbox.checked).toBe(true);
+      fireEvent.click(checkbox, { detail: 0 });
+      expect(checkbox.checked).toBe(false);
+    } else {
+      fireEvent.click(view.getByRole('button', { name: /Blue/ }), { detail: 0 });
+      expect(onAnswer).toHaveBeenCalledWith('copy', { 'Which?': 'Blue' });
+    }
+  });
+
+  it('describes the minimize action on keyboard focus', async () => {
+    const view = renderAskUser({ requestId: 'tip', questions: [{ question: 'Which?', options: [{ label: 'Blue' }] }] });
+    const minimize = view.getByRole('button', { name: 'Minimize question prompt' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(minimize);
+    expect((await view.findByRole('tooltip')).textContent).toBe(minimize.getAttribute('aria-label'));
+  });
+
   it('keeps number keys and Escape in the file preview without answering', async () => {
     _clearSmartResolveCache();
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 0));
@@ -143,7 +180,8 @@ describe('AskUserQuestionPrompt action labels', () => {
     expect(links.html).toHaveBeenCalledWith('evidence', '/repo/sidebar-layout-v1.html', expect.any(Function),
       expect.objectContaining({ workingDir: '/repo', origin: remoteHostId ? { kind: 'ssh', remoteHostId } : { kind: 'local' } }));
     fireEvent.click(view.getByRole('link', { name: 'https://example.com/view' }));
-    expect(links.url).toHaveBeenCalledWith(expect.anything(), 'evidence', 'https://example.com/view', expect.any(Function));
+    expect(links.url).toHaveBeenCalledWith(expect.anything(), 'evidence', 'https://example.com/view', expect.any(Function),
+      { sessionId: 'evidence', origin: remoteHostId ? { kind: 'ssh', remoteHostId } : { kind: 'local' } });
     expect(onAnswer).not.toHaveBeenCalled();
     expect(view.queryByRole('link', { name: 'missing.html' })).toBeNull();
     if (remoteHostId) expect(resolvePathBatch).not.toHaveBeenCalled();
@@ -690,5 +728,79 @@ describe('AskUserQuestionPrompt action labels', () => {
       q1: JSON.stringify(['Beta']),
       q2: 'final',
     });
+  });
+
+  it('filters synthetic snapshots, subagent internals, and hidden ask tool rows when building context messages', () => {
+    const context = toAskQuestionContextMessages([
+      { clientId: 'u-1', id: 'row-u-1', role: 'user', content: 'Review the banner' },
+      {
+        clientId: 'asst-1',
+        id: 'row-asst-1',
+        role: 'assistant',
+        content: 'Here is the updated banner',
+        images: [{ url: 'cindy-media://blobs/banner.png', mimeType: 'image/png', originalName: 'banner.png' }],
+      },
+      {
+        clientId: 'sub-asst',
+        id: 'row-sub-asst',
+        role: 'assistant',
+        content: 'Internal subagent trace',
+        parentToolUseId: 'agent-1',
+      },
+      {
+        clientId: 'tu-ask',
+        id: 'row-tu-ask',
+        role: 'tool_use',
+        toolName: 'AskUserQuestion',
+        toolUseId: 'tu-ask-1',
+        content: '',
+      },
+      {
+        clientId: 'ask-synthetic',
+        id: 'row-ask-synthetic',
+        role: 'ask_user',
+        content: '',
+        askUserRequestId: 'req-old',
+        syntheticPendingSnapshot: true,
+      },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] resume',
+        isSyntheticTrigger: true,
+        systemCardType: 'auto-resume',
+      },
+    ]);
+
+    expect(context).toEqual([
+      { clientId: 'u-1', id: 'row-u-1', role: 'user' },
+      {
+        clientId: 'asst-1',
+        id: 'row-asst-1',
+        role: 'assistant',
+        text: 'Here is the updated banner',
+        hasImage: true,
+        imageRefs: ['cindy-media://blobs/banner.png'],
+      },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
+      },
+    ]);
   });
 });

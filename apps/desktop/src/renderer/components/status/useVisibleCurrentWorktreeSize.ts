@@ -1,33 +1,39 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { WorktreeCurrentSize } from '../../../shared/worktreeWorkspaceClutter';
+import { withOlderHostFallback } from '@/lib/worktreeStorageReads';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 
 const CURRENT_WORKTREE_VISIBILITY_DELAY_MS = 2500;
-
-interface Size {
-  bytes: number;
-  measuredAt: number;
-}
 
 export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktreePath: string | null) {
   const visible = useWorktreeStorageVisibility();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, worktreePath]);
-  const [result, setResult] = useState<{ key: string; size: Size } | null>(null);
+  const [result, setResult] = useState<{ key: string; size: WorktreeCurrentSize } | null>(null);
 
   const [measuringKey, setMeasuringKey] = useState<string | null>(null);
 
   useEffect(() => {
     setResult(previous => previous?.key === key ? previous : null);
-    const read = window.electronAPI?.worktreeCurrentSize;
-    if (!worktreePath || !visible || !sessionId || !read) return;
+    const preferred = window.electronAPI?.worktreeCurrentSizeV2;
+    const legacy = window.electronAPI?.worktreeCurrentSize;
+    let activeRead = preferred ?? legacy;
+    if (!worktreePath || !visible || !sessionId || !activeRead) return;
     const request = { sessionId, viewId: crypto.randomUUID() };
     let pending = false;
     let active = true;
     const timer = window.setTimeout(() => {
       pending = true;
       setMeasuringKey(key);
-      void read(request).then(size => {
+      void withOlderHostFallback<WorktreeCurrentSize | null>(
+        preferred && (() => preferred(request)),
+        () => {
+          if (!active || !legacy || !isDataOwnerGenerationCurrent(owner)) return Promise.resolve(null);
+          activeRead = legacy;
+          return legacy(request);
+        },
+      ).then(size => {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
         setResult(previous => {
           if (!size) return null;
@@ -43,7 +49,7 @@ export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktree
       window.clearTimeout(timer);
       if (pending) {
         setMeasuringKey(previous => previous === key ? null : previous);
-        void read({ ...request, cancel: true }).catch(() => {});
+        void activeRead?.({ ...request, cancel: true }).catch(() => {});
       }
     };
   }, [key, owner, sessionId, visible, worktreePath]);

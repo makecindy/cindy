@@ -127,7 +127,7 @@ describe('ModelPriceOverrideDialog', () => {
       name: 'settings.providers.models.priceOverride.save',
     });
     await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
-    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('1');
+    expect(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.value).toBe('1');
 
     rerender(
       <ModelPriceOverrideDialog
@@ -140,7 +140,7 @@ describe('ModelPriceOverrideDialog', () => {
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(save.hasAttribute('disabled')).toBe(true));
-    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('');
+    expect(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.value).toBe('');
 
     fireEvent.click(save);
     expect(setModelPriceOverride).not.toHaveBeenCalled();
@@ -160,7 +160,7 @@ describe('ModelPriceOverrideDialog', () => {
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
     const controls = [screen.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' }),
-      ...Array.from(document.querySelectorAll('input[type="number"]'))];
+      ...Array.from(document.querySelectorAll('input[inputmode="decimal"]'))];
     expect(controls).toHaveLength(5);
     for (const control of controls) {
       expect(control.classList.contains('rounded-full')).toBe(true);

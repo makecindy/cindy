@@ -161,6 +161,88 @@ describe('BYOK speech discovery and projection', () => {
   });
 });
 
+describe('MiMo Token Plan ID-only speech discovery', () => {
+  const speechIds = ['mimo-v2.5-tts', 'mimo-v2.5-tts-voiceclone', 'mimo-v2.5-tts-voicedesign'];
+  const chatIds = ['mimo-v2.5', 'mimo-v2.5-pro', 'mimo-v2.6-pro', 'mimo-v2.6-flash'];
+  const similarIds = [
+    'mimo-v2.5-tts-v2',
+    'mimo-v2.5-tts-extra',
+    'mimo-v2.5-tts-voiceclone-v2',
+    'mimo-v2.5-tts-voicedesign-preview',
+  ];
+  const discovered = parseModelsListResponse({
+    data: [...speechIds, ...chatIds, ...similarIds].map(id => ({ id })),
+  }, 'https://token-plan-cn.xiaomimimo.com/v1/models')!;
+  function mimoTokenPlan(models: ProviderRuntimeModelConfig[]) {
+    return buildUserProvider({
+      id: 'mimo-token-plan',
+      name: 'MiMo Token Plan',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1',
+          wireProtocol: 'openai-chat',
+          models,
+        },
+      },
+    }, { modelRegistry: registry });
+  }
+
+  it('classifies only the three exact speech IDs when an ID-only models response first arrives', () => {
+    expect(discovered.every(model => model.discoveredMetadata?.mode === undefined)).toBe(true);
+    const p = mimoTokenPlan(mergeDiscoveredRuntimeModels([], discovered));
+    expect(p.audioModels?.map(model => model.id)).toEqual(speechIds);
+    for (const model of p.audioModels ?? []) {
+      expect(model).toMatchObject({
+        mode: 'audio_speech',
+        modalities: { input: ['text'], output: ['audio'] },
+      });
+      expect(model.nativeApi).toBeUndefined();
+    }
+    for (const id of speechIds) {
+      const model = p.models.codex!.find(row => row.id === id)!;
+      expect(model.mode, id).toBe('audio_speech');
+      expect(model.nativeApi, id).toBeUndefined();
+      expect(isAgentSelectableModel(model, { userProvider: true }), id).toBe(false);
+    }
+    for (const id of [...chatIds, ...similarIds]) {
+      const model = p.models.codex!.find(row => row.id === id)!;
+      expect(model.mode, id).toBeUndefined();
+      expect(isAgentSelectableModel(model, { userProvider: true }), id).toBe(true);
+    }
+  });
+
+  it('refreshes an existing connection in place, keeping explicit type and enabled state', () => {
+    const existing: ProviderRuntimeModelConfig[] = [
+      { id: 'mimo-v2.5', name: 'MiMo V2.5' },
+      { id: 'mimo-v2.5-pro', name: 'MiMo V2.5 Pro' },
+      { id: 'mimo-v2.5-tts', name: 'My speech', defaultEnabled: false },
+      { id: 'mimo-v2.5-tts-voiceclone', name: 'My clone', mode: 'chat', defaultEnabled: false },
+      { id: 'mimo-v2.5-tts-voicedesign', name: 'My design' },
+    ];
+    const refreshed = mergeDiscoveredRuntimeModels(existing, discovered);
+    expect(refreshed.find(model => model.id === 'mimo-v2.5-tts')).toMatchObject({ defaultEnabled: false });
+    expect(refreshed.find(model => model.id === 'mimo-v2.5-tts-voiceclone'))
+      .toMatchObject({ mode: 'chat', defaultEnabled: false });
+    const p = mimoTokenPlan(refreshed);
+    expect(p.audioModels?.map(model => model.id))
+      .toEqual(['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign']);
+    expect(p.audioModels?.find(model => model.id === 'mimo-v2.5-tts'))
+      .toMatchObject({ defaultEnabled: false });
+    expect(p.audioModels?.find(model => model.id === 'mimo-v2.5-tts-voicedesign'))
+      .toMatchObject({ defaultEnabled: true });
+    const clone = p.models.codex!.find(model => model.id === 'mimo-v2.5-tts-voiceclone')!;
+    expect(clone.mode).toBe('chat');
+    expect(clone.defaultEnabled).toBe(false);
+    expect(isAgentSelectableModel(clone, { userProvider: true })).toBe(true);
+    expect(p.models.codex!.find(model => model.id === 'mimo-v2.5-tts')!.defaultEnabled).toBe(false);
+    for (const id of [...chatIds, ...similarIds]) {
+      const model = p.models.codex!.find(row => row.id === id)!;
+      expect(model.mode, id).toBeUndefined();
+      expect(isAgentSelectableModel(model, { userProvider: true }), id).toBe(true);
+    }
+  });
+});
+
 describe('ElevenLabs speech capability discovery', () => {
   const modelId = 'eleven_multilingual_v2';
   const response = (fields: Record<string, unknown> = {}) => [{ model_id: modelId, name: 'Eleven Multilingual v2', ...fields }];

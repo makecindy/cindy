@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -25,8 +25,10 @@ import { i18n } from '@/i18n';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import {
   buildMessageToolResultPairing,
+  isToolResultOfAnotherTool,
   messageNormalizeKey,
   parseMessageToolUse,
+  readExplicitToolResultIsError,
   shouldHideToolResult,
   sortMessagesByCreatedAt,
   type MessageNormalizeToolUse,
@@ -129,6 +131,7 @@ export interface NormalizedRemoteMessage {
   agentReferences?: AgentInputReference[];
   replyQuote?: ChatReplyQuote;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   voiceCall?: VoiceCallRecord;
   authorization?: Record<string, unknown>;
   systemCardData?: MobileSystemCardData;
@@ -180,6 +183,7 @@ export interface NormalizedRemoteMessage {
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
   isSyntheticTrigger?: boolean;
+  hasOpenQuestion?: boolean;
 }
 
 export interface NormalizedSessionOrigin {
@@ -225,6 +229,7 @@ export interface NormalizedToolMedia {
   cacheKey?: string;
   previewable: boolean;
   actions?: NormalizedToolMediaActions;
+  cardId?: string;
 }
 
 export interface NormalizedToolMediaActionButton {
@@ -328,7 +333,7 @@ export function normalizeRemoteMessages(
     keepRawResults: true,
   });
 
-  const repeatedReceipts = repeatedToolReceipts(ordered);
+  const repeatedReceipts = repeatedToolReceipts(ordered, toolResultPairing.toolNameByUseId);
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
@@ -406,6 +411,7 @@ export function normalizeRemoteMessages(
       }
       const receipt = dispatchTool ? undefined : repeatedReceipts.get(message);
       const secondaryBody = receipt ? receipt.body : toolResultContentFor(message, tool, toolResultPairing);
+      const toolResultIsError = receipt ? receipt.isError : toolResultPairing.resultIsErrorFor(message, tool);
       const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
@@ -415,6 +421,7 @@ export function normalizeRemoteMessages(
         label: tool.toolName || 'tool_use',
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
         media: projection.media,
         files: projection.files,
@@ -434,6 +441,10 @@ export function normalizeRemoteMessages(
     if (message.role === 'ask_user') {
       const ask = normalizeAskUser(message, options.pendingQuestionIds, relocatedAskCreatedAt.get(message));
       if (ask) result.push(ask);
+      else if (readRecord(message.content)?.status === 'pending') {
+        const asked = result.findLast(row => row.kind === 'user');
+        if (asked) asked.hasOpenQuestion = true;
+      }
       continue;
     }
 
@@ -459,7 +470,7 @@ export function normalizeRemoteMessages(
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
       const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
+        (!actionRequired && errorReason !== ACP_POLICY_REFUSAL_REASON ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
@@ -838,10 +849,14 @@ interface ReusedToolPresentation {
   settled: boolean;
   exact: boolean;
   body?: string;
+  isError?: boolean;
   at?: string;
 }
 
-function repeatedToolReceipts(rows: readonly RemoteMessage[]): Map<RemoteMessage, ReusedToolPresentation> {
+function repeatedToolReceipts(
+  rows: readonly RemoteMessage[],
+  toolNameByUseId: ReadonlyMap<string, string>,
+): Map<RemoteMessage, ReusedToolPresentation> {
   const uses = new Set<string>();
   const orphanBoundary = new Map<string, number>();
   const repeated = new Set<string>();
@@ -886,17 +901,27 @@ function repeatedToolReceipts(rows: readonly RemoteMessage[]): Map<RemoteMessage
       if (next?.role === 'tool_result' && next.sessionId === row.sessionId
         && parent(next) === parent(row) && idFor(next) !== id) {
         const text = toolResultContentToPreview(next.content);
+        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: idFor(next), content: text }, toolNameByUseId)) continue;
         view.settled = true;
-        if (!shouldHideToolResult(name, text)) view.body = text;
+        if (!shouldHideToolResult(name, text)) {
+          view.body = text;
+          view.isError = readExplicitToolResultIsError(next.agentMeta);
+        }
       }
     } else if (previous) {
       const view = previous.view;
-      if (!view.exact) delete view.body;
+      if (!view.exact) {
+        delete view.body;
+        delete view.isError;
+      }
       view.exact = true;
       view.settled = true;
       if (row.createdAt) view.at = row.createdAt;
       const text = toolResultContentToPreview(row.content);
-      if (!shouldHideToolResult(previous.name, text)) view.body = text;
+      if (!shouldHideToolResult(previous.name, text)) {
+        view.body = text;
+        view.isError = readExplicitToolResultIsError(row.agentMeta);
+      }
     }
   }
   return receipts;
@@ -1133,6 +1158,12 @@ function normalizeAskUser(
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,
   };
+}
+
+export function restoredAskUserCard(message: RemoteMessage): NonNullable<NormalizedRemoteMessage['askUserCard']> | null {
+  const content = readRecord(message.content);
+  if (message.role !== 'ask_user' || !content || content.status === 'answered') return null;
+  return normalizeAskUser({ ...message, content: { ...content, status: 'cancelled' } })?.askUserCard ?? null;
 }
 
 function normalizePlanReview(message: RemoteMessage): NormalizedRemoteMessage {

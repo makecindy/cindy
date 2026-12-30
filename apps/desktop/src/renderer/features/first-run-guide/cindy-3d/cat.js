@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { place } from './shapes.js';
+import { markSharedSceneResources } from './resources.js';
 
 function pivot(parent, pieces, ...origin) {
   const joint = place(parent, new THREE.Group(), ...origin);
@@ -77,12 +78,28 @@ function blueRim(piece, intensity) {
   };
 }
 
-let model;
 const modelUrl = new URL('./assets/kitten.glb', import.meta.url).href;
 
-export async function makeCat(parent, pose) {
-  model ??= new GLTFLoader().loadAsync(modelUrl);
-  const scene = (await model).scene.clone();
+export function createCatModelLoader(load = () => new GLTFLoader().loadAsync(modelUrl)) {
+  let model;
+  return () => {
+    model ??= load()
+      .then((loaded) => {
+        markSharedSceneResources(loaded.scene);
+        return loaded;
+      })
+      .catch((error) => {
+        model = undefined;
+        throw error;
+      });
+    return model;
+  };
+}
+
+export const loadCatModel = createCatModelLoader();
+
+export function makeCat(parent, pose, model) {
+  const scene = model.scene.clone();
   const face = scene.getObjectByName('Head');
   const body = scene.getObjectByName('Body');
   const threads = scene.getObjectByName('Whiskers');

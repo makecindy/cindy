@@ -6,7 +6,7 @@ import { runRecoveryArchiveTask } from './recoveryArchiveWorkerClient';
 import type { FileEvidence, WorktreeRecoveryArchive } from './recoveryArchiveIO';
 
 export type { WorktreeRecoveryArchive } from './recoveryArchiveIO';
-export { sameWorktreeFiles } from './recoveryArchiveIO';
+export { sameRestoredWorktreeFiles, sameWorktreeFiles } from './recoveryArchiveIO';
 
 export function inventoryWorktree(root: string): Promise<Record<string, FileEvidence>> {
   return runRecoveryArchiveTask({ operation: 'inventory', root });

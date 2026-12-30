@@ -4,7 +4,7 @@ import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isMo
 import { remoteProviderDisableKey, isProviderDisabled, type ModelDisableOverrides } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
-import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
+import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow.js';
 
 import type { ProviderMetadataReadOptions } from '../../device-link/providerMetadataContinuity.js';
 
@@ -110,14 +110,26 @@ export async function readDeviceProviderViews(
 }
 
 export function resolveDeviceHandoffWindow(
-  catalog: DeviceProviderCatalogRead, deviceId: string, agentKind: AgentKind, model: string, providerId: string | null,
+  catalog: DeviceProviderCatalogRead,
+  deviceId: string,
+  agentKind: AgentKind,
+  model: string,
+  providerId: string | null,
+  workingBudget?: number | null,
 ): number | null {
   if (catalog.stale) return null;
   const providers = catalog.views;
   const selected = providerId ?? effectiveSourceIdForModel(providers, null, model, agentKind);
   const provider = providers.find(view => view.id === selected);
   if (!provider || (isProviderShareAgentDeviceId(deviceId) && readProviderShareGroupSize(provider) !== null)) return null;
-  return resolveVerifiedContextWindow({ providers }, agentKind, provider.id, model);
+  return resolveRemoteContextWindow({
+    catalog: { providers },
+    agent: agentKind,
+    providerId: provider.id,
+    modelId: model,
+    workingBudget,
+    isProviderShare: isProviderShareAgentDeviceId(deviceId),
+  });
 }
 
 interface RemoteProviderRoute {
@@ -138,6 +150,8 @@ export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: 
   return {
     provider, model,
     verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
+    resolveHandoffWindow: (workingBudget?: number | null) =>
+      resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, provider.id, workingBudget),
   };
 }
 

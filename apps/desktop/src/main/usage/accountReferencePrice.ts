@@ -241,6 +241,7 @@ function subscriptionPlanBaseModelPriceQuote(
     plan = resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog());
     if (plan === undefined) return undefined;
   }
+  const stripped = modelId.replace(/\[1m\]$/, '');
   let baseModelId: string | undefined;
   const matched = plan?.preset
     ? findModelRegistryRoute(registry, plan.preset.id, modelId, undefined)
@@ -248,10 +249,16 @@ function subscriptionPlanBaseModelPriceQuote(
   if (matched) {
     baseModelId = matched.entry.modelRef;
   } else {
-    const stripped = modelId.replace(/\[1m\]$/, '');
     baseModelId = findCaseInsensitiveBaseModel(registry, stripped)?.id;
   }
-  if (!baseModelId) return undefined;
+  if (!baseModelId) {
+    const apiId = plan?.preset.id === 'zhipu-coding-plan-cn'
+      ? 'zhipu-glm-cn'
+      : plan?.preset.id === 'zai-coding-plan-global' ? 'zhipu-glm-global' : undefined;
+    if (!apiId) return undefined;
+    const quote = providerReferencePriceQuote(apiId, stripped, registry, { agent, at });
+    return quote ? { ...quote, providerId: provider.id, modelId, source: 'subscription-reference' } : undefined;
+  }
   const baseModel = findBaseModel(registry, baseModelId);
   const hasGroup = (groupId: string) =>
     baseModel?.referencePriceGroups?.some((group) => group.id === groupId) ?? false;

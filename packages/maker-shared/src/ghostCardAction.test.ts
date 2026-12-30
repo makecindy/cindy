@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createTaskShortcutPeerCooldown,
+  ghostCardActionRestoresWorkspace,
   GHOST_CARD_PENDING_LEGACY_MS,
   isTaskShortcutUnavailableError,
   parseGhostCardPendingView,
@@ -26,6 +27,14 @@ describe('ghostCardAction client helpers', () => {
       '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing &amp; following…">Create PR</button>';
     expect(readGhostCardPendingLabel(html, 'pr:publish')).toBe('Publishing & following…');
     expect(readGhostCardPendingLabel(html, 'pr:draft')).toBeUndefined();
+  });
+
+  it('asks for the task workspace only for the clicked button that declares it', () => {
+    const html = '<button data-ghost-action="play" data-ghost-restore-workspace="">Play</button>' +
+      '<button data-ghost-action="stop">Stop</button>' +
+      '<div data-ghost-action="row" data-ghost-restore-workspace="">Row</div>';
+    expect(['play', 'stop', 'row', 'missing', 'bad id"'].map(id => ghostCardActionRestoresWorkspace(html, id)))
+      .toEqual([true, false, false, false, false]);
   });
 
   it('keeps the optimistic lock until the host reports the click, the card changes, or the legacy window ends', () => {

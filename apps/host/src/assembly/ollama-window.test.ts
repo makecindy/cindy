@@ -1,3 +1,4 @@
+import '../loaders/test-home.mjs';
 import { ServerResponse, IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import assert from 'node:assert/strict';

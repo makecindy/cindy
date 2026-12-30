@@ -1,3 +1,4 @@
+import { AppWallpaper } from './AppWallpaper';
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { JumpToBottomButton, IconAction, PillAction } from './Controls';
@@ -71,6 +72,11 @@ export struct RoomConversation {
   @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
   private rowsChanged(): void {
     this.history.replace(this.rows);
+    const focus = this.workspace?.takeRoomFocus(this.buddy.key, this.root?.id || '');
+    if (focus) {
+      this.historyPosition.following = false;
+      setTimeout(() => { if (this.active) this.locate(focus); }, 16);
+    }
     const last = this.rows[this.rows.length - 1];
     if (last?.id !== this.lastMessage?.id) {
       this.historyPosition.observeTail(this.lastMessage, this.rows, true);
@@ -447,7 +453,17 @@ export struct RoomConversation {
       }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(22)
     }.enabled(!this.busy).padding({ left: 12, right: 12, bottom: 8 }).width('100%')
   }
+  @State private moving: boolean = false;
+
   build() {
+    Stack() {
+      AppWallpaper({ moving: this.moving })
+      this.conversation()
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  conversation() {
     Column({ space: 4 }) {
       if (!this.buddy.group) {
         Row({ space: 6 }) {
@@ -476,6 +492,7 @@ export struct RoomConversation {
             this.historyPosition.resize(this.scroll, this.rows.length, Number(area.height), true);
           })
           .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource) => { this.historyPosition.beforeScroll(source); })
+          .onScrollStart(() => { this.moving = true; }).onScrollStop(() => { this.moving = false; })
           .onDidScroll((delta: number) => { this.historyPosition.measure(this.scroll, this.rows.length, delta, true); })
           .onReachEnd(() => { this.historyPosition.pin(); })
         if (this.buddy.group) {
@@ -499,7 +516,7 @@ export struct RoomConversation {
       if (this.error) { Text(this.error).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8) }
       if (this.buddy.group && this.profile?.writable) { this.composer() }
       else { Text(this.buddy.group ? $r('app.string.group_readonly') : $r('app.string.companion_readonly')).id('companion-readonly').fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).padding(12) }
-    }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    }.width('100%').height('100%')
       .bindSheet(this.pickingHost, this.hostSheet(), { height: SheetSize.MEDIUM, showClose: true, onDisappear: () => { this.pickingHost = false; } })
   }
 }

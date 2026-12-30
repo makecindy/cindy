@@ -49,6 +49,7 @@ async function setup(read: ReturnType<typeof vi.fn>, props: ChipProps = {}) {
     resources: { en: { translation: {
       'todaySpend.claude.windowSegment': '{{label}} {{remaining}}',
       'quotaCard.usageTitle': 'Usage',
+      'providerShare.insights.updated': 'Updated {{time}}',
     } } },
   });
   vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: read }, deviceLink: { invoke: read } });
@@ -144,7 +145,44 @@ describe('PluginEngineUsageChip running Antigravity quota checks', () => {
     expect(read).toHaveBeenCalledTimes(2);
     await tick(1_100);
     expect(read).toHaveBeenCalledTimes(3);
+    expect(chipText()).toContain('Gemini 73%');
+    expect(chipText()).toContain('Updated ');
+  });
+
+  it('shows the last successful update time while periodic reads fail, then clears it on recovery', async () => {
+    const firstUpdatedAt = Date.now();
+    const formatUpdatedAt = (value: number) => new Intl.DateTimeFormat('en', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(value);
+    const read = vi.fn()
+      .mockResolvedValueOnce({
+        updatedAt: firstUpdatedAt,
+        windows: [{ label: 'Gemini', remainingPercent: 73 }],
+      })
+      .mockRejectedValueOnce(new Error('synthetic'))
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => reading(61))
+      .mockResolvedValue(reading(48));
+    await setup(read);
     expect(chipText()).toBe('Gemini 73%');
+    expect(chipText()).not.toContain('Updated');
+
+    await tick(60_100);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(chipText()).toContain('Gemini 73%');
+    expect(chipText()).toContain(`Updated ${formatUpdatedAt(firstUpdatedAt)}`);
+
+    await tick(60_100);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(chipText()).toContain('Gemini 73%');
+    expect(chipText()).toContain(`Updated ${formatUpdatedAt(firstUpdatedAt)}`);
+    expect(chipText()).not.toContain(formatUpdatedAt(firstUpdatedAt + 120_000));
+
+    await tick(60_100);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(chipText()).toBe('Gemini 61%');
+    expect(chipText()).not.toContain('Updated');
   });
 
   it.each<[string, ChipProps]>([

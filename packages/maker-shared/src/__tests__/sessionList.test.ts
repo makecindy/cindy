@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
+  applyAutoRunTimings,
   compareSessionListStrings,
   buildRemoteSessionListContext,
   buildRemoteSessionCardPreview,
@@ -11,7 +12,9 @@ import {
   deviceSessionEmptyState,
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  inboxAutoRuns,
   isAutomationHiddenSidebarSession,
+  isGroupChatSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1367,4 +1370,56 @@ describe('isAutomationHiddenSidebarSession', () => {
     expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
     expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
   });
+});
+
+describe('isGroupChatSidebarSession', () => {
+  it.each([
+    ['group bot lane', { source: 'bot', companion: { id: 'b1', role: 'group' } }, true],
+    ['task created by group bot with groupName', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'lane-1', botId: 'b1', groupName: 'Product' },
+    }, true],
+    ['task created by group Cindy with groupId', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'assistant-1', groupId: 'group-1' },
+    }, true],
+    ['task created by private buddy without group', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    }, false],
+    ['task created by ordinary task', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'task-1' },
+    }, false],
+    ['companion IM channel', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'feishu' } }, false],
+    ['companion routine', { source: 'bot', companion: { id: 'b1', role: 'routine' } }, false],
+    ['ordinary desktop task', { source: 'desktop' }, false],
+  ] as const)('classifies %s', (_label, input, expected) => {
+    expect(isGroupChatSidebarSession(input)).toBe(expected);
+  });
+});
+
+it('lists the timed automations bound to a task and drops them while a failure is unresolved', () => {
+  const bound = [
+    schedule('soon', { targetSessionId: 's1', nextFireAt: 5_000 }),
+    schedule('unknown', { targetSessionId: 's1' }),
+    schedule('manual', { targetSessionId: 's1', manual: true, nextFireAt: 1_000 }),
+    schedule('paused', { targetSessionId: 's1', status: 'paused', nextFireAt: 1_000 }),
+    schedule('elsewhere', { targetSessionId: 's2', nextFireAt: 1_000 }),
+  ].map(row => ({ ...row, nextFireAt: row.id === 'unknown' ? undefined : row.nextFireAt }));
+  const info = buildSessionScheduleIndex(bound, new Map()).get('s1');
+  expect(info?.autoRuns).toEqual([{ scheduleId: 'soon', nextFireAt: 5_000 }, { scheduleId: 'unknown' }]);
+  expect(inboxAutoRuns(info)).toBe(info?.autoRuns);
+  expect(inboxAutoRuns({ ...info, hasUnreadFailedRun: true })).toBeUndefined();
+  expect(inboxAutoRuns({ ...info, latestFailedRun: { runId: 'r', firedAt: 1 } })).toBeUndefined();
+  expect(inboxAutoRuns(null)).toBeUndefined();
+
+  const headless = buildSessionScheduleIndex(bound, new Map([
+    ['soon', [run('lost', 'soon', { sessionId: undefined, status: 'failed' })]],
+  ])).get('s1');
+  expect(headless?.autoRuns).toEqual([{ scheduleId: 'unknown' }]);
+
+  const later = applyAutoRunTimings(info?.autoRuns, new Map([['soon', { nextFireAt: 9_000 }], ['other', { nextFireAt: 1 }]]));
+  expect(later).toEqual([{ scheduleId: 'soon', nextFireAt: 9_000 }, { scheduleId: 'unknown' }]);
+  expect(applyAutoRunTimings(later, new Map([['soon', { nextFireAt: 7_000 }]]))).toBe(later);
 });

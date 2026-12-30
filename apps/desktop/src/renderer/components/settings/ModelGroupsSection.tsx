@@ -15,6 +15,7 @@ import { Select } from '@/components/ui/select';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
 import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
+  SETTINGS_HINT,
   SettingsBlock,
   SettingsCard,
   SettingsPageHeader,
@@ -35,6 +36,8 @@ import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategy
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
+import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -390,7 +393,8 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       return true;
     } catch (error) {
       log.warn('save failed', error);
-      toast.error(t('modelGroups.settings.saveFailed'));
+      toast.error(!target && extractIpcError(error)?.code === 'REVISION_CONFLICT'
+        ? t('modelGroups.settings.saveConflict') : t('modelGroups.settings.saveFailed'));
       return false;
     }
   }, [target, t]);
@@ -480,6 +484,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
           const common = {
             id: current.id,
             name: current.name,
+            ...(current.note ? { note: current.note } : {}),
             strategy: current.strategy,
             ...(current.autoSwitch === false ? { autoSwitch: false as const } : {}),
             ...(current.reservePercent !== undefined ? { reservePercent: current.reservePercent } : {}),
@@ -615,7 +620,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       const names = namesOf(candidate);
       const merged = mergedOf(candidate);
       if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
-      return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
+      return [names.modelName, names.sourceLabel, names.harnessName ?? modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
     const alignmentSourceLabel = (candidate: ModelGroupCandidate) => {
       const merged = mergedOf(candidate);
@@ -670,9 +675,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
         const candidates = previous
           ? current.candidates.map((item) => {
               if (item !== previous) return item;
+              const ownerOf = (candidate: ModelGroupCandidate) =>
+                (!candidate.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(candidate.providerId) : null) ?? candidate.providerId;
               const sameTierOwner = selected.merged || item.merged
                 ? !!selected.merged && !!item.merged && selected.merged.id === item.merged.id
-                : selected.providerId === item.providerId
+                : ownerOf(selected) === ownerOf(item)
                   && (selected.agentDeviceId ?? undefined) === (item.agentDeviceId ?? undefined)
                   && (selected.accountId ?? undefined) === (item.accountId ?? undefined);
               return {
@@ -861,7 +868,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   onMove={move}
                   renderRow={(candidate, index, handle) => {
                   const names = namesOf(candidate);
-                  const harness = modelGroupHarnessLabel(candidate.agentKind);
+                  const harness = names.harnessName ?? modelGroupHarnessLabel(candidate.agentKind);
                   const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
                   const merged = mergedOf(candidate);
@@ -891,10 +898,10 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                             <span className="w-5 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
                           </span>
                           <SettingsRowIcon>
-                            {displayMember.agentKind === 'acp' ? (
+                            {displayMember.agentKind === 'acp' && !displayNames.provider ? (
                               <PluginEngineIcon iconDataUrl={displayNames.pluginEngine?.iconDataUrl} size={16} />
                             ) : (
-                              <ProviderMark providerId={displayMember.providerId} name={displayNames.provider?.name} routing={displayNames.provider?.routing} logoKind={displayNames.provider?.logoKind} customIcon={displayNames.provider?.customIcon}
+                              <ProviderMark providerId={displayNames.provider?.id ?? displayMember.providerId} name={displayNames.provider?.name} routing={displayNames.provider?.routing} logoKind={displayNames.provider?.logoKind} customIcon={displayNames.provider?.customIcon}
                                 colorClass="text-[var(--text-primary)]" withMargin={false} />
                             )}
                           </SettingsRowIcon>
@@ -925,7 +932,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <>
-                        {sourceRowHint(<><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
+                        {sourceRowHint(<><ProviderLink source={names.provider ? { ...candidate, providerId: names.provider.id } : candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
                         {quota && <> · <SourceCreditsControl status={{ ...quota, usingCredits: quota.usingCredits && !reason && !candidate.off }} checked={candidate.allowCredits === true}
                           onChange={(checked) => void patchCandidate(key, (item) => ({
                             ...item, allowCredits: checked ? true : undefined,
@@ -964,7 +971,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           {route.strategy === 'weighted' && (
                             <span className="flex items-center">
                               <WeightInput
-                                key={`${key}:${modelGroupWeight(candidate.weight)}`}
+                                key={JSON.stringify([route.id, key])}
                                 value={modelGroupWeight(candidate.weight)}
                                 label={t('modelGroups.settings.weightAria', { name: label })}
                                 onCommit={(weight) => patchCandidate(key, (item) => {
@@ -1071,7 +1078,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       <SettingsSection
         title={t('modelGroups.routes')}
         titleId={modelGroupsSettings.routes.targetId}
-        description={t('modelGroups.routesDescription')}
         caption={t('modelGroups.settings.scopeNote')}
         action={!privacy && (
           <Button variant="secondary" size="md" onClick={() => void addRoute()} disabled={!loaded || userRoutes.length >= MODEL_GROUP_LIMITS.routes}
@@ -1081,6 +1087,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
           </Button>
         )}
       >
+        <p className={SETTINGS_HINT}>{t('modelGroups.routesDescription')}</p>
         <div className="flex flex-col gap-4">
           {userRoutes.length > 0 && (
             <div role="group" aria-label={t('modelGroups.kinds.byModel')} data-model-group-kind="model" className="flex flex-col gap-1.5">

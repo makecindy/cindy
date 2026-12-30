@@ -9,7 +9,7 @@ function createTrace(deviceId: string, sessionId: string, start: number) {
   let visible = false;
   let receipt: object | undefined;
   const times: Partial<Record<'linkOpenAtMs' | 'linkReadyAtMs' | 'cacheAtMs', number>> = {};
-  type ReadTimes = Partial<Record<'requestAtMs' | 'queuedAtMs' | 'dispatchAtMs' | 'responseAtMs' | 'snapshotAtMs', number>>;
+  type ReadTimes = Partial<Record<'requestAtMs' | 'queuedAtMs' | 'dispatchAtMs' | 'responseAtMs' | 'snapshotAtMs' | 'replyOpeningAtMs', number>> & { measuredWithoutToken?: true };
   let pending: ReadTimes | undefined;
   let published: ReadTimes | undefined;
   function record(stage: 'tap' | 'visible' | 'latest' | 'left') {
@@ -44,13 +44,17 @@ function createTrace(deviceId: string, sessionId: string, start: number) {
       published = { ...pending, snapshotAtMs: now() };
       pending = undefined;
     },
-    shown(rendered?: object) {
+    replyOpeningShown(rendered?: object) {
+      if (current === trace && published && receipt === rendered) published.replyOpeningAtMs ??= now();
+    },
+    shown(rendered?: object, measuredWithoutToken = false) {
       if (current !== trace) return;
       if (!visible) {
         visible = true;
         record('visible');
       }
       if (receipt && receipt === rendered) {
+        if (published && measuredWithoutToken) published.measuredWithoutToken = true;
         record('latest');
         current = undefined;
       }
@@ -71,22 +75,39 @@ export function sessionOpenFor(deviceId?: string | null, sessionId?: string | nu
 export function observeSessionTail(
   deviceId: string | undefined, sessionId: string | undefined,
   key: string | undefined, receipt: object | undefined,
-  visibility: { subscribe(key: string, listener: () => void): () => void; isOnScreen(key: string): boolean },
+  visibility: {
+    subscribe(key: string, listener: () => void): () => void;
+    isOnScreen(key: string): boolean;
+    onViewportChange?(listener: () => void): () => void;
+  },
+  rows?: { openingKey?: string; measure(key: string): boolean | undefined },
 ) {
   const trace = sessionOpenFor(deviceId, sessionId);
   if (!trace || !key) return;
   let frame: number | undefined;
+  let opening = rows?.openingKey;
   const check = () => {
-    if (current !== trace || frame !== undefined || !visibility.isOnScreen(key)) return;
+    if (current !== trace || frame !== undefined || (!rows && !visibility.isOnScreen(key))) return;
     frame = requestAnimationFrame(() => {
       frame = undefined;
-      if (visibility.isOnScreen(key)) trace.shown(receipt);
+      if (current !== trace) return;
+      if (opening && (rows?.measure(opening) ?? visibility.isOnScreen(opening))) {
+        trace.replyOpeningShown(receipt);
+        opening = undefined;
+      }
+      const listed = visibility.isOnScreen(key);
+      const measured = rows?.measure(key);
+      if (measured ?? listed) trace.shown(receipt, measured === true && !listed);
     });
   };
   const unsubscribe = visibility.subscribe(key, check);
+  const stopOpening = opening ? visibility.subscribe(opening, check) : undefined;
+  const stopViewport = rows && visibility.onViewportChange?.(check);
   check();
   return () => {
     unsubscribe();
+    stopOpening?.();
+    stopViewport?.();
     if (frame !== undefined) cancelAnimationFrame(frame);
   };
 }

@@ -7,9 +7,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useHostManagedSession } from '@/session/hostManagedSession';
 import type { RemoteResource } from '@cindy/device-link';
+import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 const h = vi.hoisted(() => ({
   desktopTopics: [] as string[],
+  topicState: {} as Record<string, Record<string, unknown>>,
   sheetClosed: undefined as (() => void) | undefined,
   glance: {} as any, profile: {} as any, push: vi.fn(), dismiss: vi.fn(), returnHome: vi.fn(), screenOptions: [] as Array<Record<string, unknown>>,
   auth: { accountGeneration: 1, user: null },
@@ -29,7 +31,7 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 72, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => createElement('span', { 'data-testid': testID }, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online }: { online: boolean }) =>
   createElement('div', { 'data-testid': 'companion.avatar', 'data-online': String(online) }) }));
 vi.mock('@/theme', async () => {
@@ -37,12 +39,14 @@ vi.mock('@/theme', async () => {
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
 });
 vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null, MessagesSquare: () => null }));
+vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
+vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: ({ iso }: { iso: string }) => createElement('time', null, iso) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[], options?: { refreshKey?: number }) => {
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[], options?: { refreshKey?: number | string }) => {
   const topic = (id: string, rootSessionId: string) => ({ id, role: 'thread', status: 'active',
-    threadRoot: { rootSessionId, rootClientId: 'same-message' } });
+    threadRoot: { rootSessionId, rootClientId: 'same-message' }, ...h.topicState[id] });
   const sessions = useMemo(() => args[0] === 'bot' ? [topic('trip', 'previous'), topic('current', 's1'), ...h.desktopTopics.map(id => topic(id, 's1')),
     { ...topic('archived', 'previous'), status: 'archived' }] : [topic('unrelated', 's1')], [_device, args[0], options?.refreshKey]);
   return { online: true, value: channel === 'local-db:bots:get'
@@ -54,6 +58,7 @@ vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visibl
   h.sheetClosed = onClosed;
   return visible ? children : null;
 } }));
+vi.mock('@/session/TopicRenameMenu', () => ({ TopicRenameMenu: ({ session, children }: any) => children({ title: session?.title?.trim() }) }));
 vi.mock('@/session/CompanionGlanceSheet', () => ({ CompanionGlanceSheet: (props: unknown) => { h.glance = props; return null; } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: h.push }), Stack: {
   Screen: ({ options }: any) => { h.screenOptions.push(options); return typeof options.headerTitle === 'function'
@@ -68,12 +73,13 @@ vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () =>
 vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => h.cloud }));
 vi.mock('@/session/CloudHomeSwitchSheet', () => ({ CloudHomeSwitchSheet: (props: unknown) => { h.homeSheet = props; return null; } }));
 import { CompanionHeader } from '@/session/CompanionHeader';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root; let host: HTMLDivElement;
 const resource = { ref: { kind: 'bot', collectionId: 'bots', id: 'bot' }, display: { title: 'Cindy' } } as RemoteResource;
 const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
 beforeEach(() => {
-  h.desktopTopics = [];
+  h.desktopTopics = []; h.topicState = {};
   h.barEdge = 'none'; vi.clearAllMocks(); h.auth.accountGeneration = 1; h.profile = {}; h.glance = {}; h.screenOptions = [];
   h.cloud = { supported: false, actors: [] }; h.homeSheet = {};
   host = document.createElement('div'); root = createRoot(host);
@@ -106,6 +112,52 @@ it('refreshes topic membership when reopening the index in the same focused chat
   h.desktopTopics.push('created-on-desktop');
   await act(async () => button('companion.threadsButton').click());
   expect([...host.querySelectorAll('button')].map(row => row.textContent)).toContain('created-on-desktop');
+});
+
+const topicHeader = (display: Record<string, unknown> = {}) => act(async () => root.render(<CompanionHeader topicsEnabled sessionId="s1"
+  resource={{ ...resource, display: { ...resource.display, ...display } }} deviceId="pc" deviceName="PC" online onBack={() => {}} onSearch={() => {}} />));
+const badge = () => host.querySelector('[data-testid="companion.threadsUnread"]')?.textContent;
+const topicRows = () => [...host.querySelectorAll('[data-testid^="companion.topic."]')].map(row => row.getAttribute('data-testid')!.slice('companion.topic.'.length));
+
+it('keeps today’s topic button and rows while the computer sends no topic state', async () => {
+  await topicHeader();
+  expect(badge()).toBeUndefined();
+  await act(async () => button('companion.threadsButton').click());
+  expect(topicRows()).toEqual(['trip', 'current']);
+  expect(button('companion.topic.trip').textContent).toBe('trip');
+});
+
+it.each([[2, 1, '3'], [0, 0, undefined], [100, 33, '99+'], [-1, 2, '2']])('shows the topic list’s own unread total on the button (%s + %s)', async (trip, current, shown) => {
+  h.topicState = { trip: { unreadCount: trip }, current: { unreadCount: current }, archived: { unreadCount: 5 } };
+  await topicHeader();
+  expect(badge()).toBe(shown);
+});
+
+it('puts unread topics first, then the latest, with count and last sentence', async () => {
+  h.desktopTopics.push('newest');
+  h.topicState = {
+    trip: { unreadCount: 0, lastMessagePreview: 'Booked', lastMessageAt: Date.parse('2026-01-02T00:00:00Z') },
+    current: { unreadCount: 120, lastMessagePreview: '**Draft** two', lastMessageAt: Date.parse('2026-01-01T00:00:00Z') },
+    newest: { unreadCount: 0, lastMessagePreview: null, lastMessageAt: Date.parse('2026-01-03T00:00:00Z') },
+  };
+  await topicHeader();
+  await act(async () => button('companion.threadsButton').click());
+  expect(topicRows()).toEqual(['current', 'newest', 'trip']);
+  expect(button('companion.topic.current').textContent).toContain('99+');
+  expect(button('companion.topic.current').textContent).toContain('Draft two');
+  expect(button('companion.topic.trip').textContent).toContain('Booked');
+  expect(button('companion.topic.trip').querySelector('[data-testid="companion.topicUnread"]')).toBeNull();
+});
+
+it('updates the open topic list and button when the teammate changes', async () => {
+  h.topicState = { trip: { unreadCount: 0, lastMessageAt: 1 }, current: { unreadCount: 0, lastMessageAt: 2 } };
+  await topicHeader({ topicUnreadCount: 0, topicTimestamp: 2 });
+  await act(async () => button('companion.threadsButton').click());
+  expect(topicRows()).toEqual(['current', 'trip']);
+  h.topicState = { trip: { unreadCount: 1, lastMessageAt: 3 }, current: { unreadCount: 0, lastMessageAt: 2 } };
+  await topicHeader({ topicUnreadCount: 1, topicTimestamp: 3 });
+  expect(topicRows()).toEqual(['trip', 'current']);
+  expect(badge()).toBe('1');
 });
 
 it.each(['resume', 'device', 'companion', 'account'])('selects a historical topic across main chats and fences dismissal (%s)', async change => {
@@ -217,25 +269,45 @@ const compiled = ts.transpileModule(`${moduleConstant('COMPANION_NATIVE_HEADER_O
 function PageHost({ bindings }) {
   const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, deferredGoBackToHome, companionWorkingLabel, sidebarToggle } = bindings;
   const companionThreadOptions = { enabled: true };
-  const currentSession = null;
+  const currentSession = bindings.currentSession ?? null;
+  const t = (key) => key, companionPortrait = () => null, companionName = 'Cindy';
   const isSideChatSheet = false;
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
   const companionSettingsRequest = bindings.companionSettingsRequest;
-  const deviceName = 'PC', remoteUnavailableReason = null, companionOnline = true, companionAvatarOnline = true, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
+  const deviceName = 'PC', setCompanionTopicsCovering = undefined, remoteUnavailableReason = null, companionOnline = true, companionAvatarOnline = true, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
   ${statements.slice(stateStart, stateEnd).map(n => n.getText(source)).join('\n')}
   ${statements[declaration('companionHeaderShown')].getText(source)}
   ${relevantJsx(header)}
   return <div data-testid="page-route">{headerNode}</div>;
 }`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
 function StackScreen({ options }: { options: Record<string, unknown> }) { h.screenOptions.push(options); return null; }
-const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'CompanionHeader', 'StackScreen',
-  `${compiled}; return PageHost;`)({ createElement, Fragment }, useState, useHostManagedSession, CompanionHeader, StackScreen);
+const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'CompanionHeader', 'StackScreen', 'stackGestureOptions', 'ChatIdentityHeader', 'projectDraftSessionTitle',
+  `${compiled}; return PageHost;`)({ createElement, Fragment }, useState, useHostManagedSession, CompanionHeader, StackScreen, stackGestureOptions,
+  ({ title }: { title: string }) => <h1>{title}</h1>, projectDraftSessionTitle);
 const pageBindings = () => ({ auth: h.auth, deviceId: 'pc', sessionId: 'session-a', shareSelectionActive: false, nativeHeader: false,
-  companionEntry: { ready: true },
+  companionEntry: { ready: true } as { ready: boolean; threadRootSessionId?: string },
+  currentSession: null as { title: string } | null,
   companionResource: { ref: { kind: 'bot', collectionId: 'bots', id: 'bot-a' }, display: { title: 'Cindy' } } as RemoteResource | null,
   setSearchOpen: vi.fn(), deferredGoBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
 const showPage = (bindings: ReturnType<typeof pageBindings>) => act(async () => { root.render(<PageHost bindings={bindings} />); });
+
+it('titles an opened topic with its current name', async () => {
+  const bindings = pageBindings();
+  bindings.companionEntry.threadRootSessionId = 'main';
+  const title = () => host.querySelector('h1')?.textContent;
+  await showPage(bindings);
+  expect(title()).toBe('groupChat.thread.title');
+  bindings.currentSession = { title: 'New Maker' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('groupChat.thread.title');
+  bindings.currentSession = { title: 'Travel budget' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('Travel budget');
+  bindings.currentSession = { title: 'Travel plan' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('Travel plan');
+});
 
 it.each([false, true])('keeps profile controls stable across entry validation, with Back and working breath (native=%s)', async nativeHeader => {
   const bindings = pageBindings(); bindings.nativeHeader = nativeHeader; bindings.companionEntry.ready = false;

@@ -1,6 +1,6 @@
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { matchListPrefix } from '@/lib/composerListContinuation';
@@ -134,14 +134,15 @@ function addFallbackPrefixedLine(
     );
     return;
   }
-  if (!quote) return;
   block.nodesBetween(prefixTo - contentBase, to - contentBase, (node, pos) => {
     if (!node.isText) return false;
     const segmentFrom = Math.max(contentBase + pos, prefixTo);
     const segmentTo = Math.min(contentBase + pos + node.nodeSize, to);
     if (segmentFrom < segmentTo) {
       decorations.push(
-        Decoration.inline(segmentFrom, segmentTo, { class: 'composer-list-quote' }),
+        Decoration.inline(segmentFrom, segmentTo, {
+          class: classNames('composer-list-fallback-body', quote ? 'composer-list-quote' : ''),
+        }),
       );
     }
     return false;
@@ -473,6 +474,23 @@ export const ComposerListIndentDecoration = Extension.create({
 
   addProseMirrorPlugins() {
     let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+    let resumePending = false;
+
+    const scheduleResume = (view: EditorView): void => {
+      if (resumeTimer !== null) clearTimeout(resumeTimer);
+      resumePending = true;
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        resumePending = false;
+        if (view.isDestroyed || view.composing) return;
+        if (!PLUGIN_STATE_KEY.getState(view.state)?.suspendedForComposition) return;
+        view.dispatch(
+          view.state.tr
+            .setMeta(PLUGIN_STATE_KEY, 'resume' satisfies CompositionMeta)
+            .setMeta('addToHistory', false),
+        );
+      }, 0);
+    };
 
     return [
       new Plugin<ListDecorationPluginState>({
@@ -550,6 +568,7 @@ export const ComposerListIndentDecoration = Extension.create({
                 clearTimeout(resumeTimer);
                 resumeTimer = null;
               }
+              resumePending = false;
               if (!PLUGIN_STATE_KEY.getState(view.state)?.suspendedForComposition) {
                 view.dispatch(
                   view.state.tr
@@ -560,22 +579,18 @@ export const ComposerListIndentDecoration = Extension.create({
               return false;
             },
             compositionend(view) {
-              if (resumeTimer !== null) clearTimeout(resumeTimer);
-              resumeTimer = setTimeout(() => {
-                resumeTimer = null;
-                if (view.isDestroyed || view.composing) return;
-                if (!PLUGIN_STATE_KEY.getState(view.state)?.suspendedForComposition) return;
-                view.dispatch(
-                  view.state.tr
-                    .setMeta(PLUGIN_STATE_KEY, 'resume' satisfies CompositionMeta)
-                    .setMeta('addToHistory', false),
-                );
-              }, 0);
+              scheduleResume(view);
               return false;
             },
           },
         },
-        view() {
+        view(editorView) {
+          if (
+            (resumePending || !editorView.composing) &&
+            PLUGIN_STATE_KEY.getState(editorView.state)?.suspendedForComposition
+          ) {
+            scheduleResume(editorView);
+          }
           return {
             destroy() {
               if (resumeTimer !== null) clearTimeout(resumeTimer);

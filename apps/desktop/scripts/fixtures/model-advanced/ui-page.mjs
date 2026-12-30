@@ -148,7 +148,9 @@ export default {
     }
     if (ui.case.startsWith('pricing')) {
       const price = page.getByRole('region', { name: await ui.t('settings.providers.models.advanced.pricing'), exact: true });
-      const input = price.getByRole('spinbutton', { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true });
+      const inputName = { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true };
+      const textInput = price.getByRole('textbox', inputName);
+      const input = ui.role === 'before' ? textInput.or(price.getByRole('spinbutton', inputName)) : textInput;
       await input.waitFor();
       await page.waitForFunction(label => document.querySelector('input[aria-label="' + label + '"]')?.value === '1.2', await ui.t('settings.providers.models.priceOverride.input'));
       await price.scrollIntoViewIfNeeded();
@@ -257,9 +259,21 @@ export default {
     await ui.capture('model-compaction');
     await ui.capture('model-compaction-closeup', { locator: compaction });
     await compaction.getByRole('button', { name: await ui.t('settings.providers.models.advanced.compaction.restoreAria'), exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    const nativeValue = await ui.t('settings.providers.models.advanced.compaction.nativeValue');
+    await page.waitForFunction((text) => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === text, nativeValue);
     await compaction.scrollIntoViewIfNeeded();
     await ui.capture('default-compaction');
     await ui.capture('default-compaction-closeup', { locator: compaction });
+    const grip = await thumb.boundingBox();
+    const track = await compaction.locator('.cindy-slider').boundingBox();
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width / 2, y, { steps: 4 });
+    await page.mouse.move(track.x + (track.width * 40) / 45, y, { steps: 4 });
+    await page.mouse.up();
+    await compaction.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    await ui.capture('returned-compaction-closeup', { locator: compaction });
   },
 };

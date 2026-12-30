@@ -25,7 +25,7 @@ export function createResolvePendingRuntimeAxisPatch(ports: PendingRuntimeAxisPa
     const pending = getPendingSessionRuntimeMutation(sessionId);
     if (!pending) return patch;
     if (pending.profile.agentKind === 'acp') {
-      return patch.effort !== undefined ? { effort: patch.effort } : {};
+      return patch;
     }
     try {
       const providers = pending.profile.agentDeviceId

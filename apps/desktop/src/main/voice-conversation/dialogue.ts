@@ -40,7 +40,7 @@ import {
 import {
   isVoiceCompanionBindingValid,
   isVoiceSessionBindingValid,
-  readVoiceCompanionBinding,
+  readVoiceCompanionCallBinding,
   readVoiceCompanionRoute,
   readVoiceSessionRoute,
 } from './semanticExit.js';
@@ -378,8 +378,10 @@ function formatMainChatTurnTime(
 }
 
 export class CompanionSpeechUnsupportedError extends Error {
-  constructor() {
-    super('call_model_unavailable');
+  constructor(reason: 'remote' | 'acp' = 'acp') {
+    super(reason === 'remote'
+      ? 'The model is on another computer. Speech synthesis is not supported yet.'
+      : 'This companion does not support speech synthesis calls.');
   }
 }
 
@@ -688,11 +690,11 @@ export class CompanionCallDialogue {
     const isCompanion = Boolean(this.input.botId);
     if (!this.db) throw new Error('call_model_unavailable');
     if (this.input.botId) {
-      const binding = await readVoiceCompanionBinding(this.input.botId, this.input.sessionId);
+      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId);
       this.assertActive();
       if (!binding) throw new Error('call_model_unavailable');
-      if (binding === 'realtime-only' && this.input.mode !== 'realtime') {
-        throw new CompanionSpeechUnsupportedError();
+      if (typeof binding === 'string' && this.input.mode !== 'realtime') {
+        throw new CompanionSpeechUnsupportedError(binding);
       }
     } else if (!(await this.hasValidTargetBinding())) {
       throw new Error('call_model_unavailable');
@@ -1148,12 +1150,12 @@ export class CompanionCallDialogue {
     }
     return this.context.recordNativeTurn(`asr:${asrId}`, 'user', trimmed, true);
   }
-  nativeHandoff(
+  private dispatchNativeHandoff(
     id: string,
     supplement: string,
     requestText?: string,
     delivery?: VoiceCallHandoffDelivery,
-  ): Promise<boolean> {
+  ): Promise<{ accepted: boolean; taskId?: string }> {
     this.assertActive();
     const idx = this.pendingNativeUserInputs.findIndex((item) => item.id === id);
     if (idx >= 0) this.pendingNativeUserInputs.splice(idx, 1);
@@ -1166,9 +1168,23 @@ export class CompanionCallDialogue {
         this.context.recordNativeTurn(id, 'user', request, true);
         this.lastHandoffRequestInput = { id, at: (this.input.now ?? Date.now)() };
       }
-      return this.context.handoffNativeTurn(id, supplement, request, delivery);
+      return this.context.handoffNativeTurnWithTaskId(id, supplement, request, delivery);
     }
-    return this.context?.handoffNativeTurn(id, supplement, undefined, delivery) ?? Promise.resolve(false);
+    return (
+      this.context?.handoffNativeTurnWithTaskId(id, supplement, undefined, delivery) ??
+      Promise.resolve({ accepted: false })
+    );
+  }
+
+  nativeHandoff(
+    id: string,
+    supplement: string,
+    requestText?: string,
+    delivery?: VoiceCallHandoffDelivery,
+  ): Promise<boolean> {
+    return this.dispatchNativeHandoff(id, supplement, requestText, delivery).then(
+      (result) => result.accepted,
+    );
   }
 
   async nativeHandoffWithReceipt(
@@ -1177,15 +1193,19 @@ export class CompanionCallDialogue {
     requestText?: string,
     delivery?: VoiceCallHandoffDelivery,
   ): Promise<VoiceNativeHandoffReceipt> {
-    const taskId = `voice-task:${this.input.callId}:${id}`;
-    const accepted = await this.nativeHandoff(id, supplement, requestText, delivery);
-    const receipt = this.handoffReceipts.get(taskId);
+    const { accepted, taskId } = await this.dispatchNativeHandoff(
+      id,
+      supplement,
+      requestText,
+      delivery,
+    );
+    const receipt = taskId ? this.handoffReceipts.get(taskId) : undefined;
     if (!receipt) {
-      return { accepted, ...(accepted ? { taskId } : {}) };
+      return { accepted, ...(accepted && taskId ? { taskId } : {}) };
     }
     return {
       accepted,
-      ...(accepted ? { taskId } : {}),
+      ...(accepted && taskId ? { taskId } : {}),
       ...(receipt.delivery ? { delivery: receipt.delivery } : {}),
       ...(receipt.queuedMessageId ? { queuedMessageId: receipt.queuedMessageId } : {}),
       ...(receipt.queuePosition !== undefined ? { queuePosition: receipt.queuePosition } : {}),
@@ -1788,11 +1808,11 @@ export class CompanionCallDialogue {
     if (forceHandoff) return result;
     if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
       const binding = await withReadTimeout(
-        readVoiceCompanionBinding(this.input.botId, this.input.sessionId),
+        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId),
         LIVE_CONTEXT_READ_TIMEOUT_MS,
       ).catch(() => null);
-      if (binding === 'realtime-only' && !this.ended && this.current())
-        throw new CompanionSpeechUnsupportedError();
+      if (typeof binding === 'string' && !this.ended && this.current())
+        throw new CompanionSpeechUnsupportedError(binding);
     }
     return true;
   }

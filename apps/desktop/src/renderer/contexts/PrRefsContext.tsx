@@ -413,7 +413,7 @@ function createPrCacheStore(): PrCacheStore {
 const INERT_STORE = createPrCacheStore();
 const PrStoreContext = createContext<PrCacheStore>(INERT_STORE);
 
-export type PrStatusSource = Pick<PrCacheStore, 'getSuccessfulStatusesForSession' | 'subscribe'>;
+export type PrStatusSource = Pick<PrCacheStore, 'getRawRefs' | 'getSuccessfulStatusesForSession' | 'subscribe'>;
 
 interface PrActionsContextValue {
   statusSource: PrStatusSource;
@@ -767,7 +767,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     void load();
 
     const unsubscribe = window.electronAPI.gitContext.onPrRefsChanged((data) => {
-      if (cancelled || gate.isScoped(data.sessionId)) return;
+      if (data.pluginTaskPrOnly || cancelled || gate.isScoped(data.sessionId)) return;
       if (bulkLoadInFlight) {
         dirtyDuringBulkLoad.add(data.sessionId);
       }

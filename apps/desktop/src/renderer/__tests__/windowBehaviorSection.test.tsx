@@ -30,16 +30,18 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
 const awayGuard = vi.hoisted(() => ({
   available: true,
   readFailed: false,
-  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+  state: { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' } as {
     available: boolean;
     enabled: boolean;
     delaySeconds: null;
+    appearance: 'default' | 'black';
     permission: string;
   },
   busy: false,
   preview: null,
   setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
+  setAppearance: () => {},
   startPreview: () => {},
   refresh: vi.fn(),
 }));
@@ -355,7 +357,7 @@ describe('AwayFromComputerSection', () => {
     keepAwakeState.succeeds = true;
     awayGuard.available = true;
     awayGuard.readFailed = false;
-    awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    awayGuard.state = { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' };
   });
 
   it.each([
@@ -459,7 +461,7 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     awayGuard.available = true;
     awayGuard.readFailed = false;
     awayGuard.preview = null;
-    awayGuard.state = { available: true, enabled: true, delaySeconds: null, permission: 'granted' };
+    awayGuard.state = { available: true, enabled: true, delaySeconds: null, appearance: 'default', permission: 'granted' };
   });
 
   it('shows no privacy screen settings until it is chosen', () => {

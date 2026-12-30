@@ -90,7 +90,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
-  function codexDeps(home: string): AgentDeps {
+  function codexDeps(home: string, extraConfig: readonly string[] = []): AgentDeps {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(path.join(home, 'config.toml'), [
       'model="gpt-5.5"',
@@ -101,6 +101,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       '[model_providers.fixture]', 'name="Fixture"',
       `base_url="${endpoint}"`, 'wire_api="responses"',
       'requires_openai_auth=false', 'request_max_retries=0', 'supports_websockets=false',
+      ...extraConfig,
     ].join('\n'));
     return {
       binaryPath: CODEX,
@@ -119,14 +120,20 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     } as AgentDeps;
   }
 
-  async function run(permissionMode: 'bypassPermissions' | 'default', resolve?: (request: InteractionRequest) => boolean) {
-    const project = path.join(root, `project-${permissionMode}`);
-    const hostRoot = path.join(root, `host-${permissionMode}`);
+  async function run(
+    permissionMode: 'bypassPermissions' | 'default' | 'plan',
+    resolve?: (request: InteractionRequest) => boolean,
+    extraConfig: readonly string[] = [],
+  ) {
+    const runName = extraConfig.length > 0 ? `${permissionMode}-configured` : permissionMode;
+    const project = path.join(root, `project-${runName}`);
+    const hostRoot = path.join(root, `host-${runName}`);
     fs.mkdirSync(project, { recursive: true });
     fs.writeFileSync(path.join(project, 'hello.txt'), 'hello from the controller\n');
     fs.writeFileSync(path.join(project, 'AGENTS.md'), '# Rules\nKeep answers short.\n');
-    const agent = new CodexAgent(codexDeps(path.join(root, `codex-home-${permissionMode}`)));
+    const agent = new CodexAgent(codexDeps(path.join(root, `codex-home-${runName}`), extraConfig));
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -135,7 +142,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       runsRoot: hostRoot,
     });
     const handle = await startRemoteAgentSession('codex', {
-      sessionId: `codex-hosted-${permissionMode}`,
+      sessionId: `codex-hosted-${runName}`,
       workingDir: project,
       model: 'gpt-5.5',
       permissionMode,
@@ -192,6 +199,27 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     expect(hostFiles.some((file) => file.endsWith('made-by-codex.txt'))).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32').each(['default', 'plan'] as const)('finishes the task with the command environment of this computer in %s mode', { timeout: 180_000 }, async (mode) => {
+    steps = [
+      { kind: 'exec', cmd: 'ls; printenv PAGER; printenv LC_ALL; printenv CODEX_CI' },
+      { kind: 'exec', cmd: 'printenv EXAMPLE_SETTING || echo not-applied' },
+      { kind: 'exec', cmd: 'printenv PATH' },
+    ];
+    bodies.length = 0;
+    const { events } = await run(mode, undefined, [
+      '[shell_environment_policy]', 'exclude=["EXAMPLE_*"]',
+      '[shell_environment_policy.set]', 'EXAMPLE_SETTING="from-agent-computer"', 'PATH="/agent-computer/bin"',
+    ]);
+    const outputs = (JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: string }> }).input
+      .filter((item) => item.type === 'function_call_output').map((item) => item.output ?? '');
+    expect(outputs).toHaveLength(3);
+    expect(outputs[0]).toMatch(/hello\.txt\ncat\nC\.UTF-8\n1/);
+    expect(outputs[1]).toContain('not-applied');
+    expect(outputs[2]).toContain('/usr/bin');
+    expect(outputs[2]).not.toContain('/agent-computer/bin');
+    expect(events.at(-1)?.type).toBe('done');
+  });
+
   it('releases an idle task under slot pressure and resumes the same Codex thread', { timeout: 300_000 }, async () => {
     steps = [];
     bodies.length = 0;
@@ -239,7 +267,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       path: fs.realpathSync(path.join(runnerPr, 'SKILL.md')), claudeCommandName: 'cindy-plugin-cindy-github:pr',
     }];
     const agent = new CodexAgent(deps);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,

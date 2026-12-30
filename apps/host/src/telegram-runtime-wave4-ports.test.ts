@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
     agents: [], deviceInfo: () => ({ deviceId: 'synthetic-device', deviceName: 'fixture' }),
     getAuthToken: async () => null, refreshAuthToken: async () => false, getTelegramUrl: () => '',
   });
-  const bridge = createOfficialConnectionProjection(runtime, profile, assertOwner, () => hold);
+  const bridge = createOfficialConnectionProjection(Object.assign(runtime, { async setProjectRemoved() {} }), profile, assertOwner, () => hold);
   t.after(async () => { bridge.stop(); runtime.close(); await rm(profile, { recursive: true, force: true }); });
   assert.equal(bridge.connection(lease), null);
   runtime.start();
