@@ -16,6 +16,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { managedSkillDigest } from '../managedSkillDigest';
+import { generateSharedImage as requestSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient';
 import { createRemoteAgentHost, hostSessionIdFor, REMOTE_AGENT_HOST_IDLE_MS, type HostedStartInput, type PluginEngineHostedStartInput } from '../host/runHost';
 import { TunnelLinkActivity } from '../host/linkActivity';
 import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
@@ -65,7 +66,7 @@ function makeHost(
     setModel?: AgentSessionHandle['setModel'];
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
-    sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
+    sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare' | 'log'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
     checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
@@ -233,6 +234,70 @@ describe('shared image authorization and relay', () => {
       allowed = false;
       await expect(host.handle(GUEST, read)).rejects.toThrow();
       expect(generateSharedImage).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('tells the borrower why a local generation was refused before dispatch and logs only the fixed code', async () => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const generateSharedImage = vi.fn(async () => {
+      throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+    });
+    const host = makeHost([], { sharedImage: { generateSharedImage, log } });
+    try {
+      await expect(requestSharedImage(async command => {
+        if (command.action === 'read') await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
+        return host.handle(GUEST, command);
+      }, start as SharedImageStart, new AbortController().signal)).rejects.toMatchObject({ message: 'SHARED_IMAGE_UNAVAILABLE', reason: 'below-reserve', notSent: true });
+      expect(log.warn.mock.calls).toEqual([['shared image generation failed', { reason: 'below-reserve', notSent: true }]]);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    ['a reported refusal', { state: 'failed', reason: 'below-reserve', notSent: true }, { state: 'failed', reason: 'below-reserve', notSent: true }],
+    ['a reported uncertain failure', { state: 'failed', reason: 'timeout' }, { state: 'failed', reason: 'timeout' }],
+    ['an older computer without a reason', { state: 'failed' }, { state: 'failed', reason: 'unknown' }],
+    ['unlisted text', { state: 'failed', reason: 'user@example.com', notSent: 'yes' }, { state: 'failed', reason: 'unknown' }],
+  ])('relays %s from the chosen group computer without adding certainty', async (_name, memberReply, expected) => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const invoke = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024,
+        maxPayloadBytes: 8192, sharedImageGeneration: true, sharedBuiltinOpenAiImage: true };
+      return request.action === 'start' ? { accepted: true } : memberReply;
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'member', sameAccount: true, memberKey: 'member', agentDeviceId: 'remote', providerId: 'openai' }),
+      connect: () => ({ invoke, poller: {} as never }), noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: {
+      generateSharedImage: vi.fn(async () => image), groupRelay, sharedImageMemberAllowed: () => true, log,
+    } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(() => expect(log.warn).toHaveBeenCalledTimes(1));
+      expect(await host.handle(GUEST, read)).toEqual(expected);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain('example.com');
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('reports a full provider group as not sent', async () => {
+    const generateSharedImage = vi.fn(async () => image);
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan: async () => ({ kind: 'unavailable', full: true }),
+      connect: () => { throw new Error('unexpected connection'); }, noteStartFailure: () => false,
+      noteRunFailure: () => false, trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+    };
+    const host = makeHost([], { sharedImage: { generateSharedImage, groupRelay, sharedImageMemberAllowed: () => true } });
+    try {
+      await host.handle(GUEST, start);
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toEqual({ state: 'failed', reason: 'busy', notSent: true }));
+      expect(generateSharedImage).not.toHaveBeenCalled();
     } finally {
       await host.dispose();
     }
