@@ -1379,6 +1379,7 @@ interface ElectronAPI {
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
   hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
+  hostNewMakerDefaults?: import('../shared/modelFavoritesSync').HostNewMakerDefaultsApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
