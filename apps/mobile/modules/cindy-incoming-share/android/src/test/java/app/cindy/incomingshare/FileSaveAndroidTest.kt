@@ -351,4 +351,57 @@ class FileSaveAndroidTest {
     assertTrue(target.exists())
     assertArrayEquals(payload, target.readBytes())
   }
+  @Test
+  fun cancellationAfterFirstChunkClosesStreamsAndDeletesOnlyCreatedTarget() {
+    val source = File(cacheDir, "source.bin").apply { writeBytes(ByteArray(3 * 256 * 1024)) }
+    val target = File(cacheDir, "created.bin")
+    val unrelated = File(cacheDir, "unrelated.bin").apply { writeText("keep") }
+    val provider = FakeDocumentProvider(target).apply { deleteDocumentResult = false }
+    val dispatcher = ManualDispatcher()
+    val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    var inputClosed = false
+    var outputClosed = false
+    var writes = 0
+    var saved = 0
+    var failed = 0
+    var closed = 0
+    FileSaveSupport.launchSave(
+      scope, source,
+      openOutput = {
+        object : OutputStream() {
+          private val delegate = target.outputStream()
+          override fun write(b: Int) = delegate.write(b)
+          override fun write(b: ByteArray, off: Int, len: Int) {
+            delegate.write(b, off, len)
+            writes += 1
+            if (writes == 1) scope.cancel()
+          }
+          override fun close() { outputClosed = true; delegate.close() }
+        }
+      },
+      openInput = {
+        object : java.io.FilterInputStream(source.inputStream()) {
+          override fun close() { inputClosed = true; super.close() }
+        }
+      },
+      deleteTarget = {
+        FileSaveSupport.deleteCreatedDocument(provider::deleteDocument, provider::resolverDelete)
+      },
+      onSaved = { saved += 1 },
+      onFailed = { failed += 1 },
+      onClosed = { closed += 1 },
+    )
+    dispatcher.runCurrent()
+    assertEquals(1, writes)
+    assertTrue(inputClosed)
+    assertTrue(outputClosed)
+    assertFalse(target.exists())
+    assertEquals(1, provider.deleteDocumentCalls)
+    assertEquals(1, provider.resolverDeleteCalls)
+    assertEquals("keep", unrelated.readText())
+    assertEquals(0, saved)
+    assertEquals(0, failed)
+    assertEquals(1, closed)
+  }
+
 }

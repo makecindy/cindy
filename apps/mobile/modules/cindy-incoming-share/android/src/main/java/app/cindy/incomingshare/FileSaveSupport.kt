@@ -100,7 +100,7 @@ internal object FileSaveSupport {
       output.use { stream ->
         openInput().use { input ->
           val expected = source.length()
-          val copied = copy(input, stream)
+          val copied = copy(input, stream) { ensureActive() }
           if (copied != expected) throw IOException("Source file changed while saving")
         }
       }
@@ -119,13 +119,15 @@ internal object FileSaveSupport {
     }
   }
 
-  fun copy(input: InputStream, output: OutputStream): Long {
+  fun copy(input: InputStream, output: OutputStream, checkActive: () -> Unit = {}): Long {
     val buffer = ByteArray(BUFFER_SIZE)
     var total = 0L
     while (true) {
+      checkActive()
       val read = input.read(buffer)
       if (read < 0) break
       if (read == 0) continue
+      checkActive()
       output.write(buffer, 0, read)
       total += read
     }
