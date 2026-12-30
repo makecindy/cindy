@@ -1250,8 +1250,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
 
       {!isEditing && (
         <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
-          {wantsPrInfo && !remoteDeviceId && !showRightStatus && !archivePending && ordinalBadgeLabel == null && (
-            <PluginTaskPrLink sessionId={session.id} isActive={isActive} className="mr-1" />
+          {wantsPrInfo && !infoPrRef && !remoteDeviceId && !showRightStatus && !archivePending && ordinalBadgeLabel == null && (
+            <PluginTaskPrLink
+              sessionId={session.id}
+              isActive={isActive}
+              className="mr-1"
+              separator={infoPieces.length ? 'text' : undefined}
+            />
           )}
           <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end">
             <div

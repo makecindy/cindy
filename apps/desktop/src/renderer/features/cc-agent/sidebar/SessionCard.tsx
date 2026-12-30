@@ -452,8 +452,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     setMenuState((prev) => (prev.pos === null ? prev : { pos: null, mounted: prev.mounted }));
   }, []);
   const [archivePending, setArchivePending] = useState(false);
-  const pluginPr = wantsPrInfo && !remoteDeviceId && !archivePending && ordinalBadgeLabel == null
-    ? <PluginTaskPrLink sessionId={session.id} isActive={isActive} className="mr-1" /> : null;
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -471,6 +469,14 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     cardInfoWorktree != null,
     unmerged != null,
   );
+  const pluginPr = wantsPrInfo && !cardInfoPrRef && !remoteDeviceId && !archivePending && ordinalBadgeLabel == null ? (
+    <PluginTaskPrLink
+      sessionId={session.id}
+      isActive={isActive}
+      className={variant === 'list' ? 'mr-1' : 'text-11'}
+      separator={cardInfoPieces.length > 0 ? (variant === 'list' ? 'list' : 'card') : undefined}
+    />
+  ) : null;
   const hasCardInfoMeta =
     cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
@@ -1376,16 +1382,18 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 }
               />
             )}
-            <div className={cn('ml-auto flex items-center empty:hidden', inPinnedSection ? 'min-w-0' : 'shrink-0')}>
-              {pluginPr}
-              <SessionInfoMeta
-                pieces={cardInfoPieces}
-                prRef={cardInfoPrRef}
-                worktree={cardInfoWorktree ?? undefined}
-                isActive={isActive}
-                className={cn('text-11 font-medium leading-none', !isActive && 'text-[var(--cmd-palette-item-meta)]')}
-              />
-            </div>
+            <SessionInfoMeta
+              pieces={cardInfoPieces}
+              prRef={cardInfoPrRef}
+              pluginPr={pluginPr}
+              worktree={cardInfoWorktree ?? undefined}
+              isActive={isActive}
+              className={cn(
+                'ml-auto text-11 font-medium leading-none',
+                inPinnedSection ? 'min-w-0' : 'shrink-0',
+                !isActive && 'text-[var(--cmd-palette-item-meta)]',
+              )}
+            />
             {showCardRightStatus && (
               <SidebarRightStatusIndicator
                 kind={rightStatusKind}

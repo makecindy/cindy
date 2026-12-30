@@ -59,20 +59,31 @@ describe('SessionInfoMeta PR 徽标', () => {
       manifest: { id: 'review', name: 'Reviews', card: { externalLinks: true } },
     };
     const link = (sessionId: string) => createElement(PluginTaskPrLink, { sessionId, isActive: false });
-    function host() {
+    function host(connected = false) {
       setDataOwnerGeneration('owner');
       const stop = vi.fn();
       const openExternal = vi.fn().mockResolvedValue({ success: true });
       const listCardsBySession = vi.fn().mockResolvedValue({ taskPrs: [review] });
       let push!: (payload: unknown) => void;
       let change!: (payload: unknown) => void;
-      vi.stubGlobal('electronAPI', { openExternal, ghosts: {
+      let notify!: (state: unknown) => void;
+      const disconnect = vi.fn();
+      const hostConnection = {
+        client: 'desktop',
+        onStateChanged: vi.fn((fn: typeof notify) => {
+          notify = fn;
+          fn({ status: 'connected', recovery: 1, connection: 1 });
+          return disconnect;
+        }),
+      };
+      vi.stubGlobal('electronAPI', { openExternal, hostClientMode: connected, hostConnection, ghosts: {
         listCardsBySession, listSync: () => ({ ghosts: [plugin] }),
         onCardUpdated: (fn: typeof push) => { push = fn; return stop; },
         onChanged: (fn: typeof change) => { change = fn; return () => {}; },
       } });
       return {
-        stop, openExternal, listCardsBySession,
+        stop, openExternal, listCardsBySession, disconnect, hostConnection,
+        recover: () => act(() => notify({ status: 'connected', recovery: 2, connection: 2, reason: 'history-lost' })),
         push: (html: string, overrides = {}) => act(() => push({ ...review, html, updatedAt: 12, ...overrides })),
         roster: (item: unknown) => act(() => change({ ghosts: [item] })),
       };
@@ -95,7 +106,7 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(click).not.toHaveBeenCalled();
       const html = '<a data-ghost-task-pr="8:merged" data-ghost-link="https://reviews.example/8">Review</a>';
       api.push(html, { callId: 'b' });
-      expect(screen.getByTitle(/#8.*merged/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /#8.*merged/ })).toBeTruthy();
       api.push('<p>Withdrawn</p>', { callId: 'b', ghostId: 'other' });
       expect(screen.getByText('#8')).toBeTruthy();
       api.push('<p>Withdrawn</p>', { callId: 'b' });
@@ -113,6 +124,65 @@ describe('SessionInfoMeta PR 徽标', () => {
       expect(screen.queryByRole('button')).toBeNull();
       view.unmount();
       expect(api.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses one native review without querying plugin cards for GitHub or GitLab', () => {
+      const api = host();
+      for (const provider of ['github', 'gitlab'] as const) {
+        const view = render(createElement(SessionInfoMeta, {
+          pieces: [{ key: 'pr', text: '' }], prRef: { ...prRef, provider }, pluginPr: link('one'),
+        }));
+        expect(view.container.textContent).toBe(provider === 'github' ? '#2818' : '!2818');
+        view.unmount();
+      }
+      expect(api.stop).not.toHaveBeenCalled();
+      expect(api.listCardsBySession).not.toHaveBeenCalled();
+    });
+
+    it('batches up to 100 tasks and discards old links on Host recovery without polling', async () => {
+      const api = host(true);
+      const view = render(createElement('div', null, ...Array.from({ length: 101 }, (_, i) => link(i ? String(i) : 'one'))));
+      await screen.findByText('#7');
+      expect(api.listCardsBySession.mock.calls.map(([query]) => query.taskPrSessionIds.length)).toEqual([100, 1]);
+      expect(api.hostConnection.onStateChanged).toHaveBeenCalledOnce();
+      api.listCardsBySession.mockResolvedValue({ taskPrs: [] });
+      api.recover();
+      api.recover();
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledTimes(4));
+      expect(screen.queryByText('#7')).toBeNull();
+      view.unmount();
+      expect(api.disconnect).toHaveBeenCalledOnce();
+    });
+
+    it('ignores a pre-recovery snapshot that finishes after the new read', async () => {
+      const api = host(true);
+      let resolve!: (value: unknown) => void;
+      api.listCardsBySession.mockReturnValueOnce(new Promise(done => { resolve = done; }))
+        .mockResolvedValueOnce({ taskPrs: [{ ...review, number: 9, status: 'merged' }] });
+      render(link('one'));
+      await waitFor(() => expect(api.listCardsBySession).toHaveBeenCalledOnce());
+      api.recover();
+      await screen.findByText('#9');
+      await act(async () => resolve({ taskPrs: [review] }));
+      expect(screen.queryByText('#7')).toBeNull();
+      expect(screen.getByText('#9')).toBeTruthy();
+    });
+
+    it('retries a failed initial batch only once and skips unmounted rows', async () => {
+      vi.useFakeTimers();
+      try {
+        const api = host();
+        api.listCardsBySession.mockRejectedValue(new Error('offline'));
+        const first = render(link('one'));
+        render(link('two'));
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        first.unmount();
+        await act(async () => vi.advanceTimersByTimeAsync(10000));
+        expect(api.listCardsBySession).toHaveBeenCalledTimes(2);
+        expect(api.listCardsBySession).toHaveBeenLastCalledWith({ taskPrSessionIds: ['two'] });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('never revives a withdrawn declaration from a delayed snapshot', async () => {

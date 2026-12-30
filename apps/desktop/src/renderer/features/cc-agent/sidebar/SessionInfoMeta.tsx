@@ -1,6 +1,6 @@
 import { prNumberLabel } from '@cindy/maker-shared';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore, type ReactElement } from 'react';
 import { Folders, GitPullRequest } from 'lucide-react';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { useTranslation } from 'react-i18next';
@@ -174,13 +174,28 @@ function usePrSurface(isActive?: boolean) {
   return prIconSurface({ themeIsDark, isActive: Boolean(isActive), backgroundLightness });
 }
 
-export function PluginTaskPrLink({ sessionId, isActive, className }: {
+export function PluginTaskPrLink({ sessionId, isActive, className, separator }: {
   sessionId: string;
   isActive: boolean;
   className?: string;
+  separator?: 'text' | 'list' | 'card';
 }) {
   const pr = usePluginTaskPr(sessionId);
-  return pr && <PluginPrButton pr={pr} isActive={isActive} className={className} />;
+  if (!pr) return null;
+  return (
+    <>
+      <PluginPrButton pr={pr} isActive={isActive} className={className} />
+      {separator && (
+        <span aria-hidden className={cn(
+          'opacity-50',
+          separator === 'text' && 'mr-1 text-xs group-hover:hidden group-focus-within/slot:hidden',
+          separator === 'list' && 'mr-1 text-xs group-hover/card:hidden group-focus-within/slot:hidden',
+        )}>
+          ·
+        </span>
+      )}
+    </>
+  );
 }
 
 function PluginPrButton({ pr, isActive, className }: {
@@ -194,25 +209,26 @@ function PluginPrButton({ pr, isActive, className }: {
   const title = `${pr.plugin} #${pr.number} · ${t(`ccAgent.gitContext.pr.status.${pr.status}`)} · ${new URL(pr.url).host}`;
   const failed = () => toast.error(t('chat.ghostCall.linkOpenFailed'));
   return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      className={cn('flex shrink-0 items-center gap-0.5 font-mono text-xs font-medium hover:underline',
-        isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon', className)}
-      onClick={(event) => {
-        event.stopPropagation();
-        void window.electronAPI.openExternal(pr.url).then(result => {
-          if (!result.success) failed();
-        }, failed);
-      }}
-      onPointerDown={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
-      <Icon size={11} strokeWidth={1.75} style={{ color: prStatusIconColor(pr.status, surface) }} />
-      #{pr.number}
-    </button>
+    <Tip text={title} mono>
+      <button
+        type="button"
+        aria-label={title}
+        className={cn('flex shrink-0 items-center gap-0.5 font-mono text-xs font-medium hover:underline',
+          isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon', className)}
+        onClick={(event) => {
+          event.stopPropagation();
+          void window.electronAPI.openExternal(pr.url).then(result => {
+            if (!result.success) failed();
+          }, failed);
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <Icon size={11} strokeWidth={1.75} style={{ color: prStatusIconColor(pr.status, surface) }} />
+        #{pr.number}
+      </button>
+    </Tip>
   );
 }
 
@@ -317,26 +333,30 @@ function SidebarRelativeTime({ dateTime, fallback }: { dateTime: string; fallbac
 export function SessionInfoMeta({
   pieces,
   prRef,
+  pluginPr,
   worktree,
   isActive,
   className,
 }: {
   pieces: readonly SessionInfoPiece[];
   prRef?: SessionPrRef;
+  pluginPr?: ReactElement | null;
   worktree?: SessionWorktreeInfo;
   isActive?: boolean;
   className?: string;
 }) {
-  if (pieces.length === 0 && !prRef && !worktree) return null;
+  if (pieces.length === 0 && !prRef && !pluginPr && !worktree) return null;
   const leadsWithWorktree = Boolean(worktree) && !pieces.some((piece) => piece.key === 'worktree');
   return (
     <span
       className={cn(
         'flex min-w-0 items-center gap-1 truncate text-right text-xs font-medium tabular-nums',
         isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+        pluginPr && 'empty:hidden',
         className,
       )}
     >
+      {!prRef && pluginPr}
       {prRef && !pieces.some((piece) => piece.key === 'pr') && (
         <PrNumberPiece prRef={prRef} isActive={isActive} />
       )}

@@ -18,15 +18,68 @@ interface Task {
 const tasks = new Map<string, Task>();
 const queued = new Set<string>();
 let off: (() => void) | undefined;
+let offConnection: (() => void) | undefined;
+let generation = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+const retry = new Set<string>();
+
+function enqueue(id: string) {
+  if (!queued.size) queueMicrotask(flush);
+  queued.add(id);
+}
+
+function resetReads() {
+  generation++;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  retry.clear();
+}
+
+function observeRecovery() {
+  const host = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
+  if (host?.client !== 'desktop') return;
+  let recovery: number | undefined;
+  let disconnected = false;
+  return host.onStateChanged(state => {
+    if (state.status !== 'connected') {
+      disconnected = true;
+      return;
+    }
+    const refresh = disconnected || (recovery !== undefined && recovery !== state.recovery);
+    recovery = state.recovery;
+    disconnected = false;
+    if (!refresh) return;
+    resetReads();
+    for (const [id, task] of tasks) {
+      task.loading = true;
+      task.withdrawn.clear();
+      if (task.cards.length) publish(task, []);
+      enqueue(id);
+    }
+  });
+}
 
 function publish(task: Task, cards: PluginTaskPr[]) {
   task.cards = cards.sort((a, b) => b.updatedAt - a.updatedAt || a.callId.localeCompare(b.callId));
   for (const listener of task.listeners) listener();
 }
 
-async function load(batch: Map<string, Task>) {
+async function load(batch: Map<string, Task>, canRetry: boolean) {
+  const current = generation;
   const ghosts = window.electronAPI?.ghosts;
-  const result = await ghosts?.listCardsBySession?.({ taskPrSessionIds: [...batch.keys()] })?.catch(() => null);
+  if (typeof ghosts?.listCardsBySession !== 'function') return;
+  const result = await ghosts.listCardsBySession({ taskPrSessionIds: [...batch.keys()] }).catch(() => null);
+  if (generation !== current) return;
+  if (!result && canRetry) {
+    for (const [id, task] of batch) {
+      if (tasks.get(id) === task) retry.add(id);
+    }
+    if (retry.size) retryTimer ??= setTimeout(() => {
+      retryTimer = undefined;
+      flush(retry, false);
+    }, 1000);
+    return;
+  }
   const history = new Map<string, PluginTaskPr[]>();
   for (const card of result?.taskPrs ?? []) {
     const task = batch.get(card.sessionId);
@@ -43,16 +96,16 @@ async function load(batch: Map<string, Task>) {
   }
 }
 
-function flush() {
+function flush(ids = queued, canRetry = true) {
   const batch = new Map<string, Task>();
-  for (const id of queued) {
+  for (const id of ids) {
     const task = tasks.get(id);
     if (task && isDataOwnerGenerationCurrent(task.owner)) batch.set(id, task);
   }
-  queued.clear();
+  ids.clear();
   const entries = [...batch];
   for (let i = 0; i < entries.length; i += TASK_PR_BATCH_SIZE) {
-    void load(new Map(entries.slice(i, i + TASK_PR_BATCH_SIZE)));
+    void load(new Map(entries.slice(i, i + TASK_PR_BATCH_SIZE)), canRetry);
   }
 }
 
@@ -61,10 +114,10 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
   if (!task || task.owner !== owner) {
     task = { owner, listeners: new Set(), cards: [], withdrawn: new Map(), loading: true };
     tasks.set(id, task);
-    if (!queued.size) queueMicrotask(flush);
-    queued.add(id);
+    enqueue(id);
   }
   task.listeners.add(listener);
+  offConnection ??= observeRecovery();
   off ??= window.electronAPI?.ghosts?.onCardUpdated?.((card, stamp?: unknown) => {
     const { sessionId, ghostId, callId, updatedAt } = card;
     if (!sessionId || !isDataOwnerPushCurrent(stamp)) return;
@@ -83,10 +136,17 @@ function subscribe(owner: DataOwnerGeneration, id: string, listener: () => void)
   });
   return () => {
     task.listeners.delete(listener);
-    if (!task.listeners.size && tasks.get(id) === task) tasks.delete(id);
+    if (!task.listeners.size && tasks.get(id) === task) {
+      tasks.delete(id);
+      retry.delete(id);
+      queued.delete(id);
+    }
     if (!tasks.size) {
       off?.();
       off = undefined;
+      offConnection?.();
+      offConnection = undefined;
+      resetReads();
     }
   };
 }
