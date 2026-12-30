@@ -59,4 +59,156 @@ describe('scanPiSessionJsonl', () => {
   it('returns null when the session file is missing', async () => {
     await expect(scanPiSessionJsonl(path.join(os.tmpdir(), 'missing-pi-session.jsonl'))).resolves.toBeNull();
   });
+
+  it.each([
+    { label: 'no nested ids', data: { blob: 'X'.repeat(70_000) } },
+    { label: 'nested id and parentId', data: { id: 'nested-id', parentId: 'nested-parent', blob: 'X'.repeat(70_000) } },
+    { label: 'nested id and null parentId', data: { id: 'nested-id', parentId: null, blob: 'X'.repeat(70_000) } },
+  ])('reads trailing id/parentId for 70 KB custom entries ($label)', async ({ data }) => {
+    const customEntry = JSON.stringify({
+      type: 'custom',
+      customType: 'cindy-large-state',
+      data,
+      id: 'c1',
+      parentId: 'a0',
+      timestamp: '2026-12-30T00:00:02.000Z',
+    });
+    const file = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      '{"type":"message","id":"a0","parentId":"u0","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      customEntry,
+      '{"type":"message","id":"u1","parentId":"c1","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:05.000Z","message":{"role":"user","content":"two"}}',
+    ]);
+
+    const scan = await scanPiSessionJsonl(file);
+    expect(scan?.activeBranchUserEntryIds).toEqual(['u0', 'u1', 'u2']);
+    expect([...scan!.userEntryIds].sort()).toEqual(['u0', 'u1', 'u2']);
+  });
+
+  it.each([
+    { label: 'no nested ids', details: { blob: 'Y'.repeat(70_000) } },
+    { label: 'nested id and parentId', details: { id: 'nested-id', parentId: 'nested-parent', blob: 'Y'.repeat(70_000) } },
+    { label: 'nested id and null parentId', details: { id: 'nested-id', parentId: null, blob: 'Y'.repeat(70_000) } },
+  ])('reads trailing id/parentId for 70 KB custom_message entries ($label)', async ({ details }) => {
+    const customMessage = JSON.stringify({
+      type: 'custom_message',
+      customType: 'cindy-large-note',
+      content: 'note',
+      display: true,
+      details,
+      id: 'cm1',
+      parentId: 'a0',
+      timestamp: '2026-12-30T00:00:02.000Z',
+    });
+    const file = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      '{"type":"message","id":"a0","parentId":"u0","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      customMessage,
+      '{"type":"message","id":"u1","parentId":"cm1","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:05.000Z","message":{"role":"user","content":"two"}}',
+    ]);
+
+    const scan = await scanPiSessionJsonl(file);
+    expect(scan?.activeBranchUserEntryIds).toEqual(['u0', 'u1', 'u2']);
+    expect([...scan!.userEntryIds].sort()).toEqual(['u0', 'u1', 'u2']);
+  });
+
+  it('reads trailing id/parentId for custom entries over 4096 chars crossing a 64 KB chunk boundary', async () => {
+    const padAssistant = JSON.stringify({
+      type: 'message',
+      id: 'a0',
+      parentId: 'u0',
+      timestamp: '2026-12-30T00:00:01.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'P'.repeat(61_000) }] },
+    });
+    const boundaryCustom = JSON.stringify({
+      type: 'custom',
+      customType: 'cindy-boundary-state',
+      data: { id: 'nested-boundary', parentId: 'nested-parent', blob: 'Z'.repeat(8_000) },
+      id: 'c-boundary',
+      parentId: 'a0',
+      timestamp: '2026-12-30T00:00:02.000Z',
+    });
+    const file = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      padAssistant,
+      boundaryCustom,
+      '{"type":"custom","customType":"plan-mode","data":{"enabled":true},"id":"p1","parentId":"c-boundary","timestamp":"2026-12-30T00:00:02.500Z"}',
+      '{"type":"message","id":"u1","parentId":"p1","timestamp":"2026-12-30T00:00:03.000Z","message":{"role":"user","content":"one"}}',
+      '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:05.000Z","message":{"role":"user","content":"two"}}',
+    ]);
+
+    const scan = await scanPiSessionJsonl(file);
+    expect(scan?.activeBranchUserEntryIds).toEqual(['u0', 'u1', 'u2']);
+    expect(scan?.lastPlanModeEnabled).toBe(true);
+  });
+
+  it('handles 70 KB user messages and 70 KB toolResult messages along the active branch', async () => {
+    const longUser = JSON.stringify({
+      type: 'message',
+      id: 'u1-long',
+      parentId: 'a0',
+      timestamp: '2026-12-30T00:00:02.000Z',
+      message: { role: 'user', content: [{ type: 'image', data: 'I'.repeat(70_000) }] },
+    });
+    const longToolResult = JSON.stringify({
+      type: 'message',
+      id: 'tr1-long',
+      parentId: 'u1-long',
+      timestamp: '2026-12-30T00:00:03.000Z',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'read',
+        content: [{ type: 'text', text: 'T'.repeat(70_000) }],
+      },
+    });
+    const file = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      '{"type":"message","id":"a0","parentId":"u0","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      longUser,
+      longToolResult,
+      '{"type":"message","id":"a1","parentId":"tr1-long","timestamp":"2026-12-30T00:00:04.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-12-30T00:00:05.000Z","message":{"role":"user","content":"two"}}',
+    ]);
+
+    const scan = await scanPiSessionJsonl(file);
+    expect(scan?.activeBranchUserEntryIds).toEqual(['u0', 'u1-long', 'u2']);
+    expect([...scan!.userEntryIds].sort()).toEqual(['u0', 'u1-long', 'u2']);
+  });
+
+  it('returns null for activeBranchUserEntryIds when a parent entry id is missing or custom tail metadata is missing', async () => {
+    const brokenParentFile = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      '{"type":"message","id":"a0","parentId":"u0","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      '{"type":"message","id":"u1","parentId":"missing-parent","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"one"}}',
+    ]);
+    const brokenScan = await scanPiSessionJsonl(brokenParentFile);
+    expect(brokenScan?.activeBranchUserEntryIds).toBeNull();
+    expect([...brokenScan!.userEntryIds].sort()).toEqual(['u0', 'u1']);
+
+    const unreliableCustom = JSON.stringify({
+      type: 'custom',
+      customType: 'cindy-broken-tail',
+      data: { id: 'nested-only', parentId: 'a0', blob: 'Q'.repeat(70_000) },
+    });
+    const unreliableFile = await sessionFile([
+      '{"type":"session","version":3,"id":"s1"}',
+      '{"type":"message","id":"u0","parentId":null,"timestamp":"2026-12-30T00:00:00.000Z","message":{"role":"user","content":"zero"}}',
+      '{"type":"message","id":"a0","parentId":"u0","timestamp":"2026-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}',
+      unreliableCustom,
+      '{"type":"message","id":"u1","parentId":"nested-only","timestamp":"2026-12-30T00:00:02.000Z","message":{"role":"user","content":"one"}}',
+    ]);
+    const unreliableScan = await scanPiSessionJsonl(unreliableFile);
+    expect(unreliableScan?.activeBranchUserEntryIds).toBeNull();
+  });
 });

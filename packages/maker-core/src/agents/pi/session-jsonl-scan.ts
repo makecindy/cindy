@@ -2,6 +2,9 @@ import { createReadStream } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
 const ENTRY_PREFIX_CHARS = 4096;
+const ENTRY_SUFFIX_CHARS = 512;
+const TAIL_ID_PARENT_RE =
+  /,\s*"id"\s*:\s*"([^"\\]+)"\s*,\s*"parentId"\s*:\s*(null|"([^"\\]*)")\s*,\s*"timestamp"\s*:\s*"[^"\\]*"\s*\}\s*$/;
 
 export interface PiSessionJsonlScan {
   userEntryIds: Set<string>;
@@ -24,7 +27,29 @@ function firstNullableQuoted(field: string, prefix: string): string | null | und
   return match[1] === 'null' ? null : match[2];
 }
 
-function extractEntryMeta(line: string): {
+function tailIdAndParent(suffix: string): { id?: string; parentId?: string | null } {
+  const match = TAIL_ID_PARENT_RE.exec(suffix);
+  if (!match) return {};
+  return {
+    id: match[1],
+    parentId: match[2] === 'null' ? null : match[3],
+  };
+}
+
+function appendRollingSuffix(current: string, chunk: string): string {
+  if (chunk.length >= ENTRY_SUFFIX_CHARS) return chunk.slice(-ENTRY_SUFFIX_CHARS);
+  if (chunk.length === 0) return current;
+  return (current + chunk).slice(-ENTRY_SUFFIX_CHARS);
+}
+
+function stripTrailingCr(value: string): string {
+  return value.endsWith('\r') ? value.slice(0, -1) : value;
+}
+
+function extractEntryMeta(
+  line: string,
+  truncatedSuffix?: string,
+): {
   type?: string;
   version?: number;
   id?: string;
@@ -33,8 +58,7 @@ function extractEntryMeta(line: string): {
   customType?: string;
   planEnabled?: boolean;
 } {
-  const prefix = line.length > ENTRY_PREFIX_CHARS ? line.slice(0, ENTRY_PREFIX_CHARS) : line;
-  if (line.length <= 64 * 1024) {
+  if (truncatedSuffix === undefined && line.length <= 64 * 1024) {
     try {
       const entry = recordOf(JSON.parse(line));
       if (!entry) return {};
@@ -52,12 +76,25 @@ function extractEntryMeta(line: string): {
     } catch {
     }
   }
+  const prefix = line.length > ENTRY_PREFIX_CHARS ? line.slice(0, ENTRY_PREFIX_CHARS) : line;
+  const suffix = truncatedSuffix ?? (line.length > ENTRY_SUFFIX_CHARS ? line.slice(-ENTRY_SUFFIX_CHARS) : line);
+  const type = firstQuoted('type', prefix);
+  const customType = firstQuoted('customType', prefix);
+  if (type === 'custom' || type === 'custom_message') {
+    const tail = tailIdAndParent(suffix);
+    return {
+      type,
+      id: tail.id,
+      parentId: tail.parentId,
+      customType,
+    };
+  }
   return {
-    type: firstQuoted('type', prefix),
+    type,
     id: firstQuoted('id', prefix),
     parentId: firstNullableQuoted('parentId', prefix),
     role: firstQuoted('role', prefix),
-    customType: firstQuoted('customType', prefix),
+    customType,
   };
 }
 
@@ -67,10 +104,16 @@ interface ActiveBranchTracker {
   valid: boolean;
 }
 
-function applyEntry(scan: PiSessionJsonlScan, tracker: ActiveBranchTracker, line: string): void {
-  const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+function applyEntry(
+  scan: PiSessionJsonlScan,
+  tracker: ActiveBranchTracker,
+  line: string,
+  truncatedSuffix?: string,
+): void {
+  const trimmed = stripTrailingCr(line);
   if (trimmed.length === 0) return;
-  const meta = extractEntryMeta(trimmed);
+  const cleanSuffix = truncatedSuffix === undefined ? undefined : stripTrailingCr(truncatedSuffix);
+  const meta = extractEntryMeta(trimmed, cleanSuffix);
   if (meta.type === 'session') {
     if (meta.version === 1) tracker.valid = false;
     return;
@@ -94,9 +137,10 @@ function resolveActiveBranchUserEntryIds(scan: PiSessionJsonlScan, tracker: Acti
   const reversed: string[] = [];
   const seen = new Set<string>();
   let cursor = tracker.lastEntryId;
-  while (cursor && !seen.has(cursor)) {
+  while (cursor !== null) {
+    if (seen.has(cursor)) return null;
     const parent = tracker.parentById.get(cursor);
-    if (parent === undefined) break;
+    if (parent === undefined) return null;
     seen.add(cursor);
     if (scan.userEntryIds.has(cursor)) reversed.push(cursor);
     cursor = parent;
@@ -120,6 +164,7 @@ export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSession
     const decoder = new StringDecoder('utf8');
     let buffer = '';
     let prefix = '';
+    let suffix = '';
     let skippingRestOfLine = false;
     let settled = false;
 
@@ -131,8 +176,9 @@ export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSession
 
     const consumePrefixLine = (): void => {
       if (prefix.length === 0) return;
-      applyEntry(scan, tracker, prefix);
+      applyEntry(scan, tracker, prefix, suffix);
       prefix = '';
+      suffix = '';
     };
 
     const emitCompleteLines = (): void => {
@@ -140,9 +186,11 @@ export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSession
         if (skippingRestOfLine) {
           const newlineIndex = buffer.indexOf('\n');
           if (newlineIndex === -1) {
+            suffix = appendRollingSuffix(suffix, buffer);
             buffer = '';
             return;
           }
+          suffix = appendRollingSuffix(suffix, buffer.slice(0, newlineIndex));
           buffer = buffer.slice(newlineIndex + 1);
           skippingRestOfLine = false;
           consumePrefixLine();
@@ -152,6 +200,7 @@ export async function scanPiSessionJsonl(sessionFile: string): Promise<PiSession
         if (newlineIndex === -1) {
           if (buffer.length > ENTRY_PREFIX_CHARS) {
             prefix = buffer.slice(0, ENTRY_PREFIX_CHARS);
+            suffix = buffer.slice(-ENTRY_SUFFIX_CHARS);
             buffer = '';
             skippingRestOfLine = true;
           }
