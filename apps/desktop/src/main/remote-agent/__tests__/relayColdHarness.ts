@@ -102,7 +102,7 @@ export function createRelayColdHarness(input: {
   const runtime = createProviderGroupRuntime({
     ownerKey: () => input.scope, isBoundaryPending: () => activeOwnerScopeKey() !== input.scope,
     onSubscriptionAccountsChanged: () => () => {}, onRemotePushChannel: () => () => {},
-    remoteBackgroundInvoke: backgroundInvoke, getRemoteLinkCloseEpoch: () => 0,
+    remoteBackgroundInvoke: backgroundInvoke, getRemoteLinkCloseEpoch: () => 0, captureRemoteReadAccess: () => () => true,
     readSubscriptionPoolUsage, readSubscriptionPoolScheduling, readSubscriptionPoolModelAvailability,
     getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false, captureCatalogAccess: null,
     listLocalProviders: async () => [view(published)], pluginGroups: null,

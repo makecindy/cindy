@@ -248,7 +248,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
       invokeOptions?.preSend?.();
       return answer(peer, channel, args);
     },
-    getRemoteLinkCloseEpoch: closeEpoch,
+    getRemoteLinkCloseEpoch: closeEpoch, captureRemoteReadAccess: () => () => true,
     readSubscriptionPoolUsage: async () => undefined,
     readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
     getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,

@@ -31,6 +31,9 @@ const FRESH_WINDOW_CHANNELS = new Set<string>([
   'maker:provider:list', 'maker:get-capabilities', 'maker:list-available-agents',
 ]);
 
+const CATALOG_CHANGE_BURST_MS = 15_000;
+const CATALOG_CHANGE_BURST_REREADS = 3;
+
 interface ResolvedMetadataRead {
   target: string;
   hostTarget?: string;
@@ -518,6 +521,47 @@ export function captureProviderMetadataContinuityScope(target: string): () => bo
   return scope(() => true, target, { ignoreReconnects: true }).current;
 }
 
+export function captureProviderMetadataReadAccess(target: string): () => boolean {
+  return readAccessScope(target).current;
+}
+
+function readAccessScope(target: string, hostTarget?: string): MetadataContinuityScope {
+  return scope(() => true, target, { liveFallback: true, ignoreSourceChanges: true, ignoreReconnects: true,
+    ...(hostTarget ? { hostTarget } : {}) });
+}
+
+function metadataResourceKey(target: string, channel: string, args: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify([target, channel, args])).digest('hex');
+}
+
+export async function invokeLiveProviderMetadata(
+  target: string, channel: string, args: unknown[], request: () => Promise<InvokeResultPayload>,
+): Promise<InvokeResultPayload> {
+  const resolved = resolveMetadataRead(target, channel, args);
+  if (!resolved) return request();
+  const access = readAccessScope(resolved.target, resolved.hostTarget);
+  const resource = metadataResourceKey(target, channel, args);
+  const settleFailure = (error: unknown): void => {
+    if (isProviderMetadataDenial(error) && access.current()) notifyTargetDenial(resolved.target, resource);
+  };
+  let result: InvokeResultPayload;
+  try {
+    result = await request();
+  } catch (error) {
+    settleFailure(error);
+    throw error;
+  }
+  if (!result.ok) {
+    settleFailure(result.error);
+    return result;
+  }
+  if (!access.current()) throw new Error('Metadata scope changed');
+  if (!readProviderMetadataContinuity(result.result)?.stale) {
+    clearDenialMark(resolved.target, resource, resolved.channel, result.result);
+  }
+  return result;
+}
+
 export interface ProviderMetadataReadOptions {
   ownFreshness?: true;
   waitForRefresh?: true;
@@ -542,7 +586,10 @@ export async function invokeProviderMetadataContinuity(
   const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
     + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
-  let sourceReplaced = false;
+  const burstRereads = options?.ownFreshness || resolved.channel === PROVIDER_GROUP_REMOTE_CHANNEL
+    ? 1 : CATALOG_CHANGE_BURST_REREADS;
+  const startedAt = performance.now();
+  let interruptions = 0;
   for (;;) {
     const originalSource = sourceVersion();
     const originalConnection = connectionVersion();
@@ -554,11 +601,13 @@ export async function invokeProviderMetadataContinuity(
       const sourceChanged = latestSource.source !== originalSource.source
         || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
       const reconnected = connectionVersion() !== originalConnection;
-      if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
+      if (sourceChanged || interruptions > 1) interruptions += 1;
+      if (!permissionScope.current() || !(sourceChanged || reconnected)
+        || (interruptions > 1 && (interruptions > burstRereads
+          || performance.now() - startedAt >= CATALOG_CHANGE_BURST_MS))) {
         logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
         throw error;
       }
-      sourceReplaced ||= sourceChanged;
     }
   }
 }
@@ -621,7 +670,7 @@ async function readProviderMetadataOnce(
   options?: ProviderMetadataReadOptions,
 ): Promise<InvokeResultPayload> {
   const { target, hostTarget, channel, freshEligible } = resolved;
-  const resource = createHash('sha256').update(JSON.stringify([wireTarget, wireChannel, args])).digest('hex');
+  const resource = metadataResourceKey(wireTarget, wireChannel, args);
   const capturedScope = scope(allowed, target, {
     liveFallback: true,
     ...(hostTarget ? { hostTarget } : {}),

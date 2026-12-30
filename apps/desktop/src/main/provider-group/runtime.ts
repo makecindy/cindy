@@ -11,7 +11,7 @@ import {
 import { captureProviderShareGroupRecovery, getReceivedShares, providerShareAccessEpoch, receivedShareRemoved } from '../device-link/providerShareGuest.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { onRemotePushChannel, remoteBackgroundInvoke, getDeviceLinkStatus, getRemoteLinkCloseEpoch, getSelfDeviceId, hasOfflineDirectPath } from '../device-link/index.js';
-import { captureProviderMetadataContinuityScope, isTemporaryProviderMetadataFailure } from '../device-link/providerMetadataContinuity.js';
+import { captureProviderMetadataContinuityScope, captureProviderMetadataReadAccess, isTemporaryProviderMetadataFailure } from '../device-link/providerMetadataContinuity.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { listProviderGroupBindings } from './bindings.desktop.js';
@@ -42,6 +42,7 @@ const runtime = createProviderGroupRuntime({
   onRemotePushChannel: (listener) => onRemotePushChannel(listener),
   remoteBackgroundInvoke: (...args) => remoteBackgroundInvoke(...args),
   getRemoteLinkCloseEpoch: (deviceId) => getRemoteLinkCloseEpoch(deviceId),
+  captureRemoteReadAccess: (deviceId) => captureProviderMetadataReadAccess(deviceId),
   readSubscriptionPoolUsage: (...args) => readSubscriptionPoolUsage(...args),
   readSubscriptionPoolScheduling: (...args) => readSubscriptionPoolScheduling(...args),
   readSubscriptionPoolModelAvailability: (...args) => readSubscriptionPoolModelAvailability(...args),

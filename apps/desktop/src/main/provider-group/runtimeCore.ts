@@ -34,6 +34,7 @@ export interface ProviderGroupRuntimePorts {
   onRemotePushChannel: typeof import('../device-link/index.js').onRemotePushChannel;
   remoteBackgroundInvoke: RemoteBackgroundInvoke;
   getRemoteLinkCloseEpoch(deviceId: string): number;
+  captureRemoteReadAccess(deviceId: string): () => boolean;
   readSubscriptionPoolUsage: SubscriptionRuntime['readSubscriptionPoolUsage'];
   readSubscriptionPoolScheduling: SubscriptionRuntime['readSubscriptionPoolScheduling'];
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
@@ -339,7 +340,8 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       captureLinkCloseEpoch: (agentDeviceId) => {
         if (isProviderShareAgentDeviceId(agentDeviceId)) return () => false;
         const epoch = ports.getRemoteLinkCloseEpoch(agentDeviceId);
-        return () => ports.getRemoteLinkCloseEpoch(agentDeviceId) === epoch;
+        const accessCurrent = ports.captureRemoteReadAccess(agentDeviceId);
+        return () => ports.getRemoteLinkCloseEpoch(agentDeviceId) === epoch && accessCurrent();
       },
       onCandidateReadFailed: (agentDeviceId, error) => {
         const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};

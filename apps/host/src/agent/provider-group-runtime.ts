@@ -134,6 +134,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     },
     remoteBackgroundInvoke,
     getRemoteLinkCloseEpoch: deviceId => deps.deviceLink()?.getRemoteLinkCloseEpoch(deviceId) ?? 0,
+    captureRemoteReadAccess: deviceId => continuity.captureAccess(deviceId),
     readSubscriptionPoolUsage: deps.readSubscriptionPoolUsage,
     readSubscriptionPoolScheduling: deps.scheduling?.readSubscriptionPoolScheduling ?? (async () => null),
     readSubscriptionPoolModelAvailability: deps.scheduling?.readSubscriptionPoolModelAvailability ?? (async () => null),
