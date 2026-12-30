@@ -1511,8 +1511,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
-        if (round.hasEarlier()) deferredRecoveryReadsRef.current.scheduleIndexes.add(deviceId);
-        else invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        if (plan.topics.length > 0 && round.hasEarlier()) {
+          deferredRecoveryReadsRef.current.scheduleIndexes.add(deviceId);
+        } else {
+          deferredRecoveryReadsRef.current.scheduleIndexes.delete(deviceId);
+          invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        }
         if (sharedTaskOfflinePeersRef.current.delete(deviceId) && isSharedTaskPeer(deviceId)) {
           bumpAvailabilityVersion();
         }
@@ -2026,6 +2030,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       catalogRefresh.wake(deviceId);
       return rehydrateWithClient(client, deviceId);
     };
+    const rehydrateDroppedPeer = (deviceId: string) => {
+      peerRecoverySchedulerRef.current?.cancelWaiting(deviceId);
+      void rehydrate(deviceId);
+    };
     mobileDebugLog('debug', 'device-link', 'runtime identity', mobileRuntimeIdentity());
     const diagnostics = createRecoveryDiagnostics(
       (event) => {
@@ -2329,7 +2337,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         remoteSubscribedTopicsRef.current,
         noteSessionLiveStreamsInterrupted,
       );
-      if (shouldRecover) void rehydrate(deviceId);
+      if (shouldRecover) rehydrateDroppedPeer(deviceId);
     };
     recoverPeerOnNewSession = recoverPeerTransport;
     const offPeerTransportReset = client.onPeerTransportReset(({ deviceId }) => recoverPeerTransport(deviceId));
@@ -2604,7 +2612,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             )
           ));
           clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
-          if (shouldRecover) void rehydrate(deviceId);
+          if (shouldRecover) rehydrateDroppedPeer(deviceId);
           else catalogRefresh.wake(deviceId);
         } else {
           sessionUpgrade?.cancelPeer(deviceId);
@@ -2658,7 +2666,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       ));
       if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
-      if (shouldRecover) void rehydrate(deviceId);
+      if (shouldRecover) rehydrateDroppedPeer(deviceId);
       return shouldRecover;
     });
     client.start();

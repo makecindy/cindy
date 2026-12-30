@@ -98,6 +98,10 @@ class ActiveRound implements PeerRecoveryRound {
     return this.current && !this.joined;
   };
 
+  isWaiting(): boolean {
+    return this.settled.size > 0;
+  }
+
   join(): void {
     this.joined = true;
   }
@@ -215,6 +219,10 @@ export class PeerRecoveryScheduler {
       entry.running = false;
     }
     this.publishActiveDeviceIds();
+  }
+
+  cancelWaiting(deviceId: string): void {
+    if (this.entries.get(deviceId)?.round?.isWaiting()) this.cancel(deviceId, false);
   }
 
   pause(): void {

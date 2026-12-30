@@ -309,6 +309,39 @@ describe('PeerRecoveryScheduler leading after a cancelled round', () => {
     expect(scheduler.getSnapshot('a')).toMatchObject({ phase: 'running', retryAttempt: 0 });
   });
 
+  it('gives up only a waiting round on demand and keeps its retry backoff', async () => {
+    vi.useFakeTimers();
+    const { runs, scheduler } = lead({ retryBaseMs: 100 });
+    try {
+      scheduler.request('a');
+      await runs[0].finish(true);
+      scheduler.request('a');
+      scheduler.cancelWaiting('a');
+      expect(runs[1].round.isCurrent()).toBe(true);
+      scheduler.cancel('a', false);
+      scheduler.request('a');
+      scheduler.cancelWaiting('a');
+      expect(runs[2].round.isCurrent()).toBe(true);
+      const waited = track(runs[2].round);
+      scheduler.cancelWaiting('a');
+      await flush();
+      expect(waited).toHaveBeenCalledExactlyOnceWith(false);
+      expect(runs[2].round.isCurrent()).toBe(false);
+      scheduler.request('a');
+      expect(runs).toHaveLength(4);
+      expect(scheduler.getSnapshot('a')).toMatchObject({ phase: 'running', retryAttempt: 1 });
+      await runs[3].finish(true);
+      expect(scheduler.getSnapshot('a')).toMatchObject({ phase: 'waiting-retry', retryAttempt: 2 });
+      await vi.advanceTimersByTimeAsync(199);
+      expect(runs).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs).toHaveLength(5);
+    } finally {
+      scheduler.clear();
+      vi.useRealTimers();
+    }
+  });
+
   it('counts one slot per peer however many rounds are unsettled', async () => {
     const { runs, scheduler } = lead({ maxConcurrent: 2 });
     scheduler.requestMany(['a', 'b', 'c']);

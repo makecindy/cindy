@@ -211,7 +211,8 @@ const transport = vi.hoisted(() => {
     onPeerPathChanged(listener: Client['peerPath']) { this.peerPath = listener; return () => {}; }
     onConnectionIssue = () => () => {};
     onFrame(listener: Client['frame']) { this.frame = listener; return () => {}; }
-    onReliableFrameBeforeLink = () => () => {};
+    beforeLink: Parameters<DeviceLinkClient['onReliableFrameBeforeLink']>[0] = () => {};
+    onReliableFrameBeforeLink(listener: Client['beforeLink']) { this.beforeLink = listener; return () => {}; }
     onSeparateCrossAccountStatus(listener: Client['crossAccountStatusChanged']) { this.crossAccountStatusChanged = listener; return () => {}; }
     onSeparateCrossAccountIssue = () => () => {};
     onScopedConnectionStatus = () => () => {};
@@ -4844,6 +4845,11 @@ describe('recovery while the reads of an earlier round are still unanswered', ()
       await act(async () => { client.status = 'online'; client.statusChanged('online'); });
     },
   };
+  const drop = {
+    reset: () => act(async () => { client.peerReset({ deviceId: 'host' } as Parameters<typeof client.peerReset>[0]); }),
+    'timeout close': () => act(async () => { client.frame({ kind: 'link-close', src: 'host', payload: { reason: 'transport-timeout' } } as Parameters<typeof client.frame>[0]); }),
+    'frame before link': () => act(async () => { client.beforeLink('host'); }),
+  };
   const settle = () => act(async () => { for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); });
   const sent = (...channels: string[]) => client.invoke.mock.calls
     .filter(([deviceId, payload]) => deviceId === 'host' && channels.includes(payload.channel)).map(([, payload]) => payload.channel);
@@ -4906,14 +4912,90 @@ describe('recovery while the reads of an earlier round are still unanswered', ()
     await settle();
     expect(subscribed()).toBe(true);
     expect(sent(aliases)).toEqual([]);
-    await act(async () => { client.peerReset({ deviceId: 'host' } as Parameters<typeof client.peerReset>[0]); });
+    await drop.reset();
     await settle();
+    expect(subscribed()).toBe(true);
     expect(sent(aliases, ...contentChannels)).toEqual([]);
     holding = false;
     await answer();
     expect(sent(aliases)).toEqual([aliases]);
     expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
     expect(subscribed()).toBe(true);
+  });
+
+  it.each([
+    ['background', 'reset'], ['reconnect', 'reset'], ['background', 'timeout close'], ['background', 'frame before link'],
+  ] as const)('restores live updates again after a %s trip and a %s while reads wait', async (trip, loss) => {
+    await stall(trip);
+    await trips[trip]();
+    await settle();
+    client.openLink.mockClear();
+    client.invoke.mockClear();
+    await drop[loss]();
+    await settle();
+    expect(subscribed()).toBe(true);
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+    expect(sent(aliases, ...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    expect(sent('device-link:subscribe')).toHaveLength(1);
+  });
+
+  it('opens and subscribes once per reset across five resets', async () => {
+    await stall('background');
+    await trips.background();
+    await settle();
+    client.openLink.mockClear();
+    client.invoke.mockClear();
+    for (let count = 1; count <= 5; count += 1) {
+      await drop.reset();
+      await settle();
+      expect(subscribed()).toBe(true);
+      expect(client.openLink).toHaveBeenCalledTimes(count);
+      expect(sent('device-link:subscribe')).toHaveLength(count);
+      expect(sent(aliases, ...contentChannels)).toEqual([]);
+    }
+    holding = false;
+    await answer();
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+    expect(client.openLink).toHaveBeenCalledTimes(5);
+    expect(sent('device-link:subscribe')).toHaveLength(5);
+  });
+
+  it('does not open more links than before when the round resets the peer by opening it', async () => {
+    await stall('reconnect');
+    client.openLink.mockImplementationOnce(async () => {
+      client.peerReset({ deviceId: 'host' } as Parameters<typeof client.peerReset>[0]);
+      return accepted(supported);
+    });
+    await trips.reconnect();
+    await settle();
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    expect(subscribed()).toBe(true);
+    expect(sent(aliases, ...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
+  });
+
+  it('does not open the link again for an ordinary recovery request', async () => {
+    await stall('background');
+    await trips.background();
+    await settle();
+    client.openLink.mockClear();
+    client.invoke.mockClear();
+    await act(async () => { networkEvents.app('active'); });
+    await settle();
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sent('device-link:subscribe', aliases, ...contentChannels)).toEqual([]);
+    holding = false;
+    await answer();
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sent(...contentChannels).sort()).toEqual([...contentChannels].sort());
   });
 
   it('releases a waiting automation index read only after the earlier reads settle', async () => {
@@ -4934,6 +5016,28 @@ describe('recovery while the reads of an earlier round are still unanswered', ()
       await answer();
       await waiting;
       expect(invoke.mock.calls.length).toBeGreaterThan(before);
+    } finally { clearSessionScheduleIndexCache(); }
+  });
+
+  it('reads the automation index at once when the recovered link has nothing to subscribe', async () => {
+    const invoke = vi.fn(async () => ({ schedules: [], runs: [] }));
+    const automations = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as Parameters<typeof createMobileMakerTransport>[0]['invoke'] });
+    const load = () => loadSharedSessionScheduleIndex('host', automations, () => true, { coalesceEvents: true });
+    await stall('reconnect');
+    try {
+      await load();
+      const before = invoke.mock.calls.length;
+      noteScheduleEventInIndexCache('host', { invalidate: true, sessionId: null, scheduleListChanged: true });
+      const waiting = load();
+      await act(async () => { await context.unsubscribe('home', 'host', ['sessions']); await context.unsubscribe('task', 'host', [task]); });
+      await act(async () => { client.status = 'connecting'; client.statusChanged('connecting'); });
+      await drop.reset();
+      await act(async () => { client.status = 'online'; client.statusChanged('online'); });
+      await settle();
+      expect(client.openLink).toHaveBeenCalled();
+      expect(sent('device-link:subscribe')).toEqual([]);
+      expect(invoke.mock.calls.length).toBeGreaterThan(before);
+      await waiting;
     } finally { clearSessionScheduleIndexCache(); }
   });
 
