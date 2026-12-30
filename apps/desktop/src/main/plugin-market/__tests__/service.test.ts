@@ -730,23 +730,39 @@ function sameReleaseRecoveryHarness(
   return { ...h, item, evidence, dir };
 }
 
+it('maps a public group card to this market by its resolve key and never returns an enterprise result', async () => {
+  setCurrentOrganization();
+  const org = organizationDefaultSummary();
+  const item = summary({ id: 'c' + 'b'.repeat(24) });
+  const old = 'c' + 'f'.repeat(24);
+  const h = harness([item, org]);
+  h.api.resolve.mockResolvedValueOnce({ schemaVersion: 2, removals: [], currentOrganization: null, results: [
+    { key: '1', status: 'available', matchesQuery: true, plugin: org },
+    { key: '0', status: 'available', matchesQuery: true, plugin: item },
+  ] });
+  await expect(h.service.groupPreviews([old, org.id], 'public')).resolves.toEqual([
+    { pluginId: old, marketId: item.id, name: item.name, description: item.description, icon: null },
+  ]);
+  expect(h.api.detail).not.toHaveBeenCalled();
+});
+
 it('resolves only accessible enterprise summaries without fetching details', async () => {
   setCurrentOrganization();
   const org = organizationDefaultSummary();
   const other = summary({ id: 'c' + 'b'.repeat(24) });
   const h = harness([org, other]);
-  await expect(h.service.organizationPreviews([org.id, other.id, org.id])).resolves.toEqual([
+  await expect(h.service.groupPreviews([org.id, other.id, org.id])).resolves.toEqual([
     { pluginId: org.id, name: org.name, description: org.description, icon: null },
   ]);
   expect(h.api.resolve).toHaveBeenCalledTimes(1);
   expect(h.api.resolve.mock.calls[0]![0]).toHaveLength(2);
   expect(h.api.detail).not.toHaveBeenCalled();
-  await expect(h.service.organizationPreviews(['local:demo'])).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
-  await expect(h.service.organizationPreviews(Array(101).fill(org.id))).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(h.service.groupPreviews(['local:demo'])).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(h.service.groupPreviews(Array(101).fill(org.id))).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   h.api.resolve.mockResolvedValueOnce({ schemaVersion: 2, removals: [], results: [{ key: '0', status: 'unavailable' }],
     currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
     organizationAccessError: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', message: 'Unavailable' } });
-  await expect(h.service.organizationPreviews([org.id])).rejects.toMatchObject({ code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' });
+  await expect(h.service.groupPreviews([org.id])).rejects.toMatchObject({ code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' });
 });
 
 describe('workflow display author projection', () => {

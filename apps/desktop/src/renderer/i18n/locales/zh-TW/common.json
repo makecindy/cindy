@@ -12347,6 +12347,7 @@
         "server": "伺服器出錯，請稍後再試。",
         "network": "連線失敗，請檢查網路與網址。"
       },
+      "headersUnreadable": "已儲存的標頭無法在此裝置上讀取。請編輯並重新填寫標頭，或刪除此伺服器。",
       "editAria": "編輯",
       "deleteAria": "刪除",
       "addCustom": {
@@ -12372,6 +12373,7 @@
         "tokenSaved": "已儲存",
         "tokenHelp": "用於鑑權：Claude 會以 Authorization: Bearer 標頭傳送；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求標頭（選填）",
+        "headersUnreadableHelp": "已儲存的標頭無法在此裝置上讀取。填寫新標頭並儲存可覆蓋恢復；留空儲存將保留原加密資料。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "新增請求標頭",
@@ -21188,6 +21190,7 @@
       "openModelFailed": "開啟模型失敗",
       "modelLoading": "正在載入 3D 模型…",
       "modelLoadFailed": "載入 3D 模型失敗",
+      "modelRemoteOnly": "3D 模型目前只能在任務所在的電腦上旋轉檢視。",
       "videoCopied": "影片已複製",
       "copyVideo": "複製影片",
       "revealVideo": "開啟影片所在資料夾",
@@ -21197,6 +21200,11 @@
       "audioDescriptionCopied": "描述已複製",
       "revealAudio": "開啟音訊所在資料夾",
       "audioUnavailable": "音訊不可用",
+      "audioLoading": "正在載入音訊，點擊可取消",
+      "audioSlow": "網路較慢，仍在載入…",
+      "audioUnreachable": "連不上任務所在的電腦，等它上線後再重試。",
+      "audioMissing": "任務所在的電腦上已經沒有這個音訊檔案了。",
+      "audioLoadFailed": "音訊沒能載入。",
       "audioUntitled": "未命名",
       "soundEffectUntitled": "未命名音效",
       "revealSoundEffect": "開啟音效所在資料夾"

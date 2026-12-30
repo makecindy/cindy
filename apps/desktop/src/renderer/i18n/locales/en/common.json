@@ -12410,6 +12410,7 @@
         "server": "Server error. Try again later.",
         "network": "Connection failed. Check the network and URL."
       },
+      "headersUnreadable": "Saved headers are unreadable on this device. Edit to re-enter headers, or delete this server.",
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -12435,6 +12436,7 @@
         "tokenSaved": "Saved",
         "tokenHelp": "Used for auth: Claude sends it as an Authorization: Bearer header; Codex only supports Bearer auth.",
         "headers": "Headers (optional)",
+        "headersUnreadableHelp": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
         "headerNamePlaceholder": "Header name",
         "headerValuePlaceholder": "Value",
         "addHeader": "Add header",
@@ -21331,6 +21333,7 @@
       "openModelFailed": "Failed to open model",
       "modelLoading": "Loading 3D model…",
       "modelLoadFailed": "Failed to load 3D model",
+      "modelRemoteOnly": "3D models can only be rotated on the computer this session is on for now.",
       "videoCopied": "Video copied",
       "copyVideo": "Copy video",
       "revealVideo": "Reveal video in folder",
@@ -21340,6 +21343,11 @@
       "audioDescriptionCopied": "Description copied",
       "revealAudio": "Reveal audio in folder",
       "audioUnavailable": "Audio unavailable",
+      "audioLoading": "Loading audio. Click to cancel",
+      "audioSlow": "The network is slow. Still loading…",
+      "audioUnreachable": "Can’t reach the computer this session is on. Try again once it’s online.",
+      "audioMissing": "This audio file is no longer on the computer this session is on.",
+      "audioLoadFailed": "Couldn’t load this audio.",
       "audioUntitled": "Untitled",
       "soundEffectUntitled": "Untitled sound effect",
       "revealSoundEffect": "Reveal sound effect in folder"

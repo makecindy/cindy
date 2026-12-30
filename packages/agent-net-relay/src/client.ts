@@ -1197,6 +1197,8 @@ export class AgentNetUplink extends EventEmitter {
   private receiver: ((deviceId: string, packet: Uint8Array) => void) | null = null;
   private pending: Array<[string, Uint8Array]> = [];
   private pendingBytes = 0;
+  private datagramGuard?: (deviceId: string) => boolean;
+  setDatagramGuard(guard: (deviceId: string) => boolean): void { this.datagramGuard = guard; }
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled = false;
@@ -1305,7 +1307,8 @@ export class AgentNetUplink extends EventEmitter {
       for (const [target, packets] of queues) {
         let batch: Uint8Array[] = []; let size = 2 + Buffer.byteLength(target);
         const flush = () => {
-          if (batch.length && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount <= 1024 * 1024) {
+          if (batch.length && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount <= 1024 * 1024
+            && this.datagramGuard?.(target) !== false) {
             try { this.ws.send(encodeDatagrams(target, batch)); this.sent += batch.length; } catch { }
           }
           batch = []; size = 2 + Buffer.byteLength(target);

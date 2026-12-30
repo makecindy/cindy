@@ -182,6 +182,35 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
   });
 
+  it('separates where a busy failure came from without keeping its text', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const cases: Array<[string | undefined, string]> = [
+      ['local remote invoke queue is full', 'LOCAL_QUEUE_FULL'],
+      ['remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['[DEVICE_LINK_BUSY] remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['remote invoke expired across system suspend', 'SYSTEM_SUSPEND'],
+      ['background refresh paused while checking relay connectivity', 'RELAY_PROBE_PAUSE'],
+      ['request expired before socket write within 10000ms', 'EXPIRED_BEFORE_WRITE'],
+      ['reliable transport buffer is full for peer a1b2c3d4', 'PEER_SEND_BUFFER_FULL'],
+      ['websocket send buffer is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['relay frame burst budget is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['Agent-Net session send backlog is full', 'SESSION_SEND_BUFFER_FULL'],
+      ['invoke expired before session dispatch', 'SESSION_QUEUE_EXPIRED'],
+      ['remote invoke execution queue is full', 'REMOTE_EXECUTION_QUEUE_FULL'],
+      ['remote invoke execution queue is full PRIVATE_ALICE', 'OTHER'],
+      ['PRIVATE_ALICE for peer a1b2c3d4', 'OTHER'],
+      [undefined, 'OTHER'],
+    ];
+    for (const [rawError] of cases) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'local-db:sessions:list', code: 'BACKPRESSURE', rawError });
+    }
+    const events = recorder.mock.calls.map(([event]) => event);
+    expect(events.map(event => [event.code, event.meta.reason, event.meta.code]))
+      .toEqual(cases.map(([, cause]) => ['SYNC_BACKPRESSURE', 'BACKPRESSURE', cause]));
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|a1b2c3d4|expired before|is full/);
+  });
+
   const UNREACHABLE = 'peer is listed online but could not be reached yet';
 
   it('separates a listed peer that cannot be dialed from a local link that is down', () => {

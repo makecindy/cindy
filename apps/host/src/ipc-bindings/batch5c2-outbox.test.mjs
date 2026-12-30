@@ -7,6 +7,7 @@ import { test, afterEach } from 'node:test';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createBotGroupOutboxStorage } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import { makerBotGroupOutboxIpcBindings } from './maker-bot-group-outbox.ts';
 import { createHostServer } from '../server.mjs';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -38,19 +39,19 @@ async function fixture({ legacyPolicy = 'preserve' } = {}) {
     instanceId: 'host-5c2', entries,
     readOwnerStamp: () => current, isOwnerBoundaryPending: () => false,
     assertWritable: () => { if (held) { const error = new Error('[PRECONDITION_FAILED] profile held'); error.code = 'PRECONDITION_FAILED'; throw error; } },
-    bindings: {
-      'maker:bot-group:outbox': async args => storage.access(args[0]),
-      'maker:bot-group:outbox-command': async args => storage.command(sender, args[0]),
-      'maker:bot-group:send': async args => {
-        if (args[1] === undefined) { const error = new Error('[PRECONDITION_FAILED] Explicit outbox execution is required'); error.code = 'PRECONDITION_FAILED'; throw error; }
-        return storage.send(sender, args[0], args[1], async () => {
+    bindings: makerBotGroupOutboxIpcBindings({ botGroupOutbox: {
+      access: input => storage.access(input),
+      command: input => storage.command(sender, input),
+      send: async (input, execution) => {
+        if (execution === undefined) { const error = new Error('[PRECONDITION_FAILED] Explicit outbox execution is required'); error.code = 'PRECONDITION_FAILED'; throw error; }
+        return storage.send(sender, input, execution, async () => {
           sends++; if (blockSend) { sendStartedResolve(); await sendRelease; }
           if (throwNext) { throwNext = false; throw new Error('connection reset'); }
           if (nextResult) { const result = nextResult; nextResult = undefined; return result; }
           return { ok: true, messageId: 'receipt-1' };
         });
       },
-    },
+    } }),
   });
   const server = createHostServer({
     token: 'test', instanceId: 'host-5c2', ipcRoute: route,
@@ -91,6 +92,19 @@ test('claim and send over real loopback uses one execution and one operation', a
   const execution = (await h.proxy.invoke(commandEntry(), [cmd('claim', { groupId: 'room', clientId: 'one', entryRevision: enqueued.entry.entryRevision })])).execution;
   await h.proxy.invoke(sendEntry(), [input.input, execution]);
   await assert.rejects(h.proxy.invoke(sendEntry(), [input.input, execution]), /OUTBOX_BUSY|OUTBOX_STALE_EXECUTION/);
+  assert.equal(h.sends(), 1);
+});
+
+test('a plugin card uses the same single-use outbox execution on the v2 channel', async () => {
+  const h = await fixture(); const input = row('card');
+  input.input.text = '';
+  input.input.pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + '1'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  const enqueued = await h.proxy.invoke(commandEntry(), [cmd('enqueue', { entry: input, enqueueOperationId: 'card-op' })]);
+  const { execution } = await h.proxy.invoke(commandEntry(), [cmd('claim', { groupId: 'room', clientId: 'card', entryRevision: enqueued.entry.entryRevision })]);
+  const channel = entries.find(entry => entry.channel === 'maker:bot-group:send:v2');
+  await h.proxy.invoke(channel, [input.input, execution]);
+  await assert.rejects(h.proxy.invoke(channel, [input.input, execution]), /OUTBOX_BUSY|OUTBOX_STALE_EXECUTION/);
   assert.equal(h.sends(), 1);
 });
 

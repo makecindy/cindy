@@ -115,6 +115,13 @@
 - `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
 - 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
 
+电脑的 `SYNC_BACKPRESSURE` 看 `meta.code` 区分卡在哪一层，取值来自固定清单，没有这个字段的是旧版本：
+
+- 本机请求队列：`LOCAL_QUEUE_EXPIRED` 排队到期仍未轮到，`LOCAL_QUEUE_FULL` 队列已满，`SYSTEM_SUSPEND` 排队时电脑休眠，`RELAY_PROBE_PAUSE` 正在核对中继是否连通，`SESSION_QUEUE_EXPIRED` 等待直连会话时到期。
+- 本机发送：`EXPIRED_BEFORE_WRITE` 已轮到但没能写出，`PEER_SEND_BUFFER_FULL` 发给这台设备的未确认数据已满，`SOCKET_SEND_BUFFER_FULL` 共享连接的发送缓冲或突发额度已满，`SESSION_SEND_BUFFER_FULL` 直连会话的发送缓冲已满。
+- 对端：`REMOTE_EXECUTION_QUEUE_FULL` 对方的执行队列已满。
+- `OTHER` 是其余情况，包括对方数据库繁忙。`LOCAL_QUEUE_EXPIRED` 只说明本机没有轮到它，占住名额的可能是对端不确认或某个慢请求，不能据此断定是本机的问题。
+
 电脑的 `SYNC_FAILED` 先看 `meta.reason`。没有对应连接错误码的失败也会带固定原因，清单外的错误只记 `UNCLASSIFIED`，不记原文；没有 `reason` 的是旧版本。
 
 - `METADATA_SCOPE_CHANGED`：读取远程模型目录期间，读取的前提变了，结果作废。`meta.code` 说明变了什么：`SOURCE` 只有目录来源变了，自动重读一次后又变；`TARGET_FENCE` 这台设备的访问被撤销、拒绝或断开；`LOCAL_PRECONDITION` 本机不再允许这次读取；`SESSION_BOUNDARY`、`OWNER`、`ENDPOINT` 是登录状态、账号或服务地址变了；`ALL_TARGETS` 是所有设备的目录缓存一起清空；`NONE_DETECTED` 是没看到变化；`UNKNOWN` 是没有取到。同时变了几项时，按“登录状态、账号、服务地址、全部清空、设备访问、本机条件、目录来源”取最前一项。多个窗口合并等待同一次读取时，会一起失败并共用一个变化类型：有等待方看到具体变化就记具体变化，不会被 `NONE_DETECTED` 盖掉；各自看到的具体变化不同时，记后处理的那个。所以某个窗口报出的变化，可能发生在另一个等待方。

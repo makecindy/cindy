@@ -12520,6 +12520,7 @@
         "server": "Erreur du serveur. Réessayez plus tard.",
         "network": "Échec de connexion. Vérifiez le réseau et l’URL."
       },
+      "headersUnreadable": "Les en-têtes enregistrés sont illisibles sur cet appareil. Modifiez le serveur pour les saisir à nouveau ou supprimez-le.",
       "editAria": "Modifier",
       "deleteAria": "Supprimer",
       "addCustom": {
@@ -12545,6 +12546,7 @@
         "tokenSaved": "Enregistré",
         "tokenHelp": "Utilisé pour l'authentification : Claude l'envoie dans un en-tête Authorization: Bearer ; Codex ne prend en charge que l'authentification Bearer.",
         "headers": "En-têtes (facultatif)",
+        "headersUnreadableHelp": "Les en-têtes enregistrés sont illisibles sur cet appareil. Saisissez de nouveaux en-têtes et enregistrez pour les remplacer, ou laissez vide pour conserver les données chiffrées existantes.",
         "headerNamePlaceholder": "Nom de l'en-tête",
         "headerValuePlaceholder": "Valeur",
         "addHeader": "Ajouter un en-tête",
@@ -21533,6 +21535,7 @@
       "openModelFailed": "Impossible d'ouvrir le modèle",
       "modelLoading": "Chargement du modèle 3D…",
       "modelLoadFailed": "Échec du chargement du modèle 3D",
+      "modelRemoteOnly": "Pour l’instant, les modèles 3D ne peuvent être tournés que sur l’ordinateur de la tâche.",
       "videoCopied": "Vidéo copiée",
       "copyVideo": "Copier la vidéo",
       "revealVideo": "Afficher la vidéo dans le dossier",
@@ -21542,6 +21545,11 @@
       "audioDescriptionCopied": "Description copiée",
       "revealAudio": "Afficher l'audio dans le dossier",
       "audioUnavailable": "Audio indisponible",
+      "audioLoading": "Chargement de l’audio. Cliquez pour annuler",
+      "audioSlow": "Le réseau est lent. Chargement en cours…",
+      "audioUnreachable": "L’ordinateur de la tâche est injoignable. Réessayez une fois qu’il est en ligne.",
+      "audioMissing": "Ce fichier audio n’est plus sur l’ordinateur de la tâche.",
+      "audioLoadFailed": "Impossible de charger l’audio.",
       "audioUntitled": "Sans titre",
       "soundEffectUntitled": "Effet sonore sans titre",
       "revealSoundEffect": "Afficher l'effet sonore dans le dossier"
