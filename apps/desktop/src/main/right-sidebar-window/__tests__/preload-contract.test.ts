@@ -101,6 +101,18 @@ it('lists last-turn changes in detached reviews without exposing mutations', asy
   await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
 });
 
+it('lists active maker sessions in detached sidebar windows without forwarding extra args', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listActive).toBeTypeOf('function');
+  const rows = [{ sessionId: 'child-1', agentKind: 'claude-code', workDir: '/tmp', capabilities: {}, isTurnRunning: true }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listActive()).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:list-active');
+  bridge.invoke.mockRejectedValueOnce(new Error('list active failed'));
+  await expect(api.maker.listActive()).rejects.toThrow('list active failed');
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -470,7 +482,7 @@ describe('sidebar nested namespace contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
-      'onBotGroupChanged', 'chatServer', 'send', 'input',
+      'onBotGroupChanged', 'chatServer', 'send', 'listActive', 'input',
     ]));
     expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');

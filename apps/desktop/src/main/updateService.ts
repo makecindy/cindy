@@ -2927,7 +2927,9 @@ export function initUpdateService({
   ipcMain.handle('update-check-now', async (): Promise<{ result: CheckForUpdateResult | 'downloading' }> => {
     if (currentStatus === 'downloading') return { result: 'downloading' };
     if (currentStatus === 'superseding') return { result: 'downloading' };
-    if (currentStatus === 'ready')       return { result: 'ready' };
+    if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) {
+      return { result: currentStatus === 'ready' ? 'ready' : 'idle' };
+    }
     const result = await checkForUpdate();
     return { result };
   });

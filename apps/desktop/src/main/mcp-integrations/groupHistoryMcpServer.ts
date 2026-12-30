@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 
 import { isTextLikeFile } from '../im/feishu/groupContext';
-import { readGroupHistoryImage } from '../im/shared/groupHistoryImages.desktop';
+import type { GroupHistoryImageReadArgs } from '../im/shared/groupHistoryImages';
 import { receivedImageRefs } from '../im/shared/receivedImageHistory';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../im/accountBoundary';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -45,7 +45,8 @@ export interface GroupHistoryMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
   search?: SearchGroupHistory;
   getImages?: typeof getGroupHistoryImages;
-  readImage?: typeof readGroupHistoryImage;
+  readImage(args: GroupHistoryImageReadArgs): Promise<{ data: string; mimeType: string } | null>;
+  captureScopeGuard?(context: LiziMcpSessionContext): () => void;
 }
 
 const laneSchema = z.object({
@@ -165,6 +166,20 @@ async function presentFiles(attachments: IMAttachment[]) {
 
 export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_group_history', version: '1.0.0' });
+  const captureGuard = (context: LiziMcpSessionContext): (() => boolean) | null => {
+    const guard = deps.captureScopeGuard;
+    if (!guard) return () => true;
+    try {
+      const assertCurrent = guard(context);
+      return () => {
+        try { assertCurrent(); return true; } catch { return false; }
+      };
+    } catch {
+      return null;
+    }
+  };
+  const guardDenied = () =>
+    result({ ok: false, errorCode: 'PERMISSION_DENIED', error: '当前轮次不能读取群聊历史。' }, true);
 
   server.tool(
     'search',
@@ -191,10 +206,14 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
           true,
         );
       }
+      const guardCurrent = captureGuard(context);
+      if (!guardCurrent) return guardDenied();
       const target = resolveTargetLane(scope, lane);
       if ('errorCode' in target) return result({ ok: false, ...target }, true);
       try {
         const hits = await (deps.search ?? searchGroupHistory)({ lane: target, query, limit });
+        if (!guardCurrent())
+          return result({ ok: false, errorCode: 'SCOPE_EXPIRED', error: '本轮授权已结束，检索结果未返回。' }, true);
         return result(
           fenceHistoryPayload({
             ok: true,
@@ -239,6 +258,8 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
           },
           true,
         );
+      const guardCurrent = captureGuard(context);
+      if (!guardCurrent) return guardDenied();
       const target = resolveTargetLane(scope, lane);
       if ('errorCode' in target) return result({ ok: false, ...target }, true);
       if (target.provider !== scope.provider)
@@ -254,7 +275,8 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
       const isCurrent = () =>
         generation !== null &&
         isImAccountGenerationCurrent(generation) &&
-        readGroupHistoryAccess(context) === scope;
+        readGroupHistoryAccess(context) === scope &&
+        guardCurrent();
       const expired = () =>
         result(
           { ok: false, errorCode: 'SCOPE_EXPIRED', error: '本轮授权已结束，图片未返回。' },
@@ -294,7 +316,7 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
         const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
         let unavailable = 0;
         for (const ref of row.imageRefs) {
-          const image = await (deps.readImage ?? readGroupHistoryImage)({
+          const image = await deps.readImage({
             lane: target,
             messageId: message_id,
             ref,
@@ -365,6 +387,8 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
           { ok: false, errorCode: 'NO_ACTIVE_IM_SCOPE', error: '当前没有 IM 历史授权。' },
           true,
         );
+      const guardCurrent = captureGuard(context);
+      if (!guardCurrent) return guardDenied();
       if (!scope.lane || !scope.readMessageFiles)
         return result(
           { ok: false, errorCode: 'UNSUPPORTED_CHANNEL', error: '当前渠道不支持按消息读取历史文件，请让用户重新发送或回复该文件。' },
@@ -374,7 +398,8 @@ export function createGroupHistoryMcpServer(deps: GroupHistoryMcpDeps): McpServe
       const isCurrent = () =>
         generation !== null &&
         isImAccountGenerationCurrent(generation) &&
-        readGroupHistoryAccess(context) === scope;
+        readGroupHistoryAccess(context) === scope &&
+        guardCurrent();
       const expired = () =>
         result(
           { ok: false, errorCode: 'SCOPE_EXPIRED', error: '本轮授权已结束，文件未返回。' },

@@ -215,7 +215,10 @@ describe('AboutSection app version check-for-updates control', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: 'settings.about.checkForUpdates.ready' }),
+        screen.getByText('settings.about.checkForUpdates.readyTooltipVersion:0.1.192'),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: 'settings.about.checkForUpdates.button' }),
       ).toBeTruthy();
     });
     expect(toast.success).toHaveBeenCalledExactlyOnceWith(
@@ -447,10 +450,13 @@ describe('AboutSection app version check-for-updates control', () => {
 
     render(<AboutSection />);
 
-    const readyButton = await screen.findByRole('button', {
-      name: 'settings.about.checkForUpdates.ready',
+    expect(
+      await screen.findByText('settings.about.checkForUpdates.readyTooltipVersion:0.1.192'),
+    ).toBeTruthy();
+    const checkButton = screen.getByRole('button', {
+      name: 'settings.about.checkForUpdates.button',
     });
-    fireEvent.click(readyButton);
+    fireEvent.click(checkButton);
 
     await waitFor(() => {
       expect(toast.success).toHaveBeenCalledExactlyOnceWith(
@@ -459,6 +465,76 @@ describe('AboutSection app version check-for-updates control', () => {
       );
     });
     expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+  });
+
+  it('checks for and downloads a newer version when an older update is already ready', async () => {
+    mainSnapshot = { status: 'ready', version: '0.1.216' };
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementationOnce(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    render(<AboutSection />);
+
+    expect(
+      await screen.findByText('settings.about.checkForUpdates.readyTooltipVersion:0.1.216'),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.button' }),
+    );
+
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.checking' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
+
+    mainSnapshot = { status: 'superseding', version: '0.1.216', downloadingVersion: '0.1.217' };
+    emitStatus({ status: 'superseding', version: '0.1.216', downloadingVersion: '0.1.217' });
+    emitProgress({
+      progress: 60,
+      received: 60,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 60,
+        total: 100,
+        percent: 60,
+        speedBps: 10,
+        etaSeconds: 4,
+      },
+    });
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        'titleBar.updateCheckToast.downloadingVersion:0.1.217',
+        { duration: 4500 },
+      );
+    });
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:60' }),
+    ).toBeTruthy();
+
+    mainSnapshot = { status: 'ready', version: '0.1.217' };
+    emitStatus({ status: 'ready', version: '0.1.217' });
+    await act(async () => {
+      resolveCheck({ result: 'ready' });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('settings.about.checkForUpdates.readyTooltipVersion:0.1.217'),
+      ).toBeTruthy();
+    });
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      'titleBar.updateCheckToast.readyVersion:0.1.217',
+      { duration: 4500 },
+    );
     expect(relaunchToUpdate).not.toHaveBeenCalled();
   });
 
@@ -723,7 +799,10 @@ describe('AboutSection app version check-for-updates control', () => {
     mainSnapshot = { status: 'ready', version: '0.1.192' };
     emitStatus({ status: 'ready', version: '0.1.192' });
     expect(
-      screen.getByRole('button', { name: 'settings.about.checkForUpdates.ready' }),
+      screen.getByText('settings.about.checkForUpdates.readyTooltipVersion:0.1.192'),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.button' }),
     ).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
 
@@ -774,8 +853,10 @@ describe('AboutSection app version check-for-updates control', () => {
 
     render(<AboutSection />);
 
-    const button = await screen.findByRole('button', { name: 'update.banner.nativeBuildTitle' });
-    expect(button.getAttribute('title')).toBe('update.banner.nativeBuildSubtitle');
+    expect(
+      await screen.findByText('update.banner.nativeBuildTitle · update.banner.nativeBuildSubtitle'),
+    ).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'settings.about.checkForUpdates.button' });
     fireEvent.click(button);
 
     await waitFor(() => {
@@ -824,10 +905,10 @@ describe('AboutSection app version check-for-updates control', () => {
 
       render(<AboutSection />);
 
-      const button = await screen.findByRole('button', {
-        name: 'settings.about.checkForUpdates.ready',
+      expect(await screen.findByText(descriptionKey)).toBeTruthy();
+      const button = screen.getByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
       });
-      expect(button.getAttribute('title')).toBe(descriptionKey);
       fireEvent.click(button);
 
       await waitFor(() => {

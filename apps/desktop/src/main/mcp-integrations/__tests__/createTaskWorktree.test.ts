@@ -15,7 +15,11 @@ const h = vi.hoisted(() => ({
 vi.mock('../../localDb/schema.js', () => ({ sessions: { workingDir: 'workingDir', status: 'status', source: 'source', id: 'id' } }));
 vi.mock('drizzle-orm', () => ({ eq: () => ({}) }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ broadcastWorktreeChanged: h.broadcast, recycleSessionWorktreeForStatusChange: h.recycle }));
-vi.mock('../../maker-ipc/handoffWorktree.js', () => ({ prepareTaskWorktree: h.prepare, resolveHandoffBaseRepo: h.resolveRepo }));
+vi.mock('../../maker-ipc/handoffWorktree.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../maker-ipc/handoffWorktree.js')>()),
+  prepareTaskWorktree: h.prepare,
+  resolveHandoffBaseRepo: h.resolveRepo,
+}));
 vi.mock('../../worktree/index.js', () => ({
   resolveExplicitSourceRef: vi.fn(),
   resolveFreshSourceBranch: vi.fn(),
@@ -100,6 +104,31 @@ describe('create_task_worktree compensation', () => {
     await expect(create({ callerSessionId: 's1', sparseProfile: 'other' })).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
     await expect(first).resolves.toMatchObject({ ok: true, sparseProfile: 'docs', created: false });
     expect(h.prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sparseProfile: 'docs' }));
+  });
+
+  it('rejects concurrent requests with a different baseRef or repoDir even without sparseProfile, while deduplicating normalized matches', async () => {
+    const repoA = path.resolve('/repo-a');
+    const repoB = path.resolve('/repo-b');
+    let releaseFirst!: () => void;
+    h.rows = [{ workingDir: repoA, status: 'active', source: null }, { status: 'active', source: null }];
+    h.prepare.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        releaseFirst = () => resolve({ ok: true, created: true, meta: { ...meta, baseRepo: repoA } });
+      }),
+    );
+    const create = createTaskWorktreeHost();
+    const first = create({ callerSessionId: 's-concurrent', repoDir: repoA });
+    const sameNormalized = create({ callerSessionId: 's-concurrent', repoDir: `${repoA}${path.sep}` });
+    const diffBase = create({ callerSessionId: 's-concurrent', repoDir: repoA, baseRef: 'qa-base-alpha' });
+    const diffRepo = create({ callerSessionId: 's-concurrent', repoDir: repoB });
+
+    await expect(diffBase).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    await expect(diffRepo).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    releaseFirst();
+    const [firstResult, sameResult] = await Promise.all([first, sameNormalized]);
+    expect(firstResult).toMatchObject({ ok: true, created: true, baseRepo: repoA });
+    expect(sameResult).toEqual(firstResult);
+    expect(h.prepare).toHaveBeenCalledTimes(1);
   });
 
   it('publishes the worktree while the task is still active', async () => {
