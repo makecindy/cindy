@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import {
   findModelGroupRoute,
@@ -146,35 +148,113 @@ function cloneState(state: BindingsState): BindingsState {
   return { bindings: new Map(state.bindings), detached: new Map(state.detached) };
 }
 
-function parseState(content: string | null): BindingsState {
+type ParsedFile = { state: BindingsState; damaged: boolean };
+
+function parseContentDetailed(content: string): ParsedFile {
+  if (!content.trim()) return { state: emptyState(), damaged: true };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return { state: emptyState(), damaged: true };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { state: emptyState(), damaged: true };
+  }
+  const obj = parsed as { bindings?: unknown; detached?: unknown };
   const out = emptyState();
-  if (!content) return out;
-  const parsed = JSON.parse(content) as { bindings?: unknown; detached?: unknown };
-  const rawBindings = parsed?.bindings;
-  if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
-    for (const [sessionId, value] of Object.entries(rawBindings)) {
-      const entry = binding(value);
-      if (validSessionId(sessionId) && entry) out.bindings.set(sessionId, entry);
-    }
-  }
-  const rawDetached = parsed?.detached;
-  if (rawDetached && typeof rawDetached === 'object' && !Array.isArray(rawDetached)) {
-    for (const [sessionId, value] of Object.entries(rawDetached)) {
-      if (validSessionId(sessionId) && typeof value === 'number' && Number.isFinite(value) && !out.bindings.has(sessionId)) {
-        out.detached.set(sessionId, value);
+  let damaged = false;
+  if (obj.bindings !== undefined) {
+    if (obj.bindings && typeof obj.bindings === 'object' && !Array.isArray(obj.bindings)) {
+      for (const [sessionId, value] of Object.entries(obj.bindings)) {
+        const entry = binding(value);
+        if (validSessionId(sessionId) && entry) out.bindings.set(sessionId, entry);
       }
+    } else {
+      damaged = true;
     }
   }
-  return out;
+  if (obj.detached !== undefined) {
+    if (obj.detached && typeof obj.detached === 'object' && !Array.isArray(obj.detached)) {
+      for (const [sessionId, value] of Object.entries(obj.detached)) {
+        if (validSessionId(sessionId) && typeof value === 'number' && Number.isFinite(value) && !out.bindings.has(sessionId)) {
+          out.detached.set(sessionId, value);
+        }
+      }
+    } else {
+      damaged = true;
+    }
+  }
+  return { state: out, damaged };
 }
 
-function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): BindingsState {
+function readIfPresentSync(file: string): Buffer | null {
   try {
-    return parseState(readAtomicFileSync(file, { repair }));
+    return fs.readFileSync(file);
   } catch (error) {
-    log.warn('model group session bindings unreadable; treating as none', { error: error instanceof Error ? error.name : 'unknown' });
-    return emptyState();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
+}
+
+function preserveCorruptFile(file: string, bytes: Buffer): boolean {
+  const target = `${file}.corrupt-${createHash('sha256').update(bytes).digest('hex')}`;
+  try {
+    if (!readIfPresentSync(target)?.equals(bytes)) fs.writeFileSync(target, bytes, { mode: 0o600 });
+    return true;
+  } catch (error) {
+    log.warn('model group session bindings corrupt copy not saved', { error: error instanceof Error ? error.name : 'unknown' });
+    return false;
+  }
+}
+
+interface LoadedFile {
+  state: BindingsState;
+  fromBackup: boolean;
+  damaged: Array<{ file: string; bytes: Buffer }>;
+}
+
+function loadFile(file: string): LoadedFile | null {
+  const damaged: LoadedFile['damaged'] = [];
+  let salvaged: BindingsState | undefined;
+  try {
+    for (const source of [file, `${file}.bak`]) {
+      const bytes = readIfPresentSync(source);
+      if (!bytes) continue;
+      const parsed = parseContentDetailed(bytes.toString('utf8'));
+      if (!parsed.damaged) return { state: parsed.state, fromBackup: source !== file, damaged };
+      damaged.push({ file: source, bytes });
+      salvaged ??= parsed.state;
+    }
+  } catch (error) {
+    log.warn('model group session bindings unreadable', { error: error instanceof Error ? error.name : 'unknown' });
+    return null;
+  }
+  return { state: salvaged ?? emptyState(), fromBackup: false, damaged };
+}
+
+function loadStateForWrite(file: string): { state: BindingsState; preserveExistingBackup: boolean } | null {
+  const loaded = loadFile(file);
+  if (!loaded || !loaded.damaged.every(source => preserveCorruptFile(source.file, source.bytes))) return null;
+  if (loaded.damaged.length) log.warn('model group session bindings damaged; saved corrupt copy', { fromBackup: loaded.fromBackup });
+  return { state: loaded.state, preserveExistingBackup: loaded.fromBackup };
+}
+
+function loadStateForRead(file: string, { repair = true }: { repair?: boolean } = {}): BindingsState | null {
+  const loaded = loadFile(file);
+  if (!loaded) return null;
+  if (loaded.damaged.length && !loaded.fromBackup) {
+    log.warn('model group session bindings damaged');
+    return null;
+  }
+  if (repair && loaded.fromBackup && !loaded.damaged.length) {
+    try {
+      readAtomicFileSync(file);
+    } catch (error) {
+      log.warn('model group session bindings backup not restored', { error: error instanceof Error ? error.name : 'unknown' });
+    }
+  }
+  return loaded.state;
 }
 
 let dispatchIndex: { file: string; state: Promise<BindingsState> } | undefined;
@@ -206,7 +286,14 @@ async function readIfPresent(file: string): Promise<string | null> {
 }
 
 async function loadDispatchIndex(file: string): Promise<BindingsState> {
-  const loaded = parseState(await readIfPresent(file) ?? await readIfPresent(`${file}.bak`));
+  const main = await readIfPresent(file);
+  let parsed = main === null ? null : parseContentDetailed(main);
+  if (!parsed || parsed.damaged) {
+    const backup = await readIfPresent(`${file}.bak`);
+    if (backup !== null) parsed = parseContentDetailed(backup);
+  }
+  if (parsed?.damaged) throw new SyntaxError('model group session bindings damaged');
+  const loaded = parsed?.state ?? emptyState();
   if (file === filePath()) syncCache = { file, state: cloneState(loaded) };
   return loaded;
 }
@@ -289,7 +376,7 @@ export async function isModelGroupSessionDetachedForDispatch(sessionId: string):
   return state?.detached.has(sessionId) === true;
 }
 
-function writeTo(file: string, state: BindingsState): boolean {
+function writeTo(file: string, state: BindingsState, preserveExistingBackup = false): boolean {
   const newestBindings = [...state.bindings.entries()]
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, MODEL_GROUP_SESSION_BINDINGS_MAX);
@@ -304,7 +391,7 @@ function writeTo(file: string, state: BindingsState): boolean {
     atomicWriteFileSync(file, JSON.stringify({
       bindings: Object.fromEntries(newestBindings),
       ...(newestDetached.length > 0 ? { detached: Object.fromEntries(newestDetached) } : {}),
-    }));
+    }), { preserveExistingBackup });
     dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
     syncCache = { file, state: nextState };
     invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
@@ -328,7 +415,9 @@ export function bindModelGroupSession(
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
-  const state = readFrom(file);
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return false;
+  const { state, preserveExistingBackup } = loaded;
   const previous = state.bindings.get(sessionId);
   const sameRoute = !!previous && sameModelGroupSelection(previous.selection, selection);
   const completed = options.completeAlignment;
@@ -354,7 +443,7 @@ export function bindModelGroupSession(
   if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.detached.delete(sessionId);
-  if (!writeTo(file, state)) return false;
+  if (!writeTo(file, state, preserveExistingBackup)) return false;
   notifyBindingChanged(sessionId);
   return true;
 }
@@ -364,7 +453,9 @@ export function setModelGroupAlignment(
 ): boolean {
   const file = filePath();
   if (!file) return false;
-  const state = readFrom(file, { repair: false });
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return false;
+  const { state, preserveExistingBackup } = loaded;
   for (const move of moves) {
     const current = state.bindings.get(move.sessionId);
     if (!current || current.at !== move.from.at || current.pickedKey !== move.from.pickedKey || current.alignment
@@ -375,7 +466,7 @@ export function setModelGroupAlignment(
     state.bindings.set(move.sessionId, next);
   }
   if (!moves.length) return true;
-  if (!writeTo(file, state)) return false;
+  if (!writeTo(file, state, preserveExistingBackup)) return false;
   for (const move of moves) notifyBindingChanged(move.sessionId);
   return true;
 }
@@ -389,7 +480,7 @@ function alignmentClaimKey(file: string, sessionId: string): string {
 export function claimModelGroupAlignment(sessionId: string, expected: ModelGroupPendingAlignment): (() => void) | null {
   const file = filePath();
   if (!file) return null;
-  const current = readFrom(file, { repair: false }).bindings.get(sessionId)?.alignment;
+  const current = loadStateForRead(file, { repair: false })?.bindings.get(sessionId)?.alignment;
   const key = alignmentClaimKey(file, sessionId);
   if (current?.id !== expected.id || current.targetKey !== expected.targetKey || applyingAlignments.has(key)) return null;
   applyingAlignments.set(key, expected);
@@ -399,7 +490,9 @@ export function claimModelGroupAlignment(sessionId: string, expected: ModelGroup
 function clearAlignments(routeId: string, matches: (sessionId: string, id: string) => boolean): string[] {
   const file = filePath();
   if (!file) return [];
-  const state = readFrom(file, { repair: false });
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return [];
+  const { state, preserveExistingBackup } = loaded;
   const cleared: string[] = [];
   for (const [key, entry] of state.bindings) {
     const { alignment, ...next } = entry;
@@ -408,7 +501,7 @@ function clearAlignments(routeId: string, matches: (sessionId: string, id: strin
     state.bindings.set(key, { ...next, undoneAlignmentId: alignment.id });
     cleared.push(key);
   }
-  if (!cleared.length || !writeTo(file, state)) return [];
+  if (!cleared.length || !writeTo(file, state, preserveExistingBackup)) return [];
   for (const key of cleared) notifyBindingChanged(key);
   return cleared;
 }
@@ -430,7 +523,9 @@ export function cancelPendingModelGroupAlignment(sessionId: string): void {
 export function markModelGroupSessionTaskEffort(sessionId: string, effort?: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
-  const state = readFrom(file);
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return false;
+  const { state, preserveExistingBackup } = loaded;
   const current = state.bindings.get(sessionId);
   if (!current) return false;
   const nextLevel = sanitizeTaskEffortLevel(effort);
@@ -440,7 +535,7 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
     taskEffort: true,
     ...(nextLevel ? { taskEffortLevel: nextLevel } : {}),
   });
-  if (!writeTo(file, state)) return false;
+  if (!writeTo(file, state, preserveExistingBackup)) return false;
   notifyBindingChanged(sessionId);
   return true;
 }
@@ -448,13 +543,15 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
 export function linkModelGroupManualChoice(sessionId: string, pickedKey: string, revision: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
-  const state = readFrom(file);
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return false;
+  const { state, preserveExistingBackup } = loaded;
   const current = state.bindings.get(sessionId);
   if (current?.pickedKey !== pickedKey || current.manualChoiceRevision === revision) return false;
   const next = binding({ ...current, manualChoiceRevision: revision });
   if (!next) return false;
   state.bindings.set(sessionId, next);
-  return writeTo(file, state);
+  return writeTo(file, state, preserveExistingBackup);
 }
 
 export function unbindModelGroupSession(
@@ -470,14 +567,16 @@ export function unbindModelGroupSession(
 function persistDetachedSession(sessionId: string, now: number, pendingChoiceChanged = false): 'failed' | 'removed' | 'detached' {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return 'failed';
-  const state = readFrom(file);
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return 'failed';
+  const { state, preserveExistingBackup } = loaded;
   const hadBinding = state.bindings.delete(sessionId);
   if (!hadBinding && state.detached.has(sessionId)) {
     if (pendingChoiceChanged) notifyBindingChanged(sessionId);
     return 'detached';
   }
   state.detached.set(sessionId, now);
-  if (!writeTo(file, state)) return 'failed';
+  if (!writeTo(file, state, preserveExistingBackup)) return 'failed';
   notifyBindingChanged(sessionId);
   return hadBinding ? 'removed' : 'detached';
 }
@@ -493,11 +592,13 @@ export function persistAppliedModelGroupBinding(sessionId: string, binding: Appl
 export function clearModelGroupSessionState(sessionId: string): void {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return;
-  const state = readFrom(file);
+  const loaded = loadStateForWrite(file);
+  if (!loaded) return;
+  const { state, preserveExistingBackup } = loaded;
   const removedBinding = state.bindings.delete(sessionId);
   const removedDetached = state.detached.delete(sessionId);
   if (!removedBinding && !removedDetached) return;
-  writeTo(file, state);
+  writeTo(file, state, preserveExistingBackup);
   notifyBindingChanged(sessionId);
 }
 
@@ -505,7 +606,9 @@ export function isModelGroupSessionDetached(sessionId: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
   if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
+    const state = loadStateForRead(file);
+    if (!state) return false;
+    syncCache = { file, state };
   }
   return syncCache.state.detached.has(sessionId);
 }
@@ -513,7 +616,8 @@ export function isModelGroupSessionDetached(sessionId: string): boolean {
 export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
-  const state = readFrom(file, { repair });
+  const state = loadStateForRead(file, { repair });
+  if (!state) return null;
   if (repair) {
     syncCache = { file, state };
     invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
@@ -525,7 +629,9 @@ function currentBindingsMap(): Bindings | null {
   const file = filePath();
   if (!file) return null;
   if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
+    const state = loadStateForRead(file);
+    if (!state) return null;
+    syncCache = { file, state };
   }
   return syncCache.state.bindings;
 }

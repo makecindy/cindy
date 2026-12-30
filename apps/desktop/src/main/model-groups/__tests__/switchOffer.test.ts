@@ -1419,13 +1419,16 @@ describe('model group session bindings', () => {
     expect(readModelGroupSessionBinding('new')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 10_000 });
   });
 
-  it('reads a damaged file or a record left by an old mode as no record, and overwrites it on the next write', () => {
+  it('reads a damaged file or a record left by an old mode as no record, and preserves a copy before overwriting on the next write', () => {
     fs.writeFileSync(paths.file, JSON.stringify({ bindings: { s1: { selection: { type: 'mode', id: 'm1' }, pickedKey: CURRENT, at: 1 } } }));
     expect(readModelGroupSessionBinding('s1')).toBeNull();
     fs.writeFileSync(paths.file, '{not json');
     expect(readModelGroupSessionBinding('s1')).toBeNull();
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5);
+    expect(bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5)).toBe(true);
     expect(readModelGroupSessionBinding('s1')).toMatchObject({ pickedKey: CURRENT });
+    const copies = fs.readdirSync(dir).filter(name => name.startsWith(`${path.basename(paths.file)}.corrupt-`));
+    expect(copies).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, copies[0]!), 'utf8')).toBe('{not json');
   });
 
   it('loads a cold backup for dispatch, caches misses, and publishes writes only to the matching owner', async () => {
