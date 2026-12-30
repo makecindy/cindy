@@ -2553,7 +2553,7 @@ type ShareManageTarget =
   | { kind: 'local'; providerId: string }
   | { kind: 'remote'; entry: OwnRemoteProvider }
   | { kind: 'remote-engine'; entry: OwnRemotePluginEngine }
-  | { kind: 'unavailable' };
+  | { kind: 'selection' };
 
 export function ProvidersSection({ routing = false, onRoutingChange, routingFallback }: {
   routing?: boolean;
@@ -3677,6 +3677,42 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     );
   };
 
+  const localSharePending = (providerId: string) =>
+    ownedShares.get(null)?.has(providerId) === true || (pendingShareCounts.get(providerId) ?? 0) > 0;
+  const providerShareEntryAvailable = (provider: ProviderView) => {
+    if (!can('remoteAccess')) return false;
+    const supported = supportsRemoteProviderInvocation(provider.id);
+    if (!provider.suspended && provider.connected && provider.agents.length > 0
+      && provider.remoteInvocationEnabled !== undefined && (supported || target.kind === 'remote')) return true;
+    if (provider.subscriptionPoolAlias && ownedShares.get(null)?.has(provider.id)) return true;
+    return !supported && (provider.remoteInvocationEnabled === true || localSharePending(provider.id)
+      || Boolean(providerGroups.groups[provider.id]));
+  };
+  const remoteEngineShareManageable = (entry: OwnRemotePluginEngine) =>
+    entry.engine.remoteUse?.shareSupported === true
+    || ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true;
+  const selectionShareTarget = (): ShareManageTarget => {
+    const local = (providerId: string, available: boolean): ShareManageTarget =>
+      available || localSharePending(providerId) ? { kind: 'local', providerId } : { kind: 'selection' };
+    if (selectedInvitation || selectedShare || retryCatalogShareId !== null) return { kind: 'selection' };
+    if (selectedRemote) return { kind: 'remote', entry: selectedRemote };
+    if (selectedEngine) return local(selectedEngine.providerId, !selectedEngine.suspended && can('remoteAccess')
+      && selectedEngine.remoteUse?.supported === true && selectedEngine.remoteUse.shareSupported === true);
+    if (selectedRemoteEngine) return remoteEngineShareManageable(selectedRemoteEngine)
+      ? { kind: 'remote-engine', entry: selectedRemoteEngine } : { kind: 'selection' };
+    if (cindySigninActive || !effectiveSelected) return { kind: 'selection' };
+    return local(effectiveSelected.id, providerShareEntryAvailable(effectiveSelected));
+  };
+  if (shareTarget?.kind === 'selection') {
+    const resolved = selectionShareTarget();
+    if (resolved.kind !== 'selection') setShareTarget(resolved);
+  }
+  const selectFromRail = (select: () => void) => {
+    setFocusedModel(null);
+    select();
+    if (sharing) setShareTarget({ kind: 'selection' });
+  };
+
   const shareManageRemote = shareTarget?.kind === 'remote' ? shareTarget.entry : null;
   const shareManageRemoteEngine = shareTarget?.kind === 'remote-engine' ? shareTarget.entry : null;
   const shareManageProviderId = shareTarget?.kind === 'local' ? shareTarget.providerId
@@ -3724,45 +3760,6 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     </Suspense>
   ) : null;
 
-  const localSharePending = (providerId: string) =>
-    ownedShares.get(null)?.has(providerId) === true || (pendingShareCounts.get(providerId) ?? 0) > 0;
-  const providerShareEntryAvailable = (provider: ProviderView) => {
-    if (!can('remoteAccess')) return false;
-    const supported = supportsRemoteProviderInvocation(provider.id);
-    if (!provider.suspended && provider.connected && provider.agents.length > 0
-      && provider.remoteInvocationEnabled !== undefined && (supported || target.kind === 'remote')) return true;
-    if (provider.subscriptionPoolAlias && ownedShares.get(null)?.has(provider.id)) return true;
-    return !supported && (provider.remoteInvocationEnabled === true || localSharePending(provider.id)
-      || Boolean(providerGroups.groups[provider.id]));
-  };
-  const remoteEngineShareManageable = (entry: OwnRemotePluginEngine) =>
-    entry.engine.remoteUse?.shareSupported === true
-    || ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true;
-  const followShareTarget = (next: ShareManageTarget) => { if (sharing) setShareTarget(next); };
-  const localShareTarget = (providerId: string, available: boolean): ShareManageTarget =>
-    available || localSharePending(providerId) ? { kind: 'local', providerId } : { kind: 'unavailable' };
-  const selectProviderFromRail = (provider: ProviderView) => {
-    selectProvider(provider.id);
-    followShareTarget(localShareTarget(provider.id, providerShareEntryAvailable(provider)));
-  };
-  const selectEngineFromRail = (key: string) => {
-    selectEngine(key);
-    const engine = pluginEngines.find(item => item.key === key);
-    followShareTarget(engine
-      ? localShareTarget(engine.providerId, !engine.suspended && can('remoteAccess')
-        && engine.remoteUse?.supported === true && engine.remoteUse.shareSupported === true)
-      : { kind: 'unavailable' });
-  };
-  const selectRemoteFromRail = (key: string) => {
-    selectRemote(key);
-    const entry = ownRemoteProviders.find(item => item.key === key);
-    followShareTarget(entry ? { kind: 'remote', entry } : { kind: 'unavailable' });
-  };
-  const selectRemoteEngineFromRail = (key: string) => {
-    selectEngine(key);
-    const entry = remotePluginEngines.find(item => item.key === key);
-    followShareTarget(entry && remoteEngineShareManageable(entry) ? { kind: 'remote-engine', entry } : { kind: 'unavailable' });
-  };
   const railLocalId = shareTarget?.kind === 'local' ? shareTarget.providerId : effectiveSelected?.id ?? '';
 
   const remoteHidden = (entry: OwnRemoteProvider) =>
@@ -3806,7 +3803,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     ?? selectedEngine?.name ?? selectedRemoteEngine?.engine.name
     ?? (cindySigninActive || !effectiveSelected ? t('settings.providers.xd.title') : providerDisplayName(effectiveSelected, t));
   const unavailableShareEngine = selectedEngine ?? selectedRemoteEngine?.engine ?? null;
-  const sharePane = shareTarget?.kind === 'unavailable' ? (
+  const sharePane = shareTarget?.kind === 'selection' ? (
     <ProviderShareUnavailablePane
       received={unavailableReceived !== null}
       name={unavailableShareName}
@@ -3940,10 +3937,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
             (provider.id === 'openai' && openaiReconnectRequired) ||
             provider.openAiAccount?.reconnectRequired === true
           }
-          onSelect={() => {
-            setFocusedModel(null);
-            selectProviderFromRail(provider);
-          }}
+          onSelect={() => selectFromRail(() => selectProvider(provider.id))}
           position={index + 1}
           total={sectionProviders.length}
           onMove={delta => moveProviderWithKeyboard(provider.id, delta, sectionProviders.map(item => item.id))}
@@ -3963,10 +3957,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <OwnRemoteProviderRows
       entries={entries}
       selectedKey={hideProviderSelection ? null : selectedRemote?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectRemoteFromRail(key);
-      }}
+      onSelect={key => selectFromRail(() => selectRemote(key))}
     />
   );
 
@@ -3974,10 +3965,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <PluginEngineProviderRows
       engines={engines}
       selectedKey={hideProviderSelection ? null : selectedEngine?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectEngineFromRail(key);
-      }}
+      onSelect={key => selectFromRail(() => selectEngine(key))}
     />
   );
 
@@ -3985,10 +3973,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <OwnRemotePluginEngineRows
       entries={entries}
       selectedKey={hideProviderSelection ? null : selectedRemoteEngine?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectRemoteEngineFromRail(key);
-      }}
+      onSelect={key => selectFromRail(() => selectEngine(key))}
     />
   );
 
@@ -4125,10 +4110,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
               {showCindySignin && (
                 <CindySigninRow
                   selected={!hideProviderSelection && cindySigninActive && !otherDeviceSelected}
-                  onSelect={() => {
-                    selectProvider(CINDY_SIGNIN_ID);
-                    followShareTarget({ kind: 'unavailable' });
-                  }}
+                  onSelect={() => selectFromRail(() => selectProvider(CINDY_SIGNIN_ID))}
                 />
               )}
               {can('order') && (activeLocalProviders.length > 1 || sharedLocalProviders.length > 1) && (
@@ -4168,16 +4150,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 hiddenShareIds={groupedShareIds}
                 invitations={receivedInvitations}
                 selectedInvitationId={hideProviderSelection ? null : selectedInvitation?.memberId ?? null}
-                onSelect={(shareId) => {
-                  setFocusedModel(null);
-                  selectShare(shareId);
-                  followShareTarget({ kind: 'unavailable' });
-                }}
-                onSelectInvitation={(memberId) => {
-                  setFocusedModel(null);
-                  selectInvitation(memberId);
-                  followShareTarget({ kind: 'unavailable' });
-                }}
+                onSelect={(shareId) => selectFromRail(() => selectShare(shareId))}
+                onSelectInvitation={(memberId) => selectFromRail(() => selectInvitation(memberId))}
               />}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}

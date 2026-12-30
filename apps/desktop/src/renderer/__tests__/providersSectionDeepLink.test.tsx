@@ -218,8 +218,8 @@ function SearchProbe({ onSearch }: { onSearch?: (search: string) => void }) {
   return <div data-testid="search">{location.search}</div>;
 }
 
-function renderAt(search: string, onSearch?: (search: string) => void) {
-  return render(
+function settingsPage(search: string, onSearch?: (search: string) => void) {
+  return (
     <MemoryRouter initialEntries={[`/settings${search}`]}>
       <Routes>
         <Route
@@ -232,8 +232,12 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
           }
         />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderAt(search: string, onSearch?: (search: string) => void) {
+  return render(settingsPage(search, onSearch));
 }
 
 beforeEach(() => {
@@ -2355,6 +2359,32 @@ describe('provider sharing beside the provider list', () => {
     fireEvent.click(within(screen.getByTestId('share-manage-stub')).getByRole('button', { name: 'back to providers' }));
     expect(screen.queryByTestId('share-manage-stub')).toBeNull();
     expect(screen.getByTestId('provider-detail-identity').textContent).toContain('Grok');
+  });
+
+  it('opens sharing for a signed-in ChatGPT connection before its provider row catches up', async () => {
+    stubSharing();
+    codexAuthState.state = { kind: 'authenticated', authSource: 'oauth' };
+    const models = { codex: [{ id: 'chat', name: 'Chat', contextWindow: 128_000, efforts: [], defaultEffort: null }] };
+    providersState.providers.push(makeProvider('openai', { name: 'ChatGPT', removed: false, connected: false, remoteInvocationEnabled: true, agents: ['codex'], models }));
+    renderAt('?tab=providers&shareProvider=anthropic');
+    await screen.findByTestId('share-manage-stub');
+    fireEvent.click(row(/^ChatGPT/));
+    expect(screen.queryByTestId('provider-share-unavailable')).toBeNull();
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('openai');
+  });
+
+  it('replaces the unavailable notice once the selected provider can be shared', async () => {
+    stubSharing();
+    const page = renderAt('?tab=providers&shareProvider=anthropic');
+    await screen.findByTestId('share-manage-stub');
+    fireEvent.click(row(/^Gemini/));
+    expect(screen.getByTestId('provider-share-unavailable')).toBeTruthy();
+    const models = { 'claude-code': [{ id: 'chat', name: 'Chat', contextWindow: 128_000, efforts: [], defaultEffort: null }] };
+    providersState.providers = providersState.providers.map(item => (item as { id: string }).id === 'gemini'
+      ? makeProvider('gemini', { name: 'Gemini', connected: true, remoteInvocationEnabled: true, models }) : item);
+    page.rerender(settingsPage('?tab=providers'));
+    expect(screen.queryByTestId('provider-share-unavailable')).toBeNull();
+    expect(screen.getByTestId('share-manage-stub').dataset.provider).toBe('gemini');
   });
 
   it('explains a share received from someone else without leaving sharing', async () => {
