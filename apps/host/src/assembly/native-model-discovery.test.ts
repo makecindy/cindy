@@ -31,7 +31,7 @@ import {
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.ts';
-import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { accountDirectory, accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.ts';
 import { createAnthropicModelDiscovery } from '../../../desktop/src/main/maker-host/model-discovery/anthropicDiscoveryCore.ts';
 import { createHostNativeModelDiscovery } from './native-model-discovery.ts';
@@ -1466,4 +1466,94 @@ test('forced ChatGPT pool discovery waits for aborted prior flight and starts a 
   const models = await forced;
   assert.equal(calls, 2, 'forced discovery started a fresh probe after prior aborted flight settled');
   assert.deepEqual(models?.map(m => m.id), ['gpt-5.5']);
+});
+
+test('non-pool Claude onPoolChanged keeps shrink protection, pooled default noteCodexModels refreshes snapshot, and primary pool logout fences hydration', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await setupHostFixture(t);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  bindNativeProviderAuth('openai', { sharedSystem: false });
+  publishClaudeCliLoginStatus({ loggedIn: true, email: 'test@example.test' });
+  const cacheFile = path.join(f.profileDir, 'model-discovery', 'anthropic-models.json');
+  fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    models: [
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', group: 'anthropic', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], status: 'active' },
+      { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', group: 'anthropic', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], status: 'active' },
+    ],
+  }));
+
+  let claudeProbeCalls = 0;
+  await f.config.loadCatalog({ disableFetch: true });
+  f.config.nativeModelDiscovery.attachRuntime({
+    maker: {
+      refreshAgentLocalModels: async (kind, opts) => {
+        if (kind !== 'claude-code') return false;
+        claudeProbeCalls += 1;
+        await opts?.onSupportedModels?.([{ value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' }]);
+        return true;
+      },
+    },
+    claudeAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+    codexAuth: async () => ({ authenticated: true, authSource: 'oauth' }),
+  });
+
+  await f.config.publicViews();
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  f.config.nativeModelDiscovery.onPoolChanged('anthropic');
+  await f.config.nativeModelDiscovery.refresh('anthropic', { force: true });
+  await f.config.nativeModelDiscovery.waitForIdleForTest();
+  assert.ok(claudeProbeCalls >= 1);
+  assert.deepEqual(
+    getActiveCatalog().providers.find(p => p.id === 'anthropic')?.models['claude-code']?.map(m => m.id),
+    ['claude-opus-4-6', 'claude-sonnet-4-6'],
+    'ordinary non-pool onPoolChanged must not arm shrink bypass',
+  );
+
+  const codexHome = path.join(f.profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-def', 'def@example.test'), id_token: fakeJwt('acct-def', 'def@example.test'), account_id: 'acct-def' },
+  }));
+  const defaultKey = codexAccountDisplayKey('def@example.test', 'acct-def')!;
+  const extraId = `cindy-${accountOwnerPrefix()}-66666666-6666-6666-6666-666666666666`;
+  const extraDir = accountDirectory('openai', extraId);
+  fs.mkdirSync(extraDir, { recursive: true });
+  fs.writeFileSync(path.join(extraDir, 'auth.json'), JSON.stringify({
+    tokens: { access_token: fakeJwt('acct-ext', 'ext@example.test'), id_token: fakeJwt('acct-ext', 'ext@example.test'), account_id: 'acct-ext' },
+  }));
+  const extraKey = codexAccountDisplayKey('ext@example.test', 'acct-ext')!;
+  updatePool('openai', () => ({
+    legacyCodexDefault: true,
+    strategy: 'rotate',
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: extraId, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  await saveCodexModelSnapshot('default', defaultKey, {
+    models: [{ id: 'gpt-5.3-codex', name: 'GPT-5.3', group: 'openai', contextWindow: 200_000, efforts: ['medium'], defaultEffort: 'medium', status: 'active' }],
+    confirmedAt: Date.now() - 60_000,
+  }, () => true);
+  await saveCodexModelSnapshot(extraId, extraKey, {
+    models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', group: 'openai', contextWindow: 200_000, efforts: ['medium'], defaultEffort: 'medium', status: 'active' }],
+    confirmedAt: Date.now(),
+  }, () => true);
+  await f.config.nativeModelDiscovery.hydrateFromCache();
+  assert.equal(f.config.nativeModelDiscovery.noteCodexModels([codexItem('gpt-5.5', 'GPT-5.5')]), true);
+  await f.config.nativeModelDiscovery.syncCodexPoolSnapshots();
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id).sort(),
+    ['gpt-5.4-mini', 'gpt-5.5'],
+    'pooled legacy default noteCodexModels updates both live state and persisted snapshot',
+  );
+
+  const inFlightHydrate = f.config.nativeModelDiscovery.hydrateFromCache();
+  f.config.nativeModelDiscovery.authChanged('openai', false);
+  await inFlightHydrate;
+  assert.deepEqual(
+    (await f.config.publicViews()).find(v => v.id === 'openai')?.models.codex?.map(m => m.id),
+    ['gpt-5.4-mini'],
+    'primary ChatGPT logout in pool bumps codexAuthEpoch so in-flight hydration cannot restore default models',
+  );
 });
