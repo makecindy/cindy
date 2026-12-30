@@ -134,6 +134,7 @@ const caps = typeof cindy.host?.capabilities === 'function'
 //     'card.liveSlots': true,
 //     'card.taskArchive': true,
 //     'card.copyLink': true,
+//     'card.taskPr': true,
 //   },
 //   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],
 // }
@@ -141,4 +142,10 @@ const caps = typeof cindy.host?.capabilities === 'function'
 
 - **免声明、零用户数据**：不要求声明 `agent.hostTools: ["discovery"]`；`hostTools` 仅列出**本插件 manifest 已声明**的分组，不暴露用户是否启用了其他未声明的宿主服务。
 - **按特性分别判断**：无头 Node Host 即使接入了调度器，`features['scheduler.prTrigger']` 仍为 `false`；不要根据调度服务可用或其他调度特性为 `true` 推断它支持 PR/MR 事件触发。
+- **桌面任务列表评审链接**：`features['card.taskPr'] === true` 表示执行宿主是支持
+  [卡片评审声明](plugin-chat-cards.md)的 Desktop 且本插件声明了 `card.externalLinks: true`。
+  声明 `sessionContext: true` 后，可用 `msg.args.session_context` 中的 `session_id` 非空、
+  `task_kind === 'chat'`、无 `device_id`、`hidden === false` 和 `archived === false` 限定本机普通任务。
+  能力标记不反映用户在不同列表里选择的 PR 显示开关，也不保证当前卡片已显示。
+  旧宿主、查询失败、上下文不全或必须确保编号可见时，在标题中保留编号。
 - **旧宿主兼容**：旧宿主没有 `cindy.host.capabilities` 或不识别 `{ type: 'host-request', kind: 'capabilities' }` 时返回错误／缺失；插件应先检查 `typeof cindy.host?.capabilities === 'function'` 并在失败时走既有兼容降级。

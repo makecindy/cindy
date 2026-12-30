@@ -446,16 +446,37 @@ function assertNotClientModeLocalAuthWrite(operation: string): void {
   }
 }
 
+export function resolveDelegatedHostOwnerId(state: AuthState | null | undefined): string | null {
+  if (state?.isAuthenticated && state.user?.id) return state.user.id;
+  if (
+    state &&
+    !state.isAuthenticated &&
+    state.mode === 'local' &&
+    state.dataOwnerId === LOCAL_DATA_OWNER_ID &&
+    state.canEnterApp !== false
+  ) {
+    return LOCAL_DATA_OWNER_ID;
+  }
+  return null;
+}
+
 export function receiveHostAuthState(state: AuthState): void {
   if (!authRefreshOverride) throw new Error('Host auth state requires explicit client mode');
-  const previousOwnerId =
-    delegatedHostAuth.state?.isAuthenticated && delegatedHostAuth.state.user?.id
-      ? delegatedHostAuth.state.user.id
-      : null;
-  const nextOwnerId =
-    state.isAuthenticated && state.user?.id
-      ? state.user.id
-      : null;
+  const delegatedOwner = (candidate: AuthState | null | undefined): string | null => {
+    if (candidate?.isAuthenticated && candidate.user?.id) return candidate.user.id;
+    if (
+      candidate &&
+      !candidate.isAuthenticated &&
+      candidate.mode === 'local' &&
+      candidate.dataOwnerId === LOCAL_DATA_OWNER_ID &&
+      candidate.canEnterApp !== false
+    ) {
+      return LOCAL_DATA_OWNER_ID;
+    }
+    return null;
+  };
+  const previousOwnerId = delegatedOwner(delegatedHostAuth.state);
+  const nextOwnerId = delegatedOwner(state);
   const ownerChanged = previousOwnerId !== nextOwnerId;
   if (ownerChanged) {
     currentUser = null;
@@ -472,6 +493,8 @@ export function receiveHostAuthState(state: AuthState): void {
   }
   if (state.isAuthenticated && state.user?.id) {
     commitVolatileAppSession('cloud', state.user.id);
+  } else if (nextOwnerId === LOCAL_DATA_OWNER_ID) {
+    commitVolatileAppSession('local');
   } else {
     commitVolatileAppSession('signed-out');
   }

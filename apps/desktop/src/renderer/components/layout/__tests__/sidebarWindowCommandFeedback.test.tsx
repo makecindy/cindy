@@ -24,7 +24,12 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
   readPluginUiEntries: () => [],
   PluginUiSlotControls: () => null,
 }));
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { initGlobalListeners() {} } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    initGlobalListeners() {},
+    syncActiveTurnsFromMain() {},
+  },
+}));
 vi.mock('@/hooks/useAppShortcut', () => ({ useAppShortcut() {} }));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner() {} }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ setDisplayLocale() {} }) }));

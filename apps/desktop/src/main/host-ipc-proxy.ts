@@ -61,6 +61,7 @@ import {
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
+  HOST_GUEST_ADOPTION_CAPABILITY,
   HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -222,7 +223,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
   let startupResume: { instance: string; confirmed: boolean } | null = null;
-  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] };
+  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] };
   const noteStartupResume = (instance: string, capabilities: unknown) => {
     startupResume = { instance, confirmed: Array.isArray(capabilities) && capabilities.includes(HOST_STARTUP_RESUME_CAPABILITY) };
   };
@@ -459,6 +460,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
+  function reconnectExpiredStream(target: ModelPageConnection) {
+    if (!target.signal.aborted && deps.modelConnection?.() === target) {
+      deps.reconnectModelStream?.();
+    }
+  }
   function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
@@ -471,6 +477,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (stream && old.validUntil !== undefined && Date.now() >= old.validUntil) {
+        reconnectExpiredStream(stream);
+        throw createIpcError('CONNECTION_CANCELLED', 'Window authorization expired');
+      }
       if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
@@ -524,10 +534,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           void renew(true);
         } : undefined;
       };
+      const expireConnectedLease = () => {
+        stopRenewal(false);
+        if (stream && isSameScope()) reconnectExpiredStream(stream);
+      };
       const isRetryableStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
       const scheduleRetry = (allowResumeOnExpiry: boolean) => {
         const remaining = validUntil - Date.now();
         if (remaining <= 1_000) {
+          if (remaining <= 0 && !allowResumeOnExpiry) {
+            expireConnectedLease();
+            return;
+          }
           stopRenewal(allowResumeOnExpiry);
           return;
         }
@@ -551,7 +569,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           currentBinding(lease);
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
-            stopRenewal(false);
+            expireConnectedLease();
             return;
           }
           sentRenew = true;
@@ -563,7 +581,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           if (result.status === 200) {
             validUntil = lease.validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
-              stopRenewal(false);
+              expireConnectedLease();
               return;
             }
             lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
@@ -571,6 +589,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }
           if (isRetryableStatus(result.status)) {
             scheduleRetry(true);
+            return;
+          }
+          if (result.status === 403) {
+            expireConnectedLease();
             return;
           }
           stopRenewal(false);
@@ -863,8 +885,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
       const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {

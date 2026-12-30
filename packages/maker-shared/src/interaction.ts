@@ -236,7 +236,7 @@ export function placeAnsweredAsyncQuestionsAtReplies<T>(
     const inserted = afterReply.get(index);
     if (inserted) result.push(...inserted);
   }
-  if (tail.length > 0) result.push(...tail);
+  for (const row of tail) result.push(row);
   return result;
 }
 

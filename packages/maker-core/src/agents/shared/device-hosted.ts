@@ -35,6 +35,7 @@ export function deviceHostedPiEnvValue(hosted: DeviceHostedSession): string {
     cwd: hosted.workingDir,
     platform: hosted.platform,
     shell: hosted.shell,
+    ...(hosted.piReadRanges ? { piReadRanges: true } : {}),
     ...(hosted.mirrorRoot ? { mirrorRoot: hosted.mirrorRoot } : {}),
     ...(hosted.guest ? { guest: true } : {}),
   });

@@ -104,10 +104,13 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { imageMimeFromUrl } from './remoteMediaDiskCache';
+import { nativeFileSave } from './nativeFileSave';
 import { usePluginResultCard } from './usePluginResultCard';
+import { PluginCardImageGrid, pluginCardSections, pluginCardShowsUrl, urlsShownOutsideCard } from './PluginCardImageGrid';
 import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
-import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
 import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
@@ -714,6 +717,18 @@ const SilentTurnsListContext = createContext<{
   focusTarget: { row: null, message: null },
 });
 
+type FocusedItemStore = { scope: string; key: string | null; runKey: string | null; subscribe(l: () => void): () => void; set(scope: string, key: string | null, runKey: string | null): void };
+const FocusedItemStoreContext = createContext<FocusedItemStore>({ scope: '', key: null, runKey: null, subscribe: () => () => undefined, set: () => undefined });
+function createFocusedItemStore(scope: string, key: string | null, runKey: string | null): FocusedItemStore {
+  const listeners = new Set<() => void>();
+  const store: FocusedItemStore = { scope, key, runKey, subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l); }; }, set(s, k, r) {
+    if (store.scope === s && store.key === k && store.runKey === r) return;
+    store.scope = s; store.key = k; store.runKey = r;
+    for (const l of [...listeners]) l();
+  } };
+  return store;
+}
+
 function hasUnfollowedFreshLocalSend(
   items: readonly MobileMessageRenderItem[],
   followedKeys: ReadonlySet<string>,
@@ -905,23 +920,20 @@ function usePositionBoundHandler<Event, Position>(
   return useMemo(() => bindReadingPosition(runForPosition, position), [runForPosition, position]);
 }
 
-function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }: {
+function createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }: {
   actions: MessageActions;
   companionContinuationKeys: ReadonlySet<string>;
-  focusedItemKey: string | null | undefined;
-  focusRunKey: string | null;
+  focusScopeKey: string;
 }) {
   return ({ item }: { item: MobileMessageRenderItem }) => {
     if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
-    const isFocused = item.key === focusedItemKey;
     return (
       <DisclosureRow rowKey={item.key}>
         <SidebarRowLayout />
         <RenderListItemView
           actions={actions}
           companionTurnContinuation={companionContinuationKeys.has(item.key)}
-          focused={isFocused}
-          focusExpandKey={isFocused ? focusRunKey : null}
+          focusScopeKey={focusScopeKey}
           item={item}
         />
       </DisclosureRow>
@@ -2639,6 +2651,22 @@ export function MessageRenderer(incomingProps: {
   const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
     : undefined);
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const pages = attachmentPages ?? lightboxImages ?? [];
+    const image = pages.find((page): page is MobileMessageGalleryImage =>
+      'payload' in page && page.payload?.media === media)
+      ?? pages.find((page): page is MobileMessageGalleryImage =>
+        'payload' in page && page.payload?.media.url === media.url);
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    const { saveMediaUrlToPhone } = await import('./saveFileToPhone');
+    await saveMediaUrlToPhone(displayUri, mime, image?.title || media.title || 'image', signal);
+  }, [attachmentPages, lightboxImages]);
+  const saveLightboxAvailable = !!nativeFileSave();
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -4890,9 +4918,12 @@ export function MessageRenderer(incomingProps: {
     };
   }, [silentTurns, queueSilentTurnRelease, listRevealed, payload, isAwayFromBottom, inlineEditorCount, focusedItemKey, historyActive]);
 
+  const focusScopeKey = sessionId ? `${historyViewportKey}:${sessionId}` : historyViewportKey;
+  const [focusedItemStore] = useState(() => createFocusedItemStore(focusScopeKey, focusedItemKey || null, focusRunKey));
+  useLayoutEffect(() => { focusedItemStore.set(focusScopeKey, focusedItemKey || null, focusRunKey); }, [focusedItemStore, focusScopeKey, focusedItemKey, focusRunKey]);
   const renderMessageItem = useMemo(
-    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }),
-    [actions, focusedItemKey, focusRunKey, companionContinuationKeys],
+    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }),
+    [actions, focusScopeKey, companionContinuationKeys],
   );
   const messageListExtraData = useMemo(
     () => ({
@@ -4966,6 +4997,7 @@ export function MessageRenderer(incomingProps: {
     <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <SilentTurnsListContext.Provider value={silentTurnsListValue}>
+    <FocusedItemStoreContext.Provider value={focusedItemStore}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
@@ -5096,6 +5128,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : attachmentPages && initialLightboxImage ? (
         <ImageLightbox
@@ -5107,6 +5140,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : (
         <MessagePayloadModal
@@ -5122,6 +5156,7 @@ export function MessageRenderer(incomingProps: {
                 </>
               </View>
     </ChatMediaTintColor.Provider>
+    </FocusedItemStoreContext.Provider>
     </SilentTurnsListContext.Provider>
     </CompanionChatContext.Provider>
     </TurnModelProvidersContext.Provider>
@@ -5467,16 +5502,18 @@ function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actio
 const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
-  focused,
-  focusExpandKey = null,
+  focusScopeKey,
   companionTurnContinuation,
 }: {
   item: MobileMessageRenderItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
-  focused: boolean;
-  focusExpandKey?: string | null;
+  focusScopeKey: string;
   companionTurnContinuation: boolean;
 }) {
+  const focusedItemStore = useContext(FocusedItemStoreContext);
+  const readFocusExpandKey = () => (focusedItemStore.scope === focusScopeKey && focusedItemStore.key === item.key ? focusedItemStore.runKey : null);
+  const focusExpandKey = useSyncExternalStore(focusedItemStore.subscribe, readFocusExpandKey, readFocusExpandKey);
+  const focused = focusExpandKey !== null;
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
@@ -9947,6 +9984,22 @@ function ToolMediaBlock({
   const delivered = files.filter(file => file.delivery);
   const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
+  const mediaByCard = new Map<string, NormalizedToolMedia[]>();
+  for (const entry of media) if (entry.cardId) mediaByCard.set(entry.cardId, [...(mediaByCard.get(entry.cardId) ?? []), entry]);
+  const renderMedia = (entry: NormalizedToolMedia, index: number) => (
+    <MediaPreview
+      key={`${entry.kind}:${entry.url}:${index}`}
+      label={entry.title || mediaLabel(entry)}
+      layout={contentLayout}
+      media={entry}
+      onOpen={openPayload
+        ? () => openPayload(buildMediaPayload(entry, entry.title || mediaLabel(entry)))
+        : undefined}
+      insetAudio={insetAudio} onOpenAudioPayload={openPayload}
+      onResolveRemoteMedia={actions.onResolveRemoteMedia}
+      variant={entry.kind === 'image' ? 'attachment' : 'card'}
+    />
+  );
   return (
     <View
       style={[styles.toolMediaBlock, { gap: contentLayout.attachmentGap }]}
@@ -9955,7 +10008,7 @@ function ToolMediaBlock({
       {cards.map((card) => (
         <PluginResultCard key={card.callId} {...card} actions={actions}
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
-        excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
+        excludedUrls={[...urlsShownOutsideCard(item.tools.map((tool) => tool.secondaryBody ?? '')), ...files.map((file) => file.url)]} />))}
       {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
         deviceId={actions.onResolveRemoteMedia ? actions.remoteDeviceId : undefined}
         open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined}
@@ -9967,22 +10020,25 @@ function ToolMediaBlock({
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
         insetAudio={insetAudio} onOpenAudioPayload={openPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
       ))}
-      {media.map((entry, index) => (
-        <MediaPreview
-          key={`${entry.kind}:${entry.url}:${index}`}
-          label={entry.title || mediaLabel(entry)}
-          layout={contentLayout}
-          media={entry}
-          onOpen={openPayload
-            ? () => openPayload(buildMediaPayload(entry, entry.title || mediaLabel(entry)))
-            : undefined}
-          insetAudio={insetAudio} onOpenAudioPayload={openPayload}
-          onResolveRemoteMedia={actions.onResolveRemoteMedia}
-          variant={entry.kind === 'image' ? 'attachment' : 'card'}
-        />
+      {media.filter((entry) => !entry.cardId).map(renderMedia)}
+      {[...mediaByCard].map(([callId, entries]) => (
+        <MediaMissingFromCard key={callId} callId={callId}
+          sessionId={cards.find((card) => card.callId === callId)?.sessionId
+            ?? item.tools.find((tool) => tool.media?.some((entry) => entry.cardId === callId))?.source.sessionId
+            ?? item.tools[0].source.sessionId}
+          deviceId={actions.remoteDeviceId} media={entries} render={renderMedia} />
       ))}
     </View>
   );
+}
+
+function MediaMissingFromCard({ callId, sessionId, deviceId, media, render }: {
+  callId: string; sessionId: string; deviceId: string | undefined; media: NormalizedToolMedia[];
+  render: (entry: NormalizedToolMedia, index: number) => ReactNode;
+}) {
+  const { blocks, error, hidden, offline } = usePluginResultCard(deviceId, sessionId, callId);
+  if (blocks && !hidden) return <>{media.filter((entry) => !pluginCardShowsUrl(blocks, entry.url)).map(render)}</>;
+  return hidden || error || offline || !deviceId ? <>{media.map(render)}</> : null;
 }
 
 function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
@@ -10000,8 +10056,28 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
   return (
     <>
     <View style={mailCard ? styles.toolMediaBlock : styles.pluginResultCard} testID="message.pluginResultCard">
-    {blocks?.map((block) => {
-      if (block === controlsText) return null;
+    {pluginCardSections(blocks?.filter((block) => block !== controlsText) ?? [], excludedUrls).map((section) => {
+      if (section.kind === 'images') return (
+        <PluginCardImageGrid key={section.key} urls={section.urls}
+          label={(index) => `${payloadMediaKindLabel('image')} ${index + 1}/${section.urls.length}`}
+          open={actions.onOpenPayload ? (url) => {
+            const media = { kind: 'image' as const, url, previewable: false };
+            actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media)));
+          } : undefined}
+          renderThumbnail={(url) => {
+            const media = { kind: 'image' as const, url, previewable: false };
+            return (
+              <MediaPreview label={mediaLabel(media)} layout={layout} media={media}
+                onResolveRemoteMedia={actions.onResolveRemoteMedia}
+                thumbnail={{ size: '100%', video: false, fallback: (
+                  <View style={[styles.attachmentImagePending, styles.attachmentImageFallback, { height: '100%', width: '100%' }]}>
+                    <Text style={styles.mediaKind}>{payloadMediaKindLabel('image')}</Text>
+                  </View>
+                ) }} />
+            );
+          }} />
+      );
+      const { block } = section;
       if (block.primitive === 'plugin-card-actions') return (
             <PluginCardActions key={block.id} data={block.data} deviceId={actions.remoteDeviceId} sessionId={sessionId} callId={callId}
         onOpenSessionLink={actions.onOpenSessionLink}
@@ -10010,7 +10086,6 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
           );
       const url = (block.data as { url?: unknown } | undefined)?.url;
       const kind = managedToolMediaKind(url);
-      if (typeof url === 'string' && excludedUrls.includes(url)) return null;
       if (kind && typeof url === 'string') {
         const media = { kind, url, previewable: false };
         return (
@@ -10123,7 +10198,7 @@ function MediaPreview({
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
   tileHeight?: number;
-  thumbnail?: { size: number; fallback: ReactNode; video: boolean };
+  thumbnail?: { size: number | '100%'; fallback: ReactNode; video: boolean };
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
