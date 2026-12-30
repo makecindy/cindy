@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { renameSync, symlinkSync, unlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -6,6 +7,12 @@ import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { provisionDecoupledWorkspace } from '../../workspace-migration/service.js';
 import * as directories from '../../utils/pinnedDirectory.js';
 import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return { ...actual, createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn }) };
+});
 
 const target = { sessionId: 'task', teammateId: 'bot', groupId: 'group', threadRootId: 'thread' };
 const pdf = Buffer.from('%PDF-1.4');
@@ -24,6 +31,45 @@ describe('teammate PDF attachments', () => {
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
 
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0 || !['x64', 'arm64'].includes(process.arch))(
+    'issues and resolves a PDF below a searchable but unreadable ancestor',
+    async () => {
+      const ancestor = path.join(root, 'traverse-only');
+      const workspace = path.join(ancestor, 'workspace');
+      await fs.mkdir(workspace, { recursive: true });
+      await fs.writeFile(path.join(workspace, 'report.pdf'), pdf);
+      await fs.chmod(ancestor, 0o311);
+      try {
+        await expect(fs.readdir(ancestor)).rejects.toMatchObject({ code: 'EACCES' });
+        const issued = await issueAttachmentRef({
+          ...target, source: { kind: 'workspace', workingDir: workspace, path: 'report.pdf' },
+        });
+        if (!issued.ok) throw new Error(issued.errorCode);
+        expect(await resolveAttachmentRefs({ ...target, refs: [issued.ref] })).toMatchObject({
+          ok: true, files: [{ bytes: pdf }],
+        });
+      } finally {
+        await fs.chmod(ancestor, 0o700);
+      }
+    },
+  );
+
+  it('logs only bounded diagnostics for repeated attachment failures', async () => {
+    warn.mockClear();
+    const fail = (code: string) => issueAttachmentRef({
+      ...target, source: { kind: 'private', name: 'report.pdf', read: async () => {
+        throw Object.assign(new Error('sensitive details'), { code, path: '/private/report.pdf' });
+      } },
+    });
+    for (const code of ['EACCES', 'EACCES', 'sensitive details']) {
+      expect(await fail(code)).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+    }
+    expect(warn.mock.calls).toEqual([
+      ['Attachment operation failed', { stage: 'issue', code: 'EACCES' }],
+      ['Attachment operation failed', { stage: 'issue', code: 'UNKNOWN' }],
+    ]);
+  });
+
   it.each([false, true])('accepts only a recorded workspace link and target identity (linked profile: %s)', async linked => {
     const previous = getUserDataDir();
     const physicalOwner = path.join(root, 'owner-' + linked);
@@ -38,17 +84,27 @@ describe('teammate PDF attachments', () => {
       const physical = await fs.realpath(workspace);
       await fs.mkdir(path.join(physical, 'nested'));
       await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
-      const issueReport = (teammateId = target.teammateId) => issueAttachmentRef({
-        ...target, teammateId, source: { kind: 'workspace', workingDir: workspace, path: 'nested/report.pdf' },
+      const issueReport = (teammateId = target.teammateId, file = 'nested/report.pdf') => issueAttachmentRef({
+        ...target, teammateId, source: { kind: 'workspace', workingDir: workspace, path: file },
       });
       const receipt = await issueReport();
       if (!receipt.ok) throw new Error(receipt.errorCode);
       const resolve = () => resolveAttachmentRefs({ ...target, refs: [receipt.ref] });
       expect(await resolve()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
       expect(await issueReport('other')).toMatchObject({ ok: false });
+      const physicalFile = path.join(physical, 'nested', 'report.pdf');
+      expect(await issueReport(undefined, path.join(workspace, 'nested', 'report.pdf'))).toMatchObject({ ok: true });
+      expect(await issueReport(undefined, physical + '-other/report.pdf')).toEqual({ ok: false, errorCode: 'OUTSIDE_WORKSPACE' });
+      expect(await issueReport('other', physicalFile)).toMatchObject({ ok: false });
+      const absolute = await issueReport(undefined, physicalFile);
+      if (!absolute.ok) throw new Error(absolute.errorCode);
+      const resolveAbsolute = () => resolveAttachmentRefs({ ...target, refs: [absolute.ref] });
+      expect(await resolveAbsolute()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
       await fs.rename(physical, path.join(drive, 'previous'));
       await fs.mkdir(path.join(physical, 'nested'), { recursive: true });
       await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
+      expect(await issueReport(undefined, physicalFile)).toMatchObject({ ok: false });
+      expect(await resolveAbsolute()).toMatchObject({ ok: false });
       expect(await issueReport()).toMatchObject({ ok: false });
       expect(await resolve()).toMatchObject({ ok: false });
     } finally {
@@ -83,7 +139,21 @@ describe('teammate PDF attachments', () => {
       pin.mockImplementation((base, directory, options) => {
         if (directory !== path.join(physical, 'nested')) return originalPin(base, directory, options);
         substitutions++;
-        return originalPin(replacement, path.join(replacement, 'nested'), options);
+        if (process.platform === 'win32') {
+          return originalPin(replacement, path.join(replacement, 'nested'), options);
+        }
+        const saved = path.join(root, 'pin-saved');
+        renameSync(physical, saved);
+        try {
+          renameSync(replacement, physical);
+          try {
+            return originalPin(base, directory, options);
+          } finally {
+            renameSync(physical, replacement);
+          }
+        } finally {
+          renameSync(saved, physical);
+        }
       });
       expect.soft(await issueReport()).toMatchObject({ ok: false });
       expect.soft(await resolve()).toMatchObject({ ok: false });
@@ -105,6 +175,42 @@ describe('teammate PDF attachments', () => {
     expect(await issueAttachmentRef({
       ...target, source: { kind: 'workspace', workingDir: workspace, path: 'unmanaged.pdf' },
     })).toMatchObject({ ok: false });
+  });
+
+  it('rejects an unapproved linked ancestor and a new ordinary root with identical contents', async () => {
+    const home = path.join(root, 'ordinary-home');
+    const saved = path.join(root, 'ordinary-saved');
+    const other = path.join(root, 'other-home');
+    const workspace = path.join(home, 'workspace');
+    for (const dir of [home, other]) {
+      await fs.mkdir(path.join(dir, 'workspace', 'reports'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'workspace', 'reports', 'file.pdf'), pdf);
+    }
+    const create = () => issueAttachmentRef({
+      ...target, source: { kind: 'workspace', workingDir: workspace, path: 'reports/file.pdf' },
+    });
+    const issued = await create();
+    if (!issued.ok) throw new Error(issued.errorCode);
+    const resolve = () => resolveAttachmentRefs({ ...target, refs: [issued.ref] });
+    const original = directories.pinDirectory;
+    const pin = vi.spyOn(directories, 'pinDirectory').mockImplementation((base, dir, options) => {
+      if (base !== workspace) return original(base, dir, options);
+      renameSync(home, saved);
+      try {
+        symlinkSync(other, home, process.platform === 'win32' ? 'junction' : 'dir');
+        try { return original(base, dir, options); }
+        finally { unlinkSync(home); }
+      } finally { renameSync(saved, home); }
+    });
+    try {
+      expect.soft(await create()).toMatchObject({ ok: false });
+      expect.soft(await resolve()).toMatchObject({ ok: false });
+      expect(pin).toHaveBeenCalledTimes(2);
+    } finally { pin.mockRestore(); }
+    expect(await resolve()).toMatchObject({ ok: true });
+    await fs.rename(home, saved);
+    await fs.rename(other, home);
+    expect(await resolve()).toMatchObject({ ok: false });
   });
 
   it('pins the approved logical workspace on issue and resolve', async () => {

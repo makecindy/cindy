@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { assertBotHome, captureWorkspaceWithIdentity } from '../workspace-migration/service.js';
+import { createLogger } from '../logger.js';
+import { workspaceEntryIdentity } from '../workspace-migration/tree.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
 
@@ -59,16 +61,43 @@ function reject(code: string): never {
 }
 class AttachmentError extends Error {}
 
-function failure(error: unknown) {
-  return { ok: false as const, errorCode: error instanceof AttachmentError ? error.message : 'ATTACHMENT_UNAVAILABLE' };
+const log = createLogger('teammate-attachment');
+const diagnosticCodes = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ELOOP', 'ENOTDIR', 'EIO', 'EMFILE',
+  'MODULE_NOT_FOUND', 'ERR_DLOPEN_FAILED', 'PRECONDITION_FAILED',
+]);
+const lastWarning = new Map<string, number>();
+
+function failure(error: unknown, stage: 'issue' | 'resolve' | 'summary') {
+  if (error instanceof AttachmentError) return { ok: false as const, errorCode: error.message };
+  const raw = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  const code = typeof raw === 'string' && diagnosticCodes.has(raw) ? raw : 'UNKNOWN';
+  const key = stage + ':' + code;
+  const now = Date.now();
+  const previous = lastWarning.get(key);
+  if (previous === undefined || now - previous >= 60_000) {
+    lastWarning.set(key, now);
+    log.warn('Attachment operation failed', { stage, code });
+  }
+  return { ok: false as const, errorCode: 'ATTACHMENT_UNAVAILABLE' };
 }
 
 function insideCanonicalRoot(root: string, file: string) {
   return file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
-async function captureLinkedWorkspace(root: string, teammateId: string) {
-  if (!(await fs.lstat(root, { bigint: true })).isSymbolicLink()) return;
+async function captureWorkspaceRoot(root: string, teammateId: string) {
+  const initial = await fs.lstat(root, { bigint: true });
+  if (initial.isDirectory()) {
+    const identity = workspaceEntryIdentity(initial);
+    return {
+      directory: root,
+      assertPinnedRoot(stat: BigIntStats) {
+        if (workspaceEntryIdentity(stat) !== identity) reject('FILE_CHANGED');
+      },
+    };
+  }
+  if (!initial.isSymbolicLink()) reject('UNSAFE_FILE');
   const home = path.dirname(root);
   const owner = path.dirname(path.dirname(home));
   const segment = teammateFolderName(teammateId);
@@ -92,26 +121,32 @@ async function captureLinkedWorkspace(root: string, teammateId: string) {
   } finally { homePin.close(); }
 }
 
+function workspaceRelativePath(root: string, file: string) {
+  const relative = path.relative(root, file);
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return;
+  return relative;
+}
+
 async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>, teammateId: string) {
   const root = path.resolve(source.workingDir);
-  const file = path.resolve(root, source.path);
-  const relative = path.relative(root, file);
   if (!path.isAbsolute(source.workingDir) || isNetworkOrDevicePath(source.workingDir) ||
-      isNetworkOrDevicePath(source.path) || !relative || path.isAbsolute(relative) ||
-      relative === '..' || relative.startsWith('..' + path.sep)) reject('OUTSIDE_WORKSPACE');
-  const linked = await captureLinkedWorkspace(root, teammateId);
+      isNetworkOrDevicePath(source.path)) reject('OUTSIDE_WORKSPACE');
+  const workspace = await captureWorkspaceRoot(root, teammateId);
+  const requested = path.resolve(root, source.path);
+  const relative = workspaceRelativePath(root, requested) ??
+    (workspace.assertCurrent && path.isAbsolute(source.path) ? workspaceRelativePath(workspace.directory, requested) : undefined);
+  if (!relative) reject('OUTSIDE_WORKSPACE');
+  const file = path.join(root, relative);
   const canonical = await fs.realpath(root);
-  if (linked && path.relative(linked.directory, canonical)) reject('FILE_CHANGED');
+  if (workspace.assertCurrent && path.relative(workspace.directory, canonical)) reject('FILE_CHANGED');
   return async () => {
-    linked?.assertCurrent();
+    workspace.assertCurrent?.();
     const real = await fs.realpath(file);
     if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
-    const logicalParent = path.join(root, path.relative(canonical, path.dirname(real)));
-    const parent = linked
-      ? pinDirectory(canonical, path.dirname(real), { assertRoot: linked.assertPinnedRoot })
-      : pinDirectory(root, logicalParent);
+    const parentPath = path.join(workspace.directory, path.relative(canonical, path.dirname(real)));
+    const parent = pinDirectory(workspace.directory, parentPath, { assertRoot: workspace.assertPinnedRoot });
     try {
-      linked?.assertCurrent();
+      workspace.assertCurrent?.();
       const pinnedFile = path.join(parent.path, path.basename(real));
       const expected = await fs.lstat(pinnedFile, { bigint: true });
       if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
@@ -131,7 +166,7 @@ async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>, t
         const after = await handle.stat({ bigint: true });
         if (after.nlink !== 1n || before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
             before.mtimeNs !== after.mtimeNs) reject('FILE_CHANGED');
-        linked?.assertCurrent();
+        workspace.assertCurrent?.();
         return bytes;
       } finally {
         await handle.close();
@@ -168,7 +203,7 @@ export async function issueAttachmentRef(input: AttachmentTarget & { source: Sou
     setTimeout(() => entries.delete(receipt.ref), lifetime).unref();
     return { ok: true as const, ...receipt };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'issue');
   }
 }
 
@@ -210,7 +245,7 @@ export async function resolveAttachmentRefs(input: AttachmentTarget & { refs: re
     if (selected.some(entry => entry.receipt.expiresAt <= Date.now())) reject('ATTACHMENT_EXPIRED');
     return { ok: true as const, files };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'resolve');
   }
 }
 
@@ -234,6 +269,6 @@ export async function attachmentSummary(sessionId: string, thread: boolean, args
     };
     return { ok: true as const, summary };
   } catch (error) {
-    return failure(error);
+    return failure(error, 'summary');
   }
 }

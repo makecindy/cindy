@@ -88,7 +88,7 @@ describe('printVersion', () => {
       printVersion();
       const out = writeSpy.mock.calls[0][0] as string;
       const parsed = JSON.parse(out);
-      expect(parsed.managerVersion).toBe('0.1.6');
+      expect(parsed.managerVersion).toBe('0.1.7');
       expect(parsed.protocolVersion).toBe(1);
       expect(out.endsWith('\n')).toBe(true);
     } finally {
