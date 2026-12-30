@@ -171,8 +171,14 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       rows.splice(before < 0 ? rows.length : before, 0, row);
       renderedIds.add(row.clientId);
       if (beforeClientId !== undefined) anchoredBefore.set(row.clientId, beforeClientId);
-      if (trailingNonLocal.length > 0) laterLiveRowsByLocal.set(row.clientId, [...trailingNonLocal]);
+      if (isLocalUserRow(row)) {
+        trailingNonLocal.length = 0;
+      } else if (trailingNonLocal.length > 0) {
+        laterLiveRowsByLocal.set(row.clientId, [...trailingNonLocal]);
+      }
       beforeClientId = row.clientId;
+    } else if (row.role === 'user') {
+      trailingNonLocal.length = 0;
     } else {
       trailingNonLocal.push(row);
     }

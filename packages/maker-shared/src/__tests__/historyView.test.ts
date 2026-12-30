@@ -1373,6 +1373,13 @@ describe('shared history view lifecycle', () => {
         'user-2',
         'compact-skewed-next',
       ]);
+      const priorTurnDivider: Message = { ...row(3, 'assistant', ''), clientId: 'compact-prior-turn', localDivider: true };
+      expect(render([user1, oldWork, priorTurnDivider, user2, trailingThinking])).toEqual([
+        'c1',
+        'c2',
+        'compact-prior-turn',
+        'user-2',
+      ]);
     } finally {
       view.setActive(false);
     }
