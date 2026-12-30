@@ -44,6 +44,48 @@ describe('create_task_worktree compensation', () => {
     h.prepare.mockResolvedValue({ ok: true, created: true, meta });
   });
 
+  const repo = path.resolve('repo');
+  const other = path.resolve('other');
+
+  it.each([
+    { workingDir: repo, repoDir: undefined, otherRepoDir: other },
+    { workingDir: other, repoDir: repo, otherRepoDir: undefined },
+  ])('keeps the original checkout in flight when repo_dir changes from $repoDir to $otherRepoDir', async ({ workingDir, repoDir, otherRepoDir }) => {
+    h.rows = [{ workingDir, status: 'active', source: null }, { status: 'active', source: null }];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    h.prepare.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { ok: true, created: true, meta: { ...meta, baseRepo: repo } };
+    });
+    const create = createTaskWorktreeHost();
+    const first = create({ callerSessionId: 's1', repoDir });
+    await started.promise;
+    const conflict = create({ callerSessionId: 's1', repoDir: otherRepoDir });
+    const duplicate = create({ callerSessionId: 's1', repoDir });
+    release.resolve();
+
+    await expect(conflict).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(duplicate).toBe(first);
+    await expect(first).resolves.toMatchObject({ ok: true, created: true, baseRepo: repo });
+    expect(h.prepare).toHaveBeenCalledTimes(1);
+    expect(h.broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a different repository after creation fails', async () => {
+    const caller = { workingDir: repo, status: 'active', source: null };
+    h.rows = [caller, caller, { status: 'active', source: null }];
+    h.prepare
+      .mockResolvedValueOnce({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Creation failed' })
+      .mockResolvedValueOnce({ ok: true, created: true, meta: { ...meta, baseRepo: repo } });
+    const create = createTaskWorktreeHost();
+    await expect(create({ callerSessionId: 's1', repoDir: other })).resolves.toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    await expect(create({ callerSessionId: 's1', repoDir: repo })).resolves.toMatchObject({ ok: true, created: true, baseRepo: repo });
+    expect(h.prepare).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ repoDir: repo }));
+    expect(h.prepare).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps conflicting concurrent profile requests separate and reports the bound profile', async () => {
     h.rows = [{ workingDir: '/repo', status: 'active', source: null }];
     h.prepare.mockResolvedValueOnce({ ok: true, created: false, meta: { ...meta, sparseProfile: 'docs' } });
