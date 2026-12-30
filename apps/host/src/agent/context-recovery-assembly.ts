@@ -141,7 +141,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       return host.getMaker().closeSession(sessionId, 'runtime-refresh');
     },
     drainPersistQueue: () => runtime.drainHistories(),
-    commitRebuild: (sessionId, handoff, meta, signal) => commitContextRecoveryWithPorts({
+    commitRebuild: (sessionId, handoff, meta, signal, assertBeforeCommit) => commitContextRecoveryWithPorts({
       captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
       getCurrentDbClientSnapshot: () => {
         runtime.assertCurrent();
@@ -155,8 +155,8 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       createDbMessage: host.persistMessage,
       createId: () => createId(),
       log: host.log,
-    }, sessionId, handoff, meta, signal),
-    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+    }, sessionId, handoff, meta, signal, assertBeforeCommit),
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit) => clearNativeSessionRecoveryWithPorts({
       captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
       getCurrentDbClientSnapshot: () => {
         runtime.assertCurrent();
@@ -165,7 +165,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       clearUnusedNativeSessionInDb: (id, clearedAt, sdkId) =>
         clearUnusedNativeSessionInDrizzle(getDbClient().drizzle, id, clearedAt, sdkId),
       broadcastSessionPatched: (id, patch) => host.publish({ type: 'session_changed', sessionId: id, patch }),
-    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit),
     setPendingHandoff: (...args) => {
       runtime.assertCurrent();
       return host.pendingHandoff.set(...args);

@@ -1547,6 +1547,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant, req);
     if (area === 'taskSharing' && !remote) {
       switch (name) {
+        case 'device-share:manage':
+          return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':
           return value => taskSharing().sharedTaskCommand(req, grant, name, args(value)[0]);
@@ -1653,9 +1655,19 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     team?.retire();
     writable?.retire();
     const drain = drafts?.retire();
-    if (bound) { await Promise.all([drain, drainRegional()]); return; }
+    const copyJobs = [...copies].map(job => job.catch(() => {}));
+    if (bound) {
+      await settleCloseSteps([
+        () => queue,
+        () => drain,
+        () => sharing?.close(),
+        ...copyJobs.map(job => () => job),
+        () => drainRegional(),
+      ]);
+      return;
+    }
     try {
-      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...copyJobs, teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }

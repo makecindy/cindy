@@ -3777,6 +3777,70 @@ describe('provider group "switch to another computer" for shared users', () => {
     },
   );
 
+  it.each([
+    { label: 'the visitor waits before uploading', wait: 10_000, transfer: 2_000, chunks: 2, locked: false },
+    { label: 'the repeated upload is slow', wait: 1_000, transfer: 11_000, chunks: 2, locked: false },
+    { label: 'the open is handled under the direct guest lock', wait: 1_000, transfer: 11_000, chunks: 2, locked: true },
+    { label: 'the payload arrives as one chunk', wait: 12_000, transfer: 0, chunks: 1, locked: false },
+    { label: 'nothing was uploaded separately', wait: 12_000, transfer: 0, chunks: 0, locked: false },
+  ])('shows where the time before redemption went when $label', async ({ wait, transfer, chunks, locked }) => {
+    const rows: Record<string, unknown>[] = [];
+    const env = setup({
+      owner: {
+        relaySwitchLog: (_message, fields) => rows.push(fields),
+        ...(locked ? { directGuestExecution: {
+          ownerScope: () => 'owner', sessionDelegated: () => false, sessionAllowed: () => true, switched: async () => true,
+        } as unknown as Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'] } : {}),
+      },
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }, { kind: 'member', ...MEMBER_STUDIO }],
+    });
+    let clock = 50_000;
+    const timer = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => switchTokenIn(first.stream) !== undefined);
+      await first.client.close('close', 'navigation');
+      const payload = openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: switchTokenIn(first.stream)! });
+      const gz = gzipSync(JSON.stringify(payload));
+      const chunkBytes = Math.ceil(gz.length / Math.max(1, chunks));
+      const uploadId = runId();
+      const upload = (index: number) => env.owner.handle(GUEST_A, {
+        op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+      });
+      clock += wait;
+      for (let index = 0; index < chunks; index += 1) {
+        if (index > 0) clock += transfer;
+        await upload(index);
+      }
+      const settle = chunks > 0 ? 500 : 0;
+      clock += settle;
+      if (chunks > 0) await upload(chunks - 1);
+      env.relay.plan.mockImplementationOnce(async () => {
+        clock += 600;
+        return { kind: 'member', ...MEMBER_STUDIO };
+      });
+      const replacement = runId();
+      await env.owner.handle(GUEST_A, {
+        op: 'open', runId: replacement, agentKind: 'claude-code',
+        payload: chunks === 0 ? { json: payload } : { uploadId, chunks, bytes: gz.length },
+      });
+      const redemption = rows.find(row => row.stage === 'redemption');
+      expect(redemption).toMatchObject({
+        outcome: 'accepted', runRef: replacement.slice(0, 13), openReceivedMs: wait + transfer + settle, elapsedMs: wait + transfer + settle + 600,
+      });
+      if (chunks === 0) expect(Object.keys(redemption!).filter(name => /^upload|Chunk/.test(name))).toEqual([]);
+      else expect(redemption).toMatchObject({
+        firstChunkReceivedMs: wait, lastChunkReceivedMs: wait + transfer, uploadBytes: gz.length, uploadChunks: chunks,
+      });
+      expect(rows.filter(row => row.stage !== 'redemption' && ('openReceivedMs' in row || 'firstChunkReceivedMs' in row))).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it.each(['relay to host', 'host to relay'] as const)(
     'attributes the final startup and terminal logs when the first executor fails (%s)', async direction => {
       const rows: Record<string, unknown>[] = [];

@@ -234,7 +234,11 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
 
   const browserShortcutGuard = (e: KeyboardEvent): boolean => {
     const target = e.target as HTMLElement | null;
-    if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
+    const focusedTabButton = tabVisible
+      && target instanceof HTMLButtonElement
+      && target === target.ownerDocument.activeElement
+      && target.dataset.browserShortcutTab === tabId;
+    if (target && !focusedTabButton && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
       return false;
     if (
       target instanceof HTMLInputElement ||

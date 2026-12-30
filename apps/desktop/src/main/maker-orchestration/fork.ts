@@ -970,7 +970,7 @@ function resolveClaudeAssistantAnchor(
 
 export type CodexNativeBoundaryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta' | 'createdAt'>;
 
-function isSyntheticAssistantRow(
+export function isSyntheticAssistantRow(
   row: Pick<CodexNativeBoundaryRow, 'content' | 'agentMeta'>,
 ): boolean {
   if (row.agentMeta) {
@@ -1084,6 +1084,13 @@ export function isCodexNativeThreadStart(
   return true;
 }
 
+export function readQueuedBatchHead(agentMeta: string | null | undefined): string | undefined {
+  try {
+    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  } catch { return undefined; }
+}
+
 async function countCodexTailTurns(
   sourceSessionId: string,
   sourceCurrentSdkSessionId: string | null,
@@ -1102,8 +1109,9 @@ async function countCodexTailTurns(
   const rows = await getDbClient().query<{
     role: string;
     content: string;
+    agent_meta?: string | null;
   }>(
-    `SELECT role, content FROM messages
+    `SELECT role, content, agent_meta FROM messages
       WHERE session_id = ?
         AND (? IS NULL OR created_at > ?)
         AND ${rowPredicate}
@@ -1114,12 +1122,18 @@ async function countCodexTailTurns(
   );
   let timelineSdkSessionId = sourceCurrentSdkSessionId;
   let count = 0;
+  const countedBatches = new Set<string>();
   for (const row of rows) {
     if (row.role === 'context_rebuild') {
       timelineSdkSessionId = null;
     } else if (row.role === 'agent_switch') {
       timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
     } else if (timelineSdkSessionId === forkSourceSdkSessionId) {
+      const batchHead = readQueuedBatchHead(row.agent_meta);
+      if (batchHead) {
+        if (countedBatches.has(batchHead)) continue;
+        countedBatches.add(batchHead);
+      }
       count += 1;
     }
   }
@@ -1525,7 +1539,7 @@ async function forkSessionAtMessage(
         return await maker.forkSdkSession(agentKind, localForkOptions);
       } catch (error) {
         if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
-            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
+            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:|pi get_tree failed:|pi fork target unavailable )/.test(error.message)))
           options.setSideChatRetryable?.(true);
         if (!isCodex) throw error;
         await assertTaskActionCurrent();

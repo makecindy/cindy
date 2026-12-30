@@ -57,7 +57,8 @@ const runtime = `<script data-cindy-runtime>
  // Arm during window capture: the fallback is then appended after the page's own
  // window submit listeners, yet still runs before the browser's default action.
  const arm=()=>{window.removeEventListener('submit',prevent);window.addEventListener('submit',prevent,{once:true});};
- const install=()=>window.addEventListener('submit',arm,true);
+ const report=event=>{if(event.isTrusted&&!event.repeat&&window.parent&&window.parent!==window)window.parent.postMessage({type:'cindy:resource-activation'},'*');};
+ const install=()=>{window.addEventListener('submit',arm,true);for(const type of ['pointerdown','pointerup','touchend','keydown'])window.addEventListener(type,report,true);};
  const open=Document.prototype.open;
  Document.prototype.open=function(...args){
   const result=Reflect.apply(open,this,args);
