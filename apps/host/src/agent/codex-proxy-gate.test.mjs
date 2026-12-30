@@ -138,7 +138,7 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   await config.list();
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
   const token = runtime.inboundToken();
