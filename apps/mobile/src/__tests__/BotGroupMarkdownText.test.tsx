@@ -50,6 +50,7 @@ vi.mock('react-native-uitextview', async () => {
     'data-style': JSON.stringify(StyleSheet.flatten(style) ?? {}), 'data-role': accessibilityRole, onClick: onPress, onTouchStart,
   }, children); } };
 });
+vi.mock('@/session/useSidebarReadingPosition', () => ({ useSidebarTextRuns: () => null }));
 vi.mock('@/session/SelectionMenuText', async () => ({ SelectionMenuText: (await import('react-native')).Text }));
 vi.mock('@/session/ShareMessageCheckbox', () => ({ useCancelShareSelectionRowTap: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));

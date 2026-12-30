@@ -21,6 +21,7 @@ import {
   type StoredMobileVoiceCredential,
 } from '@/session/mobileVoiceCredentialStore';
 import { resolveMobileVoiceAsrLanguage } from '@/session/mobileVoiceLanguage';
+import { resolveMobileVoiceInteractionSound } from '@/session/mobileVoiceInteractionSoundStore';
 
 const VOICE_SESSION_REQUEST_TIMEOUT_MS = 10_000;
 const VOICE_REFINE_WARMUP_TIMEOUT_MS = 10_000;
@@ -75,12 +76,13 @@ export class MobileCindyVoiceRunContext {
     this.sourceLanguage = resolveMobileVoiceAsrLanguage(sourceLanguage);
   }
 
-  async createAsrConnection(asrProvider: string): Promise<MobileCindyVoiceAsrConnection> {
+  async createAsrConnection(asrProvider: string, signal?: AbortSignal): Promise<MobileCindyVoiceAsrConnection> {
     let session: VoiceSessionResponse;
     try {
       session = await this.createVoiceSession(
         asrProvider,
         this.refinerUnavailableOnServer ? undefined : this.refinerProvider,
+        signal,
       );
     } catch (error) {
       const legacyServerRejection = this.refinerProvider === CINDY_MANAGED_REFINER_PROVIDER
@@ -88,10 +90,11 @@ export class MobileCindyVoiceRunContext {
         && error instanceof ApiError
         && error.status === 400
         && error.code === 'INVALID_PARAMS';
-      if (!legacyServerRejection) throw error;
-      session = await this.createVoiceSession(asrProvider, undefined);
+      if (signal?.aborted || !legacyServerRejection) throw error;
+      session = await this.createVoiceSession(asrProvider, undefined, signal);
       this.refinerUnavailableOnServer = true;
     }
+    if (signal?.aborted) throw new Error('Voice session stopped.');
     this.latestSessionId = session.sessionId;
     this.latestRefineRequestLimit = resolveManagedRefineRequestLimit(session.refiner?.maxRefineRequests);
     if (typeof session.maxSessionMs === 'number' && Number.isFinite(session.maxSessionMs) && session.maxSessionMs > 0) {
@@ -107,6 +110,7 @@ export class MobileCindyVoiceRunContext {
   private async createVoiceSession(
     asrProvider: string,
     refinerProvider: string | undefined,
+    signal?: AbortSignal,
   ): Promise<VoiceSessionResponse> {
     const session = await this.apiFetch<VoiceSessionResponse>('/api/voice/sessions', {
       baseUrl: requireVoiceBaseUrl(),
@@ -120,7 +124,9 @@ export class MobileCindyVoiceRunContext {
         refinerProvider,
       },
       timeoutMs: VOICE_SESSION_REQUEST_TIMEOUT_MS,
+      signal,
     });
+    if (signal?.aborted) throw new Error('Voice session stopped.');
     if (
       !session.sessionId
       || !session.ticket
@@ -252,7 +258,7 @@ export function createMobileCindyVoiceCredential(
     settings: {
       language: region === 'cn' ? 'zh-CN' : 'auto',
       refinementEnabled: true,
-      playInteractionSound: true,
+      playInteractionSound: resolveMobileVoiceInteractionSound(normalizedHostDeviceId),
     },
     hostDeviceId: normalizedHostDeviceId,
     storageVersion: MANAGED_CREDENTIAL_STORAGE_VERSION,

@@ -1,12 +1,14 @@
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { toast } from '@/lib/toast';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
+import { PluginDelistAction } from './PluginDelistAction';
 import { PluginDetailHero } from './PluginDetailHero';
 import { PluginShareButton } from './PluginShareButton';
 import { PluginAuthorOverview, type AuthorPreferences } from './PluginAuthorOverview';
 import { Building2, ChevronRight, Globe, Info, Package, Plus, RotateCw, Store } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
-import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from './lib/ghostPluginViewModel';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { AccountSwitcherDialog } from '@/components/sidebar/AccountSwitcherDialog';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
@@ -693,8 +695,8 @@ export function MyPluginsPage({
     () =>
       new Map(
         localPlugins
-          .filter((item) => Boolean(item.iconDataUrl))
-          .map((item) => [item.id, item.iconDataUrl!] as const),
+          .map((item) => [item.id, ghostPluginIconSource(item.iconDataUrl)] as const)
+          .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
       ),
     [localPlugins],
   );
@@ -939,9 +941,11 @@ export function MyPluginsPage({
     </Tip>
   );
   const knownPublishBlocker = installedLocal && (
-    plugin?.latestSubmission?.reviewStatus === 'pending' && plugin.latestSubmission.revisionState === 'current'
-      ? 'PLUGIN_PENDING_RELEASE_EXISTS'
-      : releases.some(release => release.version === installedLocal.version) ? 'VERSION_ALREADY_SUBMITTED' : null
+    plugin?.delistRequest?.status === 'pending'
+      ? 'PLUGIN_PENDING_DELIST_EXISTS'
+      : plugin?.latestSubmission?.reviewStatus === 'pending' && plugin.latestSubmission.revisionState === 'current'
+        ? 'PLUGIN_PENDING_RELEASE_EXISTS'
+        : releases.some(release => release.version === installedLocal.version) ? 'VERSION_ALREADY_SUBMITTED' : null
   );
   const localCanSubmit = installedLocal && localPlugins.some(item => item.id === installedLocal.instanceId && item.version === installedLocal.version);
   const canOfferUpdate = localCanSubmit && plugin?.actions.submitUpdate && writeReady && plugin.publisherKind !== 'official';
@@ -1087,6 +1091,31 @@ export function MyPluginsPage({
       </Button>
     ) : null}
     {canPreview ? <PluginShareButton pluginId={plugin.pluginId} label={t('sharing.title')} /> : null}
+    {plugin.delistRequest?.status === 'pending' ? (
+      <span role="status" className="text-14 text-[var(--text-secondary)]">{t(`${copy}.delist.reviewing`)}</span>
+    ) : !pending && plugin.listingRevision && reader.delist ? (
+      <PluginDelistAction key={JSON.stringify([ownerKey, plugin.pluginId, plugin.listingRevision])} plugin={plugin}
+        revision={plugin.listingRevision} ready={writeReady} submit={async input => {
+          if (!mounted.current || currentOwner.current !== ownerKey || selectedPlugin.current !== input.pluginId ||
+            latestDetail.current?.plugin.listingRevision !== input.expectedListingRevision || !navigator.onLine) return;
+          try {
+            const result = await reader.delist!(input);
+            if (mounted.current && currentOwner.current === ownerKey && selectedPlugin.current === input.pluginId &&
+              result.status === 'pending') {
+              toast.success(t(`${copy}.delist.submitted`));
+            }
+          } catch (error) {
+            if (mounted.current && currentOwner.current === ownerKey && selectedPlugin.current === input.pluginId) {
+              await refreshAllRef.current(true);
+              if (mounted.current && currentOwner.current === ownerKey && selectedPlugin.current === input.pluginId &&
+                latestDetail.current?.plugin.delistRequest?.status !== 'pending' &&
+                latestDetail.current?.plugin.market.state !== 'disabled') setFailure(contributionErrorKey(error));
+            }
+            return;
+          }
+          if (mounted.current && currentOwner.current === ownerKey) await refreshAllRef.current(selectedPlugin.current === input.pluginId);
+        }} />
+    ) : null}
   </> : null;
   const notice = attention || submitVersionAction ? (
     <section className="mt-7 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--surface-chip)] px-5 py-4">
@@ -1105,7 +1134,11 @@ export function MyPluginsPage({
       {submitVersionAction}
     </section>
   ) : null;
-  const marketNotice = showMarketNotice ? (
+  const marketNotice = plugin?.delistRequest?.status === 'rejected' ? (
+    <p role="status" className="mt-7 rounded-xl bg-[var(--surface-chip)] px-4 py-3.5 text-14 [overflow-wrap:anywhere]">
+      {t(`${copy}.delist.rejected`)} {plugin.delistRequest.decisionReason}
+    </p>
+  ) : showMarketNotice ? (
     <section className="mt-7 grid grid-cols-[16px_minmax(0,1fr)] gap-x-2.5 rounded-xl bg-[var(--surface-chip)] px-4 py-3.5">
       <Info size={16} className="mt-0.5 text-[var(--text-secondary)]" aria-hidden="true" />
       <div className="min-w-0">
@@ -1184,6 +1217,7 @@ export function MyPluginsPage({
                 <PluginDetailHero id={plugin.pluginId} name={plugin.name}
                   iconDataUrl={plugin.iconUrl ?? undefined}
                   placeholderIconDataUrl={detailLocalIconDataUrl}
+                  iconAbsent={!plugin.iconUrl && !detailLocalIconDataUrl}
                   versionLabel="listed" actions={headerActions}
                   status={<span className="inline-flex flex-wrap items-center gap-1.5 text-14">
                     {listedVersion ? <><VersionStatusIcon status="published" size={15} />
@@ -1297,11 +1331,14 @@ export function MyPluginsPage({
                         const local = listInstallationRead === JSON.stringify([ownerKey, installedRevision]) && navigator.onLine
                           ? entry.localInstallation : undefined;
                         const review = reviewUpdates.updates.find(item => item.pluginId === entry.pluginId && item.unread);
+                        const hasFeedback = Boolean(reviewUpdates.feedback?.some(f => f.kind === 'review' && f.pluginId === entry.pluginId));
                         const release = entry.latestSubmission;
                         const status = release ? pluginSubmissionStatus(release, entry.market) : null;
                         const rejected = status === 'rejected';
                         const reason = rejected ? release?.reason?.trim() : null;
                         const description = reason || entry.description?.trim();
+                        const delistFact = entry.delistRequest?.status === 'pending' ? t(`${copy}.delist.reviewing`)
+                          : entry.delistRequest?.status === 'rejected' ? t(`${copy}.delist.rejected`) : null;
                         const marketFact = status === 'published' ? null
                           : entry.market.state !== 'available' ? t(`${copy}.market.${entry.market.state}`)
                             : entry.market.version ? t(`${copy}.marketVersion`, { version: entry.market.version })
@@ -1328,10 +1365,10 @@ export function MyPluginsPage({
                                 />
                               </span>
                               <span className="plugin-publish-list-info grid min-w-0 gap-px">
-                                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
                                   <span className="min-w-0 [overflow-wrap:anywhere]">{entry.name}</span>
+                                  {!review && hasFeedback ? <AttentionDot tone="done" /> : null}
                                   <PluginPublisherBadge kind={entry.publisherKind} />
-                                  {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
                                 </span>
                                 {description ? (
                                   <span className="truncate text-13 leading-[1.54] text-[var(--text-secondary)]">
@@ -1344,13 +1381,14 @@ export function MyPluginsPage({
                                   </span>
                                 ) : null}
                                 <span className="text-12 leading-normal tabular-nums text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
-                                  {[marketFact, localFact, entry.displayAuthor].filter(Boolean).join(' · ')}
+                                  {[delistFact, marketFact, localFact, entry.displayAuthor].filter(Boolean).join(' · ')}
                                 </span>
                               </span>
                               <span className="plugin-publish-list-revision grid min-w-0 gap-y-0.5 [overflow-wrap:anywhere]">
                                 <span className={`flex min-w-0 items-center gap-1.5 text-13 leading-[1.54] ${rejected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
                                   {status ? <VersionStatusIcon status={status} size={16} className={rejected ? undefined : 'text-[var(--text-tertiary)]'} /> : null}
                                   <span className="min-w-0">{t(status ? `${copy}.review.${status}` : `${copy}.noSubmission`)}</span>
+                                  {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
                                 </span>
                                 {release ? (
                                   <span className="plugin-publish-list-revision-meta min-w-0 text-12 leading-normal tabular-nums text-[var(--text-tertiary)]">
@@ -1412,8 +1450,9 @@ export function MyPluginsPage({
                   {marketNotice}
                   {notice}
                   {canPreview && listedVersion ? <PluginAuthorOverview key={JSON.stringify(['overview', ownerKey, plugin.pluginId])}
-                    pluginId={plugin.pluginId} publishedAt={listedDetail?.publishedAt} version={listedVersion}
+                    pluginId={plugin.pluginId} published={listedDetail} version={listedVersion}
                     refresh={currentDetail.queriedAt} preferences={saved.preferences}
+                    hasFeedback={Boolean(reviewUpdates.feedback?.some(f => f.kind === 'review' && f.pluginId === plugin.pluginId))}
                     onChange={next => { cache.preferences = next; }}
                     onViewReviews={onViewPlugin && (() => onViewPlugin(plugin.pluginId, viewInstance?.instanceId, 'reviews'))}
                     versionKeys={releaseKeys} onVersion={key => chooseRelease(key, true)} /> : null}

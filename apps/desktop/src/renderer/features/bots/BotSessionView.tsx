@@ -7,7 +7,6 @@ import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/Sess
 import { RemoteQueueStatus } from '@/components/chat/PendingQueueBubble';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { Spinner } from '@/components/ui/spinner';
-import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
@@ -145,13 +144,7 @@ function BotSessionGateView() {
     && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
     && !localCompanionNeedsRecovery(cloud, botId);
   const verifiedLocalHome = canonicalHomeHere && gate.verified;
-  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
   const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
-  useLayoutEffect(() => {
-    if (!verifying || !setCompanionVerificationPending) return;
-    setCompanionVerificationPending(true);
-    return () => setCompanionVerificationPending(false);
-  }, [setCompanionVerificationPending, verifying]);
   const remoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
   const outboxConflict = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     canonicalHomeHere && sessionId && botId ? remoteProjectsStore.getCompanionOutboxConflict(sessionId, botId) : undefined);
@@ -167,7 +160,7 @@ function BotSessionGateView() {
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
   const mentions = useMemo(() => (readyMentions ? withoutShadowedBots(readyMentions, cloud) : []), [readyMentions, cloud]);
   const ownedSessionId = gate.kind === 'ready' && !oldRemoteOrigin ? sessionId ?? null : null;
-  useBotPluginFocusedSession(ownedSessionId);
+  useBotPluginFocusedSession(ownedSessionId, verifying);
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = homeActor?.name || liveProfile?.name;
   const liveAvatar = liveProfile?.avatar;
@@ -302,6 +295,8 @@ function BotSessionGateView() {
     return <SessionEntryError reason={gate.kind === 'error' ? gate.reason : 'missing'}
       onRetry={() => setReloadVersion((value) => value + 1)} />;
   }
+  const threadId = new URLSearchParams(location.search).get('thread');
+  const threadJump = threadId && location.state?.searchJump?.sessionId === threadId;
   const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
@@ -310,6 +305,7 @@ function BotSessionGateView() {
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            searchJumpProp={threadJump ? null : undefined}
             shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
               ? location.key : undefined}
             botMentions={mentions}

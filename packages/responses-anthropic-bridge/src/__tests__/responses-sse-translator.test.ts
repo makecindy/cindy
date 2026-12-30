@@ -59,6 +59,57 @@ describe('Anthropic SSE → Responses translation', () => {
     });
   });
 
+  it('keeps a stopped block final without suppressing a different block', () => {
+    const t = translator();
+    t.push({ type: 'message_start', message: { id: 'msg_replay' } });
+    const first = {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'call_first', name: 'lookup', input: { n: 1 } },
+    };
+    t.push(first);
+    const stop = { type: 'content_block_stop', index: 0 };
+    expect(t.push(stop)).toContainEqual(expect.objectContaining({
+      type: 'response.output_item.done',
+      item: expect.objectContaining({ call_id: 'call_first', arguments: '{"n":1}' }),
+    }));
+
+    t.push({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+    expect(t.push({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '0' } })).toEqual([]);
+    expect(t.push(first)).toEqual([]);
+    expect(t.push(stop)).toEqual([]);
+    expect(t.push({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'next' } })).toContainEqual(
+      expect.objectContaining({ type: 'response.output_text.delta', delta: 'next' }),
+    );
+    t.push({ type: 'content_block_stop', index: 1 });
+    expect(t.push({ type: 'message_stop' })).toContainEqual(expect.objectContaining({
+      type: 'response.completed',
+      response: expect.objectContaining({
+        output: [
+          expect.objectContaining({ type: 'function_call', call_id: 'call_first', arguments: '{"n":1}' }),
+          expect.objectContaining({ type: 'message', content: [expect.objectContaining({ text: 'next' })] }),
+        ],
+      }),
+    }));
+  });
+
+  it('preserves sequential content blocks from legacy streams that omit indexes', () => {
+    const t = translator();
+    t.push({ type: 'message_start', message: { id: 'msg_legacy' } });
+    for (const text of ['one', 'two']) {
+      t.push({ type: 'content_block_start', content_block: { type: 'text', text: '' } });
+      t.push({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      t.push({ type: 'content_block_stop' });
+    }
+    expect(t.push({ type: 'message_stop' })).toContainEqual(expect.objectContaining({
+      type: 'response.completed',
+      response: expect.objectContaining({
+        output: ['one', 'two'].map(text => expect.objectContaining({
+          content: [expect.objectContaining({ text })],
+        })),
+      }),
+    }));
+  });
+
   it('restores custom tool input from the compatibility wrapper', () => {
     const t = new AnthropicSseTranslator('claude', {
       byWireName: new Map([[

@@ -86,6 +86,31 @@ export function poolAccountModelAvailable(input: PoolAccountAvailabilityInput): 
   return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
 }
 
+export function poolAccountModelQuotaAvailability(input: PoolAccountAvailabilityInput): boolean | null {
+  const { facts, provider, model } = input;
+  if (input.paused || !facts?.authenticated || facts.unavailable
+    || input.cooled() || input.signingIn() || input.defaultUnbound()) return false;
+  if (provider === 'openai' && !input.supportsModel()) return false;
+  if (!input.legacyAllowed()) return false;
+  const now = input.now;
+  if (provider === 'openai') {
+    const codexUsage = facts.usage?.codexUsage;
+    if (!codexUsage) return null;
+    const usage = providerGroupMemberUsageState({ codexUsage }, nativeModel(provider, model), now, 'codex');
+    const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+    if (limited) return false;
+    return usage.quota !== null ? true : null;
+  }
+  const snapshot = providerGroupUsageSnapshot(facts.usage?.claudeUsage, now);
+  if (!snapshot) return null;
+  const usage = providerGroupMemberUsageState({ claudeUsage: snapshot }, model, now, 'claude-code');
+  if (usage.limited) return false;
+  if (usage.quota !== null) return true;
+  const scoped = matchScopedWindowForModel(snapshot.scoped, model);
+  return scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now
+    ? true : null;
+}
+
 export function poolBoundBelowReserve(
   provider: SubscriptionProvider, usage: UsageInput, model: string, reservePercent: number, now: number,
 ): boolean | undefined {

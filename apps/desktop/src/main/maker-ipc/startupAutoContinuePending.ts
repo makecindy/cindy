@@ -33,6 +33,10 @@ export class StartupAutoContinuePending {
 
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
 
+  hasResponsibility(sessionId: string): boolean {
+    return this.scope === this.deps.currentScope() && this.batch.has(sessionId);
+  }
+
   isPending(sessionId: string, startedAt: number): boolean {
     this.ensureScope();
     if (this.deciding) {

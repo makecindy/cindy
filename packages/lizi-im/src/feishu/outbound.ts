@@ -1,6 +1,7 @@
 
 import { mediaDisplayName, mp4Metadata, readMovieMetadata } from '../media.js';
 import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload, type FileDeliveryReceipt } from './fileDeliveryLedger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
@@ -13,10 +14,17 @@ import type * as Lark from '@larksuiteoapi/node-sdk';
 import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
-import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
+import { createFeishuRestHttp, createFeishuTenantRest, hasRedactedMessageReceipt, missingFeishuPermissions } from './restHttp.js';
+import {
+  buildInteractiveCardV1,
+  buildMarkdownCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
+import { COMPLETE_COMMAND_FILENAME, completeCommandSpec } from '../verbatim.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
+import { audioVideoMimeOf } from '../inboundKind.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
@@ -323,6 +331,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    roundAnchors: new Map<string, RoundAnchor>(),
     legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
@@ -342,8 +351,10 @@ function sameBoundAccount(next: BotCredentials): boolean {
 }
 
 function clearAccountScopedOutboundState(): void {
+  S().cardLanes.clear();
   S().questionRespondents.clear();
   S().laneAnchors.clear();
+  S().roundAnchors.clear();
   S().patchableOpeners.clear();
   S().openerTriggers.clear();
   S().threadReplyUnsupported.clear();
@@ -546,7 +557,17 @@ function threadReplyAllowed(messageId: string): boolean {
   return !S().threadReplyUnsupported.has(messageId);
 }
 
+const directRootPattern = /^feishu-root:(om_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/;
+
 function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): SendTarget | null {
+  const rootScope = userId.startsWith('feishu-root:') ? userId : opts?.threadTs;
+  if (rootScope?.startsWith('feishu-root:')) {
+    const root = directRootPattern.exec(rootScope);
+    if (!root || (rootScope !== userId && userId !== ownerGuard.firstAllowed())) {
+      throw new Error('Invalid Feishu direct topic');
+    }
+    return replyTarget(root[1]!, true, true);
+  }
   if (userId.startsWith('feishu-topic:')) {
     return resolveSendTarget('', { ...opts, threadTs: userId });
   }
@@ -624,6 +645,72 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
   return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
+interface RoundAnchor {
+  userId: string;
+  messageId: string | null;
+  epoch: number;
+  claimed: boolean;
+}
+
+const MAX_ROUND_ANCHORS = 256;
+
+function dropQueuedAnchor(state: LaneAnchorState, messageId: string): boolean {
+  const index = state.queue.indexOf(messageId);
+  if (index < 0) return false;
+  state.queue.splice(index, 1);
+  return true;
+}
+
+export function beginRoundAnchor(userId: string, sourceMessageId?: string): string {
+  const token = `feishu-turn:${randomUUID()}`;
+  const lane = decodeLaneUserId(userId);
+  const queued = sourceMessageId !== undefined && lane !== null && !lane.threadId &&
+    (S().laneAnchors.get(userId)?.queue.includes(sourceMessageId) ?? false);
+  const rounds = S().roundAnchors;
+  rounds.set(token, { userId, messageId: queued ? sourceMessageId : null, epoch: S().accountEpoch, claimed: false });
+  while (rounds.size > MAX_ROUND_ANCHORS) {
+    const oldest = rounds.keys().next().value;
+    if (oldest === undefined) break;
+    rounds.delete(oldest);
+  }
+  return token;
+}
+
+export function claimRoundAnchor(userId: string, token: string | undefined): ReplyPin | undefined {
+  if (token === undefined) return undefined;
+  const lane = decodeLaneUserId(userId);
+  if (!lane || lane.threadId) return undefined;
+  const round = S().roundAnchors.get(token);
+  if (!round || round.userId !== userId || round.epoch !== S().accountEpoch || !round.messageId || round.claimed) {
+    return { chatId: lane.chatId };
+  }
+  round.claimed = true;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  dropQueuedAnchor(state, round.messageId);
+  state.held = round.messageId;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = true;
+  state.inThreadReply = false;
+  S().laneAnchors.set(userId, state);
+  return { messageId: round.messageId, replyInThread: false };
+}
+
+export function endRoundAnchor(token: string): void {
+  const round = S().roundAnchors.get(token);
+  if (!round?.messageId || round.epoch !== S().accountEpoch) return;
+  const state = S().laneAnchors.get(round.userId);
+  if (!state || !dropQueuedAnchor(state, round.messageId) || state.held !== null) return;
+  state.held = round.messageId;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = true;
+  state.inThreadReply = false;
+}
+
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
 
 async function resolveExplicitReplyTarget(
@@ -632,6 +719,9 @@ async function resolveExplicitReplyTarget(
   opts?: { threadTs?: string },
 ): Promise<SendTarget> {
   const lane = decodeLaneUserId(userId);
+  if (userId.startsWith('feishu-root:') || opts?.threadTs?.startsWith('feishu-root:')) {
+    return requireSendTarget(userId, opts);
+  }
   const topic = userId.startsWith('feishu-topic:') || opts?.threadTs?.startsWith('feishu-topic:')
     ? resolveSendTarget(userId, opts) : undefined;
   const expectedThread = lane?.threadId
@@ -848,7 +938,18 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
+export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
+  if (!('messageId' in pin) || pin.replyInThread) return;
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(error)) return;
+  const code = rejectedMessagePost(error)?.code;
+  if (code !== FEISHU_MESSAGE_RECALLED_CODE && code !== FEISHU_MESSAGE_DELETED_CODE) return;
+  const lane = decodeLaneUserId(userId);
+  if (lane && !lane.threadId) return { chatId: lane.chatId };
+}
 
 interface GroupTopicMessage {
   message_id?: string;
@@ -1326,7 +1427,7 @@ export function closeQuestion(messageId: string): void {
   if (row) row.closed = true;
 }
 export function registerCardLane(userId: string, messageId: string): void {
-  if (!decodeLaneUserId(userId)) return;
+  if (!decodeLaneUserId(userId) && !directRootPattern.test(userId)) return;
   S().cardLanes.set(messageId, { ts: Date.now(), lane: userId });
   pruneCardLanes();
 }
@@ -1335,6 +1436,8 @@ export function resolveCardLane(messageId: string, chatId: string): string | nul
   pruneCardLanes();
   const entry = S().cardLanes.get(messageId);
   if (!entry) return null;
+  const root = directRootPattern.exec(entry.lane);
+  if (root) return root[2] === chatId ? entry.lane : null;
   const lane = decodeLaneUserId(entry.lane);
   if (!lane || lane.chatId !== chatId) return null;
   return entry.lane;
@@ -1344,26 +1447,63 @@ export function routesOwnerDmCard(userId: string): boolean {
   return Boolean(ownerGuard.firstAllowed() && decodeLaneUserId(userId));
 }
 
+async function sendCardWithCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+  assertCurrent: () => void,
+): Promise<{ messageId: string }> {
+  let cardTarget = target;
+  if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
+    const messageId = await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
+    cardTarget = target.kind === 'reply'
+      ? { ...target, messageId, replyInThread: target.replyInThread && (target.requireThread || threadReplyAllowed(target.messageId)) }
+      : replyTarget(messageId, false);
+  }
+  return createMessage(cardTarget, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)), undefined, assertCurrent);
+}
+
+async function sendCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+  full: string,
+  assertCurrent: () => void,
+): Promise<string> {
+  const card = buildInteractiveCardV1(completeCommandSpec(spec, full));
+  if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
+    return (await createMessage(target, 'interactive', JSON.stringify(card), undefined, assertCurrent)).messageId;
+  }
+  const bytes = Buffer.from(full, 'utf8');
+  const sent = await sendFileSourceToTarget(ensureClient(), target, {
+    absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes, assertCurrent,
+  }, undefined, undefined, true);
+  if (!sent.ok || !sent.messageId) {
+    throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason ?? 'NO_MESSAGE_ID'}`);
+  }
+  return sent.messageId;
+}
+
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
   opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
 ): Promise<{ messageId: string }> {
   const owner = ownerGuard.firstAllowed();
+  const assertCurrent = () => {
+    if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
+  };
   if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;
-    const card = buildInteractiveCardV1(dmSpec);
-    return createMessage({ kind: 'open_id', id: owner }, 'interactive', JSON.stringify(card));
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      sendCardWithCompleteCommand({ kind: 'open_id', id: owner }, dmSpec, assertCurrent));
   }
-  const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, opts, (target) => createMessage(
-    target,
-    'interactive',
-    JSON.stringify(card),
-  ));
-  registerCardLane(userId, result.messageId);
+  const epoch = S().accountEpoch;
+  const result = await withSendTarget(userId, opts, (target) =>
+    sendCardWithCompleteCommand(target, spec, assertCurrent));
+  if (epoch === S().accountEpoch) {
+    registerCardLane(opts?.threadTs?.startsWith('feishu-root:') ? opts.threadTs : userId, result.messageId);
+  }
   return result;
 }
 
@@ -1514,21 +1654,23 @@ function replyFileLedger(): FileDeliveryLedger {
 async function verifyReplyFileReceipt(laneUserId: string, messageId: string): Promise<boolean> {
   const lane = decodeLaneUserId(laneUserId);
   const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(laneUserId);
-  if (!lane && !topic) return false;
-  const chatId = lane?.chatId ?? topic![3]!;
+  const root = directRootPattern.exec(laneUserId);
+  if (!lane && !topic && !root) return false;
+  const chatId = lane?.chatId ?? root?.[2] ?? topic![3]!;
   const threadId = lane?.threadId ?? topic?.[2];
   const res = await ensureClient().im.v1.message.get({ path: { message_id: messageId } });
   ensureClient();
   if (res.code && res.code !== 0) return false;
   const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
   return !!message && message.chat_id === chatId &&
-    (threadId ? message.thread_id === threadId : !message.thread_id) &&
+    (root ? !!message.thread_id && message.root_id === root[1] :
+      threadId ? message.thread_id === threadId : !message.thread_id) &&
     (message.msg_type === 'file' || message.msg_type === 'image' || message.msg_type === 'media');
 }
 
 async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceipt, assertCurrent: () => void): Promise<FileDeliveryReceipt> {
   if (!receipt.ok || !receipt.messageId) return receipt;
-  if (!decodeLaneUserId(lane) && !lane.startsWith('feishu-topic:')) return receipt;
+  if (!decodeLaneUserId(lane) && !lane.startsWith('feishu-topic:') && !directRootPattern.test(lane)) return receipt;
   let verified = false;
   try { assertCurrent(); verified = await verifyReplyFileReceipt(lane, receipt.messageId); assertCurrent(); } catch { verified = false; }
   return verified ? receipt : { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: receipt.messageId };
@@ -2500,11 +2642,24 @@ export async function resolveReplyMessage(
   return resolveReplyWithClient(c, messageId, expectedChatId);
 }
 
+export async function resolveTopicVideo(
+  messageId: string,
+  chatId: string,
+  threadId: string,
+): Promise<ResolvedReplyMessage | null> {
+  const { client, accountEpoch } = S();
+  if (!client || !isFeishuMessageId(messageId) || !isFeishuTopicId(threadId)) return null;
+  const reply = await resolveReplyWithClient(client, messageId, chatId, { remaining: 1 }, threadId);
+  if (S().accountEpoch !== accountEpoch || S().client !== client) return null;
+  return reply;
+}
+
 async function resolveReplyWithClient(
   c: Lark.Client,
   messageId: string,
   expectedChatId: string,
   readBudget = { remaining: 21 },
+  videoThreadId?: string,
 ): Promise<ResolvedReplyMessage | null> {
   const log = getLog();
   try {
@@ -2522,6 +2677,8 @@ async function resolveReplyWithClient(
     const items: FeishuMessageItem[] = [...(res.data?.items ?? [])];
     const root = items.find((item) => item.message_id === messageId);
     if (!root || !root.message_id || root.deleted || root.chat_id !== expectedChatId) return null;
+    if (videoThreadId && (root.thread_id !== videoThreadId ||
+      (root.msg_type !== 'media' && root.msg_type !== 'file'))) return null;
     const rootMessageId = root.message_id;
     const authorOf = (item: FeishuMessageItem): string =>
       (item.sender?.sender_name || (item.sender?.sender_type === 'app' ? 'bot' : 'user'))
@@ -2555,6 +2712,11 @@ async function resolveReplyWithClient(
       return replaceFetchedMentions(renderReplyMessageText(parsed), item.mentions);
     };
     const text = await render(root);
+    if (videoThreadId) {
+      const ref = attachments[0];
+      if (ref?.kind !== 'file' || (!ref.video && !audioVideoMimeOf(undefined, ref.fileName)?.startsWith('video/'))) return null;
+      ref.video = true;
+    }
     if (!text) return null;
     return {
       replyContext: {

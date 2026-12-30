@@ -914,4 +914,239 @@ describe('RemoteAgentRunClient delivery', () => {
     expect(invoke).toHaveBeenNthCalledWith(1, [{ op: 'push', runId: 'run-1', seq: 1, frames }]);
     expect(invoke).toHaveBeenNthCalledWith(2, [{ op: 'push', runId: 'run-1', seq: 1, frames }]);
   });
+
+  it('caps concurrent HTTP replies per peer so push and interactive replies bypass an MCP startup burst', async () => {
+    const heldReplies: Array<{ requestId: string; resolve(): void }> = [];
+    const dispatched: string[] = [];
+    let activeHttpReplies = 0;
+    let maxHttpReplies = 0;
+    const invoke = async (args: unknown[]) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      if (request.op === 'reply') {
+        const isHttp = 'json' in request.payload
+          && typeof request.payload.json === 'object'
+          && request.payload.json !== null
+          && (request.payload.json as { type?: unknown }).type === 'http';
+        if (isHttp) {
+          activeHttpReplies += 1;
+          maxHttpReplies = Math.max(maxHttpReplies, activeHttpReplies);
+          dispatched.push(`http:${request.requestId}`);
+          await new Promise<void>(resolve => heldReplies.push({ requestId: request.requestId, resolve }));
+          activeHttpReplies -= 1;
+        } else {
+          dispatched.push(`interactive:${request.requestId}`);
+        }
+      } else if (request.op === 'push') {
+        dispatched.push(`push:${request.runId}:${request.seq}`);
+      }
+      return {};
+    };
+    const poller = new RemoteAgentPoller(invoke);
+    const makeClient = (runId: string) => new RemoteAgentRunClient(runId, poller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async (req) => req.type === 'http'
+        ? { type: 'http', status: 200, headers: [['content-type', 'application/json']] }
+        : { type: 'callback', value: 'ok' },
+    }, randomUUID);
+    const runA = makeClient(randomUUID());
+    const runB = makeClient(randomUUID());
+    const codexId = randomUUID();
+    const codex = makeClient(codexId);
+    try {
+      const httpIds = Array.from({ length: 46 }, () => randomUUID());
+      for (let i = 0; i < 23; i += 1) {
+        runA.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId: httpIds[i], request: { type: 'http', method: 'POST', path: '/mcp/srv', headers: [] } })}\n`), false);
+        runB.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId: httpIds[i + 23], request: { type: 'http', method: 'POST', path: '/mcp/srv', headers: [] } })}\n`), false);
+      }
+      await vi.waitFor(() => expect(heldReplies).toHaveLength(6));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(maxHttpReplies).toBe(6);
+      expect(heldReplies).toHaveLength(6);
+
+      const interactiveId = randomUUID();
+      runA.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId: interactiveId, request: { type: 'callback', name: 'onTranscriptUserEntry', args: [] } })}\n`), false);
+      await codex.push([{ connId: 'c1', kind: 'message', data: '{}' }]);
+      await vi.waitFor(() => expect(dispatched).toContain(`interactive:${interactiveId}`));
+      expect(dispatched).toContain(`push:${codexId}:1`);
+      expect(maxHttpReplies).toBe(6);
+
+      while (heldReplies.length > 0 || runA.hasPendingWork || runB.hasPendingWork) {
+        const next = heldReplies.shift();
+        if (next) next.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(maxHttpReplies).toBe(6);
+      expect(dispatched.filter(entry => entry.startsWith('http:'))).toHaveLength(46);
+    } finally {
+      for (const item of heldReplies.splice(0)) item.resolve();
+      runA.abandon('fixture-complete');
+      runB.abandon('fixture-complete');
+      codex.abandon('fixture-complete');
+    }
+  });
+
+  it('releases queued HTTP reply slots on cancel, close, and retry backoff without leaking slots', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+    const held = new Map<string, { resolve(): void; reject(error: unknown): void }>();
+    const started: string[] = [];
+    const attempts = new Map<string, number>();
+    const invoke = async (args: unknown[]) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      if (request.op !== 'reply') return {};
+      const count = (attempts.get(request.requestId) ?? 0) + 1;
+      attempts.set(request.requestId, count);
+      started.push(`${request.requestId}:${count}`);
+      await new Promise<void>((resolve, reject) => held.set(`${request.requestId}:${count}`, { resolve, reject }));
+      return {};
+    };
+    const poller = new RemoteAgentPoller(invoke);
+    const client = new RemoteAgentRunClient(randomUUID(), poller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'http', status: 200, headers: [] }),
+    }, randomUUID);
+    const ids = Array.from({ length: 10 }, () => randomUUID());
+    try {
+      for (const requestId of ids) {
+        client.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId, request: { type: 'http', method: 'GET', path: '/mcp/a', headers: [] } })}\n`), false);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.size).toBe(6);
+
+      client.onData(Buffer.from(`${JSON.stringify({ t: 'cancel', requestId: ids[7] })}\n`), false);
+      client.onData(Buffer.from(`${JSON.stringify({ t: 'cancel', requestId: ids[8] })}\n`), false);
+
+      held.get(`${ids[0]}:1`)!.reject(new Error('TIMEOUT: transient failure'));
+      held.delete(`${ids[0]}:1`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toContain(`${ids[6]}:1`);
+      expect(started).not.toContain(`${ids[7]}:1`);
+      expect(started).not.toContain(`${ids[8]}:1`);
+      expect(held.size).toBe(6);
+
+      held.get(`${ids[1]}:1`)!.resolve();
+      held.delete(`${ids[1]}:1`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toContain(`${ids[9]}:1`);
+
+      for (const [, waiter] of [...held.entries()]) waiter.resolve();
+      held.clear();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(started).toContain(`${ids[0]}:2`);
+      held.get(`${ids[0]}:2`)!.resolve();
+      held.delete(`${ids[0]}:2`);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.hasPendingWork).toBe(false);
+    } finally {
+      for (const [, waiter] of [...held.entries()]) waiter.resolve();
+      client.abandon('fixture-complete');
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+  });
+
+  it('isolates bulk HTTP reply BACKPRESSURE from push and interactive replies on the same poller', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+    const calls: string[] = [];
+    let failBulk = true;
+    const invoke = async (args: unknown[]) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      if (request.op === 'reply') {
+        const isHttp = 'json' in request.payload
+          && typeof request.payload.json === 'object'
+          && request.payload.json !== null
+          && (request.payload.json as { type?: unknown }).type === 'http';
+        calls.push(isHttp ? `http:${request.requestId}` : `interactive:${request.requestId}`);
+        if (isHttp && failBulk) {
+          throw Object.assign(new Error('local remote invoke queue is full'), { code: 'BACKPRESSURE', inFlight: false });
+        }
+      } else if (request.op === 'push') {
+        calls.push(`push:${request.seq}`);
+      }
+      return {};
+    };
+    const poller = new RemoteAgentPoller(invoke);
+    const client = new RemoteAgentRunClient(randomUUID(), poller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async (req) => req.type === 'http'
+        ? { type: 'http', status: 200, headers: [] }
+        : { type: 'callback', value: 'ok' },
+    }, randomUUID);
+    const httpId = randomUUID();
+    const interactiveId = randomUUID();
+    try {
+      client.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId: httpId, request: { type: 'http', method: 'GET', path: '/mcp/a', headers: [] } })}\n`), false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([`http:${httpId}`]);
+
+      const pushDone = client.push([{ connId: 'c1', kind: 'message', data: '{}' }]);
+      client.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId: interactiveId, request: { type: 'callback', name: 'onTranscriptUserEntry', args: [] } })}\n`), false);
+      await vi.advanceTimersByTimeAsync(0);
+      await pushDone;
+      expect(calls).toEqual([`http:${httpId}`, 'push:1', `interactive:${interactiveId}`]);
+
+      failBulk = false;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toEqual([`http:${httpId}`, 'push:1', `interactive:${interactiveId}`, `http:${httpId}`]);
+      expect(client.hasPendingWork).toBe(false);
+    } finally {
+      client.abandon('fixture-complete');
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+  });
+
+  it('releases a granted HTTP reply slot when cancel arrives before the waiter resumes', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+    const held = new Map<string, () => void>();
+    const dispatched: string[] = [];
+    const signals = new Map<string, AbortSignal>();
+    const invoke = async (args: unknown[]) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      if (request.op !== 'reply') return {};
+      dispatched.push(request.requestId);
+      await new Promise<void>(resolve => held.set(request.requestId, resolve));
+      return {};
+    };
+    const poller = new RemoteAgentPoller(invoke);
+    const client = new RemoteAgentRunClient(randomUUID(), poller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async (request, signal) => {
+        if (request.type === 'http') signals.set(request.path.slice(1), signal);
+        return { type: 'http', status: 200, headers: [] };
+      },
+    }, randomUUID);
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    let cancelledOnGrant = false;
+    try {
+      for (const requestId of ids) {
+        client.onData(Buffer.from(`${JSON.stringify({ t: 'request', requestId, request: { type: 'http', method: 'GET', path: `/${requestId}`, headers: [] } })}\n`), false);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.size).toBe(6);
+
+      const waitingSignal = signals.get(ids[6])!;
+      const originalRemove = waitingSignal.removeEventListener.bind(waitingSignal);
+      waitingSignal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+        originalRemove(...args);
+        if (!cancelledOnGrant && args[0] === 'abort' && !waitingSignal.aborted) {
+          cancelledOnGrant = true;
+          client.onData(Buffer.from(`${JSON.stringify({ t: 'cancel', requestId: ids[6] })}\n`), false);
+        }
+      }) as typeof waitingSignal.removeEventListener;
+
+      held.get(ids[0])!();
+      held.delete(ids[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancelledOnGrant).toBe(true);
+      expect(dispatched).not.toContain(ids[6]);
+      expect(dispatched).toContain(ids[7]);
+      expect(held.size).toBe(6);
+
+      for (const resolve of [...held.values()]) resolve();
+      held.clear();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.hasPendingWork).toBe(false);
+    } finally {
+      for (const resolve of [...held.values()]) resolve();
+      client.abandon('fixture-complete');
+    }
+  });
 });

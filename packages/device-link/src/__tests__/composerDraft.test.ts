@@ -179,13 +179,30 @@ describe('composerDraft protocol', () => {
           ext: '.png',
           category: 'image',
           mediaUrl: VALID_BLOB,
+          cacheUrlShared: true,
           addedAt: 123,
+        },
+        {
+          id: 'att-2',
+          name: 'deploy.sh',
+          mimeType: 'text/plain',
+          size: 32,
+          ext: '.sh',
+          category: 'file',
+          stagedPath: '/tmp/chat-attachment-cache/owner-a/abc.bin',
+          stagedPathShared: true,
+          cacheUrlShared: false,
+          addedAt: 124,
         },
       ],
       revision: 4,
       updatedAt: 456,
     });
-    expect(draft?.attachments).toHaveLength(1);
+    expect(draft?.attachments).toHaveLength(2);
+    expect(draft?.attachments[0]?.cacheUrlShared).toBe(true);
+    expect(draft?.attachments[0]?.stagedPathShared).toBeUndefined();
+    expect(draft?.attachments[1]?.stagedPathShared).toBe(true);
+    expect(draft?.attachments[1]?.cacheUrlShared).toBeUndefined();
     expect(
       parseComposerDraftGetResult({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 }),
     ).toEqual({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 });
@@ -207,6 +224,94 @@ describe('composerDraft protocol', () => {
       revision: 4,
       updatedAt: 456,
     });
+  });
+
+  it('round-trips image annotation strokes, crop marks, and image size while stripping invalid or non-image annotations', () => {
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+      { kind: 'text' as const, ink: 'blue' as const, size: 2 as const, text: 'mask', points: [{ x: 0.3, y: 0.3 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    const imageSize = { width: 1200, height: 800 };
+    const mutation = parseComposerDraftMutation({
+      op: 'addAttachment',
+      sessionKey: 'sess-annot',
+      attachment: {
+        id: 'att-img',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: VALID_BLOB,
+        annotationStrokes: [
+          { kind: 'pen', ink: 'red', size: 1, points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+          strokes[1],
+          strokes[2],
+        ],
+        annotationImageSize: imageSize,
+      },
+    });
+    expect(mutation).toMatchObject({
+      op: 'addAttachment',
+      attachment: {
+        id: 'att-img',
+        annotationStrokes: strokes,
+        annotationImageSize: imageSize,
+      },
+    });
+
+    const record = parseComposerDraftRecord({
+      sessionKey: 'sess-annot',
+      text: '',
+      attachments: [
+        {
+          id: 'att-img',
+          name: 'shot.png',
+          mimeType: 'image/png',
+          size: 1024,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: VALID_BLOB,
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+          addedAt: 1000,
+        },
+        {
+          id: 'att-pdf',
+          name: 'doc.pdf',
+          mimeType: 'application/pdf',
+          size: 2048,
+          ext: '.pdf',
+          category: 'pdf',
+          stagedPath: '/tmp/doc.pdf',
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+          addedAt: 1001,
+        },
+        {
+          id: 'att-bad-marks',
+          name: 'shot2.png',
+          mimeType: 'image/png',
+          size: 512,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: VALID_BLOB,
+          annotationStrokes: [{ kind: 'future-kind', points: [{ x: 0, y: 0 }] }],
+          annotationImageSize: { width: -1, height: 0 },
+          addedAt: 1002,
+        },
+      ],
+      revision: 1,
+      updatedAt: 1002,
+    });
+    expect(record?.attachments).toHaveLength(3);
+    expect(record?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    expect(record?.attachments[0]?.annotationImageSize).toEqual(imageSize);
+    expect(record?.attachments[1]?.annotationStrokes).toBeUndefined();
+    expect(record?.attachments[1]?.annotationImageSize).toBeUndefined();
+    expect(record?.attachments[2]?.annotationStrokes).toBeUndefined();
+    expect(record?.attachments[2]?.annotationImageSize).toBeUndefined();
   });
 });
 

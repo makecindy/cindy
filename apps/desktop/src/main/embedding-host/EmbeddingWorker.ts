@@ -286,7 +286,7 @@ export class EmbeddingWorker {
               ? await this.probeModelLevelInvalidModel(source, modelId as string, canSend)
               : false;
           if (!canSend()) break;
-          const fc = await this.recordFailureBatch(modelJobs, `[${code}] ${msg}`, terminal);
+          const fc = await this.recordFailureBatch(modelJobs, `[${code}] ${msg}`, terminal, code === 'NETWORK_ERROR');
           failCount += fc;
           if (terminal && !isProviderSuspended(source)) {
             setProviderSuspended(source, true);
@@ -373,6 +373,7 @@ export class EmbeddingWorker {
     jobs: JobRow[],
     errMsg: string,
     terminal = false,
+    offline = false,
   ): Promise<number> {
     const now = Date.now();
     const result = await this.opts.getDbClient().tx('embedding.recordFailures', {
@@ -380,6 +381,7 @@ export class EmbeddingWorker {
       errMsg: truncate(errMsg, 2000),
       now,
       terminal,
+      ...(offline ? { offline } : {}),
     });
     return result.failCount;
   }

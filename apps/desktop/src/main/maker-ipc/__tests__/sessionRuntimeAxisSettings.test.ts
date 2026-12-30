@@ -1,3 +1,4 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
 import { createPendingAgentSwitchRegistry, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent, type PendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
@@ -11,9 +12,10 @@ describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () =
     const onPendingSwitchChanged = vi.fn();
     const wakeSessionInputAfterCredentialSwitch = vi.fn();
     const admitPluginEngineTarget = vi.fn();
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { model: string; effort?: string }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { model: string; effort?: string; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: target.effort === 'high' || target.effort === 'max' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'default' as const,
       engineName: 'Antigravity',
     }));
@@ -71,10 +73,20 @@ describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () =
       providerId: ENGINE,
       model: 'gemini-4-neon',
       effort: 'max',
+      carriedFastMode: false,
       permissionMode: 'default',
     });
     expect(pending.get('s1')).toMatchObject({ targetAgentKind: 'acp', targetAgentDeviceId: 'studio', effort: 'max', fastMode: false });
     expect(onPendingSwitchChanged).toHaveBeenCalledOnce();
+  });
+
+  it('stages a speed change through the same admission and keeps it across later effort edits', async () => {
+    const { stage, pending, admitRemotePluginEngineTarget } = setup();
+    await stage('s1', remoteIntent, { fastMode: 'ultrafast' }, vi.fn());
+    expect(admitRemotePluginEngineTarget).toHaveBeenLastCalledWith('studio', expect.objectContaining({ fastMode: 'ultrafast' }));
+    await stage('s1', pending.get('s1')!, { effort: 'max' }, vi.fn());
+    expect(admitRemotePluginEngineTarget).toHaveBeenLastCalledWith('studio', expect.objectContaining({ carriedFastMode: 'ultrafast' }));
+    expect(pending.get('s1')).toMatchObject({ effort: 'max', fastMode: 'ultrafast' });
   });
 
   it('keeps revised remote effort on restart and rejects an outdated edit', async () => {

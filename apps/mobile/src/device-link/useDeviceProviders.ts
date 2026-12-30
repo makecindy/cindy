@@ -292,7 +292,7 @@ export function useDeviceProviders(
       });
     return () => {
       cancelled = true;
-      setLoading(false);
+      if (getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
     };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
 

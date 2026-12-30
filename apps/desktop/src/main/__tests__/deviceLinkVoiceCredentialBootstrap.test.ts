@@ -8,6 +8,7 @@ import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
   DL_SUBSCRIBE_CHANNEL,
   isProviderSharePeer,
@@ -34,6 +35,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
+import { logicalPoolShare } from '../device-link/agentNetPoolTarget';
 import {
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
@@ -147,11 +149,13 @@ function providerRecoveryHarness() {
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
     isProviderShareHostProbeEligible,
     findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    logicalPoolShare,
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
+    refreshRemoteStatus: vi.fn(),
     remotePluginCallService: { onPeerOffline: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
@@ -418,7 +422,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     disabledLinkOpenRejectAt: new Map<string, number>(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
-    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
     CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
     CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
     CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,

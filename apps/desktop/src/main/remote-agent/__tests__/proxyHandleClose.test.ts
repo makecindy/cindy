@@ -9,11 +9,12 @@ import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
+import { isUndeliveredSend } from '../undeliveredSend';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
-  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence, isOrcaWorker?: () => boolean) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -41,7 +42,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
+    recordApproval() {}, newId: randomUUID, dispose, isOrcaWorker, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -55,6 +56,26 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   return { controller, client, session, seen, deliver, finish, dispose, invoke, restartRecovery };
 }
 
+it('rejects a third device Worker question as a reverse-request error and allows it after release', async () => {
+  let worker = true;
+  const { controller, session } = fixture('codex', undefined, undefined, () => worker);
+  const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: {}, dismissed: true }));
+  controller.handle.setInteractionResolver(resolve);
+  const question = { type: 'interaction' as const, request: { kind: 'ask_user_question', delivery: 'async',
+    requestId: 'question-1', questions: [{ question: 'Which mode?' }] } };
+  try {
+    await expect(controller.onRequest(question)).resolves.toMatchObject({
+      type: 'error', error: { code: 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED' },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    worker = false;
+    await expect(controller.onRequest(question)).resolves.toMatchObject({ type: 'interaction', result: { dismissed: true } });
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally {
+    await session.close();
+  }
+});
+
 describe('remote stream close settles the product turn', () => {
   it.each([
     new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
@@ -67,6 +88,35 @@ describe('remote stream close settles the product turn', () => {
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  const SHARE_UNAVAILABLE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+
+  it('marks a send as undelivered when the shared computer cannot be reached before writing', async () => {
+    const error = new Error(SHARE_UNAVAILABLE);
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+      expect(isUndeliveredSend(error)).toBe(true);
+    } finally { await f.session.close(); }
+  });
+
+  it.each([
+    { stage: 'before writing', written: false, inFlight: undefined, undelivered: true },
+    { stage: 'after writing', written: true, inFlight: undefined, undelivered: false },
+    { stage: 'with an in-flight failure', written: false, inFlight: true, undelivered: false },
+  ])('reports whether a refused send was delivered $stage', async ({ written, inFlight, undelivered }) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (_args, options) => {
+        if (written) options?.beforeDispatch?.();
+        throw Object.assign(new Error(SHARE_UNAVAILABLE), inFlight === undefined ? {} : { inFlight });
+      });
+      const failure = await f.session.send('maybe sent').then(() => null, (error: unknown) => error);
+      expect(String(failure)).toContain('REMOTE_AGENT_SHARE_UNAVAILABLE');
+      expect(isUndeliveredSend(failure)).toBe(undelivered);
     } finally { await f.session.close(); }
   });
 

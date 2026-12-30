@@ -9,7 +9,9 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/p
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { openMaintenanceDirectory } from '../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { toUint64StatId } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { readBoundedFileNoFollowSyncWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { serializeLocalTransition, setOwnerRecoveryRequired, type OwnerBoundaryStop } from '../agent/owner-boundary.ts';
 
@@ -38,11 +40,33 @@ function validOwner(value: unknown): value is Owner {
 function openProfile(directory: string, lease: Lease, writable = false) {
   lease.assertCurrent();
   if (fs.realpathSync.native(directory) !== lease.profile) unavailable();
+  const initialResolution = resolveApprovedUserDataRoot(directory);
+  if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') unavailable();
   const pin = openMaintenanceDirectory(directory, writable ? { createTail: 0 } : {});
+  function statIdentity(stat: fs.BigIntStats) {
+    return stat.dev + ':' + toUint64StatId(stat.ino);
+  }
   function check() {
     lease.assertCurrent();
+    if (initialResolution.status === 'approved') {
+      const live = resolveApprovedUserDataRoot(directory);
+      if (live.status !== 'approved'
+        || live.configuredPath !== initialResolution.configuredPath
+        || live.configuredPhysicalPath !== initialResolution.configuredPhysicalPath
+        || live.configuredPhysicalStat.dev !== initialResolution.configuredPhysicalStat.dev
+        || toUint64StatId(live.configuredPhysicalStat.ino) !== toUint64StatId(initialResolution.configuredPhysicalStat.ino)
+        || live.physicalPath !== initialResolution.physicalPath
+        || live.physicalStat.dev !== initialResolution.physicalStat.dev
+        || toUint64StatId(live.physicalStat.ino) !== toUint64StatId(initialResolution.physicalStat.ino)
+        || live.logicalStat.dev !== initialResolution.logicalStat.dev
+        || toUint64StatId(live.logicalStat.ino) !== toUint64StatId(initialResolution.logicalStat.ino)
+        || statIdentity(live.physicalStat) !== pin.identity
+        || (process.getuid && BigInt(process.getuid()) !== live.physicalStat.uid)
+        || fs.realpathSync.native(directory) !== lease.profile) unavailable();
+      return;
+    }
     const logical = fs.lstatSync(directory, { bigint: true });
-    if (!logical.isDirectory() || logical.dev + ':' + logical.ino !== pin.identity ||
+    if (!logical.isDirectory() || statIdentity(logical) !== pin.identity ||
         (process.getuid && BigInt(process.getuid()) !== logical.uid) ||
         fs.realpathSync.native(directory) !== lease.profile) unavailable();
   }
@@ -138,6 +162,55 @@ export function hasLocalModeTransition(profile: string) {
 
 export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
+}
+
+export function persistHostSessionMode(
+  profile: string,
+  lease: Lease | null,
+  mode: Mode,
+  assertCurrent: Guard,
+): void {
+  if (lease) {
+    const disk = openProfile(profile, lease, true);
+    try {
+      const existing = disk.read(sessionFile);
+      if (!existing || existing.activeMode === mode) return;
+      disk.write(sessionFile, { ...existing, activeMode: mode }, assertCurrent);
+    } finally {
+      disk.close();
+    }
+    return;
+  }
+  assertCurrent();
+  const file = path.join(profile, sessionFile);
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.nlink !== 1n || !before.ino) unavailable();
+  const result = readBoundedFileNoFollowSyncWithStat(file, 64 * 1024);
+  if (!result || result.stat.dev !== before.dev || result.stat.ino !== before.ino) unavailable();
+  const parsed: unknown = JSON.parse(result.bytes.toString('utf8'));
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') unavailable();
+  const existing = parsed as Record<string, unknown>;
+  if (existing.activeMode === mode) return;
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  const identity = fs.fstatSync(fd, { bigint: true });
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ ...existing, activeMode: mode }));
+    fs.fsyncSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true });
+    if (!entry.isFile() || entry.nlink !== 1n || !entry.ino || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
+    assertCurrent();
+    fs.renameSync(temporary, file);
+    if (process.platform !== 'win32') {
+      const dirFd = fs.openSync(profile, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+    }
+  } finally {
+    fs.closeSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (entry && entry.dev === identity.dev && entry.ino === identity.ino) fs.unlinkSync(temporary);
+  }
 }
 
 export function isHostOwnerReady(state: {

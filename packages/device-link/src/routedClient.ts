@@ -47,7 +47,7 @@ export interface LegacyPeerConnectionOptions {
   primaryCapability?: string;
   prefersPrimary?(payload: unknown): boolean;
   openOnPrimary?(peer: string, payload: unknown, timeoutMs: number | undefined,
-    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload>;
+    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<LinkAcceptPayload>;
   options: DeviceLinkClientOptions;
 }
 
@@ -496,6 +496,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onPeerSendProgress(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
   }
 
+  override onPeerAckAdvanced(cb: (peer: string) => void): () => void {
+    return this.both(super.onPeerAckAdvanced(peer => { if (this.acceptsScopedEvent(this, peer)) cb(peer); }),
+      connection => connection.onPeerAckAdvanced(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
+  }
+
   override onReliableFrameBeforeLink(cb: (deviceId: string) => unknown): () => void {
     return this.both(super.onReliableFrameBeforeLink(peer => this.acceptsScopedEvent(this, peer) ? cb(peer) : undefined),
       connection => connection.onReliableFrameBeforeLink(peer => this.acceptsScopedEvent(connection, peer) ? cb(peer) : undefined));
@@ -510,6 +515,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
 
   override isLinkReady(dst: string): boolean {
     return this.routed(dst)?.isLinkReady(dst) ?? super.isLinkReady(dst);
+  }
+
+  override hasOfflineDirectPath(dst: string): boolean {
+    return this.routed(dst)?.hasOfflineDirectPath(dst) ?? super.hasOfflineDirectPath(dst);
   }
 
   override needsLinkRecovery(dst: string): boolean {
@@ -584,7 +593,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     const route = this.routed(dst);

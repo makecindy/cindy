@@ -276,7 +276,7 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
         readLastExchange: async () => ({}), prStatus: async () => null,
       },
     });
-    const server = createXdtHelperMcpServer({ sendToSession, sessionControl: control,
+    const server = createXdtHelperMcpServer({ sendToSession, sessionControl: control, sessionQueue: control,
       history: { taskDigest, resolveSessionScope: async () => ({ ok: true, sessionIds: [canonical] }) },
     }, { agentKind: 'codex', sessionId: caller, workingDir: '.' });
     t.after(() => server.close());
@@ -297,13 +297,37 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
     const ids = [];
     coordinator.setExecutionPaused(canonical, true);
     for (const message of ['Check delivery A', 'Check delivery B']) {
-      const receipt = await call('send_to_session', { target_session_id: canonical, message });
+      const receipt = await call('send_to_session', { target_session_id: canonical, message,
+        ...(ids.length ? { delivery: 'steer' } : {}) });
       assert.equal(receipt.target_session_id, canonical);
       const queued = (await control.listSessionQueue(canonical)).messages.find(entry => entry.content === message);
       assert.ok(queued, JSON.stringify(receipt));
+      if (ids.length) {
+        assert.equal(receipt.queued_message_id, queued.queuedMessageId);
+        assert.equal(receipt.wake_kind, 'queued');
+        assert.equal(receipt.steer_fallback_reason, 'INPUT_BOUNDARY_BUSY');
+      }
       ids.push(queued.queuedMessageId);
     }
     assert.notEqual(ids[0], ids[1]);
+    const list = () => call('list_session_queue', { session_id: canonical });
+    const now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now);
+    const originalGate = coordinator.deps.hasPendingCredentialSwitch;
+    coordinator.deps.hasPendingCredentialSwitch = () => true;
+    await input.resume(canonical);
+    assert.equal((await list()).queue_stall, undefined);
+    clock.mock.mockImplementation(() => now + 61000);
+    assert.deepEqual((await list()).queue_stall, {
+      queued_message_id: ids[0], reason: 'dispatch_blocked', next_action: 'resume',
+    });
+    await client.exec('UPDATE sessions SET hidden_at=? WHERE id=?', [now, canonical]);
+    assert.equal((await list()).queue_stall, undefined);
+    await client.exec('UPDATE sessions SET hidden_at=NULL WHERE id=?', [canonical]);
+    coordinator.setExecutionPaused(canonical, true);
+    assert.equal((await list()).queue_stall, undefined);
+    clock.mock.restore();
+    coordinator.deps.hasPendingCredentialSwitch = originalGate;
     const createSession = maker.createSession.bind(maker);
     t.mock.method(maker, 'createSession', async opts => {
       const live = await createSession(opts);

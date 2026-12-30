@@ -24,7 +24,7 @@
   "widgetGuideExample": "Un widget Cindy à côté des icônes des apps sur l’écran d’accueil.",
   "widgetGuidePicker": "Modifier → Ajouter un widget",
   "widgetGuideIOS": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez {{picker}}.\n\nRecherchez Cindy, choisissez « Quota des abonnements » ou « Usage quotidien », puis touchez « Ajouter le widget ».",
-  "widgetGuideAndroid": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez « Widgets ».\n\nTrouvez Cindy et faites glisser « Quota des abonnements » ou « Usage quotidien » sur l’écran d’accueil.",
+  "widgetGuideAndroid": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez « Widgets ».\n\nSi Cindy n’apparaît pas, ouvrez la liste complète des widgets Android.\n\nCherchez « Quota des abonnements » ou « Usage quotidien », puis faites glisser le widget sur l’écran d’accueil.",
   "widgetGuideHome": "Écran d’accueil",
   "widgetGuideLock": "Écran verrouillé",
   "widgetGuideLockIOS": "Aussi sur l’écran verrouillé : appuyez longuement dessus, puis touchez « Personnaliser ».",
@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Mise à jour de Cindy requise : {{names}}",
   "usageOnlyDevice": "{{name}} uniquement",
   "usagePlans": "Quotas restants",
+  "usageSummary": "Résumé",
+  "usageAllSubscriptions": "Tous les abonnements",
+  "usagePageNext": "Page suivante",
+  "usagePageFirst": "Revenir à la première page",
+  "usagePageProgress": "Page {{page}} sur {{count}}",
   "usageBudget": "Budget restant pour la période",
   "usageWaiting": "Les quotas et la consommation du jour s’afficheront dès que votre ordinateur sera connecté",
   "usageUpdateDesktop": "Mettez à jour Cindy sur votre ordinateur pour voir la consommation",
@@ -840,6 +845,7 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
+        "groupChat": "Tâches des discussions de groupe",
         "im": "Tâches IM",
         "taskSuggestions": "Suggestions de tâches",
         "inboxClearedHint": "Message de boîte de réception vide"
@@ -1053,6 +1059,13 @@
     "child": {
       "openA11y": "Ouvrir la tâche d'automatisation {{title}}"
     },
+    "earlierTasks": {
+      "load": "Charger les tâches précédentes",
+      "loading": "Chargement des tâches précédentes…",
+      "retry": "Échec du chargement des tâches. Touchez pour réessayer",
+      "update": "Si vous avez besoin de charger des tâches précédentes, mettez Cindy à jour sur votre ordinateur.",
+      "moreOnDevice": "Il y a des tâches plus anciennes sur cet ordinateur"
+    },
     "viewAllRuns": "Voir les {{count}} exécutions"
   },
   "companions": {
@@ -1152,6 +1165,11 @@
     "createTeammate": "Nouvel ami",
     "createMenu": "Nouveau",
     "awaiting": "Attend votre accord",
+    "needsResponse_one": "{{count}} tâche attend votre réponse",
+    "needsResponse_other": "{{count}} tâches attendent votre réponse",
+    "needsResponse_many": "{{count}} tâches attendent votre réponse",
+    "expandNested": "Afficher les tâches",
+    "collapseNested": "Replier les tâches",
     "taskResult": "Résultat de la tâche",
     "collapseResult": "Masquer le résultat",
     "avatarStatus": {
@@ -1357,6 +1375,9 @@
     "doneCount_other": "{{count}} terminées",
     "checkMeta": "Rechercher de nouvelles tâches à faire dans les e-mails et conversations connectés",
     "recentTasks": "Tâches récentes",
+    "channelSessions": "Tâches de messagerie",
+    "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
+    "canContinue": "Prêt à continuer",
     "unread": "Résultat non lu",
     "openFailed": "Impossible d'ouvrir ce lien",
     "outputs": "Productions",

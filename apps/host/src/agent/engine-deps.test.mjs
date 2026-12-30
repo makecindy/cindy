@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { configureHostOwner } from './claude-auth.mjs';
+import { companionConnectionsProvider, resolveCompanionRuntimeEnvironment } from './companion-connections.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { getDesktopClaudeReadOnlyAllowedTools } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.ts';
@@ -68,6 +69,34 @@ test('Claude gets the desktop read-only allowed tools', { timeout: TEST_TIMEOUT_
   const graph = buildGraph(t, 'engine-deps-allowed');
   assert.deepEqual(graph.agent.deps.claudeAllowedTools, getDesktopClaudeReadOnlyAllowedTools());
   assert.ok(graph.agent.deps.claudeAllowedTools.length > 0);
+});
+
+test('every engine gets the companion environment and connections, and asks before each of their calls', { timeout: TEST_TIMEOUT_MS }, t => {
+  t = lifoCleanup(t);
+  const graph = buildGraph(t, 'engine-deps-companion', {
+    mcpProviders: [companionConnectionsProvider], resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
+  });
+  for (const { deps } of [graph.agent, graph.codex, graph.pi]) {
+    assert.equal(deps.resolveSessionEnvironment, resolveCompanionRuntimeEnvironment);
+    assert.ok(deps.mcpProviders.includes(companionConnectionsProvider));
+    for (const toolName of ['run_command', 'import_setup', 'c_0123456789ab_lookup_01234567'])
+      assert.equal(deps.getMcpToolApprovalPolicy({ serverName: companionConnectionsProvider.name, toolName, toolParams: {} }), 'prompt-each-time');
+  }
+});
+
+test('building the engines does not wait for the login shell PATH, starting any of them does', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  let ready;
+  const graph = buildGraph(t, 'engine-deps-service-path', { servicePath: new Promise(resolve => { ready = resolve; }) });
+  let answered = 0;
+  const states = [graph.agent, graph.codex, graph.pi].map(({ deps }) =>
+    deps.auth.getState({ credentialMode: 'gateway-key' }).finally(() => { answered += 1; }));
+  const plain = buildGraph(t, 'engine-deps-service-path');
+  await Promise.all([plain.agent, plain.codex, plain.pi].map(({ deps }) => deps.auth.getState({ credentialMode: 'gateway-key' })));
+  assert.equal(answered, 0);
+  ready();
+  await Promise.all(states);
+  assert.equal(answered, 3);
 });
 
 test('Host Pi preserves explicit proxy settings and uses Host system routing for HTTPS tunnels', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -357,8 +386,92 @@ test('once the engines are chosen, an invalid Pi selection is not reported ready
     onUnavailable: (kind, error) => unavailable.push([kind, error]) });
   assert.equal(binaries.isPiSelectionInvalid(), false);
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: true });
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
   assert.deepEqual(await binaries.resolve(), { 'claude-code': claude, codex: null, pi: null });
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: false });
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: false });
   assert.deepEqual(unavailable, [['pi', 'pi_selection_invalid']]);
   assert.equal(binaries.isPiSelectionInvalid(), true);
+});
+
+test('readStatus probes harness readiness asynchronously and shares concurrent scans before resolve', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const profile = binaryProfile(t);
+  installEngine(profile, 'claude-code', '1.0.0', '1.0.0');
+  installEngine(profile, 'codex', '1.0.0', '1.0.0', { verified: false });
+  const binaries = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => path.join(profile, 'no-bundled'),
+    onUnavailable: () => {},
+  });
+  const syncAccess = t.mock.method(fs, 'accessSync');
+  const syncReaddir = t.mock.method(fs, 'readdirSync');
+  const asyncReaddir = t.mock.method(fs.promises, 'readdir');
+  const [first, second] = await Promise.all([binaries.readStatus(), binaries.readStatus()]);
+  assert.deepEqual(first, { 'claude-code': true, codex: false, pi: false });
+  assert.deepEqual(second, first);
+  assert.equal(syncAccess.mock.callCount(), 0);
+  assert.equal(syncReaddir.mock.callCount(), 0);
+  assert.equal(asyncReaddir.mock.callCount(), 3);
+  installEngine(profile, 'pi', PI_A, '0.70.0');
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
+});
+
+test('readStatus re-reads against the latest selection when resolve finishes mid-scan', { timeout: TEST_TIMEOUT_MS, skip: binarySkip }, async t => {
+  const profile = binaryProfile(t);
+  installEngine(profile, 'claude-code', '1.0.0', '1.0.0');
+  installEngine(profile, 'pi', PI_B, '0.72.0');
+  selectPi(profile, '{"schema":1,');
+  const binaries = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => path.join(profile, 'no-bundled'),
+    onUnavailable: () => {},
+  });
+
+  const piInstallRoot = path.join(profile, AGENT_BINARY_LAYOUT.pi.installSubdir);
+  const origReaddir = fs.promises.readdir;
+  let paused = false;
+  let markPaused;
+  let releaseReaddir;
+  const enteredPause = new Promise(resolve => { markPaused = resolve; });
+  const gate = new Promise(resolve => { releaseReaddir = resolve; });
+  const readdirMock = t.mock.method(fs.promises, 'readdir', async (target, options) => {
+    if (!paused && path.resolve(String(target)) === path.resolve(piInstallRoot)) {
+      paused = true;
+      markPaused();
+      await gate;
+    }
+    return origReaddir.call(fs.promises, target, options);
+  });
+
+  const pendingRead = binaries.readStatus();
+  await enteredPause;
+  await binaries.resolve();
+  releaseReaddir();
+  readdirMock.mock.restore();
+  assert.deepEqual(await pendingRead, { 'claude-code': true, codex: false, pi: false });
+
+  const claudePath = binaries.selectedPath('claude-code');
+  assert.ok(claudePath);
+  const origAccess = fs.promises.access;
+  let accessPaused = false;
+  let markAccessPaused;
+  let releaseAccess;
+  const enteredAccessPause = new Promise(resolve => { markAccessPaused = resolve; });
+  const accessGate = new Promise(resolve => { releaseAccess = resolve; });
+  const accessMock = t.mock.method(fs.promises, 'access', async (target, mode) => {
+    if (!accessPaused && path.resolve(String(target)) === path.resolve(claudePath)) {
+      accessPaused = true;
+      markAccessPaused();
+      await accessGate;
+    }
+    return origAccess.call(fs.promises, target, mode);
+  });
+
+  const pendingChosenRead = binaries.readStatus();
+  await enteredAccessPause;
+  fs.rmSync(path.join(profile, AGENT_BINARY_LAYOUT['claude-code'].installSubdir), { recursive: true, force: true });
+  await binaries.resolve();
+  releaseAccess();
+  accessMock.mock.restore();
+  assert.deepEqual(await pendingChosenRead, { 'claude-code': false, codex: false, pi: false });
 });

@@ -65,6 +65,8 @@ interface ReviewGroup {
 const READ_ERROR_CODES = new Set([
   'SETUP_SOURCE_OUTDATED',
   'SETUP_SOURCE_UNAVAILABLE',
+  'SETUP_LOCAL_CONNECTION_UNAVAILABLE',
+  'SETUP_READ_FAILED',
   'SETUP_SNAPSHOT_INVALID',
   'SETUP_PLAN_EXPIRED',
 ]);
@@ -1238,11 +1240,13 @@ export function buildReviewGroups(
     meta:
       item.state === 'unavailable'
         ? reasonMeta(item.reason)
-        : item.localTransfer
-          ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
-          : item.catalogScope === 'team'
-            ? t('setupMigration.review.skillTeam')
-            : undefined,
+        : item.state === 'kept'
+          ? t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED')
+          : item.localTransfer
+            ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
+            : item.catalogScope === 'team'
+              ? t('setupMigration.review.skillTeam')
+              : undefined,
   }));
   const settings: ReviewRow[] = [
     ...plan.settings.map((item) => ({

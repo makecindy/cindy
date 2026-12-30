@@ -35,6 +35,7 @@ import {
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   defaultPermissionModeForNewSessionAgent,
+  startNewTaskWithDefaultPermission,
   normalizeCreateSessionResult,
   mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
@@ -2026,6 +2027,30 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('', recentWorkspaces, '   ')).toBe('/repo/latest');
   });
 
+  it('keeps an archived-only unregistered project in recent workspaces while excluding deleted', () => {
+    const options = buildRecentWorkspaceOptions([
+      remoteSession('archived-only', {
+        workingDir: '/repo/archived-only',
+        status: 'archived',
+        userSendAt: '2026-01-01T00:05:00.000Z',
+        deviceLinkDeviceId: 'mac-a',
+      }),
+      remoteSession('deleted-only', {
+        workingDir: '/repo/deleted-only',
+        status: 'deleted',
+        userSendAt: '2026-01-01T00:06:00.000Z',
+        deviceLinkDeviceId: 'mac-a',
+      }),
+    ], 'mac-a');
+
+    expect(options).toEqual([{
+      workingDir: '/repo/archived-only',
+      title: 'archived-only',
+      sessionCount: 1,
+      lastActivityAt: '2026-01-01T00:05:00.000Z',
+    }]);
+  });
+
   it('keeps a registered project in the project list after all of its tasks are archived (#13362)', () => {
     expect(buildNewSessionProjectOptions({ sessions: [] })).toEqual([]);
 
@@ -2041,6 +2066,30 @@ describe('new session model', () => {
       lastActivityAt: '2026-01-01T00:05:00.000Z',
     }]);
     expect(pickInitialNewSessionWorkspace('', options)).toBe('/repo/app');
+  });
+
+  it('lists projects when a task row carries missing or numeric times', () => {
+    const recent = Date.parse('2026-01-01T00:05:00.000Z');
+    const rows = [
+      remoteSession('no-times', {
+        workingDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('no-times-worktree', {
+        projectDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('numeric', {
+        workingDir: '/repo/numeric', userSendAt: recent, createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('older', { workingDir: '/repo/older', userSendAt: '2026-01-01T00:01:00.000Z' }),
+      remoteSession('newer', { workingDir: '/repo/newer', userSendAt: '2026-01-01T00:09:00.000Z' }),
+    ];
+
+    expect(buildNewSessionProjectOptions({ sessions: rows }).map(({ workingDir, lastActivityAt }) => [workingDir, lastActivityAt])).toEqual([
+      ['/repo/newer', '2026-01-01T00:09:00.000Z'],
+      ['/repo/numeric', '2026-01-01T00:05:00.000Z'],
+      ['/repo/older', '2026-01-01T00:01:00.000Z'],
+      ['/repo/no-times', ''],
+    ]);
   });
 
   it('deduplicates registered projects against session projects by project directory (#13362)', () => {
@@ -3468,5 +3517,35 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
         explicitModel: null,
       }),
     ).toMatchObject({ model: auto, providerId: 'pool-new' });
+  });
+});
+
+describe('startNewTaskWithDefaultPermission', () => {
+  const stored = {
+    agentKind: null, device: null, workspaceKind: null, lastPermissionMode: 'ask', permissionModeByAgent: {},
+    workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {},
+  };
+
+  it('follows the last selection until a fixed default is set', () => {
+    expect(startNewTaskWithDefaultPermission(stored)).toBe(stored);
+    expect(startNewTaskWithDefaultPermission({ ...stored, defaultPermissionMode: 'bypassPermissions' }).lastPermissionMode)
+      .toBe('bypassPermissions');
+  });
+
+  it('only lowers remembered full access when the default is unreadable', () => {
+    const legacy = {
+      ...stored, lastPermissionMode: undefined, defaultPermissionMode: 'unreadable' as const,
+      permissionModeByAgent: { 'claude-code': 'ask', codex: 'bypassPermissions' },
+    };
+    const started = startNewTaskWithDefaultPermission(legacy);
+    expect(started.lastPermissionMode).toBeUndefined();
+    expect(started.permissionModeByAgent).toEqual({ 'claude-code': 'ask', codex: 'auto' });
+    expect(startNewTaskWithDefaultPermission(legacy, 'bypassPermissions').lastPermissionMode).toBe('bypassPermissions');
+  });
+
+  it('keeps a permission already chosen for the open task', () => {
+    const fixed = { ...stored, defaultPermissionMode: 'bypassPermissions' as const };
+    expect(startNewTaskWithDefaultPermission(fixed, 'ask').lastPermissionMode).toBe('ask');
+    expect(startNewTaskWithDefaultPermission(fixed, null).lastPermissionMode).toBe('bypassPermissions');
   });
 });

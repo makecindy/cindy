@@ -23,7 +23,8 @@ import { effectivePluginView, useGlobalTabs, type PluginViewTabState } from './g
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
-import { getPendingTabGroupResetToken, tabGroupOf, usePendingTabGroupResetToken, useTabGroupAssignments } from './tabGroups';
+import { getUnsavedFileTabIds, subscribeUnsavedFileTabs } from './lib/unsavedFileTabs';
+import { getPendingTabGroupResetToken, getTabGroup, tabGroupOf, usePendingTabGroupResetToken, useTabGroupAssignments } from './tabGroups';
 
 const log = createLogger('rightSidebar.tabGroupPanes');
 const RESET_ACK_TIMEOUT_MS = 30_000;
@@ -54,6 +55,10 @@ export function presentEdgeTabGroups(input: {
     if (group !== 'right') out.add(group);
   }
   return out;
+}
+
+function getUnsavedGroupsKey(): string {
+  return [...new Set([...getUnsavedFileTabIds()].map((tabId) => getTabGroup(tabId)))].sort().join(',');
 }
 
 function ensurePaneInTree(groupId: EdgeTabGroupId): void {
@@ -155,6 +160,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
     });
   }, []);
 
+  const unsavedGroupsKey = useSyncExternalStore(subscribeUnsavedFileTabs, getUnsavedGroupsKey);
   const mountedOnChatRef = useRef(new Set<EdgeTabGroupId>());
   const regions = usePluginUiRegions();
   const resettingTabGroups = pendingResetToken !== null && resetToken === pendingResetToken;
@@ -167,12 +173,14 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
+    const unsavedGroups = new Set(enabled ? unsavedGroupsKey.split(',') : []);
     for (const groupId of EDGE_TAB_GROUP_IDS) {
       const kind = tabGroupPanelKind(groupId);
       const keepVisible = mainViewGroups.has(groupId) && mountedOnChat.has(groupId) && !isPanelKindParked(kind);
       const availableOnRoute = onChatRoute || globalViewGroups.has(groupId) || keepVisible;
-      if (!present.has(groupId)) mountedOnChat.delete(groupId);
-      else if (availableOnRoute) mountedOnChat.add(groupId);
+      const isPresent = present.has(groupId);
+      if (!isPresent && !unsavedGroups.has(groupId)) mountedOnChat.delete(groupId);
+      else if (isPresent && availableOnRoute) mountedOnChat.add(groupId);
       if (!mountedOnChat.has(groupId)) {
         unregisterPanelKind(kind);
         continue;
@@ -184,10 +192,10 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
           collapseMemory: 'none',
         });
       }
-      setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
+      setPanelKindParked(kind, !isPresent || !availableOnRoute || !regions.workspace || !regions.tools);
       if (!resettingTabGroups) ensurePaneInTree(groupId);
     }
-  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, mainViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, enabled, unsavedGroupsKey, resettingTabGroups, present, presentKey, globalViewGroups, mainViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;

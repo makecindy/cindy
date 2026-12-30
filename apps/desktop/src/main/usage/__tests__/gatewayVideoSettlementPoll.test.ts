@@ -46,6 +46,36 @@ describe('read-only video settlement polling', () => {
     },
   );
 
+  it.each([
+    ['/tasks?task_ids=video-one', 'video-one'],
+    ['/tasks?task.id=a%2Fb%26c', 'a/b&c'],
+  ])('polls the single-parameter route %s bound to its own task', async (path, taskId) => {
+    fetch.mockResolvedValue(new Response(null, { status: 200 }));
+    await expect(fetchGatewayVideoSettlement({ ...binding, path, taskId })).resolves.toEqual({ projection: { mode: 'unknown' } });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://gateway.example${path}`, expect.objectContaining({ method: 'GET', redirect: 'error' }));
+  });
+
+  it.each([
+    ['/v1/videos/one?token=x', 'one'],
+    ['/tasks?task_ids=video-one', undefined],
+    ['/tasks?task_ids=video-one', ''],
+    ['/tasks?task_ids=video-two', 'video-one'],
+    ['/tasks?task_ids=a/b', 'a/b'],
+    ['/tasks?task_ids=', 'video-one'],
+    ['/tasks?video-one', 'video-one'],
+    ['/tasks?task_ids=video-one&token=x', 'video-one'],
+    ['/tasks?token=x&task_ids=video-one', 'video-one'],
+    ['/tasks?task_ids=video-one#part', 'video-one'],
+    ['/tasks?task_ids=video-one?x=1', 'video-one'],
+    ['/tasks#x?task_ids=video-one', 'video-one'],
+    ['/a/../tasks?task_ids=video-one', 'video-one'],
+    ['/\\outside.example?task_ids=video-one', 'video-one'],
+    ['//outside.example/tasks?task_ids=video-one', 'video-one'],
+  ])('rejects query route %s for task %s before sending a credential', async (path, taskId) => {
+    await expect(fetchGatewayVideoSettlement({ ...binding, path, taskId })).rejects.toThrow('Invalid video settlement');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('drops a response when the owner changed during an in-flight lookup', async () => {
     const cancel = vi.fn();
     fetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 403 }));

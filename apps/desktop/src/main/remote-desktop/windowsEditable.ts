@@ -42,7 +42,6 @@ export class WindowsEditableClick {
   private binary?: string;
   private press?: Press;
   private click?: Click;
-  private pending = false;
   private readonly reported = new Map<string, number>();
 
   constructor(
@@ -141,12 +140,11 @@ export class WindowsEditableClick {
 
   readonly editableAt = async (displayId: string, x: number, y: number): Promise<boolean> => {
     const click = this.click;
-    if (!click || !click.eligible() || this.pending || !this.binary || click.displayId !== displayId ||
+    if (!click || !click.eligible() || !this.binary || click.displayId !== displayId ||
         click.normalizedX !== x || click.normalizedY !== y || this.now() - click.time > MAX_AGE_MS) {
       this.click = undefined;
       return false;
     }
-    this.pending = true;
     try {
       const result = await this.invoke(this.binary, ['--editable-at', String(click.x), String(click.y)]);
       if (result !== 'editable' && result !== 'other') this.diagnose(click, ['reply', 'INVALID_REPLY']);
@@ -157,7 +155,6 @@ export class WindowsEditableClick {
       return false;
     } finally {
       if (this.click === click) this.click = undefined;
-      this.pending = false;
     }
   };
 }

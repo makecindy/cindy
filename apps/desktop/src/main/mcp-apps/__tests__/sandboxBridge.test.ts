@@ -734,3 +734,34 @@ it('delivers the direct wrapper notifications in order without letting the App f
   );
   expect(f.fetch.mock.calls.filter(([, input]) => [38, 39].includes(JSON.parse(input.body).message?.id))).toEqual([]);
 });
+
+it('hands the page a refusal that came back with its message and keeps the card running', async () => {
+  const f = fixture();
+  const reply = { jsonrpc: '2.0', id: 7, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } };
+  f.handlers.get('message')!({ source: f.frame.contentWindow, origin: resourceOrigin, data: { jsonrpc: '2.0', id: 7, method: 'tools/call' } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toMatchObject({ op: 'message' });
+  f.pending[1](Response.json({ reply }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(reply, resourceOrigin);
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'ui/notifications/sandbox-failed' }), '*');
+});
+
+it('drops a late refusal for a page that reloaded or a card that stopped', async () => {
+  const reply = { jsonrpc: '2.0', id: 7, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } };
+  const initialize = { jsonrpc: '2.0', id: 1, method: 'ui/initialize' };
+  for (const end of ['reload', 'stop']) {
+    const f = fixture();
+    const page = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, origin: resourceOrigin, data });
+    const answer = async (index: number, body: unknown) => { f.pending[index](Response.json(body)); await vi.advanceTimersByTimeAsync(0); };
+    page(initialize); await vi.advanceTimersByTimeAsync(0); await answer(1, {});
+    page({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }); await vi.advanceTimersByTimeAsync(0); await answer(2, {});
+    page({ jsonrpc: '2.0', id: 7, method: 'tools/call' }); await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(f.fetch.mock.calls[3][1].body).message.id).toBe(7);
+    if (end === 'reload') page(initialize);
+    else f.pending[0]({ ok: false, json: async () => ({}) });
+    await vi.advanceTimersByTimeAsync(0);
+    await answer(3, { reply });
+    expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(reply, resourceOrigin);
+  }
+});

@@ -120,6 +120,18 @@ describe('live screen leases', () => {
     expect(h.controller.liveScreen(lease.lease)).toEqual(screen);
   });
 
+  it('forwards resume to liveScreens.open so reconnects keep list backoff intact', async () => {
+    const h = harness();
+    await h.start({ resume: true });
+    expect(h.liveScreens.open).toHaveBeenCalledWith(
+      'sim',
+      'UDID-1',
+      expect.any(Function),
+      undefined,
+      { resume: true },
+    );
+  });
+
   it('passes device input to the host and refuses desktop pointers, and the reverse for desktops', async () => {
     const h = harness();
     const { lease } = await h.start({ control: true });

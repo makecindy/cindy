@@ -7,6 +7,8 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 
 const state = vi.hoisted(() => ({
   focused: true,
+  platform: 'android',
+  exportAbsolute: vi.fn(),
   scope: '',
   listeners: new Map<string, (event: { data: { closing: boolean } }) => void>(),
   back: vi.fn(),
@@ -18,7 +20,7 @@ const state = vi.hoisted(() => ({
   shareTemp: vi.fn(),
   shareAsync: vi.fn(),
   pager: null as any,
-  params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf' },
+  params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf', absPath: '' },
 }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -30,7 +32,7 @@ vi.mock('react-native', async () => {
     createElement('button', { 'data-testid': testID, onClick: onPress }, children);
   return {
     View, Text: View,
-    ScrollView: View, Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'android' },
+    ScrollView: View, Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { get OS() { return state.platform; } },
     AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
@@ -107,7 +109,7 @@ vi.mock("@/session/PdfDocumentPreview", () => ({
     createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
 }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: () => Promise.resolve(''), fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
+vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: state.exportAbsolute, fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
   preparePdfPreviewSource: () => { throw new Error('Android PDF page must not prepare an inline source'); },
 }));
@@ -149,6 +151,9 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
   state.focused = true;
+  state.platform = 'android';
+  state.params.absPath = '';
+  state.exportAbsolute.mockReset();
   state.scope += 'next';
   state.canGoBack = true;
   state.back.mockClear();
@@ -260,6 +265,29 @@ describe('Android file preview navigation', () => {
   });
 });
 
+describe('reopening a PDF from a task', () => {
+  it.each(['relative', 'absolute'])('checks the current version on each open of an iOS %s path', async (kind) => {
+    state.platform = 'ios';
+    if (kind === 'absolute') {
+      state.params.relPath = '';
+      state.params.absPath = '/docs/report.pdf';
+    }
+    const load = kind === 'absolute' ? state.exportAbsolute : state.exportFile;
+    load.mockResolvedValueOnce('file:///preview/first.pdf').mockResolvedValueOnce('file:///preview/updated.pdf');
+
+    await renderFocused(true);
+    expect(host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri')).toBe('file:///preview/first.pdf');
+    await act(async () => { root.render(null); });
+    await renderFocused(true);
+
+    expect(load).toHaveBeenCalledTimes(2);
+    for (const [options] of load.mock.calls) {
+      expect(options).toMatchObject({ stream: false, latest: true });
+    }
+    expect(host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri')).toBe('file:///preview/updated.pdf');
+  });
+});
+
 describe('Android PDF preview', () => {
   it('mounts only the selected document even when the pager renders PDF and model neighbors', async () => {
     storeCachedListing(state.scope, '/repo', 'docs', [
@@ -271,6 +299,7 @@ describe('Android PDF preview', () => {
     expect(state.pager.data).toHaveLength(3);
     expect(state.exportFile).toHaveBeenCalledOnce();
     expect(state.exportFile.mock.calls[0][2]).toBe('docs/report.pdf');
+    expect(state.exportFile.mock.calls[0][0]).toMatchObject({ stream: false, latest: true });
     expect(host.querySelectorAll('[data-testid="pdf.reader"]')).toHaveLength(1);
     expect(state.shareTemp).not.toHaveBeenCalled();
   });

@@ -34,7 +34,7 @@ import {
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
 import { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
-import { fetchLocalMediaToOss } from './mediaFetch';
+import { fetchLocalMediaToOss } from './mediaFetch.desktop';
 import { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
 import { transcribeRemoteVoiceInput } from './voiceTranscribe';
@@ -56,6 +56,7 @@ import {
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
 import { currentSshAccessTarget, currentSshTunnelTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { currentWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
@@ -78,8 +79,8 @@ export function setSharedGuestRemotePluginEnginesReader(
 }
 
 const sharedGuestPluginEngineDisplayDeps: SharedTaskPluginEngineDisplayDeps = {
-  listLocalPluginEngines: (providerId) =>
-    listPluginEngineViewsForAdmission(providerId).catch(() => listPluginEngineViews()),
+  listLocalPluginEngines: (providerId, model) =>
+    listPluginEngineViewsForAdmission(providerId, model).catch(() => listPluginEngineViews()),
   listRemotePluginEngines: (deviceId) =>
     sharedGuestRemotePluginEnginesReader?.listRemotePluginEngines(deviceId) ?? Promise.resolve([]),
   listRemoteProviders: (deviceId) =>
@@ -154,6 +155,7 @@ export const {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -172,6 +174,7 @@ export const {
   providerShareActiveControllers,
   revokeProviderShareControllers,
   abortProviderShareReshareRuns,
+  abortProviderShareSessions,
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
@@ -272,6 +275,7 @@ export const {
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   sshAccessTarget: () => currentSshAccessTarget(),
   sshTunnel: () => currentSshTunnelTarget(),
+  webTunnel: () => currentWebTunnelTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

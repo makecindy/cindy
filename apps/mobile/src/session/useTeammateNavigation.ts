@@ -9,6 +9,7 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { TaskListTransitionContext } from './SessionDrawerNavigationContext';
 import { useHomeMode } from './useHomeMode';
+import type { RowOpen } from './pendingOpen';
 import { staleCompanionChatCount, teammateIdentity, teammateResourceRoute, teammateSessionPreview } from './teammateNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
@@ -23,22 +24,28 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
   const navigation = useNavigation();
   const replaceTransition = useContext(TaskListTransitionContext);
   const current = useRef(accountGeneration); current.current = accountGeneration;
-  const pendingAccount = useRef<number | null>(null);
+  const opening = useRef<{ generation: number } | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const backToTaskList = useTaskListBack();
+  const backToTaskList = useTaskListBack({ instantHome: true });
   const returnHome = useCallback(() => {
-    if (pendingAccount.current !== accountGeneration) backToTaskList();
+    if (opening.current?.generation !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);
   const openTeammate = useCallback(async (hosted: HostedRemoteCollectionItem,
-    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean; onOpened?: () => void }) => {
+    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean; onOpened?: () => void; request?: RowOpen }) => {
     const identity = teammateIdentity(hosted);
-    if (!identity || pendingAccount.current === accountGeneration) return;
-    pendingAccount.current = accountGeneration;
+    const request = options?.request;
+    if (!identity || !request && opening.current?.generation === accountGeneration) {
+      request?.cancel();
+      return;
+    }
+    const turn = { generation: accountGeneration };
+    opening.current = turn;
     Keyboard.dismiss();
     try {
       await preferences.selectTeammate(identity);
-      if (mounted.current && current.current === accountGeneration) {
+      if (request && !request.live) return;
+      if (opening.current === turn && mounted.current && current.current === accountGeneration) {
         const owner = `${user?.id ?? ''}:${accountGeneration}`;
         const cached = readRemoteCollectionCache(owner, identity.collectionId);
         writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200));
@@ -79,23 +86,30 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
             options.onOpened?.();
           };
           if (replaceTransition?.(apply) !== true) apply();
-        } else if (options?.onOpened) push(route, options.onOpened);
-        else push(route);
-      }
-    } finally { if (pendingAccount.current === accountGeneration) pendingAccount.current = null; }
+        } else {
+          const enter = () => options?.onOpened ? push(route, options.onOpened) : push(route);
+          if (request) request.go(enter);
+          else enter();
+        }
+      } else request?.cancel();
+    } catch (error) {
+      request?.cancel();
+      throw error;
+    } finally { if (opening.current === turn) opening.current = null; }
   }, [accountGeneration, i18n.language, navigation, preferences.selectTeammate, push, replaceTransition, router, user?.id]);
   const openCreatedTeammate = useCallback(async (host: RemoteResourceHostTarget, ref: RemoteResourceRef) => {
     if (!mounted.current || current.current !== accountGeneration || !host.deviceId || !ref.id || !ref.collectionId
-      || ref.kind !== 'bot' || pendingAccount.current === accountGeneration) return;
-    pendingAccount.current = accountGeneration;
+      || ref.kind !== 'bot' || opening.current?.generation === accountGeneration) return;
+    const turn = { generation: accountGeneration };
+    opening.current = turn;
     Keyboard.dismiss();
     try {
       await preferences.selectTeammate({ deviceId: host.deviceId, collectionId: ref.collectionId, resourceKind: 'bot', resourceId: ref.id });
-      if (mounted.current && current.current === accountGeneration) push({
+      if (opening.current === turn && mounted.current && current.current === accountGeneration) push({
         pathname: '/resources/[collectionId]/[resourceId]',
         params: { deviceId: host.deviceId, deviceName: host.deviceName, collectionId: ref.collectionId, resourceKind: ref.kind, resourceId: ref.id },
       });
-    } finally { if (pendingAccount.current === accountGeneration) pendingAccount.current = null; }
+    } finally { if (opening.current === turn) opening.current = null; }
   }, [accountGeneration, preferences.selectTeammate, push]);
   return { ...preferences, returnHome, openTeammate, openCreatedTeammate };
 }

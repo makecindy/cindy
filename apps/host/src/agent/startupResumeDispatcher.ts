@@ -50,6 +50,7 @@ export interface StartupResumeDispatcherPorts {
   ): Promise<StartupScheduledResume | null>;
   enqueue(sessionId: string, item: AgentInputQueuedMessage, isCurrent: () => boolean): Promise<boolean>;
   releaseRestored(sessionId: string): Promise<boolean>;
+  onWaitCancelled?(kind: 'usage' | 'network', sessionId: string): void;
   probeUrl(): string | null;
   fetch(url: string, init: { method: 'HEAD'; signal: AbortSignal; cache: 'no-store' }): Promise<{ status: number }>;
   log(message: string, fields?: Record<string, unknown>): void;
@@ -137,6 +138,8 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
         }
         if (usage) await usageStore.take(id, usage.id, assertWritable);
         if (network) await networkStore.take(id, network.id, assertWritable, stoppedAt);
+        if (usage) ports.onWaitCancelled?.('usage', id);
+        if (network) ports.onWaitCancelled?.('network', id);
       });
     },
     async receipt(sessionId): Promise<StartupResumeReceipt | null> {

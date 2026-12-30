@@ -416,6 +416,7 @@ describe('without a previous creation, new task inherits the current task comput
       deviceId: null,
       deviceName: null,
       preserveWorkspaceIfSameDevice: true,
+      keepSelectedModel: true,
     });
     expect(makeGenericNewMakerRouteState('/cc-agent/task-a')).toEqual({
       workspacePrompt: 'generic',

@@ -65,6 +65,43 @@ describe('GhostWebviewBody', () => {
     expect(container.querySelector('webview')).toBe(replacement);
   });
 
+  it('discards pending and open media menus when a task goes into the background', async () => {
+    const resolvePanelMedia = vi.fn(async () => ({ url: 'file:///image.png' }));
+    vi.stubGlobal('electronAPI', { ghosts: { resolvePanelMedia } });
+    const panel = (active: boolean) => (
+      <>
+        <GhostWebviewBody ghost={{ manifest, dir: '/plugins/workspace' }} html="task.html" query="session=a" active={active} />
+        <input />
+      </>
+    );
+    const { container, rerender, queryByRole } = render(panel(true));
+    const webview = container.querySelector('webview') as HTMLElement;
+    const input = container.querySelector('input')!;
+    const requestMenu = () => {
+      const event = new Event('context-menu');
+      const srcURL = 'cindy-ghost://workspace/media/' + 'a'.repeat(64) + '.png';
+      Object.defineProperty(event, 'params', { value: { mediaType: 'image', srcURL, x: 10, y: 20 } });
+      fireEvent(webview, event);
+    };
+    requestMenu();
+    expect(resolvePanelMedia).toHaveBeenCalledTimes(1);
+    rerender(panel(false));
+    input.focus();
+    await act(async () => {});
+    expect(document.activeElement).toBe(input);
+    expect(queryByRole('menu')).toBeNull();
+    requestMenu();
+    expect(resolvePanelMedia).toHaveBeenCalledTimes(1);
+    rerender(panel(true));
+    expect(container.querySelector('webview')).toBe(webview);
+    await act(async () => requestMenu());
+    expect(queryByRole('menu')).not.toBeNull();
+    rerender(panel(false));
+    expect(queryByRole('menu')).toBeNull();
+    rerender(panel(true));
+    expect(queryByRole('menu')).toBeNull();
+  });
+
   it.each([
     ['/plugins/workspace', undefined, 'workspace'],
     ['/plugins/workspace', null, 'workspace'],

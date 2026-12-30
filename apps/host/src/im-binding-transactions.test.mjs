@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,8 +9,11 @@ import { createHostServer } from './server.mjs';
 import { createHostTelegram } from './telegram.ts';
 import { createHostDiscord } from './discord.ts';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
+import { until } from './test-support/hook-shared-prefs-fixture.ts';
 import { createCredentialStore } from './credentials/store.mjs';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.ts';
+import { writeImChatSettings } from '../../desktop/src/main/im/shared/chatSettingsStore.ts';
+import { writePersonalChannelChoice } from '../../desktop/src/main/im/shared/personalChannelStore.ts';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.ts';
 import { createHostClient } from '../../desktop/src/main/host-delegation.ts';
 import { createClientImControl } from '../../desktop/src/main/im/clientImControl.ts';
@@ -318,3 +322,69 @@ for (const legacyBackup of [false, true]) {
   test(`Discord candidate validation reads the ${legacyBackup ? 'legacy' : 'versioned'} backup without repair`, { timeout: 8000 },
     t => fixture(t, 'discord', 'rest', 'hold', { legacyBackup }));
 }
+
+test('Discord Host group members follow the selected companion member settings', { timeout: 20000 }, async t => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-discord-companion-'));
+  const ownerRoot = path.join(profileDir, 'owner');
+  fs.mkdirSync(ownerRoot, { recursive: true });
+  const credentials = await createCredentialStore({
+    userDataDir: profileDir, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 33)),
+  });
+  const platform = await createDiscordPlatformFixture();
+  t.after(platform.close);
+  fs.writeFileSync(path.join(ownerRoot, 'discord-channel-access.json'), JSON.stringify({
+    channels: [{ guildId: platform.guildId, channelId: platform.allowedChannelId }],
+  }));
+  const events = [];
+  let unregister = () => {};
+  const host = createHostDiscord({
+    profileDir, ownerRoot, ownerId: 'discord-companion-owner', credentials,
+    isCurrent: () => true,
+    assertWritable() {},
+    media: {}, files: {}, resolveImageUrl: () => null,
+    makeRequest: platform.makeRequest,
+    attach(im) {
+      unregister = im.onMessage(event => events.push(event));
+      return { async drain() {}, unregister: () => unregister() };
+    },
+  });
+  t.after(async () => {
+    await host.close();
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+  const scope = { nativeClient: true, assertWritable() {}, assertDelivery() {} };
+  await host.start();
+  await host.control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId }, scope);
+  await until(() => host.readStatus().status.kind === 'connected' && platform.connected > 0);
+  const botId = platform.appId;
+  const chatId = `${platform.guildId}/${platform.allowedChannelId}`;
+  const settingsKey = buddy => `companion.${createHash('sha256').update(JSON.stringify([botId, buddy])).digest('hex')}`;
+  const member = { id: '555555555555555555', username: 'member', globalName: 'Member', discriminator: '0000' };
+  let seq = 0;
+  const sendMember = async (label, admitted) => {
+    platform.mention(platform.allowedChannelId, label, member);
+    const sentinel = `sentinel-${++seq}`;
+    platform.mention(platform.allowedChannelId, sentinel);
+    await until(() => events.some(event => event.text === sentinel));
+    const memberTexts = events.filter(event => event.speaker?.isOwner === false).map(event => event.text);
+    assert.equal(memberTexts.includes(label), admitted, label);
+  };
+
+  writePersonalChannelChoice('discord', { companionBotId: 'buddy-a' }, ownerRoot);
+  writeImChatSettings('discord', settingsKey('buddy-a'), chatId, { members: true }, null, ownerRoot);
+  await sendMember('member-a', true);
+  assert.ok(events.some(event => event.text === 'member-a' && event.speaker?.isOwner === false));
+
+  writeImChatSettings('discord', settingsKey('buddy-a'), chatId, { members: false }, null, ownerRoot);
+  await sendMember('member-off', false);
+
+  writeImChatSettings('discord', settingsKey('buddy-a'), chatId, { members: true }, null, ownerRoot);
+  writePersonalChannelChoice('discord', { companionBotId: 'buddy-b' }, ownerRoot);
+  await sendMember('member-other-buddy', false);
+
+  writeImChatSettings('discord', settingsKey('buddy-b'), chatId, { members: true }, null, ownerRoot);
+  await sendMember('member-b', true);
+
+  writePersonalChannelChoice('discord', { companionBotId: null }, ownerRoot);
+  await sendMember('member-cleared', false);
+});

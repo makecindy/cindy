@@ -5,6 +5,8 @@ export const GROUP_LOCATE_PADDING_PX = 4;
 
 export type GroupMessageLocateAlign = 'nearest' | 'center';
 
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
 const activeFlashes = new WeakMap<HTMLElement, () => void>();
 
 export function groupMessageBounds(row: HTMLElement): { top: number; bottom: number } {
@@ -39,7 +41,7 @@ function revealDelta(
 export function locateGroupMessage(
   scroller: HTMLElement,
   target: HTMLElement,
-  options?: { align?: GroupMessageLocateAlign },
+  options?: { align?: GroupMessageLocateAlign; isFollowing?: () => boolean },
 ): boolean {
   const align = options?.align ?? 'nearest';
   const row = target.closest<HTMLElement>('[data-bot-group-message-id]');
@@ -79,8 +81,16 @@ export function locateGroupMessage(
   }
   let frame = 0;
   let passes = 0;
-  let mayScroll = delta !== null && delta !== 0;
-  const stopCorrection = () => { mayScroll = false; };
+  let mayScroll = delta !== null && (align === 'center' || delta !== 0);
+  let observer: ResizeObserver | undefined;
+  const stopCorrection = () => {
+    mayScroll = false;
+    observer?.disconnect();
+  };
+  const stopOnScrollKey = (event: KeyboardEvent) => {
+    if (SCROLL_KEYS.has(event.key) && !(event.target instanceof Element
+      && event.target.closest('input, textarea, [contenteditable="true"]'))) stopCorrection();
+  };
   const correct = () => {
     const current = [...scroller.querySelectorAll<HTMLElement>('[data-bot-group-message-id]')]
       .find(element => element.dataset.botGroupMessageId === row.dataset.botGroupMessageId);
@@ -98,17 +108,38 @@ export function locateGroupMessage(
         if (correction !== null) reveal(correction);
       }
     }
-    if (++passes < 8) frame = requestAnimationFrame(correct);
   };
-  frame = requestAnimationFrame(correct);
+  const holdPosition = () => {
+    if (!mayScroll || typeof ResizeObserver === 'undefined') return;
+    const keep = () => {
+      if (options?.isFollowing?.()) stopCorrection();
+      else correct();
+    };
+    observer = new ResizeObserver(() => {
+      keep();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(keep);
+    });
+    observer.observe(scroller);
+    for (const content of scroller.children) observer.observe(content);
+  };
+  const correctFrame = () => {
+    correct();
+    if (++passes < 8) frame = requestAnimationFrame(correctFrame);
+    else holdPosition();
+  };
+  frame = requestAnimationFrame(correctFrame);
   scroller.addEventListener('pointerdown', stopCorrection, { once: true });
   scroller.addEventListener('wheel', stopCorrection, { once: true });
+  scroller.ownerDocument.addEventListener('keydown', stopOnScrollKey, true);
   let timer: ReturnType<typeof setTimeout>;
   const release = () => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
+    observer?.disconnect();
     scroller.removeEventListener('pointerdown', stopCorrection);
     scroller.removeEventListener('wheel', stopCorrection);
+    scroller.ownerDocument.removeEventListener('keydown', stopOnScrollKey, true);
     if (overlay) overlay.hidden = true;
     if (activeFlashes.get(scroller) === release) activeFlashes.delete(scroller);
   };

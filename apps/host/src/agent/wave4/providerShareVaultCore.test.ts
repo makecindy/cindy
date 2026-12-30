@@ -76,7 +76,7 @@ function fixture(t: TestContext) {
     identityCard: async () => { throw new Error('unexpected identity request'); },
   };
   const sources: VaultRouteSources = {
-    network,
+    network, captureRead: () => check,
     legacy: guard => ({
       async revokeLink() { guard(); state.legacySends++; },
     }) as unknown as ProviderShareApi,
@@ -86,7 +86,7 @@ function fixture(t: TestContext) {
       forgetMember(id) { state.forgotten.push(id); },
     },
   };
-  const use = createVaultRoutes(session, profile, [file(2), file(3)], sources);
+  const use = createVaultRoutes(session, profile, [file(2), file(3)], sources, () => admission.assertCurrent);
   const saved = (version: 2 | 3 = 2) => JSON.parse(codec.decrypt(fs.readFileSync(file(version), 'utf8'))) as SharingVaultFile;
   const aliases = (write: (ports: ProviderShareAliasPorts) => void) => use(check, async ports => write(ports.link.aliasPorts(check)));
   const tasks = (guard = check) => createHostAgentNetShareRoutes({ profile, owner, device, codec, network, check: guard });

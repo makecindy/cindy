@@ -207,6 +207,7 @@ async function probeDesktopLockState(): Promise<DesktopLockState> {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,
       maxBuffer: 1024,
+      windowsHide: true,
     });
     const value = stdout.trim();
     return value === 'locked' || value === 'unlocked' ? value : 'unavailable';
@@ -576,10 +577,11 @@ export class DesktopInputHost {
           if (platform === 'win32' && !this.runtime.platform) {
             const support = await readWindowsDesktopSupport();
             if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+            const probeLockState = (): Promise<DesktopLockState> =>
+              (this.runtime.readLockState ?? readDesktopLockState)();
             let lockState: DesktopLockState | undefined;
             const readLockState = async (): Promise<DesktopLockState> => {
-              if (lockState === undefined)
-                lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
+              lockState ??= await probeLockState();
               return lockState;
             };
             let attempts = support === 'unavailable' ? 2 : 1;
@@ -615,16 +617,34 @@ export class DesktopInputHost {
               }
             }
             if (failure) {
-              const lockState = await readLockState();
-              if (lockState !== 'unlocked') {
-                log.warn('Windows lock-screen input needs the system service', {
-                  path: 'service',
-                  lockState,
-                  failure,
-                });
-                throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+              if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+              let currentLockState = await readLockState();
+              if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+              if (currentLockState === 'unavailable') {
+                currentLockState = await probeLockState();
+                if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
               }
-              log.warn('Windows system input service unavailable', { path: 'service', lockState, failure });
+              if (currentLockState !== 'unlocked') {
+                const locked = currentLockState === 'locked';
+                log.warn(
+                  locked
+                    ? 'Windows lock-screen input needs the system service'
+                    : 'Windows input lock state unavailable',
+                  {
+                    path: 'service',
+                    lockState: currentLockState,
+                    failure,
+                  },
+                );
+                throw new Error(
+                  locked ? 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED' : 'DESKTOP_INPUT_UNAVAILABLE',
+                );
+              }
+              log.warn('Windows system input service unavailable', {
+                path: 'service',
+                lockState: currentLockState,
+                failure,
+              });
             }
           }
           const binary = await this.runtime.resolveBinary();
@@ -646,10 +666,10 @@ export class DesktopInputHost {
           this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
           child.stderr.resume();
           child.stdin.on('error', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           child.on('exit', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           await new Promise<void>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1181,7 +1201,22 @@ export class DesktopInputHost {
   }
 }
 
-export async function isEditableDesktopPoint(displayId: string, x: number, y: number): Promise<boolean> {
+export async function isEditableDesktopPoint(
+  displayId: string,
+  x: number,
+  y: number,
+  window?: { windowId: number; pid: number },
+): Promise<boolean> {
+  if (window) {
+    try {
+      const { stdout } = await exec(await resolveBinary(), ['--editable-in-window',
+        String(window.windowId), String(window.pid), String(x), String(y),
+      ], { timeout: 1200, maxBuffer: 128 });
+      return stdout.trim() === 'editable';
+    } catch {
+      return false;
+    }
+  }
   const display = screen.getAllDisplays().find((item) => String(item.id) === displayId);
   if (!display) return false;
   const { bounds } = display;

@@ -19,6 +19,7 @@ export function ChatGroupJoinRequestsView({ groupId, disabled }: { groupId: stri
   const [requests, setRequests] = useState<ChatJoinRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorCode, setErrorCode] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -28,6 +29,7 @@ export function ChatGroupJoinRequestsView({ groupId, disabled }: { groupId: stri
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     setErrorCode('');
     const owner = getDataOwnerGeneration();
     try {
@@ -35,11 +37,15 @@ export function ChatGroupJoinRequestsView({ groupId, disabled }: { groupId: stri
       if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       if (!result.ok) {
         setErrorCode(result.errorCode || 'REQUEST_FAILED');
+        setLoadFailed(true);
         return;
       }
       setRequests(result.joinRequests?.requests ?? []);
     } catch {
-      if (mounted.current && isDataOwnerGenerationCurrent(owner)) setErrorCode('REQUEST_FAILED');
+      if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
+        setErrorCode('REQUEST_FAILED');
+        setLoadFailed(true);
+      }
     } finally {
       if (mounted.current && isDataOwnerGenerationCurrent(owner)) setLoading(false);
     }
@@ -78,6 +84,10 @@ export function ChatGroupJoinRequestsView({ groupId, disabled }: { groupId: stri
     }
   }
 
+  if (loadFailed) return <SettingsNotice tone="error"
+    action={<Button variant="secondary" size="sm" onClick={() => void load()}>{t('commonUi.retry')}</Button>}>
+    {t(chatErrorKey(errorCode))}
+  </SettingsNotice>;
   return <>
     {errorCode && <SettingsNotice tone="error">{t(chatErrorKey(errorCode))}</SettingsNotice>}
     <SettingsSection title={t(key('joinRequestsTitle'))} count={requests.length} testId="chat-group-join-requests">

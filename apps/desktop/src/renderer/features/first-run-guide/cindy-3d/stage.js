@@ -1,8 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildStage } from './scenes.js';
+import { loadCatModel } from './cat.js';
+import { disposeSceneResources, isolateSceneResources } from './resources.js';
 
-export async function createStage(canvas, count) {
+export async function createStage(canvas, count, signal) {
+  signal?.throwIfAborted();
+  const model = await loadCatModel();
+  signal?.throwIfAborted();
   const context = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -14,11 +19,16 @@ export async function createStage(canvas, count) {
   renderer.autoClear = false;
   const camera = new THREE.PerspectiveCamera(20, 1, 0.1, 80);
   const scene = new THREE.Scene();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
-  scene.environment = pmrem.fromScene(room, 0.026).texture;
-  room.dispose();
-  pmrem.dispose();
+  let environment;
+  let disposed = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    disposeSceneResources(scene);
+    environment?.dispose();
+    renderer.dispose();
+    if (!canvas.isConnected) renderer.forceContextLoss();
+  }
   function panel(color, left, up, front) {
     const source = new THREE.DirectionalLight(color);
     source.position.set(left, up, front);
@@ -29,8 +39,26 @@ export async function createStage(canvas, count) {
   const fill = panel(0xf7faff, 4, 1, 3);
   const edge = panel(0x1369ff, 4, 1, -4);
   const rim = panel(0xffe2f3, -2, 4, -4);
-  const slides = Array.from({ length: count }, (_, index) => buildStage(scene, index));
-  await Promise.all([...slides.map((slide) => slide.ready), renderer.compileAsync(scene, camera)]);
+  const slides = [];
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const room = new RoomEnvironment();
+    try {
+      environment = pmrem.fromScene(room, 0.026);
+      scene.environment = environment.texture;
+    } finally {
+      room.dispose();
+      pmrem.dispose();
+    }
+    for (let index = 0; index < count; index++) slides.push(buildStage(scene, index, model));
+    signal?.throwIfAborted();
+    isolateSceneResources(scene);
+    await renderer.compileAsync(scene, camera);
+    signal?.throwIfAborted();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
   let width, height;
 
   function resize() {
@@ -73,5 +101,5 @@ export async function createStage(canvas, count) {
     }
   }
   for (const slide of slides) slide.anchor.visible = false;
-  return { resize, draw, dispose: () => renderer.dispose() };
+  return { resize, draw, dispose };
 }

@@ -26,7 +26,7 @@ export const HOST_CROSS_REGION_GUEST_NOTES = {
   scope: '每次请求开始时记下账号和代次，每个等待点和每次发出前都核对，变了就按 Account changed 拒绝，结果不写回、不写标记。',
   credential: '对端区的来宾凭据只在本次运行、当前账号和代次下由 /session 取得，换号、代次变化、停止或对端明确拒绝时丢弃；读失败不丢弃，也不清列表。',
   absence: '跨区缺席只认 B3 的权威确认：退出、申请、撤回开始前先撤回该区的缺席证明，退出后的刷新失败时分享保留并标为不可用，不当已删除。',
-  recovery: '目录恢复（收藏、重试单个分享、分组找回、等待就绪）按区最多每 recoveryIntervalMs 一次对端读取，在途读取复用；明确的用户命令不受此限。',
+  recovery: '目录恢复（收藏、重试单个分享、分组找回、等待就绪）按区最多每 recoveryIntervalMs 一次对端读取，同一作用域内先复用相同区的在途或排队读取，节流只限制新读取。退出后重新确认名单，明确的用户命令不受此限。',
 } as const;
 
 type Region = CrossRegion;
@@ -54,7 +54,17 @@ export interface HostCrossRegionGuestPorts extends Omit<HostCrossRegionPorts, 'r
   recoveryIntervalMs?: number;
 }
 
+interface Recovery {
+  signal: AbortSignal;
+  region: Region;
+  next: number;
+  group?: { revision: number; promise: Promise<void> };
+  wait?: Promise<void>;
+  departures: Set<Promise<void>>;
+}
+
 interface PeerSession {
+  signal: AbortSignal;
   account: string;
   epoch: string;
   base: string;
@@ -92,21 +102,31 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
   const clock = ports.clock ?? { wall: () => Date.now(), mono: () => performance.now() };
   const interval = ports.recoveryIntervalMs ?? RECOVERY_INTERVAL_MS;
   const sessions = new Map<Region, PeerSession>();
-  const nextAttempt = new Map<Region, number>();
-  let groupRecovery: Promise<void> | null = null;
+  let recovery: Recovery | undefined;
+
+  function recoveryFor(region: Region): Recovery {
+    const signal = received.recovery(region)?.signal ?? accountChanged();
+    if (recovery?.signal !== signal || recovery.region !== region) {
+      recovery = { signal, region, next: -Infinity, departures: new Set() };
+    }
+    return recovery;
+  }
 
   function begin(): Scope {
     const account = ports.account();
     const epoch = ports.epoch();
     if (!account || epoch === null) accountChanged();
-    const current = () => ports.account() === account && ports.epoch() === epoch;
+    const region = ports.peerRegion();
+    const signal = recoveryFor(region).signal;
+    const current = () => !signal.aborted && ports.account() === account && ports.epoch() === epoch
+      && ports.peerRegion() === region && received.recovery(region)?.signal === signal;
     return { account, epoch, current, live: () => { if (!current()) accountChanged(); } };
   }
 
   function session(region: Region): PeerSession | null {
     const entry = sessions.get(region);
     if (!entry) return null;
-    if (entry.account === ports.account() && entry.epoch === ports.epoch()) return entry;
+    if (entry.signal === received.recovery(region)?.signal && entry.account === ports.account() && entry.epoch === ports.epoch()) return entry;
     sessions.delete(region);
     return null;
   }
@@ -124,19 +144,29 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         identityCard, deviceId: device.id, deviceName: device.name, platform: device.platform,
       }, { beforeDispatch: check, signal: scope.signal });
       check();
+      sessions.delete(region);
       const shares = providerShareParsers.receivedList(value);
+      if (shares.some(share => share.owner.region !== region)) {
+        throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+      }
       const credential = value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
       const expiresAt = credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
-      if (shares.length > 0 && credential) sessions.set(region, { account: owner.account, epoch: owner.epoch, base, credential, expiresAt });
+      if (shares.length > 0 && credential) sessions.set(region, { signal: scope.signal, account: owner.account, epoch: owner.epoch, base, credential, expiresAt });
       else sessions.delete(region);
       return { shares, credentialPresent: credential !== null };
     } catch (error) {
-      if (owner.current() && isAuthoritativeCrossRegionListDenial(error)) sessions.delete(region);
+      if (scope.isCurrent() && owner.current() && isAuthoritativeCrossRegionListDenial(error)) sessions.delete(region);
       throw error;
     }
   }
 
-  const received: HostCrossRegionReceived = createHostCrossRegionReceived({ ...ports, readPeerList });
+  const received: HostCrossRegionReceived = createHostCrossRegionReceived({
+    ...ports, readPeerList,
+    epoch() {
+      const epoch = ports.epoch();
+      return epoch === null ? null : JSON.stringify([epoch, ports.peerRegion()]);
+    },
+  });
   ports.onScopeChange?.(() => sessions.clear());
 
   function warn(message: string, error: unknown) {
@@ -155,11 +185,65 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
     if (scope.current()) await received.refresh(region);
   }
 
-  function throttled(region: Region): Promise<void> | undefined {
+  function join(region: Region, current: Recovery, initial: Promise<void>, initialSeen: Iterable<Promise<void>> = []): Promise<void> {
+    if (current.wait) return current.wait;
+    const signal = current.signal;
+    const seen = new Set<Promise<void>>(initialSeen);
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        let active: Promise<void> | null = initial;
+        while (active) {
+          seen.add(active);
+          await active;
+          if (signal.aborted) return;
+          const latest = received.recovery(region);
+          if (!latest || latest.signal !== signal) return;
+          const departures = [...current.departures].filter(entry => !seen.has(entry));
+          if (departures.length) {
+            for (const entry of departures) seen.add(entry);
+            active = Promise.all(departures).then(() => {});
+            continue;
+          }
+          if (current.group?.revision === latest.revision && !seen.has(current.group.promise)) {
+            active = current.group.promise;
+            continue;
+          }
+          if (latest.pending && !seen.has(latest.pending)) {
+            active = latest.pending;
+            continue;
+          }
+          active = null;
+        }
+      } finally {
+        if (current.wait === run) current.wait = undefined;
+      }
+    })();
+    current.wait = run;
+    return run;
+  }
+
+  function throttled(region: Region, group = false): Promise<void> | undefined {
+    const state = received.recovery(region);
+    if (!state) return undefined;
+    const current = recoveryFor(region);
+    if (current.departures.size) {
+      const departures = [...current.departures];
+      return join(region, current, Promise.all(departures).then(() => {}), departures);
+    }
+    if (current.group?.revision === state.revision) return join(region, current, current.group.promise);
+    if (state.pending) return join(region, current, state.pending);
     const now = clock.mono();
-    if (now < (nextAttempt.get(region) ?? -Infinity)) return undefined;
-    nextAttempt.set(region, now + interval);
-    return received.refresh(region);
+    if (now < current.next) return undefined;
+    current.next = now + interval;
+    if (!group) return join(region, current, received.refresh(region));
+    const scope = begin();
+    received.invalidate(region);
+    const promise = markPresent(scope, region).then(() => scope.current() ? received.refresh(region) : undefined);
+    current.group = { revision: received.recovery(region)?.revision ?? state.revision, promise };
+    const clear = () => { if (current.group?.promise === promise) current.group = undefined; };
+    void promise.then(clear, clear);
+    return join(region, current, promise);
   }
 
   async function requestCard(scope: Scope, invitation: string, dispatch: Dispatch): Promise<string> {
@@ -216,20 +300,29 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         const region = ports.peerRegion();
         if (!received.received().some(share => share.memberId === memberId)) return false;
         const scope = begin();
-        let peer = session(region);
-        if (!peer || !(peer.expiresAt > clock.wall())) {
-          await received.refresh(region);
-          scope.live();
-          peer = session(region);
+        const current = recoveryFor(region);
+        const finished = Promise.withResolvers<void>();
+        current.departures.add(finished.promise);
+        try {
+          let peer = session(region);
+          if (!peer || !(peer.expiresAt > clock.wall())) {
+            await received.refresh(region);
+            scope.live();
+            peer = session(region);
+          }
+          if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
+          received.invalidate(region);
+          await ports.peerRequest(peer.base, `/received/${encodeURIComponent(memberId)}/leave`, {},
+            { credential: peer.credential, beforeDispatch: () => { scope.live(); guard(); } });
+          if (!scope.current()) return true;
+          received.invalidate(region);
+          onLeft();
+          if (scope.current()) await received.refresh(region);
+          return true;
+        } finally {
+          current.departures.delete(finished.promise);
+          finished.resolve();
         }
-        if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
-        received.invalidate(region);
-        await ports.peerRequest(peer.base, `/received/${encodeURIComponent(memberId)}/leave`, {},
-          { credential: peer.credential, beforeDispatch: () => { scope.live(); guard(); } });
-        if (!scope.current()) return true;
-        onLeft();
-        await received.refresh(region);
-        return true;
       },
       refresh: region => received.refresh(region),
       waitForReceived: () => waitForReceived(),
@@ -239,8 +332,13 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
   async function waitForReceived(): Promise<boolean> {
     if (!ports.account() || ports.epoch() === null) return false;
     const region = ports.peerRegion();
-    if (received.status(region) !== 'confirmed') await throttled(region);
-    return !!ports.account() && ports.epoch() !== null && received.status(region) === 'confirmed';
+    const state = received.recovery(region);
+    if (!state) return false;
+    const current = recoveryFor(region);
+    if (!state.confirmed || state.pending || current.departures.size) await throttled(region);
+    if (state.signal.aborted) return false;
+    const latest = received.recovery(region);
+    return latest?.signal === state.signal && latest.confirmed && !current.departures.size;
   }
 
   async function resolve(intent: ProviderShareInvitationIntent): Promise<Region> {
@@ -279,27 +377,14 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
       if (shareIds.length === 0 || !ports.account() || ports.epoch() === null) return Promise.resolve();
       const present = new Set(received.received().map(share => share.shareId));
       if (shareIds.every(id => present.has(id))) return Promise.resolve();
-      if (groupRecovery) return groupRecovery;
-      const region = ports.peerRegion();
-      const now = clock.mono();
-      if (now < (nextAttempt.get(region) ?? -Infinity)) return Promise.resolve();
-      nextAttempt.set(region, now + interval);
-      const scope = begin();
-      const run = (async () => {
-        received.invalidate(region);
-        await markPresent(scope, region);
-        if (scope.current()) await received.refresh(region);
-      })().finally(() => { if (groupRecovery === run) groupRecovery = null; });
-      groupRecovery = run;
-      return run;
+      return throttled(ports.peerRegion(), true) ?? Promise.resolve();
     },
     waitForReceived,
     start: () => {},
     stop() {
       received.stop();
       sessions.clear();
-      nextAttempt.clear();
-      groupRecovery = null;
+      recovery = undefined;
     },
   };
 

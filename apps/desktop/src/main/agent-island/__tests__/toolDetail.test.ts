@@ -33,8 +33,32 @@ describe('formatIslandToolDetail', () => {
   });
 
   it('forces the real command to stay visible for permission prompts', () => {
-    expect(detail('Bash', { command: 'pnpm test' }, true)).toBe('运行测试 · $ pnpm test');
+    expect(detail('Bash', { command: 'pnpm test' }, true)).toBe('$ pnpm test · 运行测试');
     expect(detail('Bash', { command: 'rm -rf dist' }, true)).toBe('$ rm -rf dist');
+  });
+
+  it.each(['Bash', 'bash', 'exec', 'powershell', 'Shell', 'local_shell', 'run_command'])(
+    'always starts the %s permission prompt with the command',
+    (toolName) => {
+      const command = 'docker compose up';
+      expect(detail(toolName, { command }, true)).toBe(`$ ${command}`);
+      expect(detail(toolName, { command, questions: [{ question: 'Continue?' }] }, true)).toBe(`$ ${command}`);
+      expect(detail(toolName, { command, description: 'Start services. '.repeat(20) }, true))
+        .toMatch(/^\$ docker compose up · Start services\./);
+      expect(detail(toolName, { command, description: `Start services: ${command}` }, true))
+        .toBe(`$ ${command} · Start services: ${command}`);
+    },
+  );
+
+  it('starts permission prompts with the command that will run', () => {
+    expect(detail('exec', { command: 'bash -lc "pnpm build"', displayCommand: 'pnpm lint' }, true))
+      .toBe('$ pnpm build · 构建');
+    expect(detail('Shell', { command: ['docker', 'compose', 'up'] }, true)).toBe('$ docker compose up');
+    expect(detail('local_shell', { cmd: 'docker compose up' }, true)).toBe('$ docker compose up');
+  });
+
+  it('shows a permission command once when the description matches it', () => {
+    expect(detail('Bash', { command: 'pnpm test', description: 'pnpm test' }, true)).toBe('$ pnpm test');
   });
 
   it('renders non-command descriptors with shared panel wording', () => {

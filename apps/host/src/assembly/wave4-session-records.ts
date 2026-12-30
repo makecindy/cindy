@@ -1,7 +1,16 @@
-import type { ComposerDraftAttachment, ComposerDraftRecord, ComposerDraftListResult, ComposerDraftMutateResult } from '@cindy/device-link';
+import type {
+  ComposerDraftAnnotationImageSize,
+  ComposerDraftAnnotationMark,
+  ComposerDraftAttachment,
+  ComposerDraftListResult,
+  ComposerDraftMutateResult,
+  ComposerDraftRecord,
+} from '@cindy/device-link';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView, type ImportScanResult } from '../../../desktop/src/shared/sessionImport.js';
+import {
+  SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView, type ImportScanResult, type OriginalSessionList, type OriginalSessionOpening,
+} from '../../../desktop/src/shared/sessionImport.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -19,8 +28,20 @@ const draftFields = {
 } satisfies ResultFields<ComposerDraftRecord>;
 const attachmentFields = {
   id: 'required', name: 'required', mimeType: 'required', size: 'required', ext: 'required', category: 'required',
-  mediaUrl: 'optional', stagedPath: 'optional', originalName: 'optional', addedAt: 'required', sourceDeviceId: 'optional',
+  mediaUrl: 'optional', stagedPath: 'optional', originalName: 'optional', cacheUrlShared: 'optional',
+  stagedPathShared: 'optional', annotationStrokes: 'optional', annotationImageSize: 'optional',
+  addedAt: 'required', sourceDeviceId: 'optional',
 } satisfies ResultFields<ComposerDraftAttachment>;
+const annotationMarkFields = {
+  points: 'required', kind: 'optional', ink: 'optional', size: 'optional',
+  filled: 'optional', text: 'optional', step: 'optional', fitted: 'optional',
+} satisfies ResultFields<ComposerDraftAnnotationMark>;
+const annotationPointFields = {
+  x: 'required', y: 'required',
+} satisfies ResultFields<ComposerDraftAnnotationMark['points'][number]>;
+const annotationImageSizeFields = {
+  width: 'required', height: 'required',
+} satisfies ResultFields<ComposerDraftAnnotationImageSize>;
 
 const jobFields = {
   result: {
@@ -38,15 +59,40 @@ export const wave4SessionRecords = {
   resultFields: {
     'maker:composer-draft:list': {
       result: { drafts: 'required', revision: 'required', clearedBySessionKey: 'optional' } satisfies ResultFields<ComposerDraftListResult>,
-      'result.drafts[]': draftFields, 'result.drafts[].attachments[]': attachmentFields,
+      'result.drafts[]': draftFields,
+      'result.drafts[].attachments[]': attachmentFields,
+      'result.drafts[].attachments[].annotationStrokes[]': annotationMarkFields,
+      'result.drafts[].attachments[].annotationStrokes[].points[]': annotationPointFields,
+      'result.drafts[].attachments[].annotationImageSize': annotationImageSizeFields,
     },
     'maker:composer-draft:mutate': {
       result: {
         applied: 'required', draft: 'required', revision: 'required', clearedAt: 'optional', attachment: 'optional',
       } satisfies ResultFields<ComposerDraftMutateResult>,
-      'result.draft': draftFields, 'result.draft.attachments[]': attachmentFields, 'result.attachment': attachmentFields,
+      'result.draft': draftFields,
+      'result.draft.attachments[]': attachmentFields,
+      'result.draft.attachments[].annotationStrokes[]': annotationMarkFields,
+      'result.draft.attachments[].annotationStrokes[].points[]': annotationPointFields,
+      'result.draft.attachments[].annotationImageSize': annotationImageSizeFields,
+      'result.attachment': attachmentFields,
+      'result.attachment.annotationStrokes[]': annotationMarkFields,
+      'result.attachment.annotationStrokes[].points[]': annotationPointFields,
+      'result.attachment.annotationImageSize': annotationImageSizeFields,
     },
     'local-db:session-import:relocate': { result: { ok: 'required' } },
+    'local-db:session-import:list-original': {
+      result: {
+        listable: 'required', canContinue: 'required', sessions: 'required', truncated: 'required', issue: 'required',
+      } satisfies ResultFields<OriginalSessionList>,
+      'result.sessions[]': {
+        id: 'required', title: 'required', cwd: 'required', updatedAt: 'required', taskId: 'required', copied: 'required',
+      } satisfies ResultFields<OriginalSessionList['sessions'][number]>,
+    },
+    'local-db:session-import:open-original': {
+      result: {
+        taskId: 'required', history: 'required', issue: 'required',
+      } satisfies ResultFields<OriginalSessionOpening>,
+    },
     'local-db:session-import:start': jobFields,
     'local-db:session-import:status': jobFields,
     'local-db:session-import:scan': {

@@ -22,7 +22,7 @@ import {
   clearWorkspaceProviderSourcesFor, getHostWorkspaceProviderSourceStore, moveWorkspaceProviderSourcesToRenamed,
 } from '../../desktop/src/main/hook-control/workspaceProviderSourceStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import type { TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
+import type { SlackHookView, TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 import { createHostOfficialFeishuControl } from './official-feishu-control.js';
@@ -45,6 +45,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
+  onStatusChanged?(view: SlackHookView): void;
   createTransport?: HookControlManagerDeps['createTransport'];
   assemble?(store: SlackHookStore): Pick<HookControlManagerDeps, 'dispatcher' | 'listRecentSessions' | 'syncProjectWorkspaces'>;
 }
@@ -259,6 +260,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           } catch { log.warn(); }
         }
         notifyObservers();
+        if (admission && hasRuntimeAdmission()) ports.onStatusChanged?.(manager.snapshot());
       },
     });
     feishu = createHostOfficialFeishuControl({
@@ -662,12 +664,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       listening && ports.isCurrent()
         ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
         : null,
-    projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
+    projectsChanged(
+      { mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] },
+      options?: { notify?: boolean },
+    ) {
       assertCurrent();
       try {
         if (reconcileProjectNames(releasedNames) && liveBindingKey()) void mirrorPrefs(telegram);
       } catch { log.warn(); }
-      if (mappingChanged) manager.refreshHello();
+      if (mappingChanged && options?.notify !== false) manager.refreshHello();
     },
     async readGroupImage(lane: { provider: string }, downloadToken: string) {
       assertCurrent();

@@ -502,6 +502,7 @@ let opens: number;
 function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
+    checkHostedReserve: async () => 'ok',
     isAgentAvailable: () => true,
     startHosted: async (input) => fakeAgent(input),
     isControllerAuthorized: () => true,
@@ -648,6 +649,55 @@ describe('remote connection pool with a real host', () => {
     });
     expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBeNull();
     expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      code: 'REMOTE_AGENT_SHARE_UNAVAILABLE',
+      message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now',
+      terminalReason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+      recovery: null,
+    },
+    {
+      code: 'DEVICE_OFFLINE',
+      message: '[REMOTE_AGENT_UNAVAILABLE] target device offline',
+      terminalReason: 'remote_agent_lost',
+      recovery: 'remote-device',
+    },
+  ])('requires manual retry after a prolonged outage only for $code', async ({ code, message, terminalReason, recovery }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    let unavailable = false;
+    intercept = request => {
+      if (request.op !== 'poll' || !unavailable) return undefined;
+      throw Object.assign(new Error(message), { code });
+    };
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, { ...deps(), remoteRunRecovery: true });
+      opened.push(handle);
+      const watcher = watch(handle);
+      const sending = handle.send({ type: 'user', content: 'hold' }).catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      unavailable = true;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const failure = await watcher.until(event => event.type === 'error');
+      expect(failure.data).toMatchObject({
+        message, isTerminal: true, remoteCloseReason: 'unreachable', reason: terminalReason,
+      });
+      expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBe(recovery);
+      unavailable = false;
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(watcher.seen.filter(event => event.type === 'error')).toHaveLength(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      expect(opens).toBe(1);
+      scenario.releaseHold?.();
+      await sending;
+    } finally {
+      unavailable = false;
+      intercept = null;
+      vi.useRealTimers();
+    }
   });
 
   it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
@@ -1783,7 +1833,7 @@ describe('remote connection pool with a real host', () => {
       extraDirs: { supported: false as const, reason: 'not-implemented' as const },
       writableDirs: { supported: false as const, reason: 'not-implemented' as const },
     };
-    const hostWithUpgrade = createRemoteAgentHost({
+    const hostWithUpgrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,
@@ -1883,7 +1933,7 @@ describe('remote connection pool with a real host', () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
     let peerSupportsWritableDirs = true;
-    const hostWithDowngrade = createRemoteAgentHost({
+    const hostWithDowngrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,

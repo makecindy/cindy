@@ -2,7 +2,7 @@ import type { LayoutRectangle, ScrollViewInstance, TextInputInstance } from 'rea
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { ModelQuotaBar } from "./ModelQuotaBar";
 import { QuotaLeftPie } from "./QuotaLeftPie";
-import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
+import { codexEffortDescription, quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
 import { ErrorNotice, ErrorNoticeAction } from "@/components/ErrorNotice";
 import type { ReactNode } from "react";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -149,12 +149,16 @@ const AndroidModelRow = memo(function AndroidModelRow({
               id: "effort",
               title: t("models.options.reasoningEffort"),
               displayInline: true,
-              subactions: quick.efforts.map((effort) => ({
-                id: `effort:${effort}`,
-                title: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-                state: effort === row.config.effort ? ("on" as const) : ("off" as const),
-                disabled: busy,
-              })),
+              subactions: quick.efforts.map((effort) => {
+                const subtitle = codexEffortDescription(t, row.config.agent, quick.efforts, effort, { topTiersOnly: true }) ?? undefined;
+                return {
+                  id: `effort:${effort}`,
+                  title: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+                  ...(subtitle ? { subtitle } : {}),
+                  state: effort === row.config.effort ? ("on" as const) : ("off" as const),
+                  disabled: busy,
+                };
+              }),
             }]
           : []),
         ...(quick.speeds.length
@@ -244,7 +248,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -978,12 +982,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       <View>
         <NativePullDownMenu
           disabled={p.busy}
-          actions={efforts.map((effort) => ({
-            id: effort,
-            title: level(effort),
-            state: effort === config.effort ? "on" : "off",
-            disabled: p.busy,
-          }))}
+          actions={efforts.map((effort) => {
+            const subtitle = codexEffortDescription(t, config.agent, efforts, effort, { topTiersOnly: true }) ?? undefined;
+            return {
+              id: effort,
+              title: level(effort),
+              ...(subtitle ? { subtitle } : {}),
+              state: effort === config.effort ? "on" : "off",
+              disabled: p.busy,
+            };
+          })}
           onAction={(id) => {
             const effort = efforts.find((item) => item === id);
             if (p.busy || !effort) return;
@@ -1020,6 +1028,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                   setEffortExpanded(false);
                 }}
                 selected={effort === config.effort}
+                subtitle={codexEffortDescription(t, config.agent, efforts, effort, { topTiersOnly: true })}
+                subtitleLines={2}
                 testID={`${p.testID}.effort.${effort}`}
                 title={level(effort)}
               />
@@ -1668,12 +1678,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const quickActions = (row: UnifiedMobileRow, quick: UnifiedMobileQuickOptions): NativePullDownAction[] => [
     ...(quick.efforts.length ? [{
       id: "effort", title: t("models.options.reasoningEffort"), displayInline: true,
-      subactions: quick.efforts.map((effort) => ({
-        id: `effort:${effort}`,
-        title: level(effort),
-        state: effort === row.config.effort ? "on" as const : "off" as const,
-        keepPresented: true,
-      })),
+      subactions: quick.efforts.map((effort) => {
+        const subtitle = codexEffortDescription(t, row.config.agent, quick.efforts, effort, { topTiersOnly: true }) ?? undefined;
+        return {
+          id: `effort:${effort}`,
+          title: level(effort),
+          ...(subtitle ? { subtitle } : {}),
+          state: effort === row.config.effort ? "on" as const : "off" as const,
+          keepPresented: true,
+        };
+      }),
     }] : []),
     ...(quick.speeds.length ? [{
       id: "speed", title: t("models.options.speed.label"), displayInline: true,
@@ -1779,7 +1793,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>

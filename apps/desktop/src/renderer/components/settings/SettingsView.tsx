@@ -44,6 +44,7 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import { SettingsSearchReplaceContext } from './settingsSearchContext';
 import {
   MEMORY_ENTRIES_PANEL,
   MEMORY_ENTRIES_PARAMS,
@@ -62,6 +63,7 @@ import { AwayFromComputerSection } from './AwayFromComputerSection';
 import { WindowBehaviorSection } from './WindowBehaviorSection';
 import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
+import { TaskEditorSection } from './TaskEditorSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
 import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
@@ -243,6 +245,7 @@ function SettingsViewContent() {
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const isLocalMac = isMac && window.electronAPI?.hostClientMode !== true;
   const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
@@ -580,6 +583,7 @@ function SettingsViewContent() {
 
   return (
     <SettingsSubpageBackContext.Provider value={subpageBack}>
+    <SettingsSearchReplaceContext.Provider value={replaceSettingsSearch}>
     <SettingsSearchNavigationContext.Provider value={searchNavigation}>
     <div
       ref={settingsRootRef}
@@ -679,6 +683,15 @@ function SettingsViewContent() {
                 >
                   <DefaultNewTaskWorkingDirSection ownerId={dataOwnerId} />
                 </section>
+
+                {isLocalMac && (
+                  <section
+                    id={generalSettings.taskEditor.targetId}
+                    aria-label={t(generalSettings.taskEditor.titleKey)}
+                  >
+                    <TaskEditorSection ownerId={dataOwnerId} />
+                  </section>
+                )}
 
                 <section
                   id={generalSettings.bots.targetId}
@@ -1026,6 +1039,7 @@ function SettingsViewContent() {
       <HelpAssistantPanel open={helpAssistantOpen} onClose={() => setHelpAssistantOpen(false)} />
     </div>
     </SettingsSearchNavigationContext.Provider>
+    </SettingsSearchReplaceContext.Provider>
     </SettingsSubpageBackContext.Provider>
   );
 }

@@ -1,3 +1,4 @@
+import { FloatingViewer } from './floating.js';
 import type { ViewerRelay } from './hostRelayCore.js';
 import {
   app,
@@ -75,7 +76,11 @@ import {
 } from './shortcutCaptureCore.js';
 import { desktopFileClipboard } from '../remote-desktop/fileClipboardCore.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
-import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
+import {
+  desktopClipboardCanClear,
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboardContent,
+} from '../remote-desktop/clipboard.js';
 
 const log = createLogger('remote-viewer');
 
@@ -156,6 +161,7 @@ const TAB_BAR_DROP_HEIGHT = 96;
 type PlacementDropPoint = { screenX: number; screenY: number };
 
 type Entry = {
+  floating: FloatingViewer | null;
   window: BrowserWindow | null;
   controller: ResourceUsageWindowController;
   connection: RemoteViewerConnection;
@@ -664,6 +670,7 @@ export class RemoteDesktopViewerWindows {
       const openingChild = Boolean(displayId && this.activeDesktopEntries(deviceId, entry).length > 0);
       entry.role = openingChild ? 'child' : 'primary';
       entry.ownedDisplayIds = openingChild && displayId ? new Set([displayId]) : null;
+      entry.floating?.restore(false);
       entry.connection.bind(normalized);
       if (openingChild) {
         const sibling = this.activeDesktopEntries(deviceId, entry)[0]!;
@@ -762,12 +769,19 @@ export class RemoteDesktopViewerWindows {
       targetEntry.pendingActivate = { displayId, seq: ++this.activateSeq };
     }
     this.syncPeerGroup(deviceId);
-    targetEntry.controller.open(sender);
+    if (
+      targetEntry.window &&
+      !targetEntry.window.isDestroyed() &&
+      !targetEntry.window.webContents.isDestroyed()
+    ) {
+      targetEntry.controller.open(targetEntry.window.webContents);
+    } else {
+      targetEntry.controller.open(sender);
+    }
   }
   private async returnChildToPrimary(
     childEntry: Entry,
-    focusPrimary: boolean,
-    sender?: WebContents,
+    activateDisplay: boolean,
     activateDisplayId?: string,
   ): Promise<void> {
     const deviceId = childEntry.connection.target?.deviceId;
@@ -778,11 +792,18 @@ export class RemoteDesktopViewerWindows {
     const displayId = activateDisplayId ?? childEntry.connection.activeDisplayId ?? undefined;
     await this.closeChildEntry(childEntry);
     if (childEntry.connection.active) return;
-    if (focusPrimary && primary && primary.connection.active) {
-      if (displayId) primary.pendingActivate = { displayId, seq: ++this.activateSeq };
+    if (primary && primary.connection.active) {
+      if (activateDisplay && displayId) {
+        primary.pendingActivate = { displayId, seq: ++this.activateSeq };
+      }
       this.syncPeerGroup(deviceId);
-      if (sender) primary.controller.open(sender);
-      else if (primary.window && !primary.window.isDestroyed()) primary.window.focus();
+      if (
+        primary.window &&
+        !primary.window.isDestroyed() &&
+        !primary.window.webContents.isDestroyed()
+      ) {
+        primary.controller.open(primary.window.webContents);
+      }
       return;
     }
     this.syncPeerGroup(deviceId);
@@ -933,7 +954,7 @@ export class RemoteDesktopViewerWindows {
     const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
     if (sourceOwned.includes(normalizedDisplayId)) {
       if (sourceEntry.role === 'child') {
-        await this.returnChildToPrimary(sourceEntry, true, event.sender, normalizedDisplayId);
+        await this.returnChildToPrimary(sourceEntry, true, normalizedDisplayId);
         return;
       }
       return;
@@ -955,7 +976,7 @@ export class RemoteDesktopViewerWindows {
     const sourceTarget = sourceEntry.connection.target;
     if (!sourceTarget || sourceTarget.handoff || sourceTarget.screen) return;
     if (sourceEntry.role === 'child') {
-      await this.returnChildToPrimary(sourceEntry, true, event.sender);
+      await this.returnChildToPrimary(sourceEntry, true);
       return;
     }
     const siblings = this.activeDesktopEntries(sourceTarget.deviceId, sourceEntry);
@@ -1140,19 +1161,37 @@ export class RemoteDesktopViewerWindows {
         win.webContents.send(REMOTE_VIEWER.CHANNEL_REQUEST, { generation, id, request });
         return true;
       },
-      focused: () => entry.window?.isFocused() === true,
+      focused: () => !entry.floating?.active && entry.window?.isFocused() === true,
       clipboard: {
         version: (current) => {
           if (!current()) return Promise.reject(new Error('DESKTOP_STOPPED'));
           return counter.read();
         },
         stop: () => counter.stop(),
-        read: async (current) =>
+        read: async (current, concealed) =>
           JSON.stringify(
             await transferDesktopClipboardContent('copy', undefined, current, () => {}, {
               sync: true,
+              concealed,
             }),
           ),
+        ...(desktopClipboardCanClear()
+          ? {
+              clear: async (version: string, current: () => boolean) => {
+                const result = await transferDesktopClipboardContent(
+                  'clear',
+                  undefined,
+                  current,
+                  () => {},
+                  { sync: true, version },
+                );
+                if (!result || !('version' in result))
+                  throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+                return result.version;
+              },
+            }
+          : {}),
+        emptyIsCleared: desktopClipboardEmptyIsCleared,
         write: async (json, version, current) => {
           const result = await transferDesktopClipboardContent(
             'paste',
@@ -1199,6 +1238,7 @@ export class RemoteDesktopViewerWindows {
       },
     });
     const entry: Entry = {
+      floating: null,
       window: null,
       connection,
       shortcutCapture,
@@ -1243,6 +1283,7 @@ export class RemoteDesktopViewerWindows {
           entry.shortcutCapture.resetStatus();
           this.syncShortcutCapture(entry);
         } else {
+          entry.floating?.restore(false);
           if (this.dropTargetEntry === entry) this.dropTargetEntry = null;
           entry.role = 'primary';
           entry.ownedDisplayIds = null;
@@ -1267,6 +1308,7 @@ export class RemoteDesktopViewerWindows {
           register: markRemoteDesktopViewer,
         });
         entry.window = win;
+        entry.floating = new FloatingViewer(win);
         const isCurrentWindow = () => entry.window === win;
         win.on('blur', () => {
           if (!isCurrentWindow()) return;
@@ -1296,6 +1338,7 @@ export class RemoteDesktopViewerWindows {
         win.on('restore', hidden(false));
         const retire = () => {
           if (!isCurrentWindow()) return;
+          entry.floating?.restore(false);
           this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
           entry.shortcutCapture.resetStatus();
@@ -1637,6 +1680,20 @@ export class RemoteDesktopViewerWindows {
       }
       return peerLinkIsDirect(getDeviceLinkPeerLinks(), peerDeviceId);
     });
+    ipcMain.handle(REMOTE_VIEWER.FLOATING, async (event, generation, command) => {
+      const entry = this.entry(event);
+      const check = () => entry.connection.check(generation);
+      check();
+      const target = entry.connection.target;
+      if (!entry.floating || !target || target.handoff || target.screen)
+        throwIpcError('PRECONDITION_FAILED', 'Floating viewer unavailable');
+      if (command?.kind === 'enter') this.setInputCaptured(entry, false);
+      await entry.floating.command(command, check);
+      if (command.kind === 'enter' || command.kind === 'leave') {
+        check();
+        void entry.connection.focusChanged();
+      }
+    });
     ipcMain.handle(REMOTE_VIEWER.RESIZE, (event, generation, width, height) => {
       const entry = this.entry(event);
       entry.connection.check(generation);
@@ -1644,7 +1701,7 @@ export class RemoteDesktopViewerWindows {
         throwIpcError('INVALID_PARAMS', 'Invalid viewer size');
       const win = entry.window!;
       const resize = () => {
-        if (win.isDestroyed()) return;
+        if (win.isDestroyed() || entry.floating?.active) return;
         try {
           entry.connection.check(generation);
         } catch {
@@ -1674,7 +1731,7 @@ export class RemoteDesktopViewerWindows {
         });
       };
       const restore = () => {
-        if (win.isDestroyed()) return;
+        if (win.isDestroyed() || entry.floating?.active) return;
         try {
           entry.connection.check(generation);
         } catch {
@@ -1693,7 +1750,7 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.FULLSCREEN, (event) => {
       const entry = this.entry(event);
       const win = entry.window!;
-      win.setFullScreen(!win.isFullScreen());
+      if (!entry.floating?.active) win.setFullScreen(!win.isFullScreen());
     });
     ipcMain.handle(REMOTE_VIEWER.INPUT_FOCUS, (event, generation, focused) => {
       const entry = this.entry(event);
@@ -1705,7 +1762,7 @@ export class RemoteDesktopViewerWindows {
           throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
         }
       } else if (generation !== entry.connection.generation) return;
-      this.setInputCaptured(entry, focused && entry.window!.isFocused());
+      this.setInputCaptured(entry, focused && !entry.floating?.active && entry.window!.isFocused());
     });
     ipcMain.handle(REMOTE_VIEWER.SHORTCUT_PERMISSION, async (event) => {
       const entry = this.entry(event);

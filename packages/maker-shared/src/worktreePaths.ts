@@ -78,11 +78,16 @@ function stripTrailingSeparators(value: string, allowBackslash: boolean): string
   return end === value.length ? value : value.slice(0, end);
 }
 
-function resolveWorktreeBase(
+interface ResolvedWorktreeContainer {
+  readonly base: string;
+  readonly rootEnd: number;
+}
+
+function resolveWorktreeContainer(
   value: string,
   containers: readonly (readonly string[])[],
   comparison: 'exact' | 'windows-insensitive',
-): string | null {
+): ResolvedWorktreeContainer | null {
   const allowBackslash = usesBackslashSeparator(value);
   const ignoreCase = comparison === 'windows-insensitive'
     && (allowBackslash || value.startsWith('//'));
@@ -102,13 +107,31 @@ function resolveWorktreeBase(
 
       const markerStart = segments[i].start;
       if (markerStart === 0) continue;
-      const base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
-      if (base === '') return value.slice(0, 1);
-      if (isDriveRoot(base)) return `${base}${value[markerStart - 1]}`;
-      return base;
+      let base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
+      if (base === '') base = value.slice(0, 1);
+      else if (isDriveRoot(base)) base = `${base}${value[markerStart - 1]}`;
+      const nameSegment = segments[i + container.length];
+      return { base, rootEnd: nameSegment.start + nameSegment.text.length };
     }
   }
   return null;
+}
+
+function resolveWorktreeBase(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  return resolveWorktreeContainer(value, containers, comparison)?.base ?? null;
+}
+
+function resolveWorktreeRoot(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  const resolved = resolveWorktreeContainer(value, containers, comparison);
+  return resolved ? value.slice(0, resolved.rootEnd) : null;
 }
 
 const REMEMBERED_PATH_LIMIT = 1024;
@@ -131,6 +154,10 @@ export const managedWorktreeBaseRepo = rememberByPath(
 
 export const groupingWorktreeBaseRepo = rememberByPath(
   (path) => resolveWorktreeBase(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
+
+export const groupingWorktreeRoot = rememberByPath(
+  (path) => resolveWorktreeRoot(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
 );
 
 export function collapseWorktreeDirForGrouping(value: string): string {
@@ -167,7 +194,7 @@ export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
 
 export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
   if (!deviceId.trim() || !path?.trim()) return null;
-  const normalized = path.trim().replace(/\\/g, '/');
+  const normalized = (path.startsWith('/') ? path : path.trim()).replace(/\\/g, '/');
   let end = normalized.length;
   while (end > 0 && normalized.charCodeAt(end - 1) === 47) end -= 1;
   const root = normalized.slice(0, end) || normalized;
@@ -183,4 +210,20 @@ export function onDemandWorktreeRequest(onDemand: boolean, agentKind: unknown, a
   const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
   if (!onDemand || agentDeviceId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return {};
   return { onDemand: true as const, agentKind: kind };
+}
+
+export const WORKTREE_SPARSE_PROFILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function isValidWorktreeSparseProfileId(value: unknown): value is string {
+  return typeof value === 'string' && WORKTREE_SPARSE_PROFILE_ID_RE.test(value);
+}
+
+export function checkWorktreeSparseProfileArg(value: unknown, useWorktree: boolean | undefined) {
+  if (value === undefined) return;
+  if (useWorktree !== true) {
+    return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: 'sparse_profile requires a new task with use_worktree=true.' };
+  }
+  if (!isValidWorktreeSparseProfileId(value)) {
+    return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE' as const, message: 'Invalid sparse_profile ID. Use list_worktree_sparse_profiles to find available IDs.' };
+  }
 }

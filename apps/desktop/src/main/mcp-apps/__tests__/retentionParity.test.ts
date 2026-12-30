@@ -34,6 +34,11 @@ it('replays a delayed Host request from the original offscreen time', () => {
   expect(request()).toMatchObject({ reply: 'evict', retained: [], evicted: [{ expiresAt: 15_000 }] });
 });
 
+it('keeps pages of a window attached through the Host like pages of a local window, and never those of a device', () => {
+  const decide = (caller: string) => decideMcpAppRetention([], { ...view, caller }, { layer: 'host', ...hostState, now: 1_000, offscreenSince: 1_000 }).reply;
+  expect([decide('renderer:1'), decide('window:1'), decide('device:1')]).toEqual(['keep-waiting', 'keep-waiting', 'resume']);
+});
+
 it('keeps the initial offscreen pause when the window is subsequently minimized', () => {
   const first = decideMcpAppRetention([], view, { layer: 'window', ...windowState, now: 1_000 });
   expect(first.suspend).toBe(false);

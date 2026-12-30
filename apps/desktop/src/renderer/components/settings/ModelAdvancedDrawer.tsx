@@ -14,6 +14,7 @@ import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/d
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
@@ -28,6 +29,7 @@ import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
+import { codexEffortDescription } from '@/components/new-chat/EffortQuickMenu';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
 import { MODEL_PROTOCOL_LABEL, MODEL_PROTOCOL_OPTIONS } from '@/lib/modelProtocolLabel';
 import { toast } from '@/lib/toast';
@@ -225,6 +227,7 @@ export function ModelAdvancedDrawer({
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
   const source = useModelSettingsSource();
+  const dialog = useOptionalConfirmDialog();
   const isModelEnabled: typeof localIsModelEnabled = (...args) =>
     source ? source.isModelEnabled(...args) : localIsModelEnabled(...args);
   const isModelVisibilityCustomized: typeof localIsModelVisibilityCustomized = (...args) =>
@@ -330,16 +333,33 @@ export function ModelAdvancedDrawer({
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
-    let save: () => Promise<boolean>;
+    let save: () => Promise<boolean | void>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
     else {
       const config = providerViewToCustomProviderConfig(provider);
       if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
-      save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
+      save = async () => {
+        const owner = getDataOwnerGeneration();
+        const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
+        if (result.ok || !isDataOwnerGenerationCurrent(owner)) return;
+        if (result.confirmationRequired !== 'codex-image-generation-reload' || !dialog) return false;
+        const confirmed = await dialog.confirm({
+          layer: 'modal-nested',
+          title: t('settings.providers.custom.imageGenerationReload.title'),
+          description: t('settings.providers.custom.imageGenerationReload.description'),
+          confirmText: t('settings.providers.custom.imageGenerationReload.interrupt'),
+          cancelText: t('settings.providers.custom.imageGenerationReload.cancel'),
+        });
+        if (!confirmed || !isDataOwnerGenerationCurrent(owner)) return;
+        return (await updateCustomProvider(config, {}, {
+          source: 'manual-settings',
+          codexImageGenerationRestartPolicy: 'interrupt',
+        })).ok;
+      };
     }
     setSaving(true);
     try {
-      if (!await save()) toast.error(t('settings.providers.custom.toast.saveFailed'));
+      if (await save() === false) toast.error(t('settings.providers.custom.toast.saveFailed'));
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
     finally { setSaving(false); }
   };
@@ -654,6 +674,8 @@ export function ModelAdvancedDrawer({
       })).size > 1
     : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
 
+  const primaryBrand = modelBrand(provider.byokMediaModels?.some(model => model.id === primaryModel.id)
+    ? { id: primaryModel.id.slice(primaryModel.id.indexOf('/') + 1) } : primaryModel);
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
@@ -1005,6 +1027,17 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
+                      {chatAgents.includes('codex') && currentEffort && (() => {
+                        const codexDesc = codexEffortDescription(t, 'codex', shownEfforts, currentEffort);
+                        return codexDesc ? (
+                          <p
+                            data-codex-effort-description
+                            className="mt-1.5 text-11 leading-[1.45] text-[var(--text-secondary)]"
+                          >
+                            {codexDesc}
+                          </p>
+                        ) : null;
+                      })()}
                       {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
@@ -1172,7 +1205,7 @@ export function ModelAdvancedDrawer({
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
                               {t(
-                                `settings.providers.models.advanced.${ctxInvalid ? 'contextInvalid' : ctx.error ? 'contextWriteFailed' : 'contextMixed'}`,
+                                ctxInvalid ? 'settings.providers.models.advanced.contextInvalid' : ctx.errorKey ?? 'settings.providers.models.advanced.contextMixed',
                                 { min: formatExactTokens(minimumContextK * 1000, locale), max: formatExactTokens(maximumContext, locale) },
                               )}
                             </p>
@@ -1187,6 +1220,7 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
+                          includesCodex={chatAgents.includes('codex')}
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
@@ -1424,9 +1458,9 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.modelId')}>
                       <code className="select-text break-all text-12">{primaryModel.id}</code>
                     </Row>
-                    {modelBrand(primaryModel) && (
+                    {primaryBrand && (
                       <Row label={t('settings.providers.models.management.brand')} muted>
-                        {localizedBrandName(modelBrand(primaryModel)!, t)}
+                        {localizedBrandName(primaryBrand, t)}
                       </Row>
                     )}
                     {!planDetails && primaryModel.status && primaryModel.status !== 'active' && (

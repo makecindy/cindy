@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { createLogger } from '../logger.js';
 import type { DbClient } from './client/DbClient.js';
+import { drizzleForWrite } from './client/drizzleProxy.js';
 import { messages } from './schema.js';
 
 const log = createLogger('localDb/staleAsyncAskUserReconcile');
@@ -77,16 +78,20 @@ export async function cancelPendingAsyncAskUserByRequestId(
   sessionId: string,
   requestId: string,
   acceptedAt = Date.now(),
+  live?: { clientId: string; withdrawalReason?: string },
 ): Promise<Array<typeof messages.$inferSelect>> {
   if (!sessionId || !requestId) return [];
-  return client.drizzle
+  const restarted = client.captureWorkerRestart?.();
+  const cancel = (check?: () => void) => drizzleForWrite(client, check)
     .update(messages)
     .set({
-      content: cancelledContentSql(),
+      content: live?.withdrawalReason === undefined ? cancelledContentSql()
+        : sql`json_set(${cancelledContentSql()}, '$.withdrawalReason', ${live.withdrawalReason})`,
       agentMeta: cancelledAgentMetaSql(acceptedAt),
     })
     .where(and(
       eq(messages.sessionId, sessionId),
+      live ? eq(messages.clientId, live.clientId) : undefined,
       sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
       eq(messages.role, 'ask_user'),
       isNull(messages.rewindAt),
@@ -96,4 +101,12 @@ export async function cancelPendingAsyncAskUserByRequestId(
       isAsyncAskUserContentSql(),
     ))
     .returning();
+  try {
+    return await cancel();
+  } catch (error) {
+    if (!restarted?.()) throw error;
+    return cancel(() => {
+      if (!restarted()) throw error;
+    });
+  }
 }
