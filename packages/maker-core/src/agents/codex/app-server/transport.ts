@@ -26,5 +26,7 @@ export interface Transport {
 
   onClose(handler: CloseHandler): () => void;
 
+  onExitConfirmed?(handler: () => void): () => void;
+
   close(reason?: string): Promise<void>;
 }

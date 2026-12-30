@@ -1158,3 +1158,55 @@ test('health checks skip webDir resolution while web routes still evaluate it', 
   assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
   assert.equal(webDirCalls, 2);
 });
+
+test('hasNativeClient tracks connected native event streams and ignores web streams', async (t) => {
+  const events = createEventHub();
+  const webAuth = createWebAuth();
+  const server = createHostServer({
+    token: TOKEN,
+    instanceId: 'fixture-host',
+    events,
+    webAuth,
+    probe: () => ({ status: 'ok' }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  assert.equal(server.hasNativeClient(), false);
+
+  const openSse = (headers) => new Promise((resolve, reject) => {
+    const req = httpRequest(`http://127.0.0.1:${port}/events`, { headers }, response => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error(`unexpected SSE status ${response.statusCode}`));
+        return;
+      }
+      response.once('data', () => resolve({ req, response }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  const webCookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
+  const web = await openSse({ cookie: webCookie });
+  t.after(() => { web.req.destroy(); web.response.destroy(); });
+  assert.equal(server.hasNativeClient(), false);
+
+  let onNativeClosed;
+  const nativeClosed = new Promise(resolve => { onNativeClosed = resolve; });
+  const rawSubscribe = events.subscribe.bind(events);
+  events.subscribe = (listener) => {
+    const off = rawSubscribe(listener);
+    events.subscribe = rawSubscribe;
+    return () => { off(); onNativeClosed(); };
+  };
+
+  const native = await openSse({ authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'fixture-host' });
+  t.after(() => { native.req.destroy(); native.response.destroy(); });
+  assert.equal(server.hasNativeClient(), true);
+
+  native.req.destroy();
+  native.response.destroy();
+  await nativeClosed;
+  assert.equal(server.hasNativeClient(), false);
+});

@@ -66,6 +66,7 @@ interface Precheck {
 }
 
 interface Claim {
+  settled: boolean;
   settledOperation?: Pick<NonNullable<ContributionTransferView['operation']>, 'status' | 'operationId'>;
   connection: symbol;
   registrationSignal: AbortSignal;
@@ -392,6 +393,7 @@ export function createContributionOwnerCore(ports: {
             reconcile = recoveryCheck(previousClaim, connection, writer, verified, grant);
 
             const claim: Claim = {
+              settled: false,
               connection,
               registrationSignal,
               owner: verified.owner,
@@ -458,9 +460,17 @@ export function createContributionOwnerCore(ports: {
             }, {
               onPreAdmissionReject() { preAdmissionRejected = true; },
               onPrepareDispatch() { claim.prepareDispatched = true; },
+              onPrepareRejected() {
+                if (reconcile) return;
+                claim.prepareDispatched = false;
+                if (claim.settled && !claim.settledOperation && !claim.commitDispatched && claims.get(draft.ghostId) === claim) {
+                  claims.delete(draft.ghostId);
+                }
+              },
               onCommitDispatch() { claim.commitDispatched = true; },
               onSettled(operation) {
                 active.delete(id);
+                claim.settled = true;
                 if (claims.get(draft.ghostId) !== claim) return;
                 if (operation ? terminal(operation.status) : !claim.prepareDispatched) {
                   claims.delete(draft.ghostId);

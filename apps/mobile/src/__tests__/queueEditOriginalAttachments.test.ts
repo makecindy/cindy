@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   composerDocumentHasContent,
   composerDocumentProjectedText,
@@ -15,11 +15,13 @@ import {
   buildQueuedMessageForEngine,
   buildQueuedTextMessage,
   createQueueEditTextState,
+  queueEditConfirmedRemovals,
   queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
   resolveQueueEditTextSubmission,
 } from '@/session/inputProjection';
+import { createQueueEditDraftScope } from '@/session/queueEditDraft';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
@@ -29,7 +31,7 @@ const page = ts.createSourceFile(
 const callbacks = new Map<string, string>();
 const names = new Set([
   'discardQueueEditTransientAttachmentResources', 'discardQueueEditTransientAttachments',
-  'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit',
+  'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'removeRemoteFileAttachment',
 ]);
 const keep = (name: string, node: ts.Node) => callbacks.set(name, ts.transpileModule(`(${node.getText(page)})`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -61,7 +63,13 @@ function editPage() {
   );
   const original = row('queued', [image('original')]);
   const other = row('other', [image('other-original')]);
-  const store = { pendingQueue: [original, other] };
+  let queue: QueuedRemoteMessage[] = [original, other];
+  let queueVersion = 1;
+  const store = {
+    get pendingQueue() { return queue; },
+    set pendingQueue(next: QueuedRemoteMessage[]) { queue = next; queueVersion += 1; },
+  };
+  const watchers = new Set<(projection: typeof store) => void>();
   const deleted: string[] = [];
   const released: string[] = [];
   const draft = textComposerDocument('');
@@ -70,23 +78,29 @@ function editPage() {
   const noop = () => undefined;
   const bindings: Record<string, unknown> = {
     sessionId: 'task', deviceId: 'device', currentSession: session, t: (key: string) => key,
+    queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
     composerDocumentRef, attachmentsRef, draftRef: { current: '' }, messageEditingRef: { current: null },
     queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
     queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
     discardQueueEditTransientAttachmentResourcesRef: { current: null },
-    composerAnnotationsRef: { current: null }, voiceDictionaryLearningTrackerRef: { current: null },
+    composerAnnotationsRef: { current: null }, syncedComposerDraftRef: { current: null }, voiceDictionaryLearningTrackerRef: { current: null },
     composerInputRef: { current: { blur: noop, applyDocumentAndSetSelection: noop, applyDocumentAndSetSelectionToEnd: noop } },
     pendingSkillSelectionRef: { current: null }, sendInFlightRef: { current: false },
     voiceDictationMarks: { clear: noop, has: () => false, mark: noop }, voiceDictationScope: () => 'task',
     applyComposerDocument: (value: ComposerDocument) => { composerDocumentRef.current = value; },
     composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual, normalizeComposerDocument,
     serializeComposerDocument, createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine,
-    queuedMessageReplyQuote, queuedMessageHasEncodedQuotes, queueEditMessageFileIds, acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
+    queuedMessageReplyQuote, queuedMessageHasEncodedQuotes, queueEditConfirmedRemovals, queueEditMessageFileIds, acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
     makeQueueEditLockCallback: () => noop, queueAvailabilityReason: null, queueBusy: false, pendingUploads: [],
     auth: { getAccessToken: async () => 'token' }, releaseUploadedSources: (ids: string[]) => { released.push(...ids); }, discardAllPendingUploads: noop,
     discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => { deleted.push(attachment.id); },
     remoteSessionStore: {
-      getInputProjection: () => store, captureInputProjectionAuthorityEpoch: () => 1, getSessions: () => [session],
+      getInputProjection: () => store,
+      subscribeInputProjection: (_session: string, watch: (projection: typeof store) => void) => {
+        watchers.add(watch);
+        return () => watchers.delete(watch);
+      },
+      captureInputProjectionAuthorityEpoch: () => queueVersion, getSessions: () => [session],
       acquireSessionMessageWork: () => ({ release: noop }),
     },
     ...Object.fromEntries([
@@ -97,7 +111,9 @@ function editPage() {
   const callback = (name: string, extra: Record<string, unknown> = {}) => {
     const compiled = callbacks.get(name);
     if (!compiled) throw new Error(`Missing page callback: ${name}`);
-    return runInNewContext(compiled, { boundByokNeedsReselection: false, ...bindings, ...extra });
+    return runInNewContext(compiled, {
+      boundByokNeedsReselection: false, attachments: attachmentsRef.current, ...bindings, ...extra,
+    });
   };
   for (const name of names) bindings[name] = callback(name);
   bindings.discardQueueEditTransientAttachmentResourcesRef = {
@@ -105,8 +121,13 @@ function editPage() {
   };
   const begin = (item: QueuedRemoteMessage) => (bindings.beginQueueEdit as (value: QueuedRemoteMessage) => void)(item);
   return {
-    original, other, store, deleted, released, begin,
+    original, other, store, deleted, released, begin, watchers,
     addImage: (id: string) => { attachmentsRef.current = [...attachmentsRef.current, image(id)]; },
+    removeImage: (id: string) => (callback('removeRemoteFileAttachment') as (value: string) => void)(id),
+    push: (pendingQueue: QueuedRemoteMessage[]) => {
+      store.pendingQueue = pendingQueue;
+      for (const watch of [...watchers]) watch(store);
+    },
     cancel: () => (bindings.cancelQueueEdit as () => void)(),
     leavePage: () => { callback('leaveComposer')(); callback('leaveQueueEdit')()(); },
     save: (updateContent: (item: QueuedRemoteMessage) => Promise<{ pendingQueue: QueuedRemoteMessage[] }>) => callback('send', {
@@ -121,9 +142,12 @@ function editPage() {
       canConfigureSessionModel: false, readSessionRowNow: () => session, commandNeedsRemoteSession: () => false,
       outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
       setComposerVoiceHoldArmed: noop, Keyboard: { dismiss: noop }, dismissPromptRecommendation: noop,
-      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop,
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop, cancelRouteFocusJump: noop,
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
-      invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {}, applyProjectionIfCurrent: noop,
+      invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {},
+      applyProjectionIfCurrent: (reply: { pendingQueue: QueuedRemoteMessage[] }, version: number) => {
+        if (version === queueVersion) queue = reply.pendingQueue;
+      },
       attachments: attachmentsRef.current, formatRemoteError: String,
     })() as Promise<unknown>,
   };
@@ -179,4 +203,148 @@ it('removes a new upload when the message left before the computer applied the e
     return { pendingQueue: [edit.other] };
   });
   expect(edit.deleted).toEqual(['new-upload']);
+});
+
+describe('taking an original image off a queued message', () => {
+  const change = (edit: ReturnType<typeof editPage>, how: 'removed' | 'replaced') => {
+    edit.begin(edit.original);
+    edit.removeImage('original');
+    if (how === 'replaced') edit.addImage('annotated');
+    expect(edit.deleted).toEqual([]);
+  };
+
+  it.each(['removed', 'replaced'] as const)('deletes it only after the computer confirms the save (%s)', async (how) => {
+    const edit = editPage();
+    change(edit, how);
+    await edit.save(async (item) => {
+      expect(edit.deleted).toEqual([]);
+      edit.push([item, edit.other]);
+      return { pendingQueue: [item, edit.other] };
+    });
+    expect(edit.deleted).toEqual(['original']);
+  });
+
+  it.each((['cancel', 'switch', 'leave'] as const).flatMap(exit => (
+    (['removed', 'replaced'] as const).map(how => [exit, how] as const)
+  )))('keeps it when the edit is abandoned (%s, %s)', (exit, how) => {
+    const edit = editPage();
+    change(edit, how);
+    if (exit === 'cancel') edit.cancel();
+    else if (exit === 'switch') edit.begin(edit.other);
+    else edit.leavePage();
+    expect(edit.deleted).not.toContain('original');
+    expect(edit.deleted.includes('annotated')).toBe(how === 'replaced');
+  });
+
+  it('keeps it when the save fails, and deletes it once a later save is confirmed', async () => {
+    const edit = editPage();
+    change(edit, 'removed');
+    await edit.save(async () => { throw new Error('connection lost'); }).catch(() => undefined);
+    expect(edit.deleted).toEqual([]);
+    await edit.save(async item => ({ pendingQueue: [item, edit.other] }));
+    expect(edit.deleted).toEqual(['original']);
+  });
+
+  it.each(['unchanged', 'gone', 'merged'] as const)('keeps it when the computer did not apply the edit (%s)', async (state) => {
+    const edit = editPage();
+    change(edit, 'removed');
+    await edit.save(async (item) => {
+      const pendingQueue = state === 'unchanged' ? [edit.original, edit.other]
+        : state === 'gone' ? [edit.other]
+          : [item, { ...edit.other, files: [...(edit.other.files ?? []), ...(edit.original.files ?? [])] }];
+      edit.store.pendingQueue = pendingQueue;
+      return { pendingQueue };
+    });
+    expect(edit.deleted).not.toContain('original');
+  });
+
+  it.each(['the same message', 'another message'] as const)('keeps it when a newer update shows %s using it again', async (where) => {
+    const edit = editPage();
+    change(edit, 'removed');
+    await edit.save(async (item) => {
+      edit.push([item, edit.other]);
+      edit.push(where === 'the same message' ? [edit.original, edit.other]
+        : [item, { ...edit.other, files: edit.original.files }]);
+      return { pendingQueue: [item, edit.other] };
+    });
+    expect(edit.deleted).toEqual([]);
+  });
+
+  it('still deletes a new upload as soon as it is taken off', () => {
+    const edit = editPage();
+    edit.begin(edit.original);
+    edit.addImage('new-upload');
+    edit.removeImage('new-upload');
+    expect(edit.deleted).toEqual(['new-upload']);
+  });
+});
+
+describe('a new image whose save reply was lost', () => {
+  const loseReply = async (edit: ReturnType<typeof editPage>, during: (item: QueuedRemoteMessage) => void) => {
+    edit.begin(edit.original);
+    edit.addImage('new-upload');
+    let sent: QueuedRemoteMessage | undefined;
+    await edit.save(async (item) => {
+      sent = item;
+      during(item);
+      throw new Error('connection lost');
+    }).catch(() => undefined);
+    return sent!;
+  };
+
+  it.each(['cancel', 'switch', 'leave'] as const)('is kept once the computer showed the message using it (%s)', async (exit) => {
+    const edit = editPage();
+    const sent = await loseReply(edit, () => undefined);
+    edit.push([sent, edit.other]);
+    edit.push([edit.other]);
+    if (exit === 'cancel') edit.cancel();
+    else if (exit === 'switch') edit.begin(edit.other);
+    else edit.leavePage();
+    expect(edit.deleted).not.toContain('new-upload');
+    expect(edit.deleted).not.toContain('original');
+    expect(edit.watchers.size).toBe(exit === 'switch' ? 1 : 0);
+  });
+
+  it.each(['cancel', 'switch', 'leave'] as const)('is kept when only the merged message was seen using it (%s)', async (exit) => {
+    const edit = editPage();
+    const sent = await loseReply(edit, () => undefined);
+    edit.push([{ ...edit.other, files: [...(edit.other.files ?? []), ...(sent.files ?? [])] }]);
+    if (exit === 'cancel') edit.cancel();
+    else if (exit === 'switch') edit.begin(edit.other);
+    else edit.leavePage();
+    expect(edit.deleted).not.toContain('new-upload');
+  });
+
+  it('ignores unreadable attachment lists in queue updates', async () => {
+    const edit = editPage();
+    const sent = await loseReply(edit, () => undefined);
+    for (const files of [[null], {}] as unknown[]) {
+      expect(() => edit.push([{ ...sent, files } as QueuedRemoteMessage, edit.other])).not.toThrow();
+    }
+    edit.push([sent, edit.other]);
+    edit.push([edit.other]);
+    edit.cancel();
+    expect(edit.deleted).toEqual([]);
+  });
+
+  it('is kept when the edit was left before the save settled', async () => {
+    const edit = editPage();
+    await loseReply(edit, (item) => {
+      edit.leavePage();
+      edit.push([item, edit.other]);
+      edit.push([edit.other]);
+    });
+    await vi.waitFor(() => expect(edit.released).toContain('new-upload'));
+    expect(edit.deleted).toEqual(['draft']);
+    expect(edit.watchers.size).toBe(0);
+  });
+
+  it('is still deleted when the computer never used it', async () => {
+    const edit = editPage();
+    await loseReply(edit, () => undefined);
+    edit.push([edit.original, edit.other]);
+    edit.push([edit.other]);
+    edit.cancel();
+    expect(edit.deleted).toEqual(['new-upload']);
+  });
 });

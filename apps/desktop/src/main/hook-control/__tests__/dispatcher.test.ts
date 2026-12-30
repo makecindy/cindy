@@ -7470,7 +7470,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
     return { d, fr, c, abortSession };
   }
 
-  it.each(['outcome', 'throw'] as const)(
+  it.each(['outcome', 'throw', 'persisted'] as const)(
     '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
     async (via) => {
       vi.useFakeTimers();
@@ -7492,6 +7492,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
                 code: 'SESSION_RUNNING',
               });
             }
+            if (via === 'persisted') return { ...sessionBusyBeforeDispatchOutcome(0), busyRetryInputId: 'input-1' };
             return sessionBusyBeforeDispatchOutcome(0);
           }
           return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
@@ -7515,6 +7516,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
         await vi.advanceTimersByTimeAsync(2_000);
         await tick(30);
         expect(calls).toHaveLength(2);
+        expect(calls[1].busyRetryInputId).toBe(via === 'persisted' ? 'input-1' : undefined);
         expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
         const ends = c.ofType('turn.end').map((m) => m.payload);
         expect(ends).toHaveLength(1);

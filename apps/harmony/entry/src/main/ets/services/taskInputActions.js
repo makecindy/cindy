@@ -1,7 +1,8 @@
-import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
+import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
   reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange, dbToMakerAgentKind } from './protocol.generated';
+import { messageMedia } from './media';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
@@ -16,7 +17,10 @@ export function buildTaskError(projection) {
   const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
   const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
-  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
+  const waitingForComputer = projection.networkRecoveryWait?.reason === 'remote-device';
+  const until = projection.usageLimitWait?.resumeAt;
+  const resumeAt = Number.isFinite(until) && until > 0 && Number.isFinite(new Date(until).getTime()) ? until : 0;
+  return { rawError, ...(resumeAt ? { resumeAt } : {}), ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}), retryable, hasRetryText };
 }
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
@@ -155,45 +159,93 @@ export class TaskInputActions {
       const row = this.queued(id), saved = body(row);
       const doc = composerDocumentFromSerializedMessage(saved.text ?? row.text,saved);
       if (before.persistedContent !== row.persistedContent) throw unavailable();
-      this.queueEdit = {id,source:row.persistedContent,doc,release};
+      this.queueEdit = {id,source:row.persistedContent,doc,release,files:[...list(row.files)]};
       return composerDocumentProjectedText(doc);
     } catch (e) { await release().catch(() => {}); throw e; }
     finally { this.editStarting = false; }
+  }
+  queueFiles() {
+    return (this.queueEdit?.files || []).map((file,i) => ({id:String(i),title:file.name || file.originalName || file.id}));
+  }
+  changeQueueFile(index) {
+    const edit = this.queueEdit;
+    if (!edit || this.queueSaving || edit.transfer || !edit.files[index]) throw unavailable();
+    this.guard();
+    edit.files.splice(index, 1);
+    edit.changed = true;
+    return this.queueFiles();
+  }
+  async addQueueFiles(kind) {
+    const edit = this.queueEdit, ws = this.ws;
+    if (!edit || this.queueSaving || edit.transfer || edit.files.length >= 20) throw unavailable();
+    const transfer = { cancelled:false, tickets:new Map() };
+    const check = () => {
+      this.guard();
+      if (transfer.cancelled || edit !== this.queueEdit || this.queued(edit.id).persistedContent !== edit.source) throw unavailable();
+    };
+    edit.transfer = transfer;
+    try {
+      check();
+      const limit = 20-edit.files.length;
+      const uris = await ws.native.pickFile(ws.context, kind === 'image', limit, false);
+      check();
+      const files = [...edit.files];
+      for (const uri of list(uris).slice(0,limit)) {
+        const file = await ws.native.uploadFile(ws.context,uri,() => { check(); return ws.token(); },transfer,files);
+        check();
+        if (file && !files.some(f => f.id === file.id)) files.push(file);
+      }
+      if (files.length !== edit.files.length) { edit.changed = true; edit.files = files; }
+      return this.queueFiles();
+    } finally { edit.transfer = undefined; transfer.tickets.clear(); }
   }
   async endQueueEdit() {
     this.editSerial = (this.editSerial || 0)+1;
     if (this.queueSaving) await this.queueSaving.catch(() => {});
     const edit = this.queueEdit;
-    if (edit) { this.queueEdit = undefined; await edit.release(); }
+    if (edit) {
+      this.queueEdit = undefined;
+      if (edit.transfer) { edit.transfer.cancelled = true; edit.transfer.abort?.(); }
+      await edit.release();
+    }
   }
   async saveQueue(id,text) {
     if (this.queueSaving) throw unavailable();
     const edit = this.queueEdit, row = this.queued(id);
-    if (!edit || edit.id !== id || edit.source !== row.persistedContent || (!text.trim() && !row.files?.length)) throw unavailable();
+    if (!edit || edit.transfer || edit.id !== id || edit.source !== row.persistedContent || (!text.trim() && !edit.files.length)) throw unavailable();
     const save = async () => {
-      if (composerDocumentProjectedText(edit.doc) !== text) {
+      if (edit.changed || composerDocumentProjectedText(edit.doc) !== text) {
         const {text:content,...meta} = serializeComposerDocument(reconcileComposerProjectedText(edit.doc,text));
         const saved = {...body(row),...meta,text:content};
         const chatMessage = {...row.chatMessage,...meta,content};
+        if (edit.changed) {
+          const media = messageMedia(edit.files.map(file =>
+            file.category === 'image' && file.url ? { ...file, path: file.url } : file
+          ));
+          Object.assign(saved,media);
+          Object.assign(chatMessage,media);
+        }
         let agentText = content;
         if (parseGhostCommandWord(content)) {
           const plugins = await this.call('ghosts:composer-list',this.row.workingDir ? [this.row.workingDir] : []);
           agentText = expandGhostCommand(content,list(plugins));
         }
         if (this.queued(id).persistedContent !== edit.source) throw unavailable();
-        const updated = {...row,agentReferences:meta.agentReferences,text:agentText,chatMessage,persistedContent:JSON.stringify(saved)};
+        const updated = {...row,...(edit.changed ? { files:edit.files } : {}),agentReferences:meta.agentReferences,text:agentText,chatMessage,persistedContent:JSON.stringify(saved)};
         const prepared = await this.prepareReferences(updated,false);
         if (this.queued(id).persistedContent !== edit.source) throw unavailable();
         let result;
         try { result = await this.call('maker:input:update-content',[this.task,id,prepared]); }
         catch (error) {
-          if (!['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(error.code) || content !== agentText || !content ||
+          if (edit.changed || !['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(error.code) || content !== agentText || !content ||
               meta.quotesEncoded || meta.agentReferences?.length || meta.pastedTextRanges?.length || meta.slashCommandRanges?.length) throw error;
           const args = [this.task,id,content];
           if (prepared.sessionRefs?.length) args.push(prepared.sessionRefs,prepared.trustedSessionReferenceContexts);
           result = await this.call('maker:input:update-text',args);
         }
-        if (!result?.pendingQueue?.some(r => r.clientId === id && body(r).text === content)) throw unavailable();
+        const receipt = result?.pendingQueue?.find(r => r.clientId === id);
+        if (!receipt || body(receipt).text !== content || (edit.changed &&
+            (list(receipt.files).length !== edit.files.length || edit.files.some((f,i) => f.id !== receipt.files[i].id)))) throw unavailable();
       }
       await this.refreshQueue();
     };
@@ -203,11 +255,17 @@ export class TaskInputActions {
   }
   async moveQueue(id,action) {
     this.queueAllowed(id,action);
-    const row = this.queued(id), order = this.ws.queuedItems.map(r => r.clientId);
+    const row = this.queued(id);
     if (action === 'up' || action === 'down') {
-      const target = order.indexOf(id)+(action === 'up' ? -1 : 1);
-      if (target<0 || target>=order.length) throw unavailable();
-      await this.call('maker:input:move',[this.task,id,target]);
+      const queue = this.ws.queuedItems;
+      const target = queueMoveTargetIndex(queue.indexOf(row),queue.length,action);
+      if (target === null) throw unavailable();
+      const anchor = queueMoveAnchor(queue,id,target);
+      try {
+        await this.call('maker:input:move',[this.task,id,target,...(anchor ? [anchor] : [])]);
+      } catch (error) {
+        if (!error.queueMoveAnchorStale) throw error;
+      }
     } else if (action === 'remove') await this.call('maker:input:remove',[this.task,id]);
     else if (action === 'steer') {
       if (!this.ws.state.running) throw unavailable();

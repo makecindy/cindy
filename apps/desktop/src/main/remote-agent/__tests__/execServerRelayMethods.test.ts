@@ -8,14 +8,17 @@ import { pathToFileURL } from 'node:url';
 import type { RemoteAgentPushFrame } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const spawned = vi.hoisted(() => ({ lines: [] as string[] }));
+interface Child extends EventEmitter { stdin: PassThrough; stdout: PassThrough; kill: () => void }
+
+const spawned = vi.hoisted(() => ({ lines: [] as string[], children: [] as Child[], killed: 0 }));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: () => {
     const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => undefined,
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { spawned.killed += 1; },
     });
+    spawned.children.push(child);
     child.stdin.on('data', (chunk: Buffer) => {
       spawned.lines.push(...chunk.toString().split('\n').filter(Boolean));
     });
@@ -29,11 +32,12 @@ import { ExecutorGate, type ExecutorGateMode } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
 
 const UNSUPPORTED = { code: -32601, message: 'This request is not supported on the executing computer.' };
+const DOCS = 'https://docs.example/mcp';
 let root: string;
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-methods-')));
-  spawned.lines = [];
+  Object.assign(spawned, { lines: [], children: [], killed: 0 });
 });
 
 afterEach(() => {
@@ -47,7 +51,7 @@ function setup(mode: ExecutorGateMode) {
   const frames: RemoteAgentPushFrame[] = [];
   const warn = vi.fn();
   const relay = new ExecServerRelay({
-    codexPath: 'codex', cwd: root, workspace,
+    codexPath: 'codex', cwd: root, workspace, httpServers: [{ name: 'docs', url: DOCS }],
     authorize: (action) => executor.check(action),
     confirm: (...args) => executor.confirm(...args),
     push: async (batch) => { frames.push(...batch); },
@@ -115,7 +119,7 @@ describe.each(['normal', 'plan', 'readonly'] as const)('exec-server relay reques
   });
 
   it.each([
-    'http/request', 'fs/unlisted', 'process/unlisted', 'unlisted', '', 'constructor', 'FS/readFile', 'initialized', 'process/output',
+    'http/request/bodyDelta', 'fs/unlisted', 'process/unlisted', 'unlisted', '', 'constructor', 'FS/readFile', 'initialized', 'process/output',
   ])('answers %j with an error and keeps the connection', async (method) => {
     const { send, sentMethods, frames, replies, confirm, close } = setup(mode);
     try {
@@ -129,17 +133,83 @@ describe.each(['normal', 'plan', 'readonly'] as const)('exec-server relay reques
   });
 });
 
+describe('exec-server relay connections that end during a request', () => {
+  const request = (url: string) => ({ id: 1, method: 'http/request', params: { method: 'POST', url, headers: [], bodyBase64: 'e30=', requestId: 'http-1' } });
+  const answerConfigRead = () => {
+    const { id } = JSON.parse(spawned.lines.at(-1)!) as { id: string };
+    const stack = (toml: string) => ({ layers: [{ source: 'user', baseDir: 'file:///home', toml }], cloudInsertionIndex: 0 });
+    const result = {
+      userHomeDir: null, codexHomeDir: 'file:///home/codex', hostname: null,
+      config: stack(`[mcp_servers.docs]\nurl="${DOCS}"`), requirements: stack(''),
+    };
+    spawned.children[0].stdout.emit('data', `${JSON.stringify({ id, result })}\n`);
+  };
+
+  it.each([
+    ['a configured server', DOCS, 'close'], ['another server', 'https://other.example/mcp', 'close'], ['a configured server', DOCS, 'reset'],
+  ] as const)('sends nothing more for %s (%s, %s)', async (_label, url, end) => {
+    const { relay, send, frames, close } = setup('normal');
+    try {
+      const errors: unknown[] = [];
+      spawned.children[0].stdin.on('error', (error) => { errors.push(error); });
+      send(request(url));
+      expect(spawned.lines).toHaveLength(1);
+      answerConfigRead();
+      if (end === 'close') relay.handle({ t: 'ws', connId: 'c1', kind: 'close' });
+      else relay.reset();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(errors).toEqual([]);
+      expect(spawned.lines).toHaveLength(1);
+      expect(frames).toEqual([]);
+      expect(relay.stats().rejected).toBe(0);
+    } finally { await close(); }
+  });
+
+  it('forwards the request while the connection is open', async () => {
+    const { send, sentMethods, close } = setup('normal');
+    try {
+      send(request(DOCS));
+      answerConfigRead();
+      await vi.waitFor(() => expect(sentMethods()).toEqual(['environmentConfig/read', 'http/request']));
+    } finally { await close(); }
+  });
+
+  it('ends the connection when the program no longer accepts input', async () => {
+    const { frames, warn, close } = setup('normal');
+    try {
+      const [child] = spawned.children;
+      expect(() => child.stdin.emit('error', Object.assign(new Error('fixture-detail'), { code: 'EPIPE' }))).not.toThrow();
+      expect(warn.mock.calls).toEqual([[expect.any(String), { connId: 'c1', code: 'EPIPE' }]]);
+      expect(spawned.killed).toBe(1);
+      child.emit('close', null, 'SIGTERM');
+      await vi.waitFor(() => expect(frames).toEqual([{ connId: 'c1', kind: 'close' }]));
+    } finally { await close(); }
+  });
+
+  it('does not warn or kill again when input errors after the connection ended', async () => {
+    const { relay, warn, close } = setup('normal');
+    try {
+      const [child] = spawned.children;
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'close' });
+      expect(spawned.killed).toBe(1);
+      expect(() => child.stdin.emit('error', Object.assign(new Error('fixture-detail'), { code: 'EPIPE' }))).not.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+      expect(spawned.killed).toBe(1);
+    } finally { await close(); }
+  });
+});
+
 describe('exec-server relay unsupported request log', () => {
   it('records each method name once, without parameters or unprintable names', async () => {
     const { relay, send, replies, warn, close } = setup('normal');
     try {
       const long = 'x'.repeat(200);
-      for (const [id, method] of ['http/request', 'http/request', 'two\nlines', long].entries()) {
+      for (const [id, method] of ['http/unlisted', 'http/unlisted', 'two\nlines', long].entries()) {
         send({ id, method, params: { detail: 'fixture-detail' } });
       }
       await vi.waitFor(() => expect(replies()).toHaveLength(4));
       expect(warn.mock.calls).toEqual([
-        ['remote agent: exec-server request method not supported', { method: 'http/request' }],
+        ['remote agent: exec-server request method not supported', { method: 'http/unlisted' }],
         ['remote agent: exec-server request method not supported', { method: 'invalid' }],
       ]);
       expect(relay.stats()).toMatchObject({ requests: 4, rejected: 4 });

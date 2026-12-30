@@ -68,8 +68,9 @@ export function FailedScheduleNotice({
   const subscriptionMessage = localizeScheduleSubscriptionError(run, t, locale);
   const messageKey = scheduleFailureMessageKey(run);
   const noticeKey = messageKey === 'precheck' && run.preRunBlocked ? 'preRunBlocked' : messageKey;
-  const message = subscriptionMessage ?? t(`session.failedScheduleNotice.${noticeKey}`,
-    scheduleFailureMessageParams(run, locale));
+  const message = subscriptionMessage ?? (noticeKey === 'modelAccessDenied'
+    ? t('session.tail.modelAccessDenied')
+    : t(`session.failedScheduleNotice.${noticeKey}`, scheduleFailureMessageParams(run, locale)));
   const scheduleId = run.scheduleId;
   const openAction = onOpenAutomation && scheduleId ? (
     <ErrorNoticeAction primary label={t('session.recovery.reviewAutomation')}

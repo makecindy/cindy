@@ -78,4 +78,31 @@ describe('parsePiPermissionPayload', () => {
   ])('rejects %s', (raw) => {
     expect(parsePiPermissionPayload(raw)).toBeNull();
   });
+
+  const parse = (payload: Record<string, unknown>) => parsePiPermissionPayload(JSON.stringify({ input: {}, ...payload }));
+
+  it.each(['read', 'grep', 'find', 'ls', 'bash', 'powershell'])('requires credential evidence for %s', (toolName) => {
+    expect(parse({ toolName })?.resolvedCredentialPaths).toBeNull();
+    expect(parse({ toolName, resolvedCredentialPaths: [] })?.resolvedCredentialPaths).toEqual([]);
+    expect(parse({ toolName, resolvedCredentialPaths: ['/a', '/b'] })?.resolvedCredentialPaths).toEqual(['/a', '/b']);
+  });
+
+  it.each(['write', 'edit'])('requires target evidence for %s', (toolName) => {
+    expect(parse({ toolName })).toMatchObject({ resolvedWritePath: null, resolvedWritableRoots: null });
+    expect(parse({ toolName, resolvedWritePath: '/w/a', resolvedWritableRoots: ['/w'] }))
+      .toMatchObject({ resolvedWritePath: '/w/a', resolvedWritableRoots: ['/w'] });
+    expect(parse({ toolName, resolvedWritePath: '' })?.resolvedWritePath).toBeNull();
+  });
+
+  it.each([null, '/a', {}, [''], [1], Array(65).fill('/a')])('treats malformed path evidence as unverifiable (%j)', (paths) => {
+    expect(parse({ toolName: 'read', resolvedCredentialPaths: paths })?.resolvedCredentialPaths).toBeNull();
+    expect(parse({ toolName: 'write', resolvedWritableRoots: paths })?.resolvedWritableRoots).toBeNull();
+  });
+
+  it('leaves evidence unset for tools that do not need it', () => {
+    const payload = parse({ toolName: 'mcp__x__y' });
+    expect(payload?.resolvedCredentialPaths).toBeUndefined();
+    expect(payload?.resolvedWritePath).toBeUndefined();
+    expect(payload?.resolvedWritableRoots).toBeUndefined();
+  });
 });

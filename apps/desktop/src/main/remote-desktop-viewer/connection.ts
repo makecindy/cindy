@@ -666,7 +666,7 @@ export class RemoteViewerConnection {
           },
           check,
           {
-            read: () => this.deps.clipboard!.read(current),
+            read: () => this.deps.clipboard!.read(current, true),
             write: async (json) => {
               await this.deps.clipboard!.write(json, undefined, current);
             },

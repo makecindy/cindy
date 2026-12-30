@@ -16,6 +16,12 @@ import {
 
 import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
 
+export const IM_OUTBOUND_CAPABILITY = {
+  title: 'IM Messaging',
+  description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+  source: 'builtin',
+} as const;
+
 export const IM_OUTBOUND_CHANNELS = [
   'telegram',
   'feishu',

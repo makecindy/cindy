@@ -33,16 +33,16 @@ describe('new task remote Agent wiring', () => {
 describe('session Agent switch UI wiring', () => {
   it('protects both model pickers until their optimistic settings writes settle', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
-    const routeControls = source.slice(source.indexOf('const runControlAction = useCallback'),
-      source.indexOf('const writeSessionAgentSwitchIntent = useCallback'));
+    const routeControls = source.slice(source.indexOf('const runControlAction = '),
+      source.indexOf('const writeSessionAgentSwitchIntent = '));
     expect(routeControls).toMatch(/if \(opts\?\.protectModelSelection\) \{\s*releaseModelWrite = sessionPendingWrites\.track\(sessionId, Object\.keys\(optimisticPatch\)\);/);
     expect(routeControls).toMatch(/finally \{\s*if \(releaseModelWrite\?\.\(\)\) \{/);
     for (const [picker, next] of [
       ['selectComposerModelRow', 'selectUnifiedComposerModel'],
       ['selectUnifiedComposerModel', 'selectComposerPluginEngine'],
     ]) {
-      const start = source.indexOf(`const ${picker} = useCallback`);
-      const end = source.indexOf(`const ${next} = useCallback`, start);
+      const start = source.indexOf(`const ${picker} = `);
+      const end = source.indexOf(`const ${next} = `, start);
       expect(source.slice(start, end)).toContain("}, { recover: 'refetch', protectModelSelection: true });");
     }
   });
@@ -60,7 +60,7 @@ describe('session Agent switch UI wiring', () => {
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
     expect(source).toContain('if (!canConfigureSessionModel) setModelSheetOpen(false);');
     for (const [start, end] of [
-      ['const setComposerModel', 'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {'],
+      ['const setComposerModel', 'const selectComposerModelRow = (row: ProviderModelRow) => {'],
       ['const changeComposerSelectedEffort', 'const changeComposerSelectedFastMode'],
       ['const changeComposerSelectedFastMode', 'const toggleComposerModelPicker'],
       ['const toggleComposerModelPicker', 'const refreshAccountUsage = useCallback(async () => {'],
@@ -83,14 +83,15 @@ describe('session Agent switch UI wiring', () => {
     expect(source).toContain('maker.getSessionAgentSwitchIntent(sessionId)');
     expect(source).toContain('maker.switchSessionAgent(');
     expect(source).toContain('remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result))');
-    expect(source).toContain('agentSwitch={sessionAgentSwitchSupported ? {');
+    expect(source).toMatch(/const modelSheetAgentSwitch = useMemo\(\s*\(\) => \(sessionAgentSwitchSupported\s*\? \{/);
+    expect(source).toContain('agentSwitch={modelSheetAgentSwitch}');
     expect(source).toContain('targetAgentKind: modelSheetAgentKind');
     expect(source).toContain('...(agentSwitchIntent ? { agentSwitchIntent: null } : {})');
   });
 
   it('lists other computers in the model sheet and stages explicit moves while keeping the host capability gates', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
-    const writerStart = source.indexOf('const writeSessionAgentSwitchIntent = useCallback');
+    const writerStart = source.indexOf('const writeSessionAgentSwitchIntent = ');
     const writerEnd = source.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', writerStart);
     expect(writerStart).toBeGreaterThan(-1);
     expect(writerEnd).toBeGreaterThan(writerStart);
@@ -139,8 +140,8 @@ describe('session Agent switch UI wiring', () => {
     }
     expect(source).toContain("&& !isSharedTaskPeer(deviceId)");
     expect(source).toContain("Object.prototype.hasOwnProperty.call(currentSession, 'agentDeviceId')");
-    expect(source).toContain(
-      'catalogs: modelSheetRemoteCatalogs,\n                    selectedDeviceId: nextAgentDeviceId,',
+    expect(source).toMatch(
+      /catalogs: modelSheetRemoteCatalogs,\s+selectedDeviceId: nextAgentDeviceId,/,
     );
     expect(source).toContain('providerGroup: remoteProviderGroup,');
     expect(source).toContain(
@@ -190,10 +191,13 @@ describe('session Agent switch UI wiring', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     expect(source).toContain('agentKind={modelSheetAgentKind}');
     expect(source).toContain('capabilities={modelSheetCapabilities}');
-    expect(source).toContain('flatOptions={orcaRemoteAgentDeviceId ? [] : modelSheetRuntimeOptions.modelOptions}');
-    expect(source).toContain('providers={orcaRemoteAgentDeviceId ? [] : composerDeviceProviders.providers}');
+    expect(source).toContain('const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];');
+    expect(source).toContain('const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];');
+    expect(source).toContain('flatOptions={orcaRemoteAgentDeviceId ? EMPTY_MODEL_OPTIONS : modelSheetRuntimeOptions.modelOptions}');
+    expect(source).toContain('providers={orcaRemoteAgentDeviceId ? EMPTY_PROVIDER_VIEWS : composerDeviceProviders.providers}');
     expect(source).toContain('providersUnsupported={orcaRemoteAgentDeviceId ? false : composerDeviceProviders.unsupported}');
-    expect(source).toContain('...(agentLocationMovable || orcaRemoteAgentDeviceId');
+    expect(source).toMatch(/const modelSheetRemote = useMemo\(\s*\(\) => \(agentLocationMovable \|\| orcaRemoteAgentDeviceId\s*\? \{/);
+    expect(source).toContain('remote: modelSheetRemote,');
     expect(source).toContain('remoteAgentCatalogs.filter((catalog) => catalog.deviceId === orcaRemoteAgentDeviceId)');
     expect(source).toContain('selectedProviderId={modelSheetSelection.providerId}');
     expect(source).toContain('agentKind={agentSwitchIntent.targetAgentKind}');
@@ -209,9 +213,9 @@ describe('session Agent switch UI wiring', () => {
       source.indexOf('const selectComposerFlatModel'),
       source.indexOf('const browseComposerModelAgent'),
     );
-    const helperStart = source.indexOf('const setComposerModel = useCallback');
+    const helperStart = source.indexOf('const setComposerModel = ');
     const helperEnd = source.indexOf(
-      'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {',
+      'const selectComposerModelRow = (row: ProviderModelRow) => {',
       helperStart,
     );
     expect(helperStart).toBeGreaterThan(-1);
@@ -222,7 +226,7 @@ describe('session Agent switch UI wiring', () => {
     );
     const helper = source.slice(helperStart, helperEnd);
     const controlAction = source.slice(
-      source.indexOf('const runControlAction = useCallback'),
+      source.indexOf('const runControlAction = '),
       source.indexOf('const writeSessionAgentSwitchIntent'),
     );
 
@@ -290,6 +294,19 @@ describe('session Agent switch UI wiring', () => {
     expect(helper).not.toContain('setError(');
     expect(controlAction).toContain('applied === false && rollbackPatch && deviceId');
     expect(controlAction).toContain('setError(formatRemoteError(err));');
+  });
+
+  it('passes presence snapshots to the session model sheet regardless of pending switch location', () => {
+    const source = readSource('app/sessions/[sessionId].tsx');
+    const marker = "getPresenceSnapshots: currentSession?.sdkSessionId && sessionAgentKind === 'claude-code'";
+    const start = source.indexOf(marker);
+    expect(start).toBeGreaterThan(-1);
+    const endMarker = '? getPresenceSnapshots : undefined';
+    const end = source.indexOf(endMarker, start);
+    expect(end).toBeGreaterThan(start);
+    const expression = source.slice(start, end + endMarker.length);
+    expect(expression).not.toContain('currentAgentDeviceId === nextAgentDeviceId');
+    expect(expression).toContain('!isScopedPeer(deviceId)');
   });
 });
 

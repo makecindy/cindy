@@ -1,13 +1,37 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { VISIBILITY_AUDIENCE_MAX_ITEMS as emailLimit } from '@cindy/plugin-protocol';
+import { VISIBILITY_AUDIENCE_MAX_EMAILS as emailLimit } from '@cindy/plugin-protocol';
 import type { AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { pastedTable, previewEmails, readEmailFile } from './audienceEmailImport';
 
 const copy = 'settings.ghosts.audience.picker';
+
+const pageSize = 100;
+
+export function AudienceEmailRows({ emails, children }: {
+  emails: readonly string[];
+  children: (email: string) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [page, setPage] = useState(1);
+  const pages = Math.ceil(emails.length / pageSize);
+  const current = Math.min(page, pages);
+  return <>
+    {pages > 1 && <li className="flex w-full items-center justify-center gap-2 py-1 text-12 tabular-nums">
+      <Button size="sm" variant="secondary" tone="quiet" disabled={current === 1} onClick={() => setPage(current - 1)}>
+        {t('settings.ghosts.audience.previousPage')}
+      </Button>
+      <span>{current} / {pages}</span>
+      <Button size="sm" variant="secondary" tone="quiet" disabled={current === pages} onClick={() => setPage(current + 1)}>
+        {t('settings.ghosts.audience.nextPage')}
+      </Button>
+    </li>}
+    {emails.slice((current - 1) * pageSize, current * pageSize).map(children)}
+  </>;
+}
 
 export function AudienceEmailImport({ draft, onCancel, onAdd }: {
   draft: AudienceDraft;
@@ -19,7 +43,7 @@ export function AudienceEmailImport({ draft, onCancel, onAdd }: {
   const [text, setText] = useState('');
   const [reading, setReading] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { added, invalid, duplicates, total } = previewEmails(text, draft);
+  const { added, invalid, duplicates, total } = useMemo(() => previewEmails(text, draft), [text, draft]);
   const disabled = reading || failed || !added.length || total > emailLimit;
 
   async function loadFile(file: File) {
@@ -83,7 +107,7 @@ export function AudienceEmailImport({ draft, onCancel, onAdd }: {
           {t(`${copy}.invalidEmails`, { count: invalid.length })} {invalid.join(', ')}
         </p>}
         {total <= emailLimit && added.length > 0 && <ul className="break-words text-13 text-[var(--text-primary)]">
-          {added.map(email => <li key={email}>{email}</li>)}
+          <AudienceEmailRows emails={added}>{email => <li key={email}>{email}</li>}</AudienceEmailRows>
         </ul>}
       </div>
       <div className="mt-4 flex shrink-0 justify-end gap-2">

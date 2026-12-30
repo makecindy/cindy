@@ -327,11 +327,19 @@ function pruneInPlace(state: PersistedDraftFile, nowMs: number): {
   return { dirty, evictedAttachments };
 }
 
+function cloneAttachment(att: ComposerDraftAttachment): ComposerDraftAttachment {
+  return {
+    ...att,
+    ...(att.annotationStrokes ? { annotationStrokes: structuredClone(att.annotationStrokes) } : {}),
+    ...(att.annotationImageSize ? { annotationImageSize: { ...att.annotationImageSize } } : {}),
+  };
+}
+
 function cloneRecord({ textCursor: _textCursor, ...record }: PersistedDraft): ComposerDraftRecord {
   return {
     ...record,
     ...(record.richDoc ? { richDoc: structuredClone(record.richDoc) } : {}),
-    attachments: record.attachments.map((att) => ({ ...att })),
+    attachments: record.attachments.map(cloneAttachment),
   };
 }
 
@@ -917,6 +925,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       if (!mediaUrl && !stagedPath) {
         throwIpcError('INTERNAL', 'Failed to materialize draft attachment');
       }
+      const annotationFields =
+        input.category === 'image' && input.annotationStrokes?.length
+          ? {
+              annotationStrokes: structuredClone(input.annotationStrokes),
+              ...(input.annotationImageSize ? { annotationImageSize: { ...input.annotationImageSize } } : {}),
+            }
+          : {};
       return {
         id: input.id,
         name: materialized.name ?? input.name,
@@ -929,6 +944,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         ...(materialized.originalName ?? input.originalName
           ? { originalName: materialized.originalName ?? input.originalName }
           : {}),
+        ...annotationFields,
         addedAt: input.addedAt ?? timestamp,
         ...(sourceDeviceId ? { sourceDeviceId } : {}),
       };
@@ -949,6 +965,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     if (!mediaUrl && !stagedPath) {
       throwIpcError('INVALID_PARAMS', 'Draft attachment requires valid mediaUrl, stagedPath, or remoteRef');
     }
+    const annotationFields =
+      input.category === 'image' && input.annotationStrokes?.length
+        ? {
+            annotationStrokes: structuredClone(input.annotationStrokes),
+            ...(input.annotationImageSize ? { annotationImageSize: { ...input.annotationImageSize } } : {}),
+          }
+        : {};
     return {
       id: input.id,
       name: input.name,
@@ -961,6 +984,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       ...(input.originalName ? { originalName: input.originalName } : {}),
       ...(input.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
       ...(input.stagedPathShared ? { stagedPathShared: true as const } : {}),
+      ...annotationFields,
       addedAt: input.addedAt ?? timestamp,
       ...(sourceDeviceId ? { sourceDeviceId } : {}),
     };
@@ -1208,7 +1232,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           sessionKey,
           text: parsed.text,
           ...(nextRichDoc ? { richDoc: nextRichDoc, richDocText: nextRichDocText } : {}),
-          attachments: attachments.map((att) => ({ ...att })),
+          attachments: attachments.map(cloneAttachment),
           revision,
           updatedAt: Math.max(currentNow, opUpdatedAt),
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
@@ -1287,8 +1311,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           existingIndex >= 0 ? [existingAttachments[existingIndex]] : [];
         const nextAttachments =
           existingIndex >= 0
-            ? existingAttachments.map((item, idx) => (idx === existingIndex ? attachment : { ...item }))
-            : [...existingAttachments.map((item) => ({ ...item })), attachment];
+            ? existingAttachments.map((item, idx) => (idx === existingIndex ? cloneAttachment(attachment) : cloneAttachment(item)))
+            : [...existingAttachments.map(cloneAttachment), cloneAttachment(attachment)];
         const revision = state.nextRevision++;
         const nextUpdatedAt = Math.max(currentNow, opUpdatedAt, existing?.updatedAt ?? 0);
         const nextRecord: PersistedDraft = {
@@ -1340,7 +1364,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           applied: true,
           draft: snapshot,
           revision,
-          attachment: { ...attachment },
+          attachment: cloneAttachment(attachment),
         };
       }
 
@@ -1407,7 +1431,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(existing.richDoc
             ? { richDoc: structuredClone(existing.richDoc), richDocText: existing.richDocText }
             : {}),
-          attachments: nextAttachments.map((item) => ({ ...item })),
+          attachments: nextAttachments.map(cloneAttachment),
           revision,
           updatedAt: Math.max(currentNow, opUpdatedAt),
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),

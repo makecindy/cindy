@@ -241,7 +241,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...result, errorCode };
     }),
     archiveWorker: params => fromLead(params.callerLeadSessionId, async check => {
-      const result = await team.archiveWorker({ ...params, beforeArchive: async () => { check(); } });
+      const result = await team.archiveWorker({ ...params, assertCurrent: check, beforeArchive: async () => { check(); } });
       if (result.ok) return { ...result, workerId: params.workerId, resolvedWorkerId: result.workerId };
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),

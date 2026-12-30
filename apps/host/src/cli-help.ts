@@ -67,7 +67,10 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     name: 'stop',
     group: 'run',
     summary: 'Stop the running Host',
-    usage: [['stop', 'Ask the running Host to stop']],
+    usage: [['stop', 'Ask the running Host to stop'],
+      ['stop --for=upgrade|uninstall [--check | --if-idle]', 'Windows: stop safely before the installed files are replaced or removed']],
+    options: [['--check', 'Only report whether the Host is running and busy'],
+      ['--if-idle', 'Do not stop while a task is running']],
   },
   {
     name: 'login',
@@ -201,7 +204,7 @@ export function resolveHelpRequest(argv: readonly string[]): { topic: string | n
   const [first, ...rest] = argv;
   if (first === undefined) return null;
   if (HELP_FLAGS.has(first)) return { topic: null };
-  if (first === 'help') return { topic: rest[0] ?? null };
+  if (first === 'help') return { topic: HELP_FLAGS.has(rest[0]) ? first : rest[0] ?? null };
   if (rest.some(arg => HELP_FLAGS.has(arg))) return { topic: first };
   return null;
 }

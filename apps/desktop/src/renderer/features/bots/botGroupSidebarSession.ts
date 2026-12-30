@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  groupPluginSummary,
   stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
@@ -45,6 +46,7 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
+  consumedFocusNonce?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -77,6 +79,9 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       : {}),
     ...(typeof obj.focusNonce === 'number' && Number.isFinite(obj.focusNonce)
       ? { focusNonce: obj.focusNonce }
+      : {}),
+    ...(typeof obj.consumedFocusNonce === 'number' && obj.consumedFocusNonce === obj.focusNonce
+      ? { consumedFocusNonce: obj.consumedFocusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
   };
@@ -192,12 +197,6 @@ function cleanTopicTitleText(text: string | undefined): string {
     .trim()
     .replace(LEADING_MARKDOWN_BLOCK_RE, '')
     .trim();
-}
-
-export function formatTopicTabTitle(text: string | undefined): string | undefined {
-  const line = cleanTopicTitleText(text);
-  if (!line) return undefined;
-  return clipText(line, TITLE_LIMIT);
 }
 
 function translatedOrEmpty(t: TFunction | undefined, key: string, params?: Record<string, unknown>): string {
@@ -347,6 +346,7 @@ export function formatGroupThreadTabTitle({
 
   if (!body) return undefined;
 
+  body = groupPluginSummary(body, translatedOrEmpty(t, 'settings.tabs.ghosts') || 'Plugin');
   const author = resolveGroupThreadAuthorName(root, summary, members, t);
   if (!author) return clipText(body, TITLE_LIMIT);
 

@@ -67,11 +67,17 @@ const fields = {
   },
   'maker:chat-server:readers': {
     'result|0': { ok: 'required', readers: 'required' } satisfies Success<'readers'>,
-    'result|0.readers': { messageId: 'required', eligibleCount: 'required', readCount: 'required', listed: 'required', readers: 'required' },
+    'result|0.readers': { messageId: 'required', eligibleCount: 'required', readCount: 'required', listed: 'required', readers: 'required', relevant: 'optional' },
     'result|0.readers.readers[]': { actorId: 'required', name: 'required', readAt: 'required', formerMember: 'required' },
+    'result|0.readers.relevant': { readers: 'required', unread: 'required', truncated: 'optional' },
+    'result|0.readers.relevant.readers[]': { actorId: 'required', name: 'required', readAt: 'required', formerMember: 'required' },
+    'result|0.readers.relevant.unread[]': { actorId: 'required', name: 'required', readAt: 'required', formerMember: 'required' },
     'result|1': failure,
   },
   'maker:chat-server:reply': {
+    'result|0': { ok: 'required', messageId: 'required' } satisfies Success<'reply'>, 'result|1': failure,
+  },
+  'maker:chat-server:reply:v2': {
     'result|0': { ok: 'required', messageId: 'required' } satisfies Success<'reply'>, 'result|1': failure,
   },
   'maker:chat-server:shareToMain': {

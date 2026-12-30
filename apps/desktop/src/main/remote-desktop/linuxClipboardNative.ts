@@ -48,12 +48,24 @@ export function stopLinuxClipboardWriter(): void {
   writer = null;
   stopGnomeClipboard();
 }
+export async function releaseLinuxClipboard(): Promise<boolean> {
+  const owner = writer;
+  if (!owner || isX11Clipboard()) return false;
+  await new Promise<void>((resolve) => {
+    owner.once('exit', () => resolve());
+    owner.kill();
+  });
+  return true;
+}
+interface WriteLockOptions extends LockOptions {
+  includeSelection?: boolean;
+}
 export async function writeLinuxClipboard(
   content: RemoteClipboardContent,
   current: () => boolean,
-  { checkLock = true }: LockOptions = {},
+  { checkLock = true, includeSelection = false }: WriteLockOptions = {},
 ): Promise<void> {
-  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock });
+  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock, includeSelection });
   if (gnomeClipboardReady()) return writeGnomeClipboard(content, current);
   const executable = await resolveLinuxClipboardBinary();
   await assertUnlocked(checkLock);

@@ -104,3 +104,19 @@ it('omits a source or status it cannot name from what the host sent', async () =
   );
   expect(described()).toEqual([['Same', null, 'Same'], ['Same', null, 'Same'], ['Same', archived, `Same${archived}`]]);
 });
+
+it('distinguishes unconfirmed folders from missing and legacy folders while filtering', async () => {
+  await show(
+    candidate('a', 'claude', 'Slow', { directoryUnconfirmed: true }),
+    candidate('b', 'codex', 'Gone', { missingDir: true }),
+    candidate('c', 'pi', 'Legacy', { group: 'g2' }),
+  );
+  expect(container.textContent).toContain('devices.sessionImport.folderMissing');
+  expect(container.textContent).not.toContain('devices.sessionImport.folderUnconfirmed');
+  await type('Slow');
+  expect(container.textContent).toContain('devices.sessionImport.folderUnconfirmed');
+  expect(container.textContent).not.toContain('devices.sessionImport.folderMissing');
+  expect(rows()[0]?.disabled).toBe(false);
+  await type('Legacy');
+  expect(container.textContent).not.toContain('devices.sessionImport.folderUnconfirmed');
+});

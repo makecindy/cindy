@@ -152,6 +152,10 @@
     "computerSettings": "Buka detail Plugin ini di “Plugin” pada Cindy di komputer untuk menyelesaikan penyiapan.",
     "computerSettingsTitle": "Selesaikan penyiapan di komputer",
     "runtimeIssue": "Plugin berhenti tak terduga saat dijalankan terakhir kali. Coba buka lagi atau pakai di tugas.",
+    "accountReconnect": {
+      "here": "Buka Plugin ini di Cindy pada {{device}} untuk menghubungkannya lagi, atau coba lagi nanti.",
+      "source": "Akun ini disediakan oleh Plugin lain. Hubungkan lagi melalui Plugin tersebut di Cindy pada {{device}}, atau coba lagi nanti."
+    },
     "runtimeFused": "Plugin berhenti setelah beberapa kali gagal. Nonaktifkan lalu aktifkan lagi, kemudian coba lagi.",
     "status": {
       "offline": "Komputer tidak terhubung. Sambungkan untuk memakai Plugin ini.",
@@ -191,6 +195,8 @@
   "mailAttaching": "Menambahkan lampiran…",
   "mailAttachFailed": "Lampiran gagal ditambahkan. Periksa koneksi lalu coba lagi.",
   "mailAttachTooLarge": "Setiap lampiran email tidak boleh lebih dari 16 MB.",
+  "mailBodyTooLong": "Isi pesan melebihi batas panjang. Persingkat sebelum mengirim.",
+  "mailBodyInvalidCharacter": "Isi pesan mengandung karakter kontrol yang tidak didukung. Hapus sebelum mengirim.",
   "mailRemoveAttachment": "Hapus {{name}}",
   "management": {
     "checkResult": "Hasil pemeriksaan",
@@ -369,6 +375,7 @@
       "resultUnknown": "Hasil belum terkonfirmasi",
       "writeFailed": "Tindakan pengaturan gagal",
       "readFailed": "Gagal memuat pengaturan",
+      "accountReconnect": "Akun mungkin perlu dihubungkan ulang",
       "managementFailed": "Operasi gagal",
       "confirmation": "Konfirmasi izin Plugin"
     },

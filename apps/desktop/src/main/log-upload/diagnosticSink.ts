@@ -8,6 +8,7 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 
 const ERROR_CODES = {
@@ -81,8 +82,72 @@ function channelDenialCause(channel: string, message?: string): string {
   }
 }
 
+const PEER_UNREACHABLE_CAUSE = 'PEER_UNREACHABLE';
+
+function notConnectedCause(message?: string): string {
+  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '').replace(/ \(request not sent\)$/, '')) {
+    case 'peer is listed online but could not be reached yet': return PEER_UNREACHABLE_CAUSE;
+    case 'not connected to relay':
+    case 'no active connection':
+    case 'relay connection lost': return 'LOCAL_LINK_DOWN';
+    default: return 'OTHER';
+  }
+}
+
+const PEER_REF = /^(.{1,48}) for peer \S{1,64}$/;
+
+function backpressureCause(message?: string): string {
+  const text = message?.replace(/^\[DEVICE_LINK_BUSY\] /, '') ?? '';
+  if (/^request expired before socket write within \d{1,9}ms$/.test(text)) return 'EXPIRED_BEFORE_WRITE';
+  switch (PEER_REF.exec(text)?.[1] ?? text) {
+    case 'local remote invoke queue is full': return 'LOCAL_QUEUE_FULL';
+    case 'remote invoke expired before dispatch': return 'LOCAL_QUEUE_EXPIRED';
+    case 'remote invoke expired across system suspend': return 'SYSTEM_SUSPEND';
+    case 'background refresh paused while checking relay connectivity': return 'RELAY_PROBE_PAUSE';
+    case 'reliable transport buffer is full': return 'PEER_SEND_BUFFER_FULL';
+    case 'websocket send buffer is full':
+    case 'relay frame burst budget is full': return 'SOCKET_SEND_BUFFER_FULL';
+    case 'Agent-Net session send backlog is full': return 'SESSION_SEND_BUFFER_FULL';
+    case 'invoke expired before session dispatch': return 'SESSION_QUEUE_EXPIRED';
+    case 'remote invoke execution queue is full': return 'REMOTE_EXECUTION_QUEUE_FULL';
+    default: return 'OTHER';
+  }
+}
+
+const DIAL_FAILURE_REASONS = new Set([
+  'NATIVE_CONNECT_TIMEOUT', 'NATIVE_CONNECTION_CLOSED', 'NATIVE_TRANSPORT_CLOSED',
+  'NATIVE_PEER_ADDRESS_LIMIT', 'INVALID_NATIVE_PEER', 'PEER_ADDRESS_MISMATCH', 'UNAUTHORIZED_PEER', 'RELAY_REPLACED',
+  'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT',
+  'INVALID_ADDRESS', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
+  'NATIVE_ENGINE_FAILURE', 'INVALID_NATIVE_COMMAND', 'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED',
+  'HANDSHAKE_TIMEOUT', 'CONNECTION_CLOSED', 'DIAL_FAILED',
+]);
+const DIAL_RELAY_STATES = { down: 'relay-down', udp: 'relay-udp', websocket: 'relay-websocket' } as const;
+const DIAL_ATTEMPT_FLOORS = [100, 20, 5, 1] as const;
+
+function dialFailurePhase(dial: AgentNetDialEvidence | null | undefined): string {
+  if (!dial) return 'unknown';
+  if (dial.reason === null) return 'NO_RECENT_DIAL_FAILURE';
+  return DIAL_FAILURE_REASONS.has(dial.reason) ? dial.reason : 'OTHER';
+}
+
+function dialMeta(dial: AgentNetDialEvidence | null | undefined): Record<string, string | number> {
+  const relay = dial?.relay;
+  const linked = dial?.otherPeerLinked;
+  const attempt = dial?.attempt;
+  const floor = typeof attempt === 'number' ? DIAL_ATTEMPT_FLOORS.find((value) => attempt >= value) : undefined;
+  return {
+    phase: dialFailurePhase(dial),
+    disposition: relay && Object.hasOwn(DIAL_RELAY_STATES, relay) ? DIAL_RELAY_STATES[relay] : 'unknown',
+    connection: linked === true ? 'other-peer-linked' : linked === false ? 'no-other-peer-linked' : 'unknown',
+    ...(floor === undefined ? {} : { attempt: floor }),
+  };
+}
+
 function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
+  if (code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED') return notConnectedCause(rawError);
   if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
+  if (code === 'BACKPRESSURE') return backpressureCause(rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
@@ -117,6 +182,7 @@ export function recordSyncDiagnostic(input: {
   code: string;
   rawError?: string;
   peerId?: string;
+  dial?: AgentNetDialEvidence | null;
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
@@ -134,6 +200,7 @@ export function recordSyncDiagnostic(input: {
     meta: {
       service: 'device-link', action: input.operation, channel: input.channel, source: 'main',
       ...(input.kind ? { kind: input.kind } : {}), ...(reason ? { reason } : {}), ...(cause ? { code: cause } : {}),
+      ...(cause === PEER_UNREACHABLE_CAUSE ? dialMeta(input.dial) : {}),
     },
   });
 }
