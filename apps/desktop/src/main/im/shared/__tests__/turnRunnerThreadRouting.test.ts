@@ -121,6 +121,7 @@ import { getMaker } from '../../../maker-host';
 import { readXdGatewayApiKey } from '../apiKey';
 import { persistUserMessage } from '../../messagePersistence';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readImRuntimePorts } from '../runtimePorts';
 
 bindImRuntimeFixture({
   maker: getMaker,
@@ -2642,5 +2643,115 @@ describe('mirroring desktop local turns to a personal WeChat peer', () => {
     })));
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['wechat', 'DELIVERY_UNKNOWN', 0, 0],
+    ['wechat', 'SEND_REJECTED', 0, 2],
+    ['slack', 'DELIVERY_UNKNOWN', 2, 2],
+  ] as const)(
+    'coordinates %s retired-input rejection warnings past the 5s deadline (%s)',
+    async (channel, code, atDeadline, afterRejection) => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      runtime.claimQueuedInput = () => () => true;
+      const makerListeners = new Set<(event: unknown) => void>();
+      const maker = getMaker() as unknown as { on: ReturnType<typeof vi.fn> };
+      maker.on.mockImplementation((listener: (event: unknown) => void) => {
+        makerListeners.add(listener);
+        return () => { makerListeners.delete(listener); };
+      });
+      const testRunner = createTurnRunner({
+        ...fakeAdapter,
+        channel,
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+      }, fakeRepo, fakeCards);
+      try {
+        mocks.slackIm.sendText.mockImplementation(
+          () => new Promise<never>((_resolve, reject) => {
+            setTimeout(() => reject(Object.assign(new Error('send failed'), { code })), 15_000);
+          }),
+        );
+        const sessionId = sessionIdFor('T1', 'wx-peer');
+        await testRunner.runAgentTurn({
+          botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-active',
+          text: 'active', attachments: [],
+        });
+        await testRunner.runAgentTurn({
+          botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-queued-1',
+          text: 'queued-1', attachments: [],
+        });
+        await testRunner.runAgentTurn({
+          botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-queued-2',
+          text: 'queued-2', attachments: [],
+        });
+        mocks.slackIm.sendText.mockClear();
+        mocks.logger.warn.mockClear();
+        const session = harnesses.get(sessionId)!.session;
+        for (const listener of makerListeners) {
+          listener({ type: 'session:closed', sessionId, session, reason: 'requested' });
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        const warnings = () => mocks.logger.warn.mock.calls.filter(
+          ([message]) => String(message).includes('IM queued input rejection delivery failed'),
+        );
+        expect(mocks.slackIm.sendText).toHaveBeenCalledTimes(2);
+        expect(warnings()).toHaveLength(atDeadline);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(warnings()).toHaveLength(afterRejection);
+      } finally {
+        delete runtime.claimQueuedInput;
+        await testRunner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('still warns and skips WeChat sendText when onEarlyReject times out before sendText starts', async () => {
+    vi.useFakeTimers();
+    const runtime = readImRuntimePorts();
+    runtime.claimQueuedInput = () => () => true;
+    const makerListeners = new Set<(event: unknown) => void>();
+    const maker = getMaker() as unknown as { on: ReturnType<typeof vi.fn> };
+    maker.on.mockImplementation((listener: (event: unknown) => void) => {
+      makerListeners.add(listener);
+      return () => { makerListeners.delete(listener); };
+    });
+    const testRunner = createTurnRunner({
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+    }, fakeRepo, fakeCards);
+    let releaseEarlyReject!: (consumed: boolean) => void;
+    try {
+      const sessionId = sessionIdFor('T1', 'wx-peer');
+      await testRunner.runAgentTurn({
+        botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-active',
+        text: 'active', attachments: [],
+      });
+      await testRunner.runAgentTurn({
+        botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-queued-early',
+        text: 'queued-early', attachments: [],
+        onEarlyReject: () => new Promise<boolean>((resolve) => { releaseEarlyReject = resolve; }),
+      });
+      mocks.slackIm.sendText.mockClear();
+      mocks.logger.warn.mockClear();
+      const session = harnesses.get(sessionId)!.session;
+      for (const listener of makerListeners) {
+        listener({ type: 'session:closed', sessionId, session, reason: 'requested' });
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      const warnings = mocks.logger.warn.mock.calls.filter(
+        ([message]) => String(message).includes('IM queued input rejection delivery failed'),
+      );
+      expect(warnings).toHaveLength(1);
+      releaseEarlyReject(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.slackIm.sendText).not.toHaveBeenCalled();
+    } finally {
+      delete runtime.claimQueuedInput;
+      await testRunner.disposeAllSessions();
+      vi.useRealTimers();
+    }
   });
 });

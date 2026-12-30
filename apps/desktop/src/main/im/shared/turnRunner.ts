@@ -6822,21 +6822,32 @@ export function createTurnRunner(
     turn.terminalKind = 'error';
     turn.terminalErrorCode = 'SESSION_CLOSED';
     settleTurnTerminal(turn);
+    let sendingText = false;
+    let warned = false;
+    const warnOnce = () => {
+      if (warned) return;
+      warned = true;
+      log.warn('IM queued input rejection delivery failed, timed out or was cancelled');
+    };
     const finish = (failed = false) => {
       if (!pendingQueueNotices.delete(cancel)) return;
       clearTimeout(timer);
-      if (failed) log.warn('IM queued input rejection delivery failed, timed out or was cancelled');
+      if (failed) warnOnce();
     };
-    const cancel = () => finish(true);
+    const cancel = () => finish(!(channel === 'wechat' && sendingText));
     const timer = setTimeout(cancel, 5_000);
     pendingQueueNotices.add(cancel);
     const notify = async () => {
       if (!await item.onEarlyReject?.('SESSION_CLOSED', text) && pendingQueueNotices.has(cancel)) {
+        sendingText = true;
         await im.sendText(turn.userId, text, { threadTs: turn.scopeKey, replyToMessageId: turn.userMessageId ?? undefined });
       }
     };
     const done = completeTurnCallbackAfterAck(turn);
-    void notify().then(() => finish(), error => finish(!receiptAlreadyLogged(error)));
+    void notify().then(() => finish(), error => {
+      finish(false);
+      if (!receiptAlreadyLogged(error)) warnOnce();
+    });
     return done;
   }
 
