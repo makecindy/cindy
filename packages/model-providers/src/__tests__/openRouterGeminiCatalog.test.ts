@@ -151,19 +151,42 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
     }
   });
 
-  it('retains image capability when an incomplete OpenRouter response cannot confirm withdrawal', () => {
-    const id = 'google/gemini-nano-banana-3';
-    const saved = [{ id, name: id, defaultEnabled: false, discoveredMetadata: {
-      mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['text', 'image'] },
-    } }];
-    const incoming = parseModelsListResponse({ data: [{ id, architecture: {
+  it.each(['claude-code', 'codex', 'pi'] as const)('preserves bundled image output after a first partial refresh in %s', agent => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'openrouter')!;
+    const ids = ['google/gemini-nano-banana-3', 'google/gemini-3.1-flash-lite-image',
+      'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
+    const incoming = parseModelsListResponse({ data: ids.map(id => ({ id, architecture: {
       input_modalities: ['text', 'image'], output_modalities: ['text'],
-    } }] }, baseUrl + '/models', undefined, false)!;
-    expect(incoming[0].openRouterTextOnly).toBeUndefined();
-    const merged = mergeDiscoveredRuntimeModels(saved, incoming, false, true);
-    expect(merged[0]).toMatchObject({ defaultEnabled: false, discoveredMetadata: {
-      mode: 'image_generation', modalities: { output: ['text', 'image'] },
-    } });
+    } })) }, baseUrl + '/models', undefined, false)!;
+    expect(incoming.every(model => model.openRouterTextOnly === undefined)).toBe(true);
+    for (const hadImageDiscovery of [false, true]) {
+      const saved = ids.map(id => ({ id, name: id, defaultEnabled: true,
+        ...(hadImageDiscovery ? { discoveredMetadata: { mode: 'image_generation',
+          modalities: { input: ['text', 'image'], output: ['text', 'image'] } } } : {}),
+      }));
+      const models = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels(saved, incoming, false, true)));
+      const project = (entries = models, live = false) => buildUserProvider({ id: 'partial-router', name: 'OpenRouter', runtimes: {
+        [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, models: entries },
+      } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry,
+        ...(live ? { getDiscoveredModelMetadata: () => ({ modalities: {
+          input: ['text', 'image'], output: ['text'],
+        } }) } : {}),
+      });
+      for (const live of [false, true]) {
+        const provider = project(models, live);
+        for (const model of provider.models[agent]!) {
+          expect(model).toMatchObject({ mode: 'image_generation', supportsChatOutput: true, defaultEnabled: true });
+          expect(model.modalities?.output).toContain('image');
+          expect(isAgentSelectableModel(model, { userProvider: true })).toBe(true);
+          expect(provider.imageModels?.some(candidate => candidate.id === model.id)).toBe(true);
+        }
+      }
+      const withdrawn = project(models.map((model: { id: string }) => ({ ...model, discoveredMetadata: {
+        mode: 'chat', modalities: { input: ['text', 'image'], output: ['text'] },
+      } })));
+      expect(withdrawn.models[agent]!.every(model => model.mode === 'chat')).toBe(true);
+      expect(withdrawn.imageModels ?? []).toHaveLength(0);
+    }
   });
 
   it('keeps Gemini batch-only endpoints out of interactive discovery', () => {

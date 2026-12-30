@@ -506,7 +506,6 @@ export function mergeDiscoveredModelMetadata(
 ): ModelMetadata {
   const merged = mergeModelMetadata(previous, incoming);
   if (source.openRouterTextOnly && incoming.mode === undefined) {
-    // Persist the withdrawal so static image defaults cannot restore it on reload.
     merged.mode = 'chat';
   } else if (previous?.mode === 'image_generation' && incoming.mode === undefined &&
       source.openRouterCatalog && previous.modalities?.output.includes('image') &&

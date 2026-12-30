@@ -246,9 +246,17 @@ function toCatalogModel(
   generationDefaults?: ModelMetadata,
   liveMetadata?: ModelMetadata,
   interfaceDefaults?: ModelMetadata,
+  upstream?: string,
 ): CatalogModel {
-  const discoveredMetadata = liveMetadata
+  const mergedDiscovery = liveMetadata
     ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
+  const imageOutputFallback = isOpenRouterChatImageModel(upstream, providerDefaults)
+    ? providerDefaults?.modalities?.output : undefined;
+  const discoveredMetadata = imageOutputFallback &&
+    (mergedDiscovery?.mode === undefined || mergedDiscovery.mode === 'image_generation') &&
+    mergedDiscovery?.modalities?.output.length === 1 && mergedDiscovery.modalities.output[0] === 'text'
+    ? { ...mergedDiscovery, modalities: { ...mergedDiscovery.modalities, output: [...imageOutputFallback] } }
+    : mergedDiscovery;
   const efforts: Effort[] =
     m.reasoning === true
       ? [...(m.reasoningEfforts ?? [])]
@@ -789,6 +797,7 @@ export function buildUserProvider(
         generationDefaults,
         liveMetadata,
         interfaceDefaults,
+        m.route?.baseUrl ?? resolvedBaseUrl,
       );
       const currentDeclaration = resolveDeclaration(registry);
       const declaration = currentDeclaration !== undefined ? currentDeclaration
