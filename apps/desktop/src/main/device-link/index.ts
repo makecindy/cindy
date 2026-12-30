@@ -70,6 +70,8 @@ import {
   parseProviderSharePeer,
   probeSharedTaskHost,
   PROVIDER_SHARE_RELAY_CAPABILITY,
+  DEVICE_SHARE_RELAY_CAPABILITY,
+  isDeviceSharePeer,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
   SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
@@ -213,6 +215,7 @@ import {
   setDispatchPresenceOfflineCheck,
   invalidateRemoteTerminalAuthorization,
   setWolRemoteHandler,
+  setDeviceShareDispatchHost,
 } from './dispatch.desktop';
 import {
   buildWolRelayDirectoryScope,
@@ -338,6 +341,9 @@ import { installAgentNetMediaRouting } from './agentNetMedia.js';
 import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, takePendingAgentNetProviderShareDiscovery, wakeAgentNetSharing } from './agentNetSharing.js';
 import { authorizeAgentNetPoolGuest } from './agentNetPoolGuest.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
+import { authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest } from './agentNetSharing.js';
+import { deviceShareHost } from './deviceShareRuntime.js';
+export { deviceShareCommand } from './deviceShareRuntime.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
@@ -1825,6 +1831,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         SHARED_TASK_CAPABILITY,
         SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
         PROVIDER_SHARE_RELAY_CAPABILITY,
+        DEVICE_SHARE_RELAY_CAPABILITY,
         PROVIDER_SHARE_AVAILABILITY_CAPABILITY,
         'provider-share-reshare-availability-v1',
       ],
@@ -2663,9 +2670,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     onAcquire: () => {
       if (!authManager.getAuthState().isAuthenticated) return;
       linkTornDown = false;
+      setDeviceShareDispatchHost({ capture: captureAgentNetDeviceShareGuest, host: deviceShareHost });
       stopSharingPolicy?.();
       stopSharingPolicy = installAgentNetSharingPolicy(async request => {
         if (!arbiter?.isOwner() || linkTornDown) return false;
+        if (request.kind === 'device-share') {
+          if (!deviceShareHost().policy(request.resourceId) || !await authorizeAgentNetDeviceShare(request)) return false;
+          return !!arbiter?.isOwner() && !linkTornDown && !!deviceShareHost().policy(request.resourceId);
+        }
         if (request.kind === 'provider-share' && !isLegacyProviderShareActive()) return false;
         if (request.kind === 'provider-share' && request.resourceId.startsWith('pool-')) {
           await refreshProviderShareHost('agent-net-transport');
@@ -2937,6 +2949,7 @@ function teardownActiveLink(drained = false): void {
   desktopWolService.resetRuntimeState();
   sshAccessTarget?.deactivate();
   sshAccessController?.deactivate();
+  setDeviceShareDispatchHost(null);
   stopSharingPolicy?.(); stopSharingPolicy = null;
   pluginDeviceSync.reset();
   pluginSyncAccess.reset();
@@ -3740,7 +3753,7 @@ export async function openRemoteLink(
       protocolVersion: 1,
       appVersion: app.getVersion(),
       capabilities: linkOpenCapabilities(
-        CONTROLLER_CAPABILITIES,
+        isDeviceSharePeer(deviceId) ? [DEVICE_SHARE_RELAY_CAPABILITY] : CONTROLLER_CAPABILITIES,
         hasControlSubscription,
       ),
     };
@@ -3776,6 +3789,10 @@ export async function openRemoteLink(
       undefined,
       { preSend: assertHandshakeAllowed },
     );
+    if (isDeviceSharePeer(deviceId) && !accepted.capabilities?.includes(DEVICE_SHARE_RELAY_CAPABILITY)) {
+      client.closeLink(deviceId, 'revoked', 'outbound');
+      throw new Error('DEVICE_SHARE_UNSUPPORTED');
+    }
     if (recordAcceptance()) {
       broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
       replayActiveSubscriptions('access-restored', deviceId);
@@ -3982,7 +3999,8 @@ async function remoteInvokeLive(
       && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId)
-        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args) || isWebTunnelLinkInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
+        || ((isDeviceSharePeer(deviceId) || needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args) ||
+          isWebTunnelLinkInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
