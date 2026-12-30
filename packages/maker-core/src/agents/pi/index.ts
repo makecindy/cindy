@@ -8328,6 +8328,13 @@ export class PiAgent extends BaseAgent {
                     deps.logger.warn('pi model restoration failed after stopping', {
                       operation: 'set_model', stage: 'before_prompt', code: failureCode,
                     });
+                    if (failureCode !== 'PI_MODEL_RESTORE_REJECTED') {
+                      await proc.close().catch(() => {
+                        deps.logger.warn('pi could not close after unconfirmed model restoration', {
+                          operation: 'set_model', stage: 'close', code: 'PI_MODEL_RESTORE_CLOSE_FAILED',
+                        });
+                      });
+                    }
                     throw new TurnDispatchRejectedError('Pi could not restore the selected model after stopping');
                   }
                   rejectIfCancelled(sendOpts, 'send');

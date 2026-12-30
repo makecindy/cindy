@@ -6327,6 +6327,7 @@ describe("Pi provider-aware model routing", () => {
       captured.requests.length = 0;
       if (restoreFailureCode) {
         const respond = captured.requestHandler;
+        if (scenario === 'restore transport error') captured.closeError = new Error('private close detail');
         captured.requestHandler = async (command) => {
           if (command.type !== 'set_model') return respond(command);
           if (scenario === 'restore timed out') throw new PiRpcRequestTimeoutError('set_model', 1_000);
@@ -6338,14 +6339,27 @@ describe("Pi provider-aware model routing", () => {
             code: 'TURN_DISPATCH_REJECTED', message: 'Pi could not restore the selected model after stopping',
           });
         expect(captured.requests.some(request => request.type === 'prompt')).toBe(false);
-        expect(warn.mock.calls.filter(([, details]) => details?.operation === 'set_model'))
+        expect(warn.mock.calls.filter(([, details]) => details?.stage === 'before_prompt'))
           .toEqual([['pi model restoration failed after stopping', {
             operation: 'set_model', stage: 'before_prompt', code: restoreFailureCode,
           }]]);
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private RPC rejection detail');
-        expect(captured.closes).toBe(0);
+        if (scenario === 'restore transport error') {
+          expect(warn).toHaveBeenCalledWith('pi could not close after unconfirmed model restoration', {
+            operation: 'set_model', stage: 'close', code: 'PI_MODEL_RESTORE_CLOSE_FAILED',
+          });
+          expect(JSON.stringify(warn.mock.calls)).not.toContain('private close detail');
+        }
         captured.requestHandler = respond;
         captured.requests.length = 0;
+        if (scenario !== 'restore rejected') {
+          expect(captured.closes).toBe(1);
+          await expect(handle.send({ type: 'user', content: '/route-command' }))
+            .rejects.toMatchObject({ code: 'TURN_DISPATCH_REJECTED' });
+          expect(captured.requests.some(request => request.type === 'prompt' || request.type === 'set_model')).toBe(false);
+          return;
+        }
+        expect(captured.closes).toBe(0);
       }
 
       await handle.send({ type: 'user', content: 'continue' });
@@ -6359,6 +6373,7 @@ describe("Pi provider-aware model routing", () => {
           { type: 'prompt', message: expect.stringContaining('continue') },
         ]);
     } finally {
+      captured.closeError = undefined;
       await handle.close();
     }
   });
