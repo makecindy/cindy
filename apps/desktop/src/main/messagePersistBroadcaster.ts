@@ -723,6 +723,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return markAssistantTurnBoundary(sessionId, clientId, false);
   }
 
+  function markSilentHandoffCompleted(sessionId: string, clientId: string, completedAt: number): void {
+    enqueueWrite(sessionId, `silent-handoff-completed:${sessionId}:${clientId}`, async () => {
+      await patchMessageAgentMetaWithResult(sessionId, clientId, { silentHandoffCompletedAt: completedAt });
+    });
+  }
+
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const done = data as { cancelled?: unknown; raw?: unknown };
@@ -3676,6 +3682,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markSilentHandoffCompleted,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
     markTurnTriggersSilenced,
