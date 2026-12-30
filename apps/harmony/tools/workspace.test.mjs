@@ -11753,4 +11753,83 @@ test('new task retry uses updated input while keeping session id when host has n
     );
     assert.equal(fx.created.length, 0);
   }
+
+  {
+    let timedOutRequest = null;
+    let getManyCalls = 0;
+    const fx = await createFixture(
+      'retry-timeout-in-flight-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' },
+      {
+        'local-db:sessions:get-many': ([ids], { rows }) => {
+          getManyCalls += 1;
+          return ids.map(id => rows.get(id)).filter(Boolean);
+        },
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            throw Object.assign(new Error('invoke timeout'), { code: 'INVOKE_TIMEOUT' });
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /invoke timeout/);
+    assert.equal(fx.created.length, 0);
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(getManyCalls, 2);
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let timedOutRequest = null;
+    const fx = await createFixture(
+      'retry-ipc-invalid-params-via-request-host',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': async ([payload], { created, rows }) => {
+          if (payload.model === 'gpt-x') {
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] model rejected' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[RESULT_UNKNOWN] answer never arrived' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          return { sessionId: timedOutRequest.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '第一次', ''), error => error.code === 'INVALID_PARAMS');
+    await fx.chooseModel('gpt-y');
+    await assert.rejects(fx.app.create('', '/project-a', '第二次', ''), error => error.code === 'IPC_ERROR');
+    fx.app.newDraft.permission = 'plan';
+    await fx.app.create('', '/project-a', '第三次', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].model, 'gpt-y');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '第二次');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
 });
