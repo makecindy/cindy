@@ -609,7 +609,7 @@ test('relay failure preserves stale registrations, blocks setting write, and ret
   assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, true);
   assert.deepEqual(f.readRegistry(), { shares: {} });
   assert.equal(f.state.legacyApiCalls.length, 1);
-  assert.equal(f.state.legacyApiCalls[0].signal, undefined);
+  assert.ok(f.state.legacyApiCalls[0].signal instanceof AbortSignal);
   assert.equal(f.state.legacyApiCalls[0].skipAutoRefresh, undefined);
   assert.equal(f.state.legacyApiCalls[0].skipSessionInvalidation, undefined);
 
@@ -880,7 +880,53 @@ test('background sweep forwards abort signal to legacy disableShareAvailability 
   f.state.onLegacyApi = null;
   await f.revocation.policy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => 'saved');
   const interactiveCall = f.state.legacyApiCalls.at(-1);
-  assert.equal(interactiveCall?.signal, undefined);
+  assert.ok(interactiveCall?.signal instanceof AbortSignal);
+  assert.equal(interactiveCall.aborted, false);
+  assert.equal(interactiveCall.skipAutoRefresh, undefined);
+  assert.equal(interactiveCall.skipSessionInvalidation, undefined);
+  assert.deepEqual(f.readRegistry(), { shares: {} });
+});
+
+test('interactive availability mutation is fenced by holdGeneration and aborts in-flight revocation on brief profile hold and release', async t => {
+  const f = setupFixture(t, { seedLegacyRegistration: true });
+  let releaseFetch!: () => void;
+  const fetchStarted = new Promise<void>(resolve => {
+    f.state.onRelayFetch = async () => {
+      resolve();
+      await new Promise<void>(r => { releaseFetch = r; });
+      return Response.json({ routes: [] }, { status: 200 });
+    };
+  });
+
+  let workRan = false;
+  const mutationPromise = f.revocation.policy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => {
+    workRan = true;
+    return 'saved';
+  });
+  await fetchStarted;
+
+  f.state.held = true;
+  f.state.holdGeneration += 1;
+  f.revocation.pause();
+  f.seedRegistrations({ [`!agent-net:${SHARE_ID}`]: PROVIDER_ID, [LEGACY_SHARE_ID]: PROVIDER_ID });
+  f.state.held = false;
+
+  assert.equal(f.state.relayRequests[0].aborted, true);
+  releaseFetch();
+  await assert.rejects(mutationPromise, /HOST_REQUEST_INTERRUPTED/);
+  assert.equal(workRan, false);
+  assert.equal(f.state.legacyApiCalls.length, 0);
+  assert.deepEqual(f.readRegistry(), {
+    shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID, [LEGACY_SHARE_ID]: PROVIDER_ID },
+  });
+
+  f.state.onRelayFetch = null;
+  const saved = await f.revocation.policy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => {
+    workRan = true;
+    return 'saved';
+  });
+  assert.equal(saved, 'saved');
+  assert.equal(workRan, true);
   assert.deepEqual(f.readRegistry(), { shares: {} });
 });
 

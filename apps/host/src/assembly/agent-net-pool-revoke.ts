@@ -83,13 +83,47 @@ export interface HostAvailabilityRevocationPorts {
 }
 
 export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocationPorts) {
-  const sweepScope = new AsyncLocalStorage<{ readonly holdGeneration: number; readonly signal: AbortSignal }>();
+  const revocationScope = new AsyncLocalStorage<{
+    readonly holdGeneration: number;
+    readonly signal: AbortSignal;
+    readonly background: boolean;
+  }>();
+  const activeControllers = new Set<AbortController>();
+
+  function abortActiveControllers(): void {
+    for (const controller of activeControllers) {
+      try { controller.abort(); } catch { }
+    }
+    activeControllers.clear();
+  }
+
+  function runFenced<T>(background: boolean, work: () => Promise<T>, externalSignal?: AbortSignal): Promise<T> {
+    if (revocationScope.getStore()) return work();
+    const execute = async () => {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      if (externalSignal?.aborted) controller.abort();
+      else externalSignal?.addEventListener('abort', abort, { once: true });
+      activeControllers.add(controller);
+      try {
+        return await revocationScope.run(
+          { holdGeneration: ports.holdGeneration?.() ?? 0, signal: controller.signal, background },
+          work,
+        );
+      } finally {
+        externalSignal?.removeEventListener('abort', abort);
+        activeControllers.delete(controller);
+      }
+    };
+    return ports.runScoped ? ports.runScoped(execute) : execute();
+  }
+
   const assertWritable = () => {
     ports.assertWritable();
-    const activeSweep = sweepScope.getStore();
-    if (!activeSweep) return;
-    if (activeSweep.signal.aborted) throw new Error('HOST_REQUEST_INTERRUPTED');
-    if (ports.holdGeneration && ports.holdGeneration() !== activeSweep.holdGeneration) {
+    const active = revocationScope.getStore();
+    if (!active) return;
+    if (active.signal.aborted) throw new Error('HOST_REQUEST_INTERRUPTED');
+    if (ports.holdGeneration && ports.holdGeneration() !== active.holdGeneration) {
       throw new Error('HOST_REQUEST_INTERRUPTED');
     }
   };
@@ -117,14 +151,15 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
       if (!/^[a-f0-9]{64}$/.test(nonce)) throw new Error('Invalid sharing challenge');
       const baseUrl = ports.authApiBaseUrl();
       if (!baseUrl) throw new Error('Auth endpoint is unavailable');
-      const activeSweep = sweepScope.getStore();
+      const active = revocationScope.getStore();
       const result = await ports.serverApi<{ card: string; expiresAt: string }>('/api/me/identity-card', {
         baseUrl,
         method: 'POST',
         body: { audience: 'cindy-agent-net-sharing', purpose: 'network-session', nonce },
         beforeDispatch: check,
         authAdmission: () => { check(); return true; },
-        ...(activeSweep ? { signal: activeSweep.signal, skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
+        ...(active?.signal ? { signal: active.signal } : {}),
+        ...(active?.background ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
         timeoutMs: 12_000,
         cache: 'no-store',
         logLabel: '/api/me/identity-card',
@@ -137,35 +172,40 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
       return result;
     },
     fetch(input, init, beforeDispatch) {
-      const sweepSignal = sweepScope.getStore()?.signal;
-      const signal = sweepSignal
-        ? (init.signal ? AbortSignal.any([init.signal, sweepSignal]) : sweepSignal)
+      const scopeSignal = revocationScope.getStore()?.signal;
+      const signal = scopeSignal
+        ? (init.signal ? AbortSignal.any([init.signal, scopeSignal]) : scopeSignal)
         : init.signal;
       return ports.outboundFetch(input, signal ? { ...init, signal } : init, beforeDispatch);
     },
   });
 
-  const policy = createAvailabilityPolicy(async shareId => {
+  const disableAgentNetPool = (shareId: string) => runFenced(false, () => revoker.disableAgentNetPool(shareId));
+
+  const rawPolicy = createAvailabilityPolicy(async shareId => {
     assertWritable();
-    const activeSweep = sweepScope.getStore();
+    const active = revocationScope.getStore();
     await ports.disableShareAvailability(
       shareId,
-      activeSweep ? { signal: activeSweep.signal, background: true } : undefined,
+      active ? { signal: active.signal, ...(active.background ? { background: true } : {}) } : undefined,
     );
     assertWritable();
   }, {
     assertWritable,
-    disableAgentNetPool: revoker.disableAgentNetPool,
+    disableAgentNetPool,
   });
 
+  const policy: typeof rawPolicy = {
+    ...rawPolicy,
+    withAvailabilityPolicyMutation(providerId, work) {
+      return runFenced(false, () => rawPolicy.withAvailabilityPolicyMutation(providerId, work));
+    },
+  };
+
   const sweep = createHostAvailabilityRevocationSweep({
-    hasRegistrations: () => policy.hasAvailabilityRegistrations(),
+    hasRegistrations: () => rawPolicy.hasAvailabilityRegistrations(),
     revokeAll(signal) {
-      const run = () => sweepScope.run(
-        { holdGeneration: ports.holdGeneration?.() ?? 0, signal },
-        () => policy.withAvailabilityPolicyMutation(undefined, async () => {}),
-      );
-      return ports.runScoped ? ports.runScoped(run) : run();
+      return runFenced(true, () => rawPolicy.withAvailabilityPolicyMutation(undefined, async () => {}), signal);
     },
     canRun: ports.canRun,
     captureOwner: ports.captureOwner,
@@ -193,17 +233,23 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
     sweep.trigger();
   }
 
+  function pause(): void {
+    abortActiveControllers();
+    sweep.pause();
+  }
+
   function stop(): void {
     detachDeviceLink();
+    abortActiveControllers();
     sweep.stop();
   }
 
   return {
     policy,
-    disableAgentNetPool: revoker.disableAgentNetPool,
+    disableAgentNetPool,
     attachDeviceLink,
     trigger: sweep.trigger,
-    pause: sweep.pause,
+    pause,
     stop,
     whenIdle: sweep.whenIdle,
   };
