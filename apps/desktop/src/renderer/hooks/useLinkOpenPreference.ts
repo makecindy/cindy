@@ -43,7 +43,10 @@ export function isLocalOpenUrl(url: string): boolean {
   }
 }
 
-const memoryValue: Record<LinkOpenKind, LinkOpenPreference | null> = {
+const storeKey = Symbol.for('cindy.linkOpenPreference.store');
+const host = typeof window === 'undefined' ? undefined :
+  window as Window & { [storeKey]?: { memoryValue: Record<LinkOpenKind, LinkOpenPreference | null>; listeners: Set<() => void> } };
+const memoryValue: Record<LinkOpenKind, LinkOpenPreference | null> = host?.[storeKey]?.memoryValue ?? {
   web: null,
   local: null,
 };
@@ -93,10 +96,20 @@ export function getLinkOpenPreferenceForUrl(url: string): LinkOpenPreference {
   return getLinkOpenPreference(isLocalOpenUrl(url) ? 'local' : 'web');
 }
 
-const listeners = new Set<() => void>();
+const listeners = host?.[storeKey]?.listeners ?? new Set<() => void>();
 
 function notifyListeners(): void {
   listeners.forEach((fn) => fn());
+}
+
+if (host && !host[storeKey]) {
+  host[storeKey] = { memoryValue, listeners };
+  host.addEventListener('storage', ({ key, newValue, storageArea }) => {
+    if (storageArea && storageArea !== host.localStorage) return;
+    const kinds = (['web', 'local'] as const).filter((kind) => key === null || key === STORAGE_KEYS[kind]);
+    for (const kind of kinds) memoryValue[kind] = parsePreference(newValue) ?? LINK_OPEN_DEFAULTS[kind];
+    if (kinds.length > 0) notifyListeners();
+  });
 }
 
 export function useLinkOpenPreference(kind: LinkOpenKind): {
@@ -126,21 +139,8 @@ export function useLinkOpenPreference(kind: LinkOpenKind): {
   useEffect(() => {
     const sync = () => setState(getLinkOpenPreference(kind));
     listeners.add(sync);
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEYS.web) {
-        memoryValue.web = parsePreference(e.newValue) ?? LINK_OPEN_DEFAULTS.web;
-        notifyListeners();
-        return;
-      }
-      if (e.key === STORAGE_KEYS.local) {
-        memoryValue.local = parsePreference(e.newValue) ?? LINK_OPEN_DEFAULTS.local;
-        notifyListeners();
-      }
-    };
-    window.addEventListener('storage', onStorage);
     return () => {
       listeners.delete(sync);
-      window.removeEventListener('storage', onStorage);
     };
   }, [kind]);
 

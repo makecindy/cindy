@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 import {
@@ -14,6 +14,13 @@ import {
 const LEGACY_KEY = 'chat.linkOpenPreference';
 const WEB_KEY = 'chat.webLinkOpenPreference';
 const LOCAL_KEY = 'chat.localLinkOpenPreference';
+
+function changeFromAnotherWindow(key: string | null, newValue: string | null = null) {
+  if (key === null) localStorage.clear();
+  else if (newValue === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, newValue);
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: localStorage }));
+}
 
 describe('isLocalOpenUrl', () => {
   it.each([
@@ -130,5 +137,103 @@ describe('useLinkOpenPreference', () => {
     expect(getLinkOpenPreferenceForUrl('https://example.com')).toBe('sidebar');
     expect(getLinkOpenPreferenceForUrl('http://localhost:3000')).toBe('external');
     expect(getLinkOpenPreferenceForUrl('file:///tmp/a.html')).toBe('external');
+  });
+
+  it('updates each cached destination independently when no settings row is mounted', () => {
+    localStorage.setItem(WEB_KEY, 'sidebar');
+    localStorage.setItem(LOCAL_KEY, 'external');
+    expect(getLinkOpenPreference('web')).toBe('sidebar');
+    expect(getLinkOpenPreference('local')).toBe('external');
+
+    changeFromAnotherWindow(WEB_KEY);
+    expect(getLinkOpenPreference('web')).toBe('external');
+    expect(getLinkOpenPreference('local')).toBe('external');
+
+    changeFromAnotherWindow(WEB_KEY, 'sidebar');
+    changeFromAnotherWindow(LOCAL_KEY);
+    expect(getLinkOpenPreference('web')).toBe('sidebar');
+    expect(getLinkOpenPreference('local')).toBe('sidebar');
+  });
+
+  it('updates both mounted settings when another window clears local storage', () => {
+    localStorage.setItem(WEB_KEY, 'sidebar');
+    localStorage.setItem(LOCAL_KEY, 'external');
+    const web = renderHook(() => useLinkOpenPreference('web'));
+    const local = renderHook(() => useLinkOpenPreference('local'));
+
+    act(() => changeFromAnotherWindow(null));
+
+    expect(web.result.current.preference).toBe('external');
+    expect(local.result.current.preference).toBe('sidebar');
+    expect(web.result.current.isCustomized).toBe(false);
+    expect(local.result.current.isCustomized).toBe(false);
+  });
+
+  it('ignores session storage updates', () => {
+    localStorage.setItem(WEB_KEY, 'sidebar');
+    const web = renderHook(() => useLinkOpenPreference('web'));
+
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: WEB_KEY, storageArea: sessionStorage })));
+
+    expect(web.result.current.preference).toBe('sidebar');
+  });
+
+  it('shares one storage listener across settings rows and module reloads', async () => {
+    const subscribe = vi.spyOn(window, 'addEventListener');
+    try {
+      const web = renderHook(() => useLinkOpenPreference('web'));
+      const local = renderHook(() => useLinkOpenPreference('local'));
+      web.unmount();
+      local.unmount();
+
+      // reset-modules: Re-evaluate the module while keeping the same renderer window.
+      vi.resetModules();
+      await import('../useLinkOpenPreference');
+      // reset-modules: Re-evaluate again to check that the first reload also reused the listener.
+      vi.resetModules();
+      const reloaded = await import('../useLinkOpenPreference');
+      expect(subscribe.mock.calls.filter(([type]) => type === 'storage')).toEqual([]);
+      localStorage.setItem(WEB_KEY, 'sidebar');
+      expect(reloaded.getLinkOpenPreference('web')).toBe('sidebar');
+      changeFromAnotherWindow(WEB_KEY);
+      expect(reloaded.getLinkOpenPreference('web')).toBe('external');
+    } finally {
+      subscribe.mockRestore();
+    }
+  });
+
+  it.each([
+    ['a removed web override', WEB_KEY],
+    ['cleared local storage', null],
+  ])('keeps old consumers live across re-evaluation after %s', async (_scenario, key) => {
+    localStorage.setItem(WEB_KEY, 'sidebar');
+    const mounted = renderHook(() => useLinkOpenPreference('web'));
+    expect(getLinkOpenPreference('web')).toBe('sidebar');
+    expect(mounted.result.current.preference).toBe('sidebar');
+
+    // reset-modules: Re-evaluate the preference module while the previous consumer stays mounted.
+    vi.resetModules();
+    const reloaded = await import('../useLinkOpenPreference');
+    expect(reloaded.getLinkOpenPreference('web')).toBe('sidebar');
+
+    act(() => changeFromAnotherWindow(key));
+
+    expect(reloaded.getLinkOpenPreference('web')).toBe('external');
+    expect(getLinkOpenPreference('web')).toBe('external');
+    expect(mounted.result.current.preference).toBe('external');
+  });
+
+  it('loads and gets default preferences without window or localStorage', async () => {
+    vi.stubGlobal('window', undefined);
+    vi.stubGlobal('localStorage', undefined);
+    try {
+      // reset-modules: Exercise initial module evaluation without DOM globals.
+      vi.resetModules();
+      const preference = await import('../useLinkOpenPreference');
+      expect(preference.getLinkOpenPreference('web')).toBe('external');
+      expect(preference.getLinkOpenPreference('local')).toBe('sidebar');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
