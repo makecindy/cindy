@@ -1,5 +1,5 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
-import { providerSharePickerState, type DeviceView, type ProviderShareFavoriteSource } from '@cindy/device-link';
+import { providerSharePickerState, type DeviceView, type ProviderMetadataContinuity, type ProviderShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { remoteInvocationModels } from '@cindy/model-providers/remote-models';
 import type { NewSessionRemoteAgentPick } from './newSession';
@@ -16,6 +16,7 @@ export interface RemoteAgentCatalog {
   name: string;
   status: 'loading' | 'ready' | 'error';
   offline?: true;
+  providerContinuity?: ProviderMetadataContinuity;
   favoriteSource?: ProviderShareFavoriteSource;
   shareSource?: { providerId: string; providerLabel: string; offline: boolean };
   providers: ProviderView[];

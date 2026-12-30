@@ -50,9 +50,12 @@ test('binds the private commands to one owner, with the original lease checked a
       region: unavailable, objectUrls: unavailable, put: unavailable, allowClipboard: unavailable } });
     const connect = (id: string) => bind({ id, caller: 1, assertCurrent() {} }, { profile, assertCurrent() {} });
     const first = connect('first');
-    assert.equal(Object.keys(first).length, 20);
+    assert.equal(Object.keys(first).length, 23);
     assert.equal(typeof first['plugin-market:organization-previews'], 'function');
     assert.equal(typeof first['plugin-market:public-share-preview'], 'function');
+    assert.equal(typeof first['plugin-market:reviews:v4'], 'function');
+    assert.equal(typeof first['plugin-market:feedback'], 'function');
+    assert.equal(typeof first['plugin-market:feedback-write'], 'function');
     await writeFile(path.join(profile, 'sources.v1.json.bak'), JSON.stringify({ schemaVersion: 1, sources: [] }));
     assert.deepEqual(await first['plugin-market:list-sources'](), []);
     assert.deepEqual(await readdir(profile), ['sources.v1.json.bak']);
