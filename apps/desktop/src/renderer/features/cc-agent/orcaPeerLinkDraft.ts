@@ -13,6 +13,22 @@ import type { WorkerTeamDevice, WorkerTeamExistingMember } from './workerTeamDra
 
 export type PeerLinkAction = 'connect' | 'disconnect';
 
+export type PeerLinkVisualState = 'saved' | 'pending_add' | 'pending_remove' | 'none';
+
+export type PeerLinkSaveChangeKind =
+  | 'add'
+  | 'disconnect'
+  | 'keep_connected_user_override'
+  | 'keep_disconnected_user_override';
+
+export interface MemberPeerRelationSummary {
+  readonly effectivePeers: readonly string[];
+  readonly savedPeers: readonly string[];
+  readonly pendingAddPeers: readonly string[];
+  readonly pendingRemovePeers: readonly string[];
+  readonly visibleWirePeers: readonly string[];
+}
+
 export interface PeerLinkChange {
   pairKey: string;
   memberASessionId: string;
@@ -359,6 +375,99 @@ export function isPairActiveInDraft(draft: PeerLinkDraftState, a: string, b: str
   return key !== null && draft.activePairs.has(key);
 }
 
+export function getPairVisualState(
+  draft: PeerLinkDraftState,
+  a: string,
+  b: string,
+): PeerLinkVisualState {
+  const key = peerPairKey(a, b);
+  if (!key) return 'none';
+  const baselineActive = draft.baselineByPair[key]?.status === 'active';
+  const draftActive = draft.activePairs.has(key);
+  if (baselineActive && draftActive) return 'saved';
+  if (!baselineActive && draftActive) return 'pending_add';
+  if (baselineActive && !draftActive) return 'pending_remove';
+  return 'none';
+}
+
+export function summarizeMemberPeerRelations(
+  draft: PeerLinkDraftState,
+  sessionId: string,
+  validSessionIds?: ReadonlySet<string>,
+): MemberPeerRelationSummary {
+  const allKeys = new Set<string>([
+    ...Object.keys(draft.baselineByPair),
+    ...draft.activePairs,
+  ]);
+  const effectivePeers: string[] = [];
+  const savedPeers: string[] = [];
+  const pendingAddPeers: string[] = [];
+  const pendingRemovePeers: string[] = [];
+  const visibleWirePeers: string[] = [];
+
+  for (const key of allKeys) {
+    const pair = parsePeerPairKey(key);
+    if (!pair) continue;
+    let peerId: string | null = null;
+    if (pair[0] === sessionId) peerId = pair[1];
+    else if (pair[1] === sessionId) peerId = pair[0];
+    if (!peerId) continue;
+    if (validSessionIds && !validSessionIds.has(peerId)) continue;
+
+    const baselineActive = draft.baselineByPair[key]?.status === 'active';
+    const draftActive = draft.activePairs.has(key);
+    if (baselineActive) {
+      effectivePeers.push(peerId);
+    }
+    if (baselineActive && draftActive) {
+      savedPeers.push(peerId);
+      visibleWirePeers.push(peerId);
+    } else if (!baselineActive && draftActive) {
+      pendingAddPeers.push(peerId);
+      visibleWirePeers.push(peerId);
+    } else if (baselineActive && !draftActive) {
+      pendingRemovePeers.push(peerId);
+      visibleWirePeers.push(peerId);
+    }
+  }
+
+  effectivePeers.sort();
+  savedPeers.sort();
+  pendingAddPeers.sort();
+  pendingRemovePeers.sort();
+  visibleWirePeers.sort();
+
+  return {
+    effectivePeers,
+    savedPeers,
+    pendingAddPeers,
+    pendingRemovePeers,
+    visibleWirePeers,
+  };
+}
+
+export function classifyPeerLinkSaveChangeKind(params: {
+  change: PeerLinkChange;
+  baselineByPair: Readonly<Record<string, OrcaBoardLinkView>>;
+  overrideUpgradeKeys?: ReadonlySet<string>;
+}): PeerLinkSaveChangeKind {
+  const baseline = params.baselineByPair[params.change.pairKey];
+  const isSameStateLeadOverride = Boolean(
+    params.overrideUpgradeKeys?.has(params.change.pairKey)
+    || (
+      baseline
+      && baseline.decisionSource === 'lead'
+      && baseline.status === (params.change.action === 'connect' ? 'active' : 'disconnected')
+    ),
+  );
+  if (isSameStateLeadOverride) {
+    return params.change.action === 'connect'
+      ? 'keep_connected_user_override'
+      : 'keep_disconnected_user_override';
+  }
+  return params.change.action === 'connect' ? 'add' : 'disconnect';
+}
+
 export function listConnectedPeers(
   draft: PeerLinkDraftState,
   sessionId: string,
@@ -662,6 +771,10 @@ export function buildDisconnectImpactsFromPreview(params: {
 
   const results: PeerDisconnectImpact[] = [];
   for (const change of disconnectChanges) {
+    const serverLink = params.latestLinksByPair?.[change.pairKey];
+    if (serverLink && serverLink.status === 'disconnected') {
+      continue;
+    }
     if (!params.disconnectPreviewByPair) {
       results.push({
         pairKey: change.pairKey,

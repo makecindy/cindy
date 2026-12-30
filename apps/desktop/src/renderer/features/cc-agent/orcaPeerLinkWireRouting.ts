@@ -22,6 +22,7 @@ export interface RoutedWirePath {
   readonly path: string;
   readonly points: readonly WirePoint[];
   readonly hitPoints: readonly WirePoint[];
+  readonly badgePoint: WirePoint;
   readonly endX: number;
   readonly endY: number;
 }
@@ -51,7 +52,7 @@ interface GridGutterModel {
 
 const DEFAULT_CORNER_RADIUS = 10;
 const OUTER_GUTTER_MARGIN = 16;
-const LANE_SPACING = 6;
+const LANE_SPACING = 9;
 const EPS = 0.5;
 
 function roundCoord(value: number): number {
@@ -299,10 +300,41 @@ function buildGridGutterModel(cards: readonly WireRect[], boardBounds: WireBound
   };
 }
 
+function computeWireBadgePoint(points: readonly WirePoint[]): WirePoint {
+  if (points.length === 0) return { x: 0, y: 0 };
+  if (points.length === 1) return points[0]!;
+  if (points.length === 2) {
+    const a = points[0]!;
+    const b = points[1]!;
+    return {
+      x: roundCoord(a.x + (b.x - a.x) * 0.62),
+      y: roundCoord(a.y + (b.y - a.y) * 0.62),
+    };
+  }
+  let bestIndex = 1;
+  let bestLen = -1;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len > bestLen) {
+      bestLen = len;
+      bestIndex = i;
+    }
+  }
+  const a = points[bestIndex]!;
+  const b = points[bestIndex + 1]!;
+  return {
+    x: roundCoord((a.x + b.x) / 2),
+    y: roundCoord((a.y + b.y) / 2),
+  };
+}
+
 function chooseHorizontalLaneIndex(fromRow: number, toRow: number, rowCount: number): number {
-  if (toRow > fromRow) return fromRow + 1;
-  if (toRow < fromRow) return fromRow;
-  if (fromRow + 1 < rowCount) return fromRow + 1;
+  if (toRow > fromRow) return toRow;
+  if (toRow < fromRow) return toRow + 1;
+  if (fromRow === 0) return 0;
+  if (fromRow >= rowCount - 1) return rowCount;
   return fromRow;
 }
 
@@ -313,15 +345,15 @@ function computeCenteredLaneOffset(index: number, total: number, maxHalfSpread: 
 }
 
 function clampedVGutterHalfSpread(model: GridGutterModel, gutterIndex: number): number {
-  if (gutterIndex <= 0 || gutterIndex >= model.cols.length) return 4;
+  if (gutterIndex <= 0 || gutterIndex >= model.cols.length) return 5;
   const gap = model.cols[gutterIndex]!.min - model.cols[gutterIndex - 1]!.max;
-  return Math.max(0, Math.min(12, gap / 2 - 8));
+  return Math.max(0, Math.min(18, gap / 2 - 11));
 }
 
 function clampedHGutterHalfSpread(model: GridGutterModel, gutterIndex: number): number {
-  if (gutterIndex <= 0 || gutterIndex >= model.rows.length) return 2;
+  if (gutterIndex <= 0 || gutterIndex >= model.rows.length) return 3;
   const gap = model.rows[gutterIndex]!.min - model.rows[gutterIndex - 1]!.max;
-  return Math.max(0, Math.min(5, gap / 2 - 4));
+  return Math.max(0, Math.min(9, gap / 2 - 5));
 }
 
 export function routeStaticPeerWires(params: {
@@ -370,6 +402,10 @@ export function routeStaticPeerWires(params: {
       const hList = hBucketPeers.get(hIdx) ?? [];
       hList.push(to.id);
       hBucketPeers.set(hIdx, hList);
+      const exitGIdx = toCol > fromCol ? fromCol + 1 : fromCol;
+      const exitVList = vBucketPeers.get(exitGIdx) ?? [];
+      exitVList.push(to.id);
+      vBucketPeers.set(exitGIdx, exitVList);
       const enterGIdx = toCol > fromCol ? toCol : toCol + 1;
       const vList = vBucketPeers.get(enterGIdx) ?? [];
       vList.push(to.id);
@@ -434,6 +470,12 @@ export function routeStaticPeerWires(params: {
         hBucket.length,
         clampedHGutterHalfSpread(model, hIdx),
       );
+      const exitVBucket = vBucketPeers.get(exitGIdx) ?? [to.id];
+      const exitVOffset = computeCenteredLaneOffset(
+        exitVBucket.indexOf(to.id),
+        exitVBucket.length,
+        clampedVGutterHalfSpread(model, exitGIdx),
+      );
       const vBucket = vBucketPeers.get(enterGIdx) ?? [to.id];
       const vOffset = computeCenteredLaneOffset(
         vBucket.indexOf(to.id),
@@ -442,7 +484,7 @@ export function routeStaticPeerWires(params: {
       );
       const startX = goingRight ? from.x + from.w : from.x;
       const endX = goingRight ? to.x : to.x + to.w;
-      const exitX = model.vGutters[exitGIdx] ?? (goingRight ? from.x + from.w + 18 : from.x - 18);
+      const exitX = (model.vGutters[exitGIdx] ?? (goingRight ? from.x + from.w + 18 : from.x - 18)) + exitVOffset;
       const enterX = (model.vGutters[enterGIdx] ?? (goingRight ? to.x - 18 : to.x + to.w + 18)) + vOffset;
       const laneY = (model.hGutters[hIdx] ?? (fromCenterY + toCenterY) / 2) + hOffset;
       rawPoints = [
@@ -461,6 +503,7 @@ export function routeStaticPeerWires(params: {
       path: buildRoundedOrthogonalSvgPath(points),
       points,
       hitPoints: sampleRoundedOrthogonalPoints(points),
+      badgePoint: computeWireBadgePoint(points),
       endX: last.x,
       endY: last.y,
     });
@@ -486,6 +529,7 @@ export function routePreviewPeerWire(params: {
       path: buildRoundedOrthogonalSvgPath(fallbackPoints),
       points: fallbackPoints,
       hitPoints: sampleRoundedOrthogonalPoints(fallbackPoints),
+      badgePoint: computeWireBadgePoint(fallbackPoints),
       endX: last.x,
       endY: last.y,
     };
@@ -544,6 +588,7 @@ export function routePreviewPeerWire(params: {
         path: buildRoundedOrthogonalSvgPath(points),
         points,
         hitPoints: sampleRoundedOrthogonalPoints(points),
+        badgePoint: computeWireBadgePoint(points),
         endX: last.x,
         endY: last.y,
       };
@@ -559,6 +604,7 @@ export function routePreviewPeerWire(params: {
       path: buildRoundedOrthogonalSvgPath(pts, 6),
       points: pts,
       hitPoints: sampleRoundedOrthogonalPoints(pts, 6),
+      badgePoint: computeWireBadgePoint(pts),
       endX: last.x,
       endY: last.y,
     };
@@ -611,6 +657,7 @@ export function routePreviewPeerWire(params: {
     path: buildRoundedOrthogonalSvgPath(points),
     points,
     hitPoints: sampleRoundedOrthogonalPoints(points),
+    badgePoint: computeWireBadgePoint(points),
     endX: last.x,
     endY: last.y,
   };

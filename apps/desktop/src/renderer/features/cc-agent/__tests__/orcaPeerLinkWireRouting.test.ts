@@ -204,4 +204,38 @@ describe('orcaPeerLinkWireRouting', () => {
       expect(farPick.kind).toBe('none');
     }
   });
+
+  it('spreads 14-member cross-column parallel wires onto distinct horizontal gutters and keeps draft badge points clear of cards', () => {
+    const { cards, boardBounds } = buildGridFixture(14, 3);
+    const peerIds = ['s-2', 's-5', 's-8', 's-11'];
+    const routed = routeStaticPeerWires({
+      originId: 's-0',
+      peerIds,
+      cards,
+      boardBounds,
+    });
+
+    const horizontalYs: number[] = [];
+    for (const peerId of peerIds) {
+      const wire = routed.get(peerId);
+      expect(wire).toBeTruthy();
+      const longHorizontal = wire!.points.find((pt, idx) => {
+        const next = wire!.points[idx + 1];
+        return Boolean(next && Math.abs(pt.y - next.y) < 0.5 && Math.abs(next.x - pt.x) > 150);
+      });
+      expect(longHorizontal).toBeTruthy();
+      horizontalYs.push(longHorizontal!.y);
+
+      const bp = wire!.badgePoint;
+      for (const card of cards) {
+        const insideCard = bp.x >= card.x && bp.x <= card.x + card.w && bp.y >= card.y && bp.y <= card.y + card.h;
+        expect(insideCard, `badgePoint for ${peerId} overlaps card ${card.id}`).toBe(false);
+      }
+    }
+
+    const sortedYs = [...horizontalYs].sort((a, b) => a - b);
+    for (let i = 1; i < sortedYs.length; i += 1) {
+      expect(sortedYs[i]! - sortedYs[i - 1]!).toBeGreaterThanOrEqual(40);
+    }
+  });
 });

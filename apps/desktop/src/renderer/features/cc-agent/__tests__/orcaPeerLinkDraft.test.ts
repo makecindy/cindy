@@ -13,6 +13,7 @@ import {
   buildPeerLinkMembers,
   buildPreconditionedLinkChanges,
   canonicalPeerPair,
+  classifyPeerLinkSaveChangeKind,
   collectDisconnectImpactsWithBoundedPaging,
   computeDisconnectImpact,
   computeOverrideOwnershipUpgradeChanges,
@@ -23,6 +24,7 @@ import {
   detectInvalidDraftEndpoints,
   detectPeerLinkConflicts,
   formatMemberWithDisambiguator,
+  getPairVisualState,
   groupPeerLinkMembersByDevice,
   hasSnapshotDisconnectPreviewCapability,
   indexLinksByPair,
@@ -37,6 +39,7 @@ import {
   resolvePeerOrchestrationEntryEligibility,
   sameSnapshotScopeIdentity,
   shouldAcceptLiveQueueOverlay,
+  summarizeMemberPeerRelations,
   undoPeerLinkDraft,
 } from '../orcaPeerLinkDraft';
 import type { WorkerTeamDevice, WorkerTeamExistingMember } from '../workerTeamDraft';
@@ -963,5 +966,74 @@ describe('orcaPeerLinkDraft', () => {
         expectedUncertainMessageIds: [],
       },
     ]);
+  });
+
+  it('separates effective, saved, pending-add, and pending-remove peer relations on same-total member swaps and classifies same-state Lead overrides accurately', () => {
+    let draft = createPeerLinkDraft([
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', linkEpoch: 1 }),
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-c', linkEpoch: 1 }),
+    ]);
+    draft = applyPeerLinkChangeToDraft(draft, 's-a', 's-d', 'connect').draft;
+    draft = applyPeerLinkChangeToDraft(draft, 's-a', 's-b', 'disconnect').draft;
+
+    expect(getPairVisualState(draft, 's-a', 's-b')).toBe('pending_remove');
+    expect(getPairVisualState(draft, 's-a', 's-c')).toBe('saved');
+    expect(getPairVisualState(draft, 's-a', 's-d')).toBe('pending_add');
+    expect(getPairVisualState(draft, 's-b', 's-c')).toBe('none');
+
+    const validIds = new Set(['s-a', 's-b', 's-c', 's-d']);
+    expect(summarizeMemberPeerRelations(draft, 's-a', validIds)).toEqual({
+      effectivePeers: ['s-b', 's-c'],
+      savedPeers: ['s-c'],
+      pendingAddPeers: ['s-d'],
+      pendingRemovePeers: ['s-b'],
+      visibleWirePeers: ['s-b', 's-c', 's-d'],
+    });
+    expect(summarizeMemberPeerRelations(draft, 's-b', validIds)).toEqual({
+      effectivePeers: ['s-a'],
+      savedPeers: [],
+      pendingAddPeers: [],
+      pendingRemovePeers: ['s-a'],
+      visibleWirePeers: ['s-a'],
+    });
+    expect(summarizeMemberPeerRelations(draft, 's-d', validIds)).toEqual({
+      effectivePeers: [],
+      savedPeers: [],
+      pendingAddPeers: ['s-a'],
+      pendingRemovePeers: [],
+      visibleWirePeers: ['s-a'],
+    });
+
+    const leadActive = makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', status: 'active', linkEpoch: 2, decisionSource: 'lead' });
+    const leadDisconnected = makeLink({ memberASessionId: 's-c', memberBSessionId: 's-d', status: 'disconnected', linkEpoch: 3, decisionSource: 'lead' });
+    const baselineByPair = indexLinksByPair([leadActive, leadDisconnected]);
+
+    expect(classifyPeerLinkSaveChangeKind({
+      change: { pairKey: 's-a::s-d', memberASessionId: 's-a', memberBSessionId: 's-d', action: 'connect' },
+      baselineByPair,
+    })).toBe('add');
+    expect(classifyPeerLinkSaveChangeKind({
+      change: { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' },
+      baselineByPair,
+    })).toBe('disconnect');
+    expect(classifyPeerLinkSaveChangeKind({
+      change: { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' },
+      baselineByPair,
+      overrideUpgradeKeys: new Set(['s-a::s-b']),
+    })).toBe('keep_connected_user_override');
+    expect(classifyPeerLinkSaveChangeKind({
+      change: { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+      baselineByPair,
+      overrideUpgradeKeys: new Set(['s-c::s-d']),
+    })).toBe('keep_disconnected_user_override');
+
+    const impacts = buildDisconnectImpactsFromPreview({
+      changes: [
+        { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+      ],
+      disconnectPreviewByPair: {},
+      latestLinksByPair: baselineByPair,
+    });
+    expect(impacts).toEqual([]);
   });
 });
