@@ -51,10 +51,11 @@ export function load(
       if (!claude) return binaries;
       const ready = { 'claude-code': true, codex: false, pi: false };
       return {
-        ...binaries, status: () => ready, readStatus: async () => ready, selectedPath: kind => kind === 'claude-code' ? claude : null,
+        ...binaries, status: () => ready, readStatus: async () => ready, selectedPath: () => null,
+        launchPath: kind => kind === 'claude-code' ? claude : binaries.launchPath(kind),
         async resolve() {
           setAnthropicDiscoveredModels([{ id: process.env.CINDY_TEST_CLAUDE_MODEL, name: 'Stand-in', contextWindow: 200_000, supportsFastMode: false, efforts: [], defaultEffort: null }]);
-          return { 'claude-code': claude, codex: null, pi: null };
+          return { 'claude-code': true, codex: false, pi: null };
         },
       };
     }

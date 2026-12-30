@@ -361,7 +361,7 @@ async function createJointFixture(
   const { isProviderGroupTask, assertProviderExecutionSupported } = createHostProviderGroupExecutionAdmission(groupStore);
 
   const codexRuntime = createHostCodexRuntime({
-    profileDir: profile, binaryPath: codexBinary, config, modelAccess, mcp: mcpRuntime,
+    profileDir: profile, binaryPath: () => codexBinary, config, modelAccess, mcp: mcpRuntime,
     groupStorage: groupStore.storage, publish: () => {}, isProfileHeld: () => held,
   });
   t.after(() => codexRuntime.close());
@@ -377,7 +377,7 @@ async function createJointFixture(
 
   graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [],
-    binaryPath: claudeBinary, codexBinaryPath: codexBinary,
+    binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary,
     codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => client }),
     isProfileHeld: () => held, providerConfig: config,
