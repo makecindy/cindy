@@ -1,4 +1,5 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
+import { readProjectQueryRules } from '../projectQueryRules';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
@@ -443,7 +444,7 @@ const fakeMaker = {
     workDir: 'D:/repo',
     model: 'meta-model',
     ...({ effort: 'high', fastMode: true } as { effort?: Effort; fastMode?: boolean }),
-    sdkSessionId: 'sdk-1',
+    sdkSessionId: 'sdk-1' as string | undefined,
     agentKind: 'claude-code' as const,
     permissionMode: undefined as 'ask' | 'bypassPermissions' | undefined,
     agentDeviceId: undefined as string | undefined,
@@ -8025,6 +8026,124 @@ describe('on-demand official project runner', () => {
     expect(projectAccess.prepare).not.toHaveBeenCalled();
   });
 
+  it.each(['pi', 'claude-code', 'codex', 'shared-claude'] as const)(
+    'sends the authorized root rules once in the first query (%s)',
+    async (route) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-')));
+      const originalAgent = h.resolvedConfig.agentKind;
+      try {
+        const repo = path.join(root, 'repo');
+        const scratch = path.join(root, 'scratch');
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const marker = 'ROOT_RULE_28424_FIRST_QUERY_63D5F9';
+        await Promise.all([
+          fs.writeFile(path.join(repo, 'AGENTS.md'), marker),
+          fs.writeFile(path.join(root, 'AGENTS.md'), 'ANCESTOR_RULE_28424_A0C7'),
+          fs.writeFile(path.join(repo, 'CLAUDE.md'), 'OTHER_RULE_28424_F68E'),
+        ]);
+        const agentKind = route === 'shared-claude' ? 'claude-code' : route;
+        Object.assign(h.resolvedConfig, { agentKind });
+        if (route === 'shared-claude') {
+          h.useActualDefaults = true;
+          h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+          h.readImDefaultSettings.mockReturnValue({
+            agentKind, agents: {
+              'claude-code': { providerId: 'owner-provider', model: 'test-model', effort: 'high', agentDeviceId: 'provider-share:owner' },
+            },
+          });
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+          workingDir: repo, projectAccess, ...(route === 'shared-claude' ? {} : { agentKind }),
+        }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          agentKind, workingDir: scratch, projectDir: repo, extraDirs: [repo], readOnlyTools: true,
+          ...(route === 'shared-claude' ? { agentDeviceId: 'provider-share:owner' } : {}),
+        }));
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        const input = JSON.stringify(session.send.mock.calls[0][0]);
+        expect(input.split(marker)).toHaveLength(2);
+        expect(input).not.toMatch(/ANCESTOR_RULE_28424|OTHER_RULE_28424/);
+        expect(JSON.stringify(fakeMaker.createSession.mock.calls)).not.toContain(marker);
+        expect(JSON.stringify(h.createMessage.mock.calls)).not.toContain(marker);
+      } finally {
+        h.resolvedConfig.agentKind = originalAgent;
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    'missing', 'unreadable', 'io error', 'saving', 'oversized', 'hard-linked',
+    ...(process.platform === 'win32' ? [] : ['symlinked', 'redirected root'] as const),
+  ] as const)(
+    'continues the first query when the rules are %s',
+    async (state) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-unavailable-')));
+      const marker = 'UNAVAILABLE_RULE_28424_69CF';
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, 'scratch');
+      const rules = path.join(repo, 'AGENTS.md');
+      const open = fs.open.bind(fs);
+      const openRules = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+        if (file === rules && (state === 'unreadable' || state === 'io error')) {
+          throw Object.assign(new Error(`Could not read ${rules} (${marker})`), {
+            code: state === 'unreadable' ? 'EACCES' : 'EIO',
+          });
+        }
+        if (file === rules && state === 'redirected root') {
+          await fs.rename(repo, path.join(root, 'original-repo'));
+          await fs.symlink(root, repo);
+        }
+        const handle = await open(file, flags, mode);
+        if (file === rules && state === 'saving') {
+          const stat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementationOnce(async (...args) => {
+            const initial = await stat(...args);
+            await fs.appendFile(rules, 'Updated while reading');
+            return initial;
+          });
+        }
+        return handle;
+      });
+      try {
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const outside = path.join(root, 'AGENTS.md');
+        await fs.writeFile(outside, marker);
+        if (state === 'hard-linked') await fs.link(outside, rules);
+        else if (state === 'symlinked') await fs.symlink(outside, rules);
+        else if (state !== 'missing') {
+          await fs.writeFile(rules, state === 'oversized' ? marker.repeat(2048) : marker);
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: repo, projectAccess }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        expect(openRules.mock.calls.filter(([file]) => file === rules)).toHaveLength(1);
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        expect(JSON.stringify(session.send.mock.calls[0][0])).toContain('Read the authorized project');
+        expect(JSON.stringify(session.send.mock.calls[0][0])).not.toContain(marker);
+        if (state === 'unreadable' || state === 'io error') await readProjectQueryRules(repo, log);
+        const warnings = log.warn.mock.calls.map(([message]) => String(message))
+          .filter((message) => message.startsWith('hook project query rules unavailable'));
+        expect(warnings).toEqual(state === 'unreadable' ? ['hook project query rules unavailable stage=read-file code=EACCES']
+          : state === 'io error' ? ['hook project query rules unavailable stage=read-file code=EIO'] : []);
+      } finally {
+        openRules.mockRestore();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {
     h.useActualDefaults = true;
     h.getWorkspacePref.mockReturnValue(fullAccess);
@@ -8231,6 +8350,45 @@ describe('on-demand official project runner', () => {
     fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir, permissionMode });
     return row;
   }
+
+  it.each([
+    { state: 'new draft', sdkSessionId: null, startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'prewarmed draft', sdkSessionId: 'prewarmed-sdk', startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'previously started turn', sdkSessionId: null, startedAt: 123, endedAt: null, loadsRules: false },
+    { state: 'previously completed turn', sdkSessionId: null, startedAt: null, endedAt: 123, loadsRules: false },
+  ])('uses dispatch history to decide whether to load rules ($state)', async ({ sdkSessionId, startedAt, endedAt, loadsRules }) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-draft-rules-')));
+    try {
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, '2026-01-01', 'sess-new');
+      await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir, { recursive: true })));
+      const marker = 'DRAFT_ROOT_RULE_28424_3D2C';
+      await fs.writeFile(path.join(repo, 'AGENTS.md'), marker);
+      const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active', workingDir: scratch, workspaceKind: 'project', projectDir: repo,
+        title: null, userSendAt: 1, providerId: null, sdkSessionId, clearedAt: null,
+        activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt,
+      });
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        ...await fakeMaker.getSessionMeta(), workDir: scratch, sdkSessionId: sdkSessionId ?? undefined,
+      });
+      const projectAccess = { ...access(), root: repo, scratch: vi.fn(async () => scratch) };
+      querySession(false, scratch);
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, workingDir: repo, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(projectAccess.scratch).not.toHaveBeenCalled();
+      expect(projectAccess.prepare).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      expect(session.send).toHaveBeenCalledOnce();
+      const input = JSON.stringify(session.send.mock.calls[0][0]);
+      expect(input.split(marker)).toHaveLength(loadsRules ? 2 : 1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('keeps a more restrictive task read only despite full project access', async () => {
     h.getWorkspacePref.mockReturnValue(fullAccess);
