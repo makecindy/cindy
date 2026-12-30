@@ -499,6 +499,30 @@ describe('dated snapshot interface inheritance', () => {
     },
   );
 
+  it('uses a remaining declared interface when the registry retires the preferred snapshot profile', () => {
+    const presetId = 'aliyun-bailian-token-plan-cn';
+    const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    const chat = registry.interfaceProfiles!.find(profile => profile.id === `${presetId}-openai-completions`)!;
+    chat.retired = true;
+    const id = 'deepseek-v4.1-flash-1214';
+    const provider = buildUserProvider({
+      id: presetId,
+      name: 'Bailian',
+      runtimes: {
+        'claude-code': {
+          catalogPresetId: presetId,
+          baseUrl: chat.baseUrl,
+          wireProtocol: 'openai-chat',
+          models: [{ id, name: id, interfaceId: 'auto' }],
+        },
+      },
+    }, { modelRegistry: registry, presets: BUNDLED_CATALOG.presets });
+    expect(provider.models['claude-code']![0]).toMatchObject({
+      api: 'anthropic-messages',
+      selectedInterface: { profileId: `${presetId}-anthropic-messages`, wireModelId: id, preferred: false },
+    });
+  });
+
   it('does not inherit retired routes, wireModelId rewrites, or modelIds-restricted profiles for dated snapshots', () => {
     const baseRegistry: ModelRegistry = {
       schemaVersion: 6,

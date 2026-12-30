@@ -143,7 +143,7 @@ function resolveModelInterfaces(
     const rank = (p: ModelInterfaceSnapshot) => order?.includes(p.profileId) ? order.indexOf(p.profileId) : p.preferred ? 0 : 10000;
     return rank(a)-rank(b);
   });
-  return { choices: candidates, declared };
+  return { choices: candidates, declared: effectiveMatch?.route.interfaces !== undefined };
 }
 
 export function providerInterfaceDefaultRoute(presetId: string, agent: AgentKind, baseUrl: string, registry: ModelRegistry = bundledRegistry) {
