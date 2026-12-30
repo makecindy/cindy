@@ -1483,6 +1483,63 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
   });
 
+  it.each([false, true])('keeps a font replaced during undo (write throws: %s)', async (throwsAfterWrite) => {
+    let armed = false;
+    const tag = `cindy-font-written-on-undo-${Number(throwsAfterWrite)}`;
+    customElements.define(tag, class extends HTMLElement {
+      static observedAttributes = ['style'];
+
+      attributeChangedCallback() {
+        if (!armed || this.style.color === 'purple') return;
+        armed = false;
+        this.style.setProperty('font', 'var(--page-font)');
+        this.style.setProperty('line-height', '2');
+      }
+    });
+    const target = document.createElement(tag);
+    target.setAttribute('style', 'font: var(--saved-font); line-height: 2;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+    const { get, set } = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText')!;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'cssText', 'get').mockImplementation(function (this: CSSStyleDeclaration) {
+      const css = get!.call(this);
+      if (css.includes('var(--hidden)')) return css.replace(/font: var\(--hidden\);/, '').trimStart();
+      return css.replace(/font: var\([^)]*\);/, 'font: var(--hidden);');
+    });
+    const readProperty = target.style.getPropertyValue.bind(target.style);
+    vi.spyOn(target.style, 'getPropertyValue').mockImplementation(name => name === 'font' ? '' : readProperty(name));
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-sync-undo', payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-sync-undo', true);
+    latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!
+      .dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'purple' }, text: null,
+    });
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
+    let undoObservers: unknown[] = [];
+    let threwAfterWrite = false;
+    vi.spyOn(target.style, 'cssText', 'set').mockImplementationOnce((value) => {
+      undoObservers = observe.mock.contexts.filter((_, i) => observe.mock.calls[i][0] === target);
+      set!.call(target.style, value);
+      if (throwsAfterWrite) {
+        threwAfterWrite = true;
+        throw new Error('Undo write failed after mutation');
+      }
+    });
+    armed = true;
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(armed).toBe(false);
+    expect(threwAfterWrite).toBe(throwsAfterWrite);
+    expect(readProperty('font')).toBe('var(--page-font)');
+    expect(target.style.color).toBe('');
+    expect(undoObservers).toHaveLength(1);
+    expect(disconnect.mock.contexts).toContain(undoObservers[0]);
+  });
+
   it.each([
     ['changes a sibling', 'background', 'background-size', 'cover', 'background-size', 'contain'],
     ['writes a literal shorthand', 'background', 'background-size', 'cover', 'background', 'green'],
@@ -1885,5 +1942,69 @@ describe('browserCommentPreload command protocol', () => {
     dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-swap' });
     await expectCommandResult('exit-swap', true);
     expect(serialized('font')).toBe('var(--page-font)');
+  });
+
+  it.each([false, true])('preserves a font replaced during the color preview (write throws: %s)', async (throwsAfterWrite) => {
+    let armed = false;
+    const tag = `cindy-style-sync-font-${Number(throwsAfterWrite)}`;
+    customElements.define(tag, class extends HTMLElement {
+      static observedAttributes = ['style'];
+
+      attributeChangedCallback() {
+        if (!armed || this.style.getPropertyValue('color') !== 'purple') return;
+        armed = false;
+        this.style.setProperty('font', 'var(--page-font)');
+        this.style.setProperty('line-height', '2');
+      }
+    });
+    const target = document.createElement(tag);
+    target.setAttribute('style', 'font: var(--saved-font); line-height: 2;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [target] });
+
+    const readCssText = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText')!.get!;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'cssText', 'get').mockImplementation(function (this: CSSStyleDeclaration) {
+      const css = readCssText.call(this);
+      if (css.includes('var(--hidden)')) return css.replace('font: var(--hidden); ', '');
+      return css.replace(/font: var\([^)]*\);/, 'font: var(--hidden);');
+    });
+    const readProperty = target.style.getPropertyValue.bind(target.style);
+    vi.spyOn(target.style, 'getPropertyValue').mockImplementation(name => name === 'font' ? '' : readProperty(name));
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-sync-font', payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-sync-font', true);
+    latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!
+      .dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+
+    const pageObserver = new MutationObserver(() => {});
+    pageObserver.observe(target, { attributes: true, attributeFilter: ['style'] });
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
+    const observersAtWrite: unknown[] = [];
+    const writeProperty = target.style.setProperty.bind(target.style);
+    vi.spyOn(target.style, 'setProperty').mockImplementation((name, value, priority) => {
+      const previewWrite = name === 'color' && value === 'purple';
+      if (previewWrite) observersAtWrite.push(...observe.mock.contexts.filter((_, i) => observe.mock.calls[i][0] === target));
+      writeProperty(name, value, priority);
+      if (previewWrite && throwsAfterWrite) throw new Error('Style write failed after mutation');
+    });
+    try {
+      armed = true;
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: { color: 'purple' }, text: null });
+      expect(armed).toBe(false);
+      expect(pageObserver.takeRecords().length).toBeGreaterThan(1);
+      expect(readProperty('font')).toBe('var(--page-font)');
+
+      dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+      expect(readProperty('font')).toBe('var(--page-font)');
+      expect(readProperty('line-height')).toBe('2');
+      expect(readProperty('color')).toBe('');
+      expect(observersAtWrite).toHaveLength(1);
+      expect(disconnect.mock.contexts).toContain(observersAtWrite[0]);
+      expect(disconnect.mock.contexts).not.toContain(pageObserver);
+    } finally {
+      pageObserver.disconnect();
+    }
   });
 });

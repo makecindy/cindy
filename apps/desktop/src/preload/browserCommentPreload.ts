@@ -156,7 +156,18 @@ function setStyleAndCheck(el: HTMLElement, property: string, value: string, prio
     }
   }
   probe.style.setProperty(property, value, priority);
-  el.style.setProperty(property, value, priority);
+  const backup = originalInlineStyles.get(el);
+  const writeObserver = backup && backup.cssText !== backup.initialCssText ? new MutationObserver(() => {}) : undefined;
+  try {
+    writeObserver?.observe(el, { attributes: true, attributeFilter: ['style'] });
+    el.style.setProperty(property, value, priority);
+    if ((writeObserver?.takeRecords().length ?? 0) > 1) return false;
+  } catch (error) {
+    if (writeObserver?.takeRecords().length) originalInlineStyles.delete(el);
+    throw error;
+  } finally {
+    writeObserver?.disconnect();
+  }
   if (!sameDeclarationOrder(probe.style, el.style)) return false;
   if (value === '') {
     for (const name of DESIGN_PROP_LONGHANDS[property] ?? [property]) expected.delete(name);
@@ -354,16 +365,27 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
     );
     if (backup && (remaining.length === 0 || !revertsParentShorthand)) {
       try {
-        el.style.cssText = backup.cssText;
+        const restoreObserver = backup.cssText !== backup.initialCssText ? new MutationObserver(() => {}) : undefined;
+        let pageChangedStyle = false;
+        try {
+          restoreObserver?.observe(el, { attributes: true, attributeFilter: ['style'] });
+          el.style.cssText = backup.cssText;
+          pageChangedStyle = (restoreObserver?.takeRecords().length ?? 0) > 1;
+        } catch (error) {
+          if (restoreObserver?.takeRecords().length) originalInlineStyles.delete(el);
+          throw error;
+        } finally {
+          restoreObserver?.disconnect();
+        }
         const restoredCssText = el.style.cssText;
-        if (restoredCssText === backup.initialCssText && restoredCssText !== backup.cssText) {
+        if (!pageChangedStyle && restoredCssText === backup.initialCssText && restoredCssText !== backup.cssText) {
           el.setAttribute('style', backup.cssText);
         }
         if (!backup.hadStyleAttribute && backup.cssText === '' && el.getAttribute('style') === '') {
           el.removeAttribute('style');
         }
         dropReplacedShorthands(el);
-        let onlyPreviewChanged = el.style.cssText === backup.initialCssText;
+        let onlyPreviewChanged = !pageChangedStyle && el.style.cssText === backup.initialCssText;
         const expected = document.createElement('div').style;
         expected.cssText = backup.cssText;
         for (const r of remaining) {
