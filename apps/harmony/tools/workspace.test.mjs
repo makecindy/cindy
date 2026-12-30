@@ -11978,6 +11978,309 @@ test('settings task detail mute updates home and rejects saving after leaving th
   assert.equal(writes.length, 1);
 });
 
+test('new task retry uses updated input while keeping session id when host has no session yet', async t => {
+  globalThis.harmonyPorts = { request: async () => assert.fail() };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#new-task-retry-updated-input',
+  );
+  const providers = [{
+    id: 'src',
+    name: 'Source',
+    connected: true,
+    agents: ['codex'],
+    routing: { codex: {} },
+    models: {
+      codex: [
+        { id: 'gpt-x', name: 'gpt-x', efforts: [], supportsFastMode: false },
+        { id: 'gpt-y', name: 'gpt-y', efforts: [], supportsFastMode: false },
+      ],
+    },
+  }];
+  async function createFixture(_tag, defaults, overrides = {}) {
+    const app = new Workspace(() => {}, true);
+    const values = new Map();
+    app.cache = { read: async key => values.get(JSON.stringify(key)), write: async (key, value) => values.set(JSON.stringify(key), value) };
+    app.session = { id: 'room-user' };
+    app.id = 'phone';
+    app.locale = 'zh-CN';
+    app.token = async () => 'test-only';
+    app.companions = new Companions(app);
+    const created = [], attempts = [], sent = [], rows = new Map();
+    app.show({ device: 'pc', linked: true, task: '' });
+    app.invoke = async (channel, args, version) => {
+      if (version !== undefined) app.guard(version);
+      const custom = await overrides[channel]?.(args, { created, attempts, rows });
+      if (custom !== undefined) return custom;
+      switch (channel) {
+        case 'maker:get-new-maker-defaults': return defaults;
+        case 'maker:list-available-agents': return ['codex'];
+        case 'maker:provider:list': return { providers };
+        case 'maker:get-capabilities': return { availableModels: [], hasFastMode: false };
+        case 'model-groups:get': return { routes: [] };
+        case 'local-db:sessions:get-many': return args[0].map(id => rows.get(id)).filter(Boolean);
+        case 'maker:create-session':
+          attempts.push(args[0]);
+          created.push(args[0]);
+          rows.set(args[0].id, { ...args[0] });
+          return { sessionId: args[0].id };
+        case 'local-db:sessions:patch-meta': return {};
+        default: assert.fail('Unexpected channel ' + channel);
+      }
+    };
+    app.openTask = async id => { app.resetTask(); app.ready = true; app.show({ task: id }); };
+    app.send = async text => { sent.push(text); };
+    app.beginNew();
+    await app.configureNew();
+    const chooseModel = async modelId => {
+      const option = (await app.loadModelPicker()).options.find(item => item.model === modelId);
+      assert.ok(option);
+      await app.applyPreference('model', option.id);
+    };
+    return { app, created, attempts, sent, rows, chooseModel };
+  }
+
+  {
+    const fx = await createFixture('retry-missing-default-model', { selectedAgentKind: 'codex', model: '', providerId: '' });
+    const creationKey = fx.app.key('creation');
+    await assert.rejects(fx.app.create('', '', '第一条', ''), /默认模型/);
+    assert.equal(fx.created.length, 0);
+    const cachedId = (await fx.app.cache.read(creationKey))?.id;
+    assert.ok(cachedId);
+    await fx.chooseModel('gpt-x');
+    await fx.app.create('', '', '第一条', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].id, cachedId);
+    assert.equal(fx.created[0].model, 'gpt-x');
+    assert.deepEqual(fx.sent, ['第一条']);
+    assert.equal(fx.app.state.error || '', '');
+    assert.equal(await fx.app.cache.read(creationKey), null);
+  }
+
+  {
+    const fx = await createFixture(
+      'retry-rejected-default-model',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { attempts }) => {
+          if (payload.model === 'gpt-x') {
+            attempts.push(payload);
+            throw Object.assign(new Error('rejected model'), { code: 'INVALID_PARAMS' });
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /rejected model/);
+    assert.equal(fx.attempts.length, 1);
+    assert.equal(fx.created.length, 0);
+    const originalId = fx.attempts[0].id;
+    await fx.chooseModel('gpt-y');
+    await fx.app.create('', '/project-b', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].id, originalId);
+    assert.equal(fx.created[0].model, 'gpt-y');
+    assert.equal(fx.created[0].workingDir, '/project-b');
+    assert.deepEqual(fx.sent, ['新内容']);
+    assert.equal(fx.app.state.error || '', '');
+  }
+
+  {
+    let loseReply = true;
+    const fx = await createFixture(
+      'retry-lost-reply-same-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (loseReply) {
+            loseReply = false;
+            created.push(payload);
+            rows.set(payload.id, { ...payload });
+            throw new Error('reply lost');
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '同一条', ''), /reply lost/);
+    await fx.app.create('', '/project-a', '同一条', '');
+    assert.equal(fx.created.length, 1);
+    assert.deepEqual(fx.sent, ['同一条']);
+    assert.equal(fx.app.state.error || '', '');
+  }
+
+  {
+    let loseReply = true;
+    const fx = await createFixture(
+      'retry-lost-reply-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (loseReply) {
+            loseReply = false;
+            created.push(payload);
+            rows.set(payload.id, { ...payload });
+            throw new Error('reply lost');
+          }
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /reply lost/);
+    await fx.app.create('', '/project-b', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.deepEqual(fx.sent, []);
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let loseTreeAck = true;
+    const fx = await createFixture(
+      'retry-pending-worktree-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'worktree:detect-cwd': () => ({
+          gitInstalled: true,
+          isGitRepo: true,
+          isInsideWorktree: false,
+          supportsRecoveryKeyDiscard: true,
+          repoRoot: '/project-a',
+          currentBranch: 'main',
+        }),
+        'worktree:list-branches': () => ({ branches: ['main', 'review'] }),
+        'worktree:create': () => {
+          if (loseTreeAck) {
+            loseTreeAck = false;
+            throw new Error('lost-worktree-ack');
+          }
+          assert.fail('worktree:create should not rerun without cleanup confirmation');
+        },
+      },
+    );
+    const worktree = { baseRepo: '/project-a', sourceBranch: 'review' };
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', '', true, worktree), /lost-worktree-ack/);
+    await assert.rejects(
+      fx.app.create('', '/project-b', '新内容', '', true),
+      error => error.feedbackKey === 'worktree_pending',
+    );
+    assert.equal(fx.created.length, 0);
+  }
+
+  {
+    let timedOutRequest = null;
+    let getManyCalls = 0;
+    const fx = await createFixture(
+      'retry-timeout-in-flight-changed-input',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' },
+      {
+        'local-db:sessions:get-many': ([ids], { rows }) => {
+          getManyCalls += 1;
+          return ids.map(id => rows.get(id)).filter(Boolean);
+        },
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            throw Object.assign(new Error('invoke timeout'), { code: 'INVOKE_TIMEOUT' });
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /invoke timeout/);
+    assert.equal(fx.created.length, 0);
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(getManyCalls, 2);
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let timedOutRequest = null;
+    const fx = await createFixture(
+      'retry-ipc-invalid-params-via-request-host',
+      { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'ask' },
+      {
+        'maker:create-session': async ([payload], { created, rows }) => {
+          if (payload.model === 'gpt-x') {
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] model rejected' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!timedOutRequest) {
+            timedOutRequest = { ...payload };
+            fx.app.client = {
+              invoke: async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[RESULT_UNKNOWN] answer never arrived' } }),
+            };
+            await fx.app.requestHost(fx.app.client, 'pc', 'maker:create-session', [payload], () => {});
+          }
+          if (!rows.has(timedOutRequest.id)) {
+            created.push(timedOutRequest);
+            rows.set(timedOutRequest.id, { ...timedOutRequest });
+          }
+          return { sessionId: timedOutRequest.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '第一次', ''), error => error.code === 'INVALID_PARAMS');
+    await fx.chooseModel('gpt-y');
+    await assert.rejects(fx.app.create('', '/project-a', '第二次', ''), error => error.code === 'IPC_ERROR');
+    fx.app.newDraft.permission = 'plan';
+    await fx.app.create('', '/project-a', '第三次', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].model, 'gpt-y');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '第二次');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+
+  {
+    let disconnectedRequest = null;
+    const defaults = { selectedAgentKind: 'codex', model: 'gpt-x', providerId: 'src', permissionMode: 'bypassPermissions' };
+    const fx = await createFixture(
+      'retry-disconnect-version-bump-then-preflight-failure',
+      defaults,
+      {
+        'maker:create-session': ([payload], { created, rows }) => {
+          if (!disconnectedRequest) {
+            disconnectedRequest = { ...payload };
+            fx.app.version += 1;
+            throw Object.assign(new Error('link closed'), { code: 'LINK_NOT_OPEN' });
+          }
+          if (!rows.has(disconnectedRequest.id)) {
+            created.push(disconnectedRequest);
+            rows.set(disconnectedRequest.id, { ...disconnectedRequest });
+          }
+          const stored = rows.get(payload.id);
+          assert.ok(stored);
+          assert.equal(stored.permissionMode, 'bypassPermissions');
+          return { sessionId: stored.id };
+        },
+      },
+    );
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /link closed/);
+    assert.equal(fx.created.length, 0);
+    defaults.model = '';
+    await assert.rejects(fx.app.create('', '/project-a', '旧内容', ''), /默认模型/);
+    defaults.model = 'gpt-x';
+    fx.app.newDraft.permission = 'ask';
+    await fx.app.create('', '/project-a', '新内容', '');
+    assert.equal(fx.created.length, 1);
+    assert.equal(fx.created[0].permissionMode, 'bypassPermissions');
+    assert.deepEqual(fx.sent, []);
+    assert.equal(fx.app.state.draft, '旧内容');
+    assert.match(fx.app.state.error, /已恢复上次创建的任务/);
+  }
+});
+
 test('new task refreshes displayed default permission on engine switches unless user picked permission', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
