@@ -74,6 +74,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (method === 'account/login/start') token = params.accessToken;
   if (method === 'thread/start' || method === 'thread/resume') record('launch', { token, method, resumed: params?.threadId ?? null });
   if (method === 'model/list') record('models', { token });
+  if (method === 'model/list' && account().replaced) fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
   if (method === 'turn/start') record('turn', { token });
   if (method === 'turn/start') {
     const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
@@ -150,7 +151,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
 }).on('close', () => process.exit(0));
 `;
 
-interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable'; models?: string[] }
+interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable'; models?: string[]; replaced?: boolean }
 
 async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, pooled = true, graphPorts: object = {}) {
   const t = lifoCleanup(context) as TestContext;
@@ -269,9 +270,13 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     fs.writeFileSync(file, text);
     readOpenAiLegacyAccountsIfReadable();
   };
-  const nextLogin = (account: FakeAccount, serial = 1) => {
-    setAccount('default', account, serial);
-    fs.renameSync(path.join(home, '.codex', 'auth.json'), path.join(home, 'next-login.json'));
+  const nextLogin = (account: FakeAccount, serial = 1, id = 'default') => {
+    const file = path.join(directoryOf(id), 'auth.json');
+    const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    const token = setAccount(id, account, serial);
+    fs.renameSync(file, path.join(home, 'next-login.json'));
+    if (before) fs.writeFileSync(file, before, { mode: 0o600 });
+    return token;
   };
   return { config, graph, project, profile, directoryOf, setAccount, nextLogin, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
     launchedAs: () => calls('launch').map(call => accountOf(call.token)),
@@ -603,6 +608,21 @@ test('refreshing ChatGPT models lists what every account offers, and an account 
   f.setAccount(SECOND, { models: [] }, 2);
   await refresh();
   assert.deepEqual(listed(), ['gpt-newer', 'gpt-both', 'gpt-second']);
+});
+
+test('an account someone else signs in to while its models are being read no longer lists the earlier login\'s models', unix, async t => {
+  const f = await fixture(t, { default: { models: ['gpt-main'] }, [SECOND]: { models: ['gpt-second'] } });
+  t.after(() => setDiscoveredCodexModels([]));
+  const refresh = () => f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' });
+  const listed = () => getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.codex!.map(model => model.id);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== THIRD) }));
+  assert.equal(await refresh(), true);
+  assert.deepEqual(listed(), ['gpt-main', 'gpt-second']);
+
+  f.setAccount(SECOND, { models: ['gpt-second'], replaced: true }, 2);
+  f.nextLogin({}, 1, THIRD);
+  assert.equal(await refresh(), false);
+  assert.deepEqual(listed(), ['gpt-main']);
 });
 
 test('a ChatGPT pool with an API key member is refused by name instead of quietly using a subscription account', unix, async t => {
