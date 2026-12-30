@@ -475,3 +475,37 @@ test('wireHostWindowsShutdown coordinates single-flight ownership, pending query
   assert.equal(optedIn.attachment.mode, 'native-addon');
   assert.equal(watcherStarted, 1);
 });
+
+test('a control stop accepted but not yet started does not make a Windows shutdown confirm fail', async t => {
+  let listener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const drainedOwners: HostStopOwner[] = [];
+  const counts = { clean: 0, close: 0, failed: 0, errors: 0 };
+  const wired = wireHostWindowsShutdown({
+    target: signals(),
+    source: {
+      subscribe(onEvent) {
+        listener = onEvent as (raw: unknown) => Promise<unknown>;
+        return () => { listener = undefined; };
+      },
+    },
+    profileOccupancy: {
+      async finishCleanShutdown() { counts.clean++; },
+      async closeAfterShutdown() { counts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain(owner) { drainedOwners.push(owner); },
+    report: { error() { counts.errors++; }, fail() { counts.failed++; } },
+  });
+  const claim = wired.claimStop('user');
+  assert.equal(claim.status, 'accepted');
+  await listener!({ type: 'query', queryId: 'w-held', endsSession: false });
+  const confirm = await listener!({ type: 'confirm', queryId: 'w-held' }) as { phase: string; cleanExitRecorded: boolean };
+  assert.equal(confirm.phase, 'drained');
+  assert.equal(confirm.cleanExitRecorded, true);
+  assert.deepEqual(drainedOwners, [{ source: 'windows-shutdown', intent: null, handoff: false }]);
+  if (claim.status === 'accepted') { claim.start(); claim.withdraw(); }
+  assert.deepEqual(drainedOwners.length, 1);
+  assert.deepEqual(counts, { clean: 1, close: 1, failed: 0, errors: 0 });
+  assert.equal(wired.claimStop('user').status, 'stopping');
+});
