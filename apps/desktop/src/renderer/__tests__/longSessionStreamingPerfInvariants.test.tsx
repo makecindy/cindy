@@ -53,6 +53,7 @@ vi.mock('@/lib/makerTransport', () => ({
   aroundMessagesByClientIdFor: vi.fn(async () => []),
   dismissErrorMessageFor: vi.fn(async () => undefined),
   isRemoteSession: vi.fn(() => false),
+  isRemoteSessionSticky: vi.fn(() => false),
   estimatedSessionValueFor: vi.fn(async () => ({ totalValueUsd: 0, entries: [] })),
 }));
 vi.mock('@/lib/messageService', () => ({

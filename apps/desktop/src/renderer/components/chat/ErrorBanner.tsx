@@ -10,6 +10,7 @@ import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { usageModelSelection } from '../../../shared/usageModelLabel';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
@@ -169,9 +170,12 @@ interface ErrorBannerProps {
   modelId?: string;
   pendingModelId?: string;
   providerId?: string | null;
+  contextTokens?: number;
+  contextWindow?: number;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderPending?: boolean;
   errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
@@ -257,9 +261,12 @@ export function ErrorBanner({
   modelId,
   pendingModelId,
   providerId,
+  contextTokens,
+  contextWindow,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderPending = false,
   errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
@@ -465,7 +472,23 @@ export function ErrorBanner({
     modelId,
     pendingModelSwitch,
   );
-  const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed' : reasonKey;
+  const ollamaContextNearLimit =
+    !reasonKey
+    && !errorSourceProviderPending
+    && agentKind === 'pi'
+    && isLocalAuthSession
+    && (explicitErrorSourceProviderId ?? normalizedProviderId) === MANAGED_OLLAMA_PROVIDER_ID
+    && /No user query found in messages\.?/i.test(error)
+    && typeof contextTokens === 'number'
+    && Number.isFinite(contextTokens)
+    && contextTokens > 0
+    && typeof contextWindow === 'number'
+    && Number.isFinite(contextWindow)
+    && contextWindow > 0
+    && contextTokens >= contextWindow * 0.75;
+  const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed'
+    : ollamaContextNearLimit ? 'chat.errorBanner.piOllamaContextNearLimit'
+    : reasonKey;
   const mediaLimit = errorReasonI18nKey === 'chat.errorBanner.acpInlineMediaLimit';
   const continueWithText = mediaLimit && agentKind === 'acp' && isLocalAuthSession && sessionSource === 'desktop'
     && !window.electronAPI?.hostClientMode && !isRecoverable && !inputNotDispatched && !queuedSendRecovery && !!onContinueAfterError;
