@@ -407,6 +407,9 @@
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
       "anotherComputer": "別のコンピューター"
+    },
+    "headerChip": {
+      "waiting": "{{name}} へ移動待機"
     }
   },
   "taskMigration": {
@@ -731,7 +734,8 @@
           "amount": "推定金額"
         },
         "estimateNote": "金額はローカルの単価に基づく推定で、プロバイダーの実際の請求額ではありません。",
-        "moreAria": "{{name}} の他の操作"
+        "moreAria": "{{name}} の他の操作",
+        "statusPendingAcceptance": "有効化待ち"
       },
       "removeConfirm": {
         "title": "{{name}} との共有を削除しますか？",
@@ -957,7 +961,10 @@
       "rejectedTitle": "共有の申請は承認されませんでした",
       "rejectedBody": "{{name}} は {{provider}} の共有を承認しませんでした",
       "reshareTitle": "新しい利用リクエスト",
-      "reshareBody": "{{name}} が {{owner}} のコンピューターグループ経由で、あなたの共有した {{provider}} を使いたいと希望しています"
+      "reshareBody": "{{name}} が {{owner}} のコンピューターグループ経由で、あなたの共有した {{provider}} を使いたいと希望しています",
+      "invitationTitle": "{{name}} が {{provider}} の利用に招待しました",
+      "invitationMultipleTitle": "{{count}} 件のリモートプロバイダーが有効化待ちです",
+      "invitationBody": "クリックして「設定 → モデルプロバイダー」を開いて有効化"
     },
     "runLimits": {
       "title": "リモートタスク数",
@@ -1016,6 +1023,56 @@
       "updated": "更新：{{time}}",
       "usageTitle": "使用量の詳細",
       "allowUsageDescription": "オンにすると、この共有のすべての利用者が、共有元と他のすべての利用者の表示名および過去の使用量の詳細を閲覧できます。"
+    },
+    "custody": {
+      "title": "企業コンソール管理",
+      "rowTitle": "企業コンソールに委託管理",
+      "disabledHint": "有効にすると、既定ではあなたのみがコンソールで管理できます。組織メンバーを直接追加したり、同僚を共同管理者として招待できます。",
+      "activeSummaryEmpty": "共同管理者は未追加 · このコンピュータの残り利用枠のみ同期",
+      "activeSummaryOne": "共同管理者：{{name}} · このコンピュータの残り利用枠のみ同期",
+      "activeSummaryMany": "共同管理者：{{name}} ほか計 {{count}} 名 · このコンピュータの残り利用枠のみ同期",
+      "remoteOnlyHint": "「{{deviceName}}」上で委託管理のオン・オフを切り替えてください。",
+      "openConsole": "企業コンソールで管理",
+      "enableFailed": "委託管理を有効にできませんでした。しばらくしてから再試行してください。",
+      "disableFailed": "委託管理を停止できませんでした。しばらくしてから再試行してください。",
+      "openConsoleFailed": "企業コンソールを開けませんでした。しばらくしてから再試行してください。",
+      "stopConfirm": {
+        "title": "「{{provider}}」の企業コンソール委託管理を停止しますか？",
+        "description": "停止すると、共同管理者は管理できなくなり、コンソールの利用枠スナップショットも消去されます。参加済みメンバーは維持されます。このコンピュータを使用しない場合は先にメンバーを削除してください。",
+        "confirm": "委託管理を停止"
+      },
+      "legacyDisabledHint": "現在の接続モードでは企業コンソール委託管理を利用できません。互換接続を許可してください。",
+      "legacyDisabledActiveHint": "現在の接続モードでは互換接続が無効なため、メンバー追加や新規共有リンクを利用できません。委託管理を停止するか、互換接続を許可してください。",
+      "legacyDisabledError": "現在の接続モードでは企業コンソール委託管理および委託済みプロバイダーの互換リンクを利用できません。互換接続を許可してください。",
+      "desktopDeviceRequired": "登録済みのデスクトップコンピュータから委託管理を有効にしてください。",
+      "featureDisabled": "この組織では企業コンソール委託管理が有効になっていません。",
+      "alreadyStopped": "企業コンソール委託管理はすでに停止しています。",
+      "rateLimited": "リクエストが多すぎます。しばらくしてから再試行してください。",
+      "permissionDenied": "この委託管理設定を変更する権限がありません。",
+      "unavailable": "委託管理サービスは現在利用できません。しばらくしてから再試行してください。",
+      "loadFailed": "企業コンソール委託管理の状態を読み込めませんでした。",
+      "retry": "再試行",
+      "existingMembersHint": "既存の {{count}} 人の利用者には影響せず、管理画面の一覧にも一緒に表示されます。"
+    },
+    "invitation": {
+      "title": "{{name}} が {{provider}} の利用に招待しました。有効にしますか？",
+      "factAutoRoute": "有効にするとモデル一覧に表示され、自動選択される場合があります。いつでも退出できます",
+      "factAutoRouteDetail": "今は有効にしない場合は無効のまま保持され、「設定 → モデルプロバイダー」からいつでも有効にできます。",
+      "ownerPausedHint": "所有者が現在この共有を一時停止しています。有効化後、相手が再開すると利用できるようになります。",
+      "decline": "辞退",
+      "later": "今はしない",
+      "enable": "有効にする",
+      "pendingBadge": "有効化待ち",
+      "detailHeading": "まだ有効になっていません",
+      "detailDescription": "有効にするまでデフォルトで無効になっており、モデル一覧への表示や自動選択は行われません。有効にするとタスクは {{name}} のコンピューターで実行され、会話内容と AI が読み込んだファイルは相手のコンピューターを経由して保存されます。",
+      "donePausedTitle": "{{name}} の {{provider}} を有効にしました",
+      "donePausedDescription": "所有者が共有を一時停止しているため、再開後にモデル一覧から利用できます。",
+      "enabledToast": "{{name}} の {{provider}} を有効にしました",
+      "enabledPausedToast": "{{name}} の {{provider}} を有効にしました（再開後に利用可能）",
+      "declinedToast": "{{name}} の {{provider}} を辞退しました",
+      "toastMultiple": "有効化待ちのリモートプロバイダーが {{count}} 件あります",
+      "toastAction": "確認する",
+      "revokedToast": "この招待は現在利用できません。"
     }
   },
   "providerGroup": {
@@ -1736,6 +1793,8 @@
     "PRECONDITION_FAILED": "現在の状態ではこの操作を実行できません。しばらくしてから再試行してください。",
     "PROVIDER_GROUP_CHANGED": "コンピューターグループが別の場所で変更されたため、この操作は適用されませんでした。最新の設定を確認してから、もう一度操作してください。",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "モデルは切り替わっていません。現在のコンテキスト使用量が不明なため、切り替え先のモデルに収まるか確認できません。現在のモデルを維持するか、新しいタスクを作成してください。",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "保存されませんでした。このモデルを使うタスクの使用量が、縮小後の上限に近いか、上限を超えています。そのタスクでコンテキストを圧縮してから再試行してください。",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "保存されませんでした。このモデルを使うタスクのコンテキストにほとんど空きがありません。そのタスクでコンテキストを圧縮してから再試行してください。",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "モデルは切り替わっていません。現在のモデルのコンテキストウィンドウを確認できません。カスタムモデルのウィンドウ設定を確認してください。変更できない場合は、現在のモデルを維持するか、新しいタスクを作成してください。",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "モデルは切り替わっていません。対象モデルのコンテキストウィンドウを確認できません。カスタムモデルの場合は、この接続を設定したコンピューターで「設定 → プロバイダー」を開いて該当する接続を選び、モデルの「詳細設定」で「コンテキスト上限」に実際のウィンドウサイズを入力してから、モデルを選び直してください。変更できない場合は、別のモデルを選ぶか、新しいタスクを作成してください。",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "モデルは切り替わっていません。このリモートタスクでは、より小さいコンテキストウィンドウ向けにコンテキストを安全に整理できません。現在のモデルを維持するか、新しいタスクで対象モデルを選択してください。",
@@ -4997,6 +5056,7 @@
         "errors": {
           "nameRequired": "表示名を入力してください",
           "runtimeRequired": "Runtime を 1 つ以上設定してください（ベース URL とモデル）",
+          "noAuthLoopbackOnly": "認証なしで使用できるのはループバックアドレスのみです。LAN 内のサービスには、ローカルポート転送を設定し、そのローカルアドレス（例：http://127.0.0.1:11434）を入力してください。",
           "baseUrlInvalid": "ベース URL は有効な http(s) アドレスである必要があります",
           "baseUrlRequired": "この Runtime のベース URL を入力するか、プロトコルを既定に戻してください",
           "contextWindowInvalid": "コンテキストウィンドウは有効な正の整数である必要があります（数字グループの間に区切り記号を使用できます）",
@@ -5060,7 +5120,7 @@
           "apiKey": "API キー",
           "oauth": "サブスクリプションアカウント",
           "none": "認証なし",
-          "noneHelp": "ローカルまたは信頼できるセルフホスト型プロキシ向けです。Cindy は転送前に CLI のサブスクリプション認証情報とアカウントヘッダーを削除します。",
+          "noneHelp": "認証なしで使用できるのはループバックアドレスのみです。Cindy は転送前に CLI のサブスクリプション認証情報とアカウントヘッダーを削除します。",
           "oauthHelp": "OAuth ログインに対応したプロバイダー向けです。ブラウザーまたはデバイスコードを選択し、保存後にプロバイダー一覧からログインします。認証情報はこのデバイスに保存されます。",
           "flowLabel": "OAuth フロー",
           "flow": {
@@ -10618,7 +10678,7 @@
         },
         "emptyFiltered": "一致するプラグインがありません",
         "useAria": "{{name}} を使用",
-        "usePanelAction": "使う",
+        "usePanelAction": "パネルを開く",
         "chatAction": "会話",
         "chatAria": "{{name}} と会話",
         "manageAction": "管理",
@@ -11438,6 +11498,8 @@
         "readmeTitle": "紹介",
         "useAction": "プラグインを使用",
         "chatAction": "会話",
+        "openPanelAction": "パネルを開く",
+        "closePanelAction": "パネルを閉じる",
         "enabledLabel": "有効",
         "disabledLabel": "無効",
         "useDisabled": "使用する前にプラグインを有効にしてください",
@@ -12075,6 +12137,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
           "PLUGIN_PENDING_DELIST_EXISTS": "このプラグインは掲載停止申請の審査中です。処理が完了してから新しいバージョンを提出してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "プラグインパッケージのアップロードを確認できませんでした。アップロードを再試行するには、プラグインを再提出してください。",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "この提出の結果はまだ確認されていません。公開一覧で審査に入ったか確認するか、しばらくしてからもう一度お試しください。",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "このプラグインの別バージョンに結果未確認の提出があります。その提出が完了するのを待つか状態を確認してから、新しいバージョンを提出してください。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
@@ -20378,6 +20441,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "バックグラウンドの連携を {{count}} 件処理しました"
+    },
     "imageDelivery": {
       "stored": "画像を受け取りました",
       "failed": "画像の転送に失敗しました。既存の画像の転送を再試行できます。",
@@ -20793,6 +20859,7 @@
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "piContextWindowEstimate": "ローカルでの見積もりでは、ツールの結果を含めるとモデルのコンテキスト上限を超える可能性があるため、今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
       "piContextWindowBudget": "ツールの結果を短くした後の入力は、ローカルでの見積もりで約 {{estimatedInput, number}} トークンです。入力の上限は {{availableInput, number}} トークンです（全体で {{contextWindow, number}} トークン、うち {{outputReserve, number}} トークンは出力用）。今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
+      "piOllamaContextNearLimit": "コンテキストが上限に近づいている可能性があり、ローカルモデルがテンプレートエラーを返しました。コンテキストを圧縮して再試行するか、1 回のツール出力を小さくし、必要なら新しいタスクを作成して続行に必要な情報を入力してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
@@ -21833,6 +21900,7 @@
       "REMOTE_AGENT_EXPIRED": "このタスクは Agent を実行しているパソコンですでに終了しています。もう一度送信してください。",
       "REMOTE_AGENT_NOT_FOUND": "このタスクは Agent を実行しているパソコンですでに終了しています。もう一度送信してください。",
       "REMOTE_AGENT_BUSY": "相手のパソコンで実行中のタスクが多すぎます。いくつか終了してからもう一度お試しください。",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "短時間に開始した共有タスクが多すぎます。しばらくしてからもう一度お試しください。既存のタスクは引き続き使用できます。",
       "REMOTE_AGENT_UNSUPPORTED": "相手のパソコンではこの Agent を使えません。そのパソコンでインストールまたはサインインするか、別の Agent を選んでください。",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "このパソコンではタスクの以前の実行状態を復元できません。別のパソコンまたはプロバイダーのモデルを選び、コンテキストを引き継いで続けてください。既存のメッセージは保持されます。",
       "REMOTE_AGENT_INVALID": "Agent を実行しているパソコンとの通信でエラーが発生しました。もう一度お試しください。続く場合は両方のパソコンの Cindy を最新版に更新してください。",

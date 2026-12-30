@@ -14,7 +14,10 @@ export interface WebProxyRoute {
   localOrigin: string;
   gatewayCookie: string;
   isolatedCookies: boolean;
+  linkedOrigins?: ReadonlyMap<string, string>;
 }
+
+export const LINKED_ORIGINS_HEADER = 'X-Cindy-Linked-Origins';
 
 export interface WebProxyEvents {
   failed(error: unknown, req: http.IncomingMessage, res: http.ServerResponse): void;
@@ -81,9 +84,16 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
     return pairs.join('; ');
   }
 
+  function originPairs(): Array<[remote: string, local: string]> {
+    const { localOrigin, remoteOrigin, linkedOrigins } = route();
+    return [[remoteOrigin, localOrigin], ...(linkedOrigins ?? [])];
+  }
+
   function toRemote(value: string): string {
-    const { localOrigin, remoteOrigin } = route();
-    return value === localOrigin || value.startsWith(`${localOrigin}/`) ? remoteOrigin + value.slice(localOrigin.length) : value;
+    for (const [remote, local] of originPairs()) {
+      if (value === local || value.startsWith(`${local}/`)) return remote + value.slice(local.length);
+    }
+    return value;
   }
 
   function requestHeaders(req: http.IncomingMessage): string[] {
@@ -94,12 +104,14 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
       const name = req.rawHeaders[i]!;
       const key = name.toLowerCase();
       const value = req.rawHeaders[i + 1]!;
-      if (key === 'host' || HOP_BY_HOP.has(key) || named.has(key)) continue;
+      if (key === 'host' || key === LINKED_ORIGINS_HEADER.toLowerCase() || HOP_BY_HOP.has(key) || named.has(key)) continue;
       if (key === 'cookie') cookies.push(value);
       else headers.push(name, key === 'origin' || key === 'referer' ? toRemote(value) : value);
     }
     const cookie = cookieHeader(cookies.join('; '));
     if (cookie) headers.push('Cookie', cookie);
+    const { linkedOrigins } = route();
+    if (linkedOrigins) headers.push(LINKED_ORIGINS_HEADER, JSON.stringify(Object.fromEntries(linkedOrigins)));
     return headers;
   }
 
@@ -140,30 +152,35 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
   }
 
   function location(value: string, requestUrl: string): string | null {
-    const { localOrigin, remoteOrigin } = route();
+    const { localOrigin, remoteOrigin, linkedOrigins } = route();
     const target = URL.parse(value, new URL(requestUrl, remoteOrigin));
     if (!target) return value;
     const remote = new URL(remoteOrigin);
     const sameServer = target.protocol === remote.protocol && target.port === remote.port
       && (target.hostname === 'localhost' || target.hostname === '127.0.0.1');
+    const linked = linkedOrigins?.get(target.origin);
+    if (linked) return linked + target.pathname + target.search + target.hash;
     if (sameServer) return localOrigin + target.pathname + target.search + target.hash;
     return LOOPBACK_NAME.test(target.hostname) ? null : value;
   }
 
   function responseHeaders(res: http.IncomingMessage, requestUrl: string): string[] | null {
-    const headers: string[] = [];
+    const linked = route().linkedOrigins !== undefined;
+    const headers: string[] = linked ? ['Referrer-Policy', 'no-referrer'] : [];
     const named = new Set((res.headers.connection ?? '').toLowerCase().split(',').map((name) => name.trim()));
     for (let i = 0; i < res.rawHeaders.length; i += 2) {
       const name = res.rawHeaders[i]!;
       const key = name.toLowerCase();
       const value = res.rawHeaders[i + 1]!;
-      if (HOP_BY_HOP.has(key) || named.has(key) || key === 'strict-transport-security') continue;
+      if (HOP_BY_HOP.has(key) || named.has(key) || key === 'strict-transport-security' || (linked && key === 'referrer-policy')) continue;
       if (key === 'location') {
         const moved = location(value, requestUrl);
         if (moved === null) return null;
         headers.push(name, moved);
       } else if (key === 'set-cookie') {
         for (const cookie of siteCookies(value)) headers.push(name, cookie);
+      } else if (key === 'access-control-allow-origin') {
+        headers.push(name, originPairs().find(([remote]) => remote === value)?.[1] ?? value);
       } else headers.push(name, value);
     }
     return headers;

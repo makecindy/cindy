@@ -407,6 +407,9 @@
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "anotherComputer": "他机"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -731,7 +734,8 @@
           "amount": "估额"
         },
         "estimateNote": "金额依此机单价估算，非供方实际帐单。",
-        "moreAria": "{{name}} 之余者操作"
+        "moreAria": "{{name}} 之余者操作",
+        "statusPendingAcceptance": "待启"
       },
       "removeConfirm": {
         "title": "删对 {{name}} 之分享乎？",
@@ -957,7 +961,10 @@
       "rejectedTitle": "分享之请未准",
       "rejectedBody": "{{name}} 未许分享 {{provider}}",
       "reshareTitle": "新使用之请",
-      "reshareBody": "{{name}} 欲经 {{owner}} 之机组，用君所分享之 {{provider}}"
+      "reshareBody": "{{name}} 欲经 {{owner}} 之机组，用君所分享之 {{provider}}",
+      "invitationTitle": "{{name}} 邀君共用 {{provider}}",
+      "invitationMultipleTitle": "有 {{count}} 处远程供应商待启",
+      "invitationBody": "点击赴「设置 → 模型供应商」启用"
     },
     "runLimits": {
       "title": "远程差事之数",
@@ -1016,6 +1023,56 @@
       "updated": "新于 {{time}}",
       "usageTitle": "耗用明细",
       "allowUsageDescription": "启之，则此分享之一切用户，皆可览分享者及其余用户之昵称与历史耗用明细。"
+    },
+    "custody": {
+      "title": "托付企业台署",
+      "rowTitle": "托付企业台署",
+      "disabledHint": "既启，惟君自理于台署，可径增企业成员取用，亦可邀同侪共理。",
+      "activeSummaryEmpty": "尚未添协理 · 惟同步此机余额度",
+      "activeSummaryOne": "协理：{{name}} · 惟同步此机余额度",
+      "activeSummaryMany": "协理：{{name}}等 {{count}} 人 · 惟同步此机余额度",
+      "remoteOnlyHint": "请于「{{deviceName}}」启闭托付。",
+      "openConsole": "赴企业台署治理",
+      "enableFailed": "启托未成，少顷再试。",
+      "disableFailed": "止托未成，少顷再试。",
+      "openConsoleFailed": "未能启企业台署，少顷再试。",
+      "stopConfirm": {
+        "title": "止「{{provider}}」之企业台署托付乎？",
+        "description": "既止，协理不可复治，台署额度录亦尽删；既入之员仍留。若此机不再用，宜先除员。",
+        "confirm": "停止托付"
+      },
+      "legacyDisabledHint": "今连制不纳企业台署托付，须许兼容连路。",
+      "legacyDisabledActiveHint": "今连制未许兼容连路，台署增员与新契暂不可行；可止托付或许兼容连路。",
+      "legacyDisabledError": "今连制不纳企业台署托付或已托供方之兼容契，须许兼容连路。",
+      "desktopDeviceRequired": "请于既录之桌面机启托。",
+      "featureDisabled": "此企业尚未启台署托付。",
+      "alreadyStopped": "企业台署托付已止。",
+      "rateLimited": "操作过频，少顷再试。",
+      "permissionDenied": "无权改此企业台署托付。",
+      "unavailable": "托付服务暂不可用，少顷再试。",
+      "loadFailed": "未能载入企业台署托付状。",
+      "retry": "重试",
+      "existingMembersHint": "今有 {{count}} 位用者皆如故，并将并列于君之名册。"
+    },
+    "invitation": {
+      "title": "{{name}} 邀君共承 {{provider}}，可启之乎？",
+      "factAutoRoute": "既启则列于模型之目，或亦自动择用；君可随时辞去",
+      "factAutoRouteDetail": "暂不启则仍止用，后可于「设置 → 模型供应商」随时启之。",
+      "ownerPausedHint": "彼方暂止此享，既启则俟其复通即可用。",
+      "decline": "辞却",
+      "later": "暂不启用",
+      "enable": "启用",
+      "pendingBadge": "待启",
+      "detailHeading": "尚未启用",
+      "detailDescription": "未启之先皆止用，不列模型之目，亦不自动择用。既启则事行于 {{name}} 之机，问答与 AI 所阅卷宗皆经并存彼机。",
+      "donePausedTitle": "已启 {{name}} 之 {{provider}}",
+      "donePausedDescription": "彼方暂止此享，复通后即现于模型之目。",
+      "enabledToast": "已启 {{name}} 之 {{provider}}",
+      "enabledPausedToast": "已启 {{name}} 之 {{provider}}，俟彼方复通可用",
+      "declinedToast": "已辞 {{name}} 之 {{provider}}",
+      "toastMultiple": "有 {{count}} 处远端供应商待君启用",
+      "toastAction": "前往察看",
+      "revokedToast": "此邀已失效"
     }
   },
   "providerGroup": {
@@ -1736,6 +1793,8 @@
     "PRECONDITION_FAILED": "今之状态下不能行此操作，请稍后再试。",
     "PROVIDER_GROUP_CHANGED": "机组已于他处修改，此番操作未行。请察最新设置而后重为之",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之长短未明，故不知所欲用者能否容之。请留今模型，或新开差事后再择",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "未存。用此模型之差事，缩窗则上下文将满或已逾限。请先于该差事压缩上下文，再试。",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "未存。用此模型之差事，上下文将满。请先于该差事压缩上下文，再试。",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能确知今模型之上下文窗口。请察自订模型之窗口设置；若不能改，请留今模型或新开差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能确知目标模型之上下文窗口。若为自订模型，请于设此连接之机，往「规制 → 模型供方」，择其连接，于该模型之「高级之设」中，以模型实有之窗口填「上下文上限」，再择该模型。若不能改，请另择模型或新开差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：远程差事不能为较小之上下文窗口安全整理上下文。请留今模型，或新开差事后择目标模型",
@@ -4995,6 +5054,7 @@
         "errors": {
           "nameRequired": "请填显示名称",
           "runtimeRequired": "请至少设一 Runtime（填其基础 URL 与模型）",
+          "noAuthLoopbackOnly": "无鉴权仅许本机回环地址。欲连局域网服务，须先设本机端口转发，再填其址（如 http://127.0.0.1:11434）。",
           "baseUrlInvalid": "基础 URL 须为合法之 http(s) 地址",
           "baseUrlRequired": "请填此 Runtime 之基础 URL，或将协议复为预设",
           "contextWindowInvalid": "上下文窗口须为合法正整数（数字组间可用分隔符）",
@@ -5058,7 +5118,7 @@
           "apiKey": "API 密钥",
           "oauth": "订阅名籍",
           "none": "无须鉴权",
-          "noneHelp": "适于此机或可信之自托管 Proxy。Cindy 将除去 CLI 自带之订阅凭证与帐号头，再将请求遣往该端点。",
+          "noneHelp": "无鉴权仅许本机回环地址。Cindy 将除去 CLI 自带之订阅凭证与帐号头，再将请求遣往该端点。",
           "oauthHelp": "适于支持 OAuth 登录之供方。可择浏览器或设备码登录，存后自供方清单登门。凭证存于此机。",
           "flowLabel": "OAuth 流程",
           "flow": {
@@ -10618,7 +10678,7 @@
         },
         "emptyFiltered": "遍寻坊间，未得相符之法器",
         "useAria": "用 {{name}}",
-        "usePanelAction": "用",
+        "usePanelAction": "启面板",
         "chatAction": "言谈",
         "chatAria": "与 {{name}} 言谈",
         "manageAction": "理",
@@ -11424,6 +11484,8 @@
         "readmeTitle": "介绍",
         "useAction": "用",
         "chatAction": "言谈",
+        "openPanelAction": "启面板",
+        "closePanelAction": "阖面板",
         "enabledLabel": "已启",
         "disabledLabel": "已停",
         "useDisabled": "请先启法器",
@@ -12061,6 +12123,7 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之请待决，俟其毕后再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
+          "CONTRIBUTION_UPLOAD_UNCONFIRMED": "未能确认法器套件已上呈。请重新提交，以再试上呈。",
           "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提审结果未定。请先于发布之录察其已入审核否，或少待再试。",
           "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提审未定结果。请先于发布之录察明或待前事了结，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
@@ -20370,6 +20433,9 @@
         }
       }
     },
+    "silentTurns": {
+      "title_other": "已理后台协作 {{count}} 轮"
+    },
     "imageDelivery": {
       "stored": "图已交付",
       "failed": "图交付未成，可再遣已有之图。",
@@ -20784,6 +20850,7 @@
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piOllamaContextNearLimit": "上下文恐近其限，本机模型报模板之误。可先压缩上下文再试，或缩小单次工具所出，必要时另立任务，述继续所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21824,6 +21891,7 @@
       "REMOTE_AGENT_EXPIRED": "此差事于行 Agent 之机上已终。请再遣。",
       "REMOTE_AGENT_NOT_FOUND": "此差事于行 Agent 之机上已终。请再遣。",
       "REMOTE_AGENT_BUSY": "彼机同时方行之差事过多。请先终其若干，再试。",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "顷刻新建共享差事过多，稍候再试。旧事可续。",
       "REMOTE_AGENT_UNSUPPORTED": "此 Agent 于彼机不可用。请于彼机安装或登门后再试，或易一 Agent。",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "此机不能复差事旧态。请选择他机或供方之模型，交接上下文以续行；旧讯皆存。",
       "REMOTE_AGENT_INVALID": "与行 Agent 之机通信有谬。请再试；若屡现，请将两机之 Cindy 皆更新至最新版。",

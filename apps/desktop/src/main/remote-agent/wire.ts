@@ -84,6 +84,7 @@ export interface RemoteAgentWireWorkspace {
   shell: string;
   osVersion?: string;
   homeDir?: string;
+  homeDirRealPath?: string;
   isGitRepo: boolean;
 }
 
@@ -374,6 +375,7 @@ function decodeWorkspace(value: unknown): RemoteAgentWireWorkspace {
     shell: optString(value.shell, 256) ?? 'bash',
     ...(optString(value.osVersion, 256) ? { osVersion: optString(value.osVersion, 256) } : {}),
     ...(optString(value.homeDir, 4096) ? { homeDir: optString(value.homeDir, 4096) } : {}),
+    ...(optString(value.homeDirRealPath, 4096) ? { homeDirRealPath: optString(value.homeDirRealPath, 4096) } : {}),
     isGitRepo: value.isGitRepo === true,
   };
 }

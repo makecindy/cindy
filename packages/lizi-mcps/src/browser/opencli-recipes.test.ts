@@ -660,6 +660,97 @@ describe("bundled OpenCLI recipes", () => {
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
+  it('preserves mapped fields across the second map step in binance 24hr recipes', async () => {
+    const ticker24hrFixture = [
+      {
+        symbol: 'BTCUSDT',
+        lastPrice: '95000.50',
+        priceChangePercent: '4.25',
+        highPrice: '96200.00',
+        lowPrice: '91000.00',
+        volume: '12345.6',
+        quoteVolume: '1150000000.00',
+        count: 987654,
+      },
+      {
+        symbol: 'ETHUSDT',
+        lastPrice: '3400.20',
+        priceChangePercent: '-12.80',
+        highPrice: '3900.00',
+        lowPrice: '3350.00',
+        volume: '54321.0',
+        quoteVolume: '185000000.00',
+        count: 456789,
+      },
+      {
+        symbol: 'SOLUSDT',
+        lastPrice: '210.75',
+        priceChangePercent: '18.60',
+        highPrice: '215.00',
+        lowPrice: '175.50',
+        volume: '999999.0',
+        quoteVolume: '210000000.00',
+        count: 321000,
+      },
+      {
+        symbol: 'DOGEUSDT',
+        lastPrice: '0.32',
+        priceChangePercent: '-25.40',
+        highPrice: '0.43',
+        lowPrice: '0.31',
+        volume: '8888888.0',
+        quoteVolume: '2844444.00',
+        count: 112233,
+      },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(ticker24hrFixture), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+
+    const losers = await executeAdapter('binance/losers', { limit: 2 }, {} as IPage);
+    expect(losers).toEqual([
+      { rank: 1, symbol: 'DOGEUSDT', price: '0.32', change_24h: '-25.40', volume: '2844444.00' },
+      { rank: 2, symbol: 'ETHUSDT', price: '3400.20', change_24h: '-12.80', volume: '185000000.00' },
+    ]);
+
+    const gainers = await executeAdapter('binance/gainers', { limit: 2 }, {} as IPage);
+    expect(gainers).toEqual([
+      { rank: 1, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', volume: '210000000.00' },
+      { rank: 2, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', volume: '1150000000.00' },
+    ]);
+
+    const top = await executeAdapter('binance/top', { limit: 2 }, {} as IPage);
+    expect(top).toEqual([
+      { rank: 1, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', high: '96200.00', low: '91000.00', volume: '1150000000.00' },
+      { rank: 2, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', high: '215.00', low: '175.50', volume: '210000000.00' },
+    ]);
+
+    const ticker = await executeAdapter('binance/ticker', { limit: 2 }, {} as IPage);
+    expect(ticker).toEqual([
+      {
+        symbol: 'BTCUSDT',
+        price: '95000.50',
+        change_pct: '4.25',
+        high: '96200.00',
+        low: '91000.00',
+        volume: '12345.6',
+        quote_vol: '1150000000.00',
+        trades: 987654,
+      },
+      {
+        symbol: 'SOLUSDT',
+        price: '210.75',
+        change_pct: '18.60',
+        high: '215.00',
+        low: '175.50',
+        volume: '999999.0',
+        quote_vol: '210000000.00',
+        trades: 321000,
+      },
+    ]);
+  });
+
   it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
     const createFakeJimengPage = () => {
       const gotos: string[] = [];
@@ -721,6 +812,52 @@ describe("bundled OpenCLI recipes", () => {
         image_urls: 'https://example.test/dreamina-sign/generated.png',
       }]);
     }
+  });
+
+  it('maps EastMoney northbound to s2n and southbound to n2s', async () => {
+    const payload = {
+      data: {
+        s2n: ['09:30,100000,130000,230000', '15:01,-,-,-'],
+        n2s: ['09:30,-500000,-610000,-1110000', '15:01,-,-,-'],
+      },
+    };
+    const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify(payload), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+
+    const expectedNorth = [{ time: '09:30', cumulativeNetYi: 10, minuteNetYi: 13, totalNetYi: 23 }];
+    const expectedSouth = [{ time: '09:30', cumulativeNetYi: -50, minuteNetYi: -61, totalNetYi: -111 }];
+
+    expect(await executeAdapter('eastmoney/northbound', {}, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'north' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'n' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage)).toEqual(expectedSouth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 's' }, {} as IPage)).toEqual(expectedSouth);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('push2.eastmoney.com/api/qt/kamtbs.rtmin/get');
+  });
+
+  it('reports the matched EastMoney direction key when data is empty', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        s2n: [],
+        n2s: ['09:30,-500000,-610000,-1110000'],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(executeAdapter('eastmoney/northbound', {}, {} as IPage))
+      .rejects.toThrow('No s2n data returned');
+
+    fetch.mockImplementation(async () => new Response(JSON.stringify({
+      data: {
+        s2n: ['09:30,100000,130000,230000'],
+        n2s: [],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+
+    await expect(executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage))
+      .rejects.toThrow('No n2s data returned');
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
@@ -974,6 +1111,142 @@ describe("bundled OpenCLI recipes", () => {
     await gemini.ensureGeminiPage(page);
     expect(await page.evaluate('fixture-response')).toBe('ready');
     expect(page.getActivePage()).toBe('gemini-target');
+  });
+
+  describe('gemini deep research export tab matching', () => {
+    const geminiUrl = 'https://gemini.google.com/app/research-1';
+    const userDocUrl = 'https://docs.google.com/document/d/user-private-doc/edit';
+    const reportDocUrl = 'https://docs.google.com/document/d/new-research-report/edit';
+
+    const createGeminiExportPage = (options: {
+      tabsBefore: Array<Record<string, unknown>> | Error;
+      tabsAfter: Array<Record<string, unknown>> | Error;
+      exportResult?: Record<string, unknown> | null;
+    }) => {
+      let exported = false;
+      return {
+        tabs: async () => {
+          const snapshot = exported ? options.tabsAfter : options.tabsBefore;
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        },
+        evaluate: async (js: string) => {
+          if (js === 'window.location.href') return geminiUrl;
+          exported = true;
+          return options.exportResult ?? { ok: false, step: 'export-docs', currentUrl: geminiUrl, urls: [] };
+        },
+      } as unknown as IPage;
+    };
+
+    it('ignores pre-existing Google Docs tabs when export opens no new tab', async () => {
+      const existingTabs = [
+        { page: 'gemini-1', url: geminiUrl, active: true },
+        { page: 'user-doc', url: userDocUrl, active: false },
+      ];
+      const page = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+    });
+
+    it('falls through to currentUrl and captured urls instead of returning a pre-existing Docs tab', async () => {
+      const existingTabs = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const currentUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'same-tab-docs',
+          currentUrl: reportDocUrl,
+          urls: [],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(currentUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'window-open',
+      });
+
+      const networkUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'done',
+          currentUrl: geminiUrl,
+          urls: [`fetch-body-docs-id::${reportDocUrl}`],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(networkUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'network',
+      });
+    });
+
+    it('returns the newly opened report tab rather than an earlier user Docs tab', async () => {
+      const tabsBefore = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const tabsAfter = [
+        ...tabsBefore,
+        { page: 'report-doc', url: reportDocUrl, active: true },
+      ];
+      const page = createGeminiExportPage({ tabsBefore, tabsAfter });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('returns the newly opened report tab when no Docs tab existed before export', async () => {
+      const page = createGeminiExportPage({
+        tabsBefore: [{ page: 'gemini-1', url: geminiUrl, active: true }],
+        tabsAfter: [
+          { page: 'gemini-1', url: geminiUrl, active: false },
+          { page: 'report-doc', url: reportDocUrl, active: true },
+        ],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('ignores a pre-existing Docs tab whose fragment changed or when baseline tabs cannot be read', async () => {
+      const fragmentChangedPage = createGeminiExportPage({
+        tabsBefore: [{ page: 'user-doc', url: userDocUrl, active: false }],
+        tabsAfter: [{ page: 'user-doc', url: `${userDocUrl}#heading=h.1`, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(fragmentChangedPage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const failedBaselinePage = createGeminiExportPage({
+        tabsBefore: new Error('tabs unavailable'),
+        tabsAfter: [{ page: 'user-doc', url: userDocUrl, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(failedBaselinePage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const idlessTabsPage = createGeminiExportPage({
+        tabsBefore: [{ url: userDocUrl }],
+        tabsAfter: [{ url: userDocUrl }, { url: reportDocUrl }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(idlessTabsPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
   });
 
   it.each(['target-id', 1])('preserves tab binding if explicit selection %s cannot focus', async target => {
@@ -2025,6 +2298,82 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it.each([
+    {
+      market: 'hk',
+      key: '09988',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=31&key=09988',
+      suggestBody: 'var suggestvalue="09988,31,09988,09988,Alibaba,,Alibaba,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=hk09988',
+      hqBody: 'var hq_str_hk09988="BABA-W,Alibaba,82.300,81.200,82.400,81.550,82.000,0.800,0.985,82.00000,82.05000,1434001449,17493014,0.000,0.000,172.671,79.500,2026/12/29,13:16";',
+      expected: {
+        Symbol: '09988',
+        Name: 'Alibaba',
+        Price: '82.000',
+        Change: '0.800',
+        ChangePercent: '0.985%',
+        Open: '82.300',
+        High: '82.400',
+        Low: '81.550',
+        Volume: '17493014',
+        MarketCap: '',
+      },
+    },
+    {
+      market: 'us',
+      key: 'AAPL',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=41&key=AAPL',
+      suggestBody: 'var suggestvalue="aapl,41,aapl,aapl,Apple,,Apple,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=gb_aapl',
+      hqBody: 'var hq_str_gb_aapl="Apple,343.7600,-0.55,2026-12-29 13:35:13,-1.9100,346.9200,347.9900,342.7000,360.8300,242.3500,22997826,50106782,4995609353840,9.01,38.150000,0.00,0.00,0.00,0.00,14532259000,63,343.6400,-0.03,-0.12,Dec 29 12:35AM EST,Dec 28 04:00PM EST,345.6700,0,1,2026,7916218284.7369,345.7400,342.9600,10788277.4741,343.9750,343.7600,31401,1798522513";',
+      expected: {
+        Symbol: 'AAPL',
+        Name: 'Apple',
+        Price: '343.7600',
+        Change: '-1.9100',
+        ChangePercent: '-0.55%',
+        Open: '346.9200',
+        High: '347.9900',
+        Low: '342.7000',
+        Volume: '22997826',
+        MarketCap: '5.00T',
+      },
+    },
+    {
+      market: 'cn',
+      key: '600519',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=11&key=600519',
+      suggestBody: 'var suggestvalue="600519,11,600519,sh600519,Moutai,,Moutai,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=sh600519',
+      hqBody: 'var hq_str_sh600519="Moutai,1528.000,1528.000,1535.010,1538.000,1523.000,1535.010,1535.570,1602264,2453636203.000,100,1535.010,220,1535.000,900,1534.600,700,1534.140,100,1534.110,200,1535.570,200,1535.600,100,1535.610,100,1535.680,400,1535.700,2026-12-29,13:36:46,00,";',
+      expected: {
+        Symbol: 'SH600519',
+        Name: 'Moutai',
+        Price: '1535.010',
+        Change: '7.01',
+        ChangePercent: '0.46%',
+        Open: '1528.000',
+        High: '1538.000',
+        Low: '1523.000',
+        Volume: '1602264',
+        MarketCap: '',
+      },
+    },
+  ])('maps Sinafinance $market quote fields to the right columns', async ({ market, key, suggestUrl, suggestBody, hqUrl, hqBody, expected }) => {
+    const responses = new Map<string, string>([
+      [suggestUrl, suggestBody],
+      [hqUrl, hqBody],
+    ]);
+    const fetch = vi.fn(async (url: string | URL) => {
+      const body = responses.get(String(url));
+      if (!body) throw new Error(`Unexpected Sina quote URL: ${String(url)}`);
+      return new Response(Buffer.from(body, 'ascii'));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    expect(await executeAdapter('sinafinance/stock', { key, market }, {} as IPage)).toEqual([expected]);
   });
 
   it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {

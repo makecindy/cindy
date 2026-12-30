@@ -161,7 +161,7 @@ export async function synthesizeOrcaVendorOptionsFromDb(
 const orcaDiscoveryPrompt =
   'Cindy Orca teams have independent Worker sessions the user can see and follow up with. ' +
   'When the user asks to start a collaboration team or to use Orca Workers, use start_team on cindy_orca. ' +
-  'When they ask for a subagent, use the engine’s native subagent capability; if unavailable, tell the user.';
+  'Orca Workers are separate from engine-native subagents; do not use Orca teams as a substitute for native subagents.';
 
 export const ORCA_DIRECT_TASK_CREATE = Symbol('orca-direct-task-create');
 
