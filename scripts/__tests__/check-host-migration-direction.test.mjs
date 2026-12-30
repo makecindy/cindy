@@ -282,6 +282,11 @@ test('a failed coverage run or an unresolved site marks the analysis incomplete 
   assert.equal(cli.status, 2);
   assert.match(cli.stdout, /分析未完成[\s\S]*退出码 1/);
   assert.doesNotMatch(cli.stdout, /方向正确/);
+  r.change({ 'scripts/host-channel-coverage.mjs': 'process.abort();\n' });
+  const aborted = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', r.base, '--head', 'HEAD', '--report-only'], { encoding: 'utf8', cwd: r.dir });
+  assert.equal(aborted.status, 2);
+  assert.match(aborted.stdout, /分析未完成：覆盖清单脚本被信号 SIGABRT 终止（多半是内存不够）。本 PR 没改覆盖清单脚本时先重跑一次/);
+  assert.doesNotMatch(aborted.stdout, /方向正确/);
 });
 
 test('deleting an old desktop file offsets the smaller replacement, whether the handler or only its helper moved', () => {

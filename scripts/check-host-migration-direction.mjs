@@ -898,11 +898,15 @@ export function renderReport(result) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
+const coverageHint = (error) => (/信号/.test(error)
+  ? `${error}。本 PR 没改覆盖清单脚本时先重跑一次；仍然失败请找 Host 迁移负责人处理，线上急修可按急修放行合入`
+  : `${error}，先修 pnpm check:host-channels 报出的问题`);
+
 function runCoverage(repo, coveragePath) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--max-old-space-size=8192', path.join(repo, 'scripts/host-channel-coverage.mjs'), '--stdout', '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
     child.on('error', (error) => resolve(`覆盖清单脚本没能启动（${error.message}）`));
-    child.on('exit', (code, signal) => resolve(signal ? `覆盖清单脚本被信号 ${signal} 终止` : code === 0 ? undefined : `覆盖清单脚本退出码 ${code}`));
+    child.on('exit', (code, signal) => resolve(signal ? `覆盖清单脚本被信号 ${signal} 终止${signal === 'SIGABRT' ? '（多半是内存不够）' : ''}` : code === 0 ? undefined : `覆盖清单脚本退出码 ${code}`));
   });
 }
 
@@ -936,10 +940,10 @@ if (isMain) {
       const prepared = prepare({ repo, base, head, root });
       const coverageError = await pending;
       if (!fs.existsSync(coveragePath)) {
-        console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ? `${coverageError}，先修 pnpm check:host-channels 报出的问题` : '找不到覆盖清单'}。`);
+        console.log(`[host-migration-direction] ⚠ 分析未完成：${coverageError ? coverageHint(coverageError) : '找不到覆盖清单'}。`);
         process.exitCode = 2;
       } else {
-        finish(analyze({ repo, base, head, root, prepared, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError: coverageError && `${coverageError}，先修 pnpm check:host-channels 报出的问题` }));
+        finish(analyze({ repo, base, head, root, prepared, coverage: JSON.parse(fs.readFileSync(coveragePath, 'utf8')), coverageError: coverageError && coverageHint(coverageError) }));
       }
     } finally {
       if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });

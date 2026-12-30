@@ -147,7 +147,7 @@ export async function decide({ analysisExit, report, event, policy, context, req
     return { pass: true, warning: unfinished ? '方向分析没跑完，结论不能算数' : undefined, lines: [...lines, '', unfinished ? `⚠ 方向分析没跑完，结论不能算数。${mode.reason}` : `· ${mode.reason}`] };
   }
   const headline = unfinished
-    ? '✗ 方向分析没有跑完，按规则算不通过。按上面的提示修好（多半是 pnpm check:host-channels 报的问题）后重新推送或重跑；线上急修可按下面的方式放行。'
+    ? '✗ 方向分析没有跑完，按规则算不通过。按上面「分析未完成」后面的提示处理后重新推送或重跑；线上急修可按下面的方式放行。'
     : '✗ 本 PR 往旧桌面路径里加了新内容，按「新内容写成新旧后台共用的一份」被拦下。照上面每条「怎么改」调整后重新推送即可，不需要顺手迁旧代码。';
   const instructions = bypassInstructions({ approvers: policy.approvers, author: context.author, headSha: context.headSha });
   let found;
