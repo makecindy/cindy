@@ -233,10 +233,11 @@ export function createInputQueue(deps) {
     };
     const compactWriters = new WeakMap();
     let editing;
-    function applyEdit(id, check, action) {
+    function applyEdit(id, assertAdmitted, assertWriteBoundary, action) {
+      const check = () => assertLocalQueueEditAdmitted(id, () => assertWriteBoundary('commit'));
       const previous = editing;
       editing = { id, check };
-      try { check(); return action(); } finally { editing = previous; }
+      try { assertAdmitted(); return action(); } finally { editing = previous; }
     }
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
@@ -772,6 +773,9 @@ export function createInputQueue(deps) {
       staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
+      onSessionClosed: id => {
+        if (!closing && !profileHold && isCurrent()) coordinator.onExternalTurnSettled(id);
+      },
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onPluginTerminal: (id, execution, event, error, outputId) =>
         pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
@@ -981,16 +985,17 @@ export function createInputQueue(deps) {
       assertExpectedClearBoundary(id, check.expectedClearBoundary);
       return currentBoundary;
     }
-    function assertEditBoundary(id, boundary, checkClearBoundary = true) {
+    function assertEditBoundary(id, boundary, phase = 'prepare') {
       assertCurrent();
       refuseWhileHeld();
       routeStartup.signal.throwIfAborted();
       assertTaskNotBeingRemoved(id);
-      if (checkClearBoundary) {
-        assertControlBoundary(id, boundary);
-      } else if (!coordinator.isGenerationCurrent(id, boundary.expectedInputGeneration)) {
-        throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
-      }
+      if (phase === 'commit') assertExpectedClearBoundary(id, boundary.expectedClearBoundary);
+      else if (phase === 'restore') {
+        if (!coordinator.isGenerationCurrent(id, boundary.expectedInputGeneration)) {
+          throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
+        }
+      } else assertControlBoundary(id, boundary);
     }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
@@ -1005,7 +1010,7 @@ export function createInputQueue(deps) {
       const boundary = parseControlBoundary(id, opts);
       const checkRestore = () => assertLocalQueueEditAdmitted(id, () => {
         check();
-        assertEditBoundary(id, boundary, false);
+        assertEditBoundary(id, boundary, 'restore');
       });
       return mutate(id, async (state, admission) => {
         const recheck = () => {
@@ -1445,6 +1450,7 @@ export function createInputQueue(deps) {
         cancelAutoResume: autoResume.cancelSchedulerAutoResume,
       }),
       isTurnRunning: executor.isRunning,
+      isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isTurnSettling: executor.isSettling,
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistory: id => executor.drainHistory(id),
@@ -2581,13 +2587,13 @@ export function createInputQueue(deps) {
         const mobile = isMobileControllerInvoke();
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
-        const assertWriteBoundary = (checkClearBoundary = true) => {
+        const assertWriteBoundary = (phase = 'prepare') => {
           checkWriter?.();
           coordinator.assertQueueEditHost(expectedHost);
-          assertEditBoundary(id, boundary, checkClearBoundary);
+          assertEditBoundary(id, boundary, phase);
           assertLearnRevisionAvailable(id);
         };
-        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, () => assertWriteBoundary(false)) : undefined;
+        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, () => assertWriteBoundary('restore')) : undefined;
         return mutate(id, async (state, admission) => {
           const assertBoundary = () => {
             assertWriteBoundary();
@@ -2617,7 +2623,7 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, sessionRefDevices);
-          return request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+          return request ? applyEdit(id, assertEditAdmitted, assertWriteBoundary, edit) : edit();
         }, boundary, false, checkRestore && { checkRestore });
       },
       updateContent(id, clientId, item, expectedHost = undefined, request = undefined) {
@@ -2627,10 +2633,10 @@ export function createInputQueue(deps) {
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id, request?.boundary);
-        const assertWriteBoundary = () => {
+        const assertWriteBoundary = (phase = 'prepare') => {
           checkWriter?.();
           coordinator.assertQueueEditHost(expectedHost);
-          assertEditBoundary(id, boundary);
+          assertEditBoundary(id, boundary, phase);
         };
         const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, assertWriteBoundary) : undefined;
         return command(id, async (state, admission) => {
@@ -2691,7 +2697,7 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, item.attachmentEditApproval);
-            const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+            const result = request ? applyEdit(id, assertEditAdmitted, assertWriteBoundary, edit) : edit();
             const ownWrite = result.updated ? state.writing : null;
             if (ownWrite) {
               try {

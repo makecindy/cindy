@@ -1,4 +1,5 @@
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { ZodError } from 'zod';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
@@ -71,7 +72,11 @@ export interface ContributionSessionPublication {
   list(session: ContributionSessionCaller, input: unknown): Promise<unknown>;
   detail(session: ContributionSessionCaller, pluginId: string, cursor?: string): Promise<unknown>;
   submission(session: ContributionSessionCaller, pluginId: string, submissionId: string): Promise<unknown>;
+  readReviews(session: ContributionSessionCaller, query: ReviewReadQuery): Promise<Record<string, unknown>>;
+  markReviewRead(session: ContributionSessionCaller, input: ReviewMarkReadInput): Promise<boolean>;
+  replyToReview(session: ContributionSessionCaller, input: AuthorReply, approve: AuthorReplyApproval): Promise<boolean>;
   reviewTarget(session: ContributionSessionCaller, pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+  delist(session: ContributionSessionCaller, input: unknown): Promise<unknown>;
   cancelReview(session: ContributionSessionCaller, pluginId: string, release: unknown, confirmed: ContributionSessionConfirmation): Promise<unknown>;
   mapContributionError(error: unknown): never;
 }
@@ -259,7 +264,11 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
       list: (session, input) => queries.list(session, input),
       detail: (session, pluginId, cursor) => queries.detail(session, pluginId, cursor),
       submission: (session, pluginId, submissionId) => queries.submission(session, pluginId, submissionId),
+      readReviews: (session, query) => queries.readReviews(session, query),
+      markReviewRead: (session, input) => queries.markReviewRead(session, input),
+      replyToReview: (session, input, approve) => queries.replyToReview(session, input, approve),
       reviewTarget: (session, pluginId, releaseId) => queries.reviewTarget(session, pluginId, releaseId),
+      delist: (session, input) => queries.delist(session, input),
       cancelReview: (session, pluginId, release, confirmed) => queries.cancelReview(session, pluginId, release, confirmed),
       mapContributionError: error => ports.runtime().contributions.mapContributionError(error),
     } satisfies ContributionSessionPublication,

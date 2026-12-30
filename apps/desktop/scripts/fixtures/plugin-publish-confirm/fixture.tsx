@@ -1,6 +1,7 @@
 import { AppFrame, mountPage } from '../../ui-page/harness';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { PluginPublisherConfirmHost } from '../../../src/renderer/features/plugin/PluginPublisherConfirmHost';
+import { PluginPublishDialog } from '../../../src/renderer/features/plugin/PluginPublishDialog';
 
 declare global {
   interface Window {
@@ -35,7 +36,7 @@ mountPage({
     pluginAuthor: { departments: async () => [], searchColleagues: async () => [] },
     onAuthStateChange: () => () => {},
   }),
-  render: () => (
+  render: (ctx) => (
     <>
       <AppFrame sidebar={<div className="p-4 text-13 text-[var(--text-secondary)]">Tasks</div>}>
         <div className="flex flex-1 items-center justify-center p-6">
@@ -43,6 +44,22 @@ mountPage({
         </div>
       </AppFrame>
       <PluginPublisherConfirmHost />
+      {ctx.case === 'team-publish' && (
+        <PluginPublishDialog open ownerKey="example" initialInstanceId="meeting-notes" initialTarget="team"
+          onOpenChange={() => {}} onClosed={() => {}} localPlugins={[]} installedPluginCount={1}
+          reader={{ prepare: async () => { throw new Error('Unexpected public upload'); }, discard: async () => {} }}
+          onSubmitUpdate={async () => false}
+          team={{
+            orgName: 'Example',
+            plugins: [{
+              id: 'meeting-notes', ghostId: 'meeting-notes', name: 'Meeting Notes', version: '1.1.0',
+              description: '', enabled: true, canUse: true, approvalState: 'approved',
+              builtin: false, tabPanel: false, hasMainView: false, mainViewTitle: null,
+            }],
+            onStart: async () => { window.publishAnswers.push(true); return true; },
+          }}
+        />
+      )}
     </>
   ),
 });
