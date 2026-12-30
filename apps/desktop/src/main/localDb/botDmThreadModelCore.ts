@@ -5,7 +5,7 @@ import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import type { DbClient } from './client/DbClient.js';
 import { botLifecycleEvents, botProfiles, botProfileVersions, botSessionLinks, sessions } from './schema.js';
-import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
+import { invalidateSessionGetFlight, type SessionGetCallerScope } from './ipc/sessionGetSingleFlight.js';
 
 type Client = Pick<DbClient, 'drizzle'>;
 
@@ -22,7 +22,10 @@ export async function recordDmThreadModelChoice(client: Client, sessionId: strin
     .select(sql`SELECT ${`dm-thread-choice:${sessionId}`}, ${thread.botId}, ${sessionId},
       'dm-thread-model-selected', '{}', ${Date.now()} WHERE ${current}`)
     .onConflictDoNothing().run();
-  if (changes) invalidateSessionGetFlight(sessionId);
+  if (changes) {
+    invalidateSessionGetFlight(sessionId);
+    onThreadModelSelected?.(client, sessionId);
+  }
 }
 
 export async function readDmRootModel(client: Client, botId: string, rootSessionId: string) {
@@ -142,15 +145,19 @@ type ThreadPreview = (id: string, rootId: string, preview: DmThreadPreview) => P
 type RootResolver = (id: string, route: BotModelRoute, pending: string | null) => BotModelRoute;
 let resolveRoot: RootResolver | undefined;
 let previewThread: ThreadPreview | undefined;
+let onThreadModelSelected: ((client: Client, sessionId: string) => void) | undefined;
 
-export function configureDmThreadModels(preview?: ThreadPreview, root?: RootResolver) {
+export function configureDmThreadModels(
+  preview?: ThreadPreview, root?: RootResolver, onSelected?: typeof onThreadModelSelected,
+) {
+  onThreadModelSelected = onSelected;
   previewThread = preview;
   resolveRoot = root;
 }
 
 export async function projectDmThreadModels<T extends { id: string; source?: string; status?: string }>(
-  client: Client, rows: T[],
-): Promise<T[]> {
+  client: Client, rows: T[], caller: SessionGetCallerScope = 'local',
+): Promise<(T & { dmThreadFollowsRoot?: boolean })[]> {
   const preview = previewThread;
   if (!preview) return rows;
   const ids = rows.filter(row => row.source === 'bot' && row.status === 'active').map(row => row.id);
@@ -169,12 +176,13 @@ export async function projectDmThreadModels<T extends { id: string; source?: str
     const rootId = link && dmThreadRoot(link);
     const root = rootId && roots.get(rootId);
     if (!link || !rootId || !root || root.botId !== link.botId) return row;
+    const topic = caller === 'local' ? { ...row, dmThreadFollowsRoot: true } : row;
     try {
       const route = await preview(row.id, rootId, { client, row: link, root: resolveDmRootModel(root) });
-      return route ? { ...row, ...route } : row;
+      return route ? { ...topic, ...route } : topic;
     } catch (error) {
       if (rows.length === 1 || isIpcError(error)) throw error;
-      return row;
+      return topic;
     }
   }));
 }

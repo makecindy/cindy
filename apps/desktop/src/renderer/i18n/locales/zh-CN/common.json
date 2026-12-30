@@ -19334,6 +19334,7 @@
         "automatic": "自动选择",
         "badgeDefault": "默认",
         "badgeAuto": "自动",
+        "mainChat": "跟随主对话",
         "badgeFollow": "跟随"
       }
     },

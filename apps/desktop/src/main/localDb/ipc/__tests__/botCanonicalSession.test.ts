@@ -6094,8 +6094,24 @@ describe('Bots list unread projection', () => {
       .get(first)).toEqual({ agent_kind: 'codex', model: 'main-model', provider_id: 'remote-source',
         agent_device_id: 'remote-mac', effort: 'medium', fast_mode: 1 });
     expect([...(await followingDmThreads(client, ids)).keys()].sort()).toEqual([first, second].sort());
-    await recordDmThreadModelChoice(client, second);
-    await recordDmThreadModelChoice(client, second);
+    const rows = ids.map(id => ({ id, source: 'bot', status: 'active', model: 'main-model' }));
+    const selected = vi.fn();
+    configureDmThreadModels(async () => null, undefined, selected);
+    try {
+      const busy = await projectDmThreadModels(client, rows);
+      expect(busy.map(row => row.dmThreadFollowsRoot)).toEqual([true, true, undefined]);
+      expect(await projectDmThreadModels(client, rows, 'remote')).toEqual(rows);
+      await recordDmThreadModelChoice(client, second, 'obsolete-receipt');
+      expect(selected).not.toHaveBeenCalled();
+      expect((await projectDmThreadModels(client, [rows[1]!]))[0]?.dmThreadFollowsRoot).toBe(true);
+      await recordDmThreadModelChoice(client, second);
+      await recordDmThreadModelChoice(client, second);
+      expect(selected).toHaveBeenCalledExactlyOnceWith(client, second);
+      const reopened = await projectDmThreadModels(currentDb.getDbClient(), rows);
+      expect(reopened.map(row => row.dmThreadFollowsRoot)).toEqual([true, undefined, undefined]);
+    } finally {
+      configureDmThreadModels(undefined);
+    }
     db.prepare("UPDATE sessions SET model = 'next-model' WHERE id = ?").run(rootSessionId);
     expect(await open('second')).toMatchObject({ created: false, sessionId: second });
     expect([...(await followingDmThreads(currentDb.getDbClient(), ids)).keys()]).toEqual([first]);
@@ -6104,7 +6120,6 @@ describe('Bots list unread projection', () => {
       return saved ? { ...saved.route, agentKind: 'codex', agentDeviceId: saved.route.agentDeviceId ?? null } : null;
     });
     try {
-      const rows = ids.map(id => ({ id, source: 'bot', status: 'active', model: 'main-model' }));
       expect((await projectDmThreadModels(client, rows)).map(row => row.model))
         .toEqual(['next-model', 'main-model', 'main-model']);
     } finally {
@@ -6139,6 +6154,7 @@ describe('Bots list unread projection', () => {
     try {
       const projected = await projectDmThreadModels(client, rows);
       expect(projected.map(row => row.model)).toEqual(['saved', 'next']);
+      expect(projected.map(row => row.dmThreadFollowsRoot)).toEqual([true, true]);
       expect(logQuery).toHaveBeenCalledTimes(2);
       await expect(projectDmThreadModels(client, rows.slice(0, 1))).rejects.toThrow('bad configuration');
       for (const code of ['PERMISSION_DENIED', 'PRECONDITION_FAILED']) {

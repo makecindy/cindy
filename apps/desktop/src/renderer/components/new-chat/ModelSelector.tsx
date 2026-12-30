@@ -823,6 +823,7 @@ export interface ModelSelectorBaseProps {
   switching?: boolean;
   disabled?: boolean;
   dense?: boolean;
+  dmThreadFollowsRoot?: boolean;
   compactToolbar?: boolean;
   ultraCompactToolbar?: boolean;
   composerRef?: { readonly current: HTMLElement | null };
@@ -4359,6 +4360,7 @@ export function ModelSelector({
   switching = false,
   disabled = false,
   dense: denseProp = false,
+  dmThreadFollowsRoot,
   compactToolbar = false,
   ultraCompactToolbar = false,
   composerRef,
@@ -5335,6 +5337,8 @@ export function ModelSelector({
   const isCreateAgentVariant = visualVariant === 'create-agent';
   const isCompactToolbar = compactToolbar && !isFieldTrigger;
   const isUltraCompactToolbar = ultraCompactToolbar && isCompactToolbar;
+  const threadFollowLabel = dmThreadFollowsRoot ? t('newChat.modelSelector.follow.mainChat') : null;
+  const compactTopic = dmThreadFollowsRoot && isCompactToolbar;
   const fieldShowsBuiltinModel = isFieldTrigger && !!modelId && !followLabelShown &&
     !shownModelGroupRow && !triggerEngine && !activePluginModel;
   const markVendor = draftModelPending
@@ -5375,7 +5379,7 @@ export function ModelSelector({
       effort,
       effortLabel,
       triggerFastOn: shownTriggerFast,
-      fallbackBadge: fallbackOption?.badge,
+      fallbackBadge: threadFollowLabel ?? fallbackOption?.badge,
       triggerEngineProviderId: triggerEngine?.engine?.providerId,
       triggerEngineName: triggerEngine?.name,
       triggerEngineKnownModelName: Boolean(triggerEngineKnownModelName),
@@ -5928,13 +5932,14 @@ export function ModelSelector({
     warmRemoteModelCatalogs(triggerWarmKeys);
   }, [disabled, switching, triggerWarmKeys]);
 
+  const modelTitle = threadFollowLabel ? `${triggerTitle} · ${threadFollowLabel}` : triggerTitle;
   const triggerSummaryLine = draftModelWarning
     ? draftModelWarning
     : followResolved
       ? `${triggerTitle} · ${fallbackOption?.badge}`
-      : triggerTitle;
+      : modelTitle;
   const triggerNativeTitle = draftModelWarning ?? [
-    followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
+    followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : modelTitle,
     modelDescription,
   ].filter(Boolean).join('\n');
   const fieldModelLabel = fieldEngine && !engineIconOnly ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent;
@@ -5979,9 +5984,10 @@ export function ModelSelector({
               'min-w-[72px]',
               toolbarPillChrome,
             ),
+        compactTopic && 'gap-0.5 px-1',
         (switching || disabled) && 'pointer-events-none opacity-50',
       )}
-      aria-label={draftModelWarning ? `${triggerAriaLabel} · ${draftModelWarning}` : triggerAriaLabel}
+      aria-label={[triggerAriaLabel, threadFollowLabel, draftModelWarning].filter(Boolean).join(' · ')}
     >
       {(selectionPreparation === 'preparing' || selectionPreparation === 'failed') && (
         <span className="flex shrink-0 items-center gap-1 text-12 text-[var(--model-trigger-meta)]" role="status">
@@ -6079,7 +6085,7 @@ export function ModelSelector({
               isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
             )}
           >
-            {triggerEngineModelLabel}
+            {compactTopic ? compactModelDisplayName(triggerEngineModelLabel) : triggerEngineModelLabel}
           </span>
           {triggerEngineEffortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
@@ -6171,7 +6177,7 @@ export function ModelSelector({
             return <ModelGroupIcon size={14} />;
           })()}
           <span ref={pillLabelRef} className={cn('min-w-0 truncate font-medium text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}>
-            {shownModelGroupName}
+            {compactTopic && managedCustomCompactModelName ? managedCustomCompactModelName : shownModelGroupName}
           </span>
           {managedCustomCompactModelName && !isCompactToolbar && (
             <span
@@ -6247,7 +6253,7 @@ export function ModelSelector({
               isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
             )}
           >
-            {modelLabelContent}
+            {compactTopic ? compactModelDisplayName(modelLabelContent) : modelLabelContent}
           </span>
           {followBadge}
           {showTriggerTailContent && engineMarkNode}
@@ -6351,7 +6357,7 @@ export function ModelSelector({
             )}
             style={budgetGradientStyle}
           >
-            {fieldModelLabel}
+            {compactTopic ? compactModelDisplayName(fieldModelLabel) : fieldModelLabel}
           </span>
           {followBadge}
           {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
@@ -6418,6 +6424,11 @@ export function ModelSelector({
             />
           )}
         </>
+      )}
+      {threadFollowLabel && (
+        <span data-dm-thread-follow="" className="shrink-0 whitespace-nowrap text-12 font-normal text-[var(--model-trigger-meta)]">
+          {threadFollowLabel}
+        </span>
       )}
       <ChevronDown
         size={isCreateAgentVariant ? 8 : dense ? 13 : 14}

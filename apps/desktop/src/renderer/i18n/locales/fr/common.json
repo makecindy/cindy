@@ -19667,6 +19667,7 @@
         "automatic": "Automatique",
         "badgeDefault": "Défaut",
         "badgeAuto": "Auto",
+        "mainChat": "Suit le chat principal",
         "badgeFollow": "Suivi"
       }
     },

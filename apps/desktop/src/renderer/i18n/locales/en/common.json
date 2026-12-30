@@ -19457,6 +19457,7 @@
         "automatic": "Automatic",
         "badgeDefault": "Default",
         "badgeAuto": "Auto",
+        "mainChat": "Follows main chat",
         "badgeFollow": "Following"
       }
     },

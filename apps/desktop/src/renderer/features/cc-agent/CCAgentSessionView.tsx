@@ -1584,7 +1584,7 @@ function CCAgentSessionContent({
       if (fullSnapshot) {
         const modelRead = threadModelReadRef.current;
         if (modelRead === null || !refreshSequence.isLatest(patchedId, modelRead)
-          || threadModelFields.some(field => field in patch) || 'agentSwitchIntent' in patch) {
+          || threadModelFields.some(field => field in patch) || 'agentSwitchIntent' in patch || patch.dmThreadFollowsRoot === false) {
           refreshSequence.invalidate(patchedId);
         }
         setServerSession((prev) =>
@@ -8204,6 +8204,7 @@ function CCAgentSessionContent({
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
                   {...(sharedRemoteModelDisplay ? { sharedRemoteModelDisplay } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
+                  dmThreadFollowsRoot={!!dmThreadRootSessionId && !remoteDeviceId && session?.dmThreadFollowsRoot === true}
                   runtimeEffective={session?.runtimeEffective}
                   allowManagedSourceSwitch={allowManagedSourceSwitch}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||

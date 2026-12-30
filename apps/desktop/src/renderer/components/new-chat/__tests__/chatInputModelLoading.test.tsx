@@ -2935,6 +2935,35 @@ it('blocks queue edit saves while voice capture is active', async () => {
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
+it.each([280, 448, 800])('shows the topic source and model inside the existing picker until a confirmed pick (width=%s)', async width => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+  h.renderRealModelSelector = true;
+  const model = sshModel('gpt-5.4', { name: 'GPT-5.4' });
+  const provider = sshNativeCodexProvider([model]);
+  h.localProviders = [provider];
+  h.t = key => key === 'newChat.modelSelector.follow.mainChat' ? '跟随主对话' : key;
+  const inputProps = { ...props, sessionId: 'topic-model', deviceLinkDeviceId: null, hideRuntimeControls: false,
+    initialModel: model.id, initialProviderId: provider.id, narrowToolbar: width < 600, onSend: vi.fn() };
+  try {
+    const view = render(<ChatInput {...inputProps} />);
+    const trigger = () => view.container.querySelector<HTMLButtonElement>('[data-session-model-slot] button[aria-haspopup="listbox"]')!;
+    await waitFor(() => expect(trigger()?.textContent).toContain('GPT-5.4'));
+    expect(trigger().textContent).not.toContain('跟随主对话');
+    view.rerender(<ChatInput {...inputProps} dmThreadFollowsRoot />);
+    expect(trigger().textContent).toContain('跟随主对话');
+    expect(trigger().textContent).toContain('GPT-5.4');
+    expect(trigger().getAttribute('aria-label')).toContain('跟随主对话');
+    fireEvent.click(trigger());
+    await waitFor(() => expect(trigger().getAttribute('aria-expanded')).toBe('true'));
+    view.rerender(<ChatInput {...inputProps} dmThreadFollowsRoot={false} />);
+    expect(trigger().textContent).toContain('GPT-5.4');
+    expect(trigger().textContent).not.toContain('跟随主对话');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+  }
+});
+
 it.each([320, 480, 800])('preserves the model slot across hydration (width=%s)', async (width) => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
   const narrowToolbar = width < 600;

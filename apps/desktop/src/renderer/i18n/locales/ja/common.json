@@ -19334,6 +19334,7 @@
         "automatic": "自動選択",
         "badgeDefault": "既定",
         "badgeAuto": "自動",
+        "mainChat": "メインチャットに連動",
         "badgeFollow": "連動"
       }
     },

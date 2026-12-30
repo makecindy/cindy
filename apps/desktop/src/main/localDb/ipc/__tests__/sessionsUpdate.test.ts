@@ -252,6 +252,7 @@ import {
   getOverwritableAutoTitle,
   isUntitledSessionAwaitingAutoTitle,
   persistSessionTitleIfStillDraft,
+  broadcastDmThreadModelSelected,
   broadcastSessionPatched,
   clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
@@ -1391,6 +1392,21 @@ describe('local-db:sessions:update handler wiring', () => {
       'local-db:sessions:patched',
       expect.objectContaining({ sessionId: 'codex-local' }),
     );
+  });
+
+  it('clears the follow label only in trusted local windows when a topic model choice lands', () => {
+    const send = vi.fn();
+    const untrusted = vi.fn();
+    h.windows = [
+      { trusted: true, isDestroyed: vi.fn(() => false), webContents: { send } },
+      { trusted: false, isDestroyed: vi.fn(() => false), webContents: { send: untrusted } },
+    ];
+    broadcastDmThreadModelSelected('topic');
+    expect(send).toHaveBeenCalledExactlyOnceWith('local-db:sessions:patched', {
+      sessionId: 'topic', patch: { dmThreadFollowsRoot: false },
+    });
+    expect(untrusted).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
   it.each(['office', 'share:alex'])('keeps the alignment destination on %s in local renderer pushes only', (agentDeviceId) => {

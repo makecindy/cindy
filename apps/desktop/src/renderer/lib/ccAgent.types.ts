@@ -242,6 +242,7 @@ export interface Session {
   contextTokens: number;
   contextWindow: number;
   fastMode: boolean | 'ultrafast';
+  dmThreadFollowsRoot?: boolean;
   runtimeGeneration?: number;
   runtimeBaseline?: SessionRuntimeProfileProjection | null;
   runtimeEffective?: SessionRuntimeProfileProjection | null;

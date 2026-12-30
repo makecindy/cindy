@@ -745,7 +745,7 @@ it.each(['approval.approve', 'composer.submit'] as const)('requires the loaded g
 });
 
 it('refreshes the open private topic from its own projection and rejects late root reads after a manual pick', async () => {
-  const row: Session = { ...session('Topic'), id: 'local-topic', providerId: 'original' };
+  const row: Session = { ...session('Topic'), id: 'local-topic', providerId: 'original', dmThreadFollowsRoot: true };
   const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Topic message', createdAt: row.createdAt };
   const { listeners } = installSessionViewApi({ platform: 'linux', row, detail: Promise.resolve(row), message });
   const patch = (sessionId: string, changes: Partial<Session>) => act(async () => {
@@ -758,6 +758,8 @@ it('refreshes the open private topic from its own projection and rejects late ro
       </MemoryRouter></FeatureSidebarSlotProvider>
     </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
     await view.findByText(message.content);
+    const badge = () => view.container.querySelector('button[aria-haspopup="listbox"] [data-dm-thread-follow]');
+    expect(badge()?.textContent).toBe(i18n.t('newChat.modelSelector.follow.mainChat'));
     const late = Promise.withResolvers<Session>();
     const projected: Session = { ...row, model: 'new-model', providerId: 'selected-member', fastMode: true };
     const get = vi.fn(async (_id: string) => projected).mockReturnValueOnce(late.promise);
@@ -782,7 +784,11 @@ it('refreshes the open private topic from its own projection and rejects late ro
     get.mockReturnValueOnce(beforePick.promise);
     await patch('root', { model: 'root-d' });
     await patch(row.id, { model: projected.model, providerId: 'manual', fastMode: false });
+    expect(badge()).not.toBeNull();
+    await patch(row.id, { dmThreadFollowsRoot: false });
+    expect(badge()).toBeNull();
     await act(async () => beforePick.resolve({ ...row, providerId: 'root-d' }));
+    expect(badge()).toBeNull();
     expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'manual', fastMode: false });
   } finally {
     makerChatStore.purgeSession(row.id);

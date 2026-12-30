@@ -653,6 +653,7 @@ interface ChatInputProps {
   sessionId?: string;
   pluginComposerSnapshot?: { subscribers: string; contextTokens: number };
   runtimeAgentKind?: AgentKind | null;
+  dmThreadFollowsRoot?: boolean;
   runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   allowBaselineRecovery?: boolean;
@@ -989,6 +990,7 @@ export function ChatInput({
   sessionId,
   pluginComposerSnapshot,
   runtimeAgentKind,
+  dmThreadFollowsRoot,
   runtimeEffective,
   runtimePending,
   allowBaselineRecovery = false,
@@ -9045,7 +9047,8 @@ export function ChatInput({
     isCreateAgentVariant && (toolbarWidthMeasured ? autoNarrowToolbar : narrowToolbar);
   const useUltraCompactToolbar =
     useNarrowToolbar && (!toolbarWidthMeasured || toolbarWidthMode === 'ultra' || toolbarWidthMode === 'tight');
-  const allowToolbarWrap = toolbarWidthMode === 'tight' ||
+  const narrowFollowingTopic = dmThreadFollowsRoot && useNarrowToolbar && !hideRuntimeControls && !sessionModelLoading;
+  const allowToolbarWrap = narrowFollowingTopic || toolbarWidthMode === 'tight' ||
     (useUltraCompactToolbar && voiceInput.isListening) ||
     (hasPluginToolbar && (useUltraCompactToolbar || voiceBusyOnCurrentComposer || showSecondaryStop));
   const pluginHeader = pluginUiCandidates.header && !remoteHostId && !deviceLinkDeviceId
@@ -9095,6 +9098,7 @@ export function ChatInput({
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
+      dmThreadFollowsRoot={dmThreadFollowsRoot}
       draftModelPending={draftModelPending}
       changeCue={modelChangeCue}
       openRequest={modelPickerRequest}
@@ -9927,8 +9931,8 @@ export function ChatInput({
               <div
                 className={cn(
                   allowToolbarWrap
-                    ? cn('flex max-w-full flex-1 flex-wrap items-center justify-end gap-1',
-                        hasPluginToolbar ? 'min-w-min' : 'min-w-0')
+                    ? cn('flex max-w-full flex-wrap items-center justify-end gap-1',
+                        narrowFollowingTopic ? 'min-w-0 flex-auto' : hasPluginToolbar ? 'min-w-min flex-1' : 'min-w-0 flex-1')
                     : useNarrowToolbar
                     ? 'flex min-w-0 shrink items-center justify-end gap-1'
                     : effectiveCompactToolbar
@@ -9949,8 +9953,8 @@ export function ChatInput({
                   data-session-model-slot={sessionId ? '' : undefined}
                   className={cn(
                     'min-w-[72px] max-w-full', sessionId && 'h-[30px]',
-                    allowToolbarWrap ? 'flex-[1_1_72px]' : 'shrink',
-                    allowToolbarWrap && hasPluginToolbar && 'w-[72px]',
+                    narrowFollowingTopic ? 'w-max flex-none' : allowToolbarWrap ? 'flex-[1_1_72px]' : 'shrink',
+                    !narrowFollowingTopic && allowToolbarWrap && hasPluginToolbar && 'w-[72px]',
                     sessionId && sessionModelLoading && 'w-[148px]',
                   )}
                 >

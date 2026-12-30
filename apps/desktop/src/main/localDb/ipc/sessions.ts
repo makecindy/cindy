@@ -557,6 +557,17 @@ export function broadcastSessionPatched(
       notifyAgentIslandInboxFactsChanged(sessionId);
     }
   }
+  sendSessionPatchToWindows(sessionId, patch, ownerStamp, hasCapturedScope);
+}
+
+export function broadcastDmThreadModelSelected(sessionId: string): void {
+  sendSessionPatchToWindows(sessionId, { dmThreadFollowsRoot: false }, getSafeOwnerPushStamp());
+}
+
+function sendSessionPatchToWindows(
+  sessionId: string, patch: Record<string, unknown>, ownerStamp: ReturnType<typeof getSafeOwnerPushStamp>,
+  hasCapturedScope = false,
+): void {
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
   try {
     windows = BrowserWindow.getAllWindows();
@@ -1357,7 +1368,9 @@ export function registerSessionIpc(
     const ownerScope = captureSessionReadOwner();
     const client = getDbClient();
     const batch = await settleSessionRead(ownerScope, readSessionBatch(client.drizzle, ids));
-    return settleSessionRead(ownerScope, projectDmThreadModels(client, projectSessionBatch(batch, opts.resolveContextWindow)));
+    return settleSessionRead(ownerScope, projectDmThreadModels(
+      client, projectSessionBatch(batch, opts.resolveContextWindow), isDeviceLinkInvoke() ? 'remote' : 'local',
+    ));
   });
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
@@ -1377,7 +1390,7 @@ export function registerSessionIpc(
       const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
       const [projected] = await projectDmThreadModels(dbClient, [
         projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt),
-      ]);
+      ], callerScope);
       const candidateRouteChange = projected.runtimeLastRouteChange ??
         (row.messageCount > 0
           ? await readLatestAgentSwitchAttribution(sid, { clearedAt: row.clearedAt }).catch(() => null)

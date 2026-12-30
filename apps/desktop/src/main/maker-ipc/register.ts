@@ -873,6 +873,7 @@ import { clearSubagentObservationRewindState } from '../subagentObservationRewin
 import {
   applyAgentSwitchToSessionRow,
   applyAgentSwitchResumeFallbackAtomically,
+  broadcastDmThreadModelSelected,
   broadcastSessionPatched,
   promoteSideChatLeadInDb,
   setSessionStatusPatchedListener,
@@ -22838,6 +22839,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       route.agentDeviceId = group.groupDeviceId ?? null;
     }
     return route;
+  }, (client, sessionId) => {
+    if (client === getCurrentDbClientSnapshot()?.client) broadcastDmThreadModelSelected(sessionId);
   });
 
   configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
