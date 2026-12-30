@@ -367,11 +367,28 @@ describe('device-link IPC diagnostics', () => {
         expect(recorder.mock.calls[windowId]?.[0]).toMatchObject({ code: 'SYNC_FAILED' });
         expect(recorder.mock.calls[windowId]?.[0].meta).toEqual({ ...base, ...expected });
       }
-      invoke.mockResolvedValue({ ok: false, error: { code: 'MODEL_VISIBILITY_NOT_READY' as 'IPC_ERROR', message: 'private-host' } });
-      await diagnostics.forWindow(deps, 99).invoke('private-peer', 'maker:get-capabilities', []);
-      expect(recorder.mock.lastCall?.[0].meta).toEqual({ ...base, reason: 'MODEL_VISIBILITY_NOT_READY' });
       expect(new Set(emit.mock.calls.map(([, fields]) => fields.code))).toEqual(new Set(['UNKNOWN']));
       diagnostics.flush();
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it.each(['MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE'])('names %s when the peer returns it inside an IPC_ERROR envelope', async (reason) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn());
+      const result = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: `[${reason}] private-host` } };
+      const deps = {
+        invoke: vi.fn().mockResolvedValue(result), subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn(),
+      } as unknown as DeviceLinkIpcDeps;
+      await expect(diagnostics.forWindow(deps, 1).invoke('private-peer', 'maker:get-capabilities', [])).resolves.toBe(result);
+      expect(recorder).toHaveBeenCalledTimes(1);
+      expect(recorder.mock.calls[0]?.[0].meta).toEqual({
+        service: 'device-link', action: 'invoke', channel: 'maker:get-capabilities', source: 'main', reason, code: 'OTHER',
+      });
       expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private/i);
     } finally {
       setStructuredDiagnosticRecorder(null);

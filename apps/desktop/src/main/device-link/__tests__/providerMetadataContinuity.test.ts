@@ -121,6 +121,21 @@ describe('source refresh during metadata admission', () => {
       expect(metadataScopeChangeOf(error)).toBe(change);
     }
   });
+
+  it('keeps the concrete change when a joined waiter sees none', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+    let allowed = true;
+    const denied = read('A', 'maker:get-capabilities', [], request, () => allowed).catch((reason: unknown) => reason);
+    const joined = read('A', 'maker:get-capabilities', [], request).catch((reason: unknown) => reason);
+    allowed = false;
+    finish(await catalog());
+    const [error, joinedError] = await Promise.all([denied, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({ message: 'Metadata scope changed' });
+    expect(joinedError).toBe(error);
+    expect(metadataScopeChangeOf(error)).toBe('LOCAL_PRECONDITION');
+  });
 });
 
 describe('shared catalog fresh window', () => {

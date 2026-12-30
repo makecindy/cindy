@@ -14,6 +14,7 @@ export type MetadataScopeChange =
 const changes = new WeakMap<object, MetadataScopeChange>();
 
 export function noteMetadataScopeChange(error: object, change: MetadataScopeChange): void {
+  if (change === 'NONE_DETECTED' && changes.has(error)) return;
   changes.set(error, change);
 }
 
