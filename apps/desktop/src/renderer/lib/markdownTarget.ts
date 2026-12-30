@@ -1,3 +1,4 @@
+import { localMediaUrlPaths } from '../../shared/localMediaUrl';
 import {
   classifyMarkdownHref,
   looksLikeDirectoryPath,
@@ -7,6 +8,7 @@ import {
   type KnownLocalFileRef,
   type LocalHrefKind,
 } from './localPathResolver';
+import { detectRenderable } from './textPreview';
 
 const HTTP_URL_RE = /^https?:\/\//i;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -39,6 +41,7 @@ export type MarkdownTarget =
       kind: 'local-candidate';
       href: string;
       originalHref: string;
+      documentHref?: string;
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
@@ -214,29 +217,20 @@ export function decideRemoteLit(
 export function classifyMarkdownLinkTarget(
   href: string | undefined,
   files?: readonly KnownLocalFileRef[],
+  allowDocumentFragment = true,
 ): MarkdownTarget {
   let raw = normalizeSandboxHref(href?.trim() ?? '');
   let managedFile = false;
   if (raw.startsWith('xdt-file://')) {
-    try {
-      let filePath = raw.startsWith('xdt-file:///')
-        ? decodeURIComponent(raw.slice('xdt-file://'.length).split(/[?#]/, 1)[0])
-        : null;
-      if (!filePath) {
-        const url = new URL(raw);
-        filePath = url.searchParams.get('path');
-        if (!filePath && !url.hostname) filePath = decodeURIComponent(url.pathname);
-      }
-      if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
-      if (
-        filePath &&
-        !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
-        (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
-      ) {
-        raw = filePath;
-        managedFile = true;
-      }
-    } catch {
+    let [filePath] = localMediaUrlPaths(raw);
+    if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
+    if (
+      filePath &&
+      !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
+      (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
+    ) {
+      raw = filePath;
+      managedFile = true;
     }
   }
   if (!raw) return { kind: 'plain-text', href: raw, reason: 'empty' };
@@ -257,6 +251,15 @@ export function classifyMarkdownLinkTarget(
 
   const lineInfo = splitLocalLineSuffix(raw, !managedFile);
   const localHref = lineInfo.href;
+  if (allowDocumentFragment && !managedFile && lineInfo.line === undefined) {
+    const hash = raw.indexOf('#');
+    const documentHref = hash > 0 && hash < raw.length - 1 ? raw.slice(0, hash) : '';
+    if (documentHref && detectRenderable(documentHref).kind === 'markdown') {
+      const hasDirectory = /[\\/]|%2f|%5c/i.test(documentHref);
+      const target = classifyLocalCandidate(raw, raw, 'text', hasDirectory ? undefined : files);
+      return target.kind === 'local-candidate' ? { ...target, documentHref } : target;
+    }
+  }
   const localKind = toMarkdownLocalKind(classifyMarkdownHref(localHref));
   if (localKind) {
     return classifyLocalCandidate(raw, localHref, localKind, files, !managedFile);

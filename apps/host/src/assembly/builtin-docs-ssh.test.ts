@@ -4,9 +4,10 @@ import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { afterEach, beforeEach, type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import { WebSocket, WebSocketServer } from 'ws';
+import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
 import { setSessionPathAuthorizer } from '@cindy/mcps';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -29,8 +30,52 @@ const { InMemoryTransport } = mcpsRequire('@modelcontextprotocol/sdk/inMemory.js
 const sshRequire = createRequire(new URL('../../../packages/maker-remote-ssh/package.json', import.meta.url));
 const ssh2 = sshRequire('ssh2');
 
-const HOST_KEY = ssh2.utils.generateKeyPairSync('ed25519');
-const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ed25519');
+const [HOST_KEY, CLIENT_KEY] = await Promise.all([
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-host'),
+  generateOpenSshEd25519KeyPair('builtin-docs-ssh-client'),
+]);
+
+const STUCK_MS = 120_000;
+let watchdog: NodeJS.Timeout | undefined;
+
+function liveHandles() {
+  const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? [];
+  return handles.map((handle) => {
+    const item = handle as {
+      constructor?: { name?: string };
+      pid?: number;
+      spawnargs?: string[];
+      exitCode?: number | null;
+      killed?: boolean;
+      localPort?: number;
+      remotePort?: number;
+      readyState?: string;
+      destroyed?: boolean;
+    };
+    const kind = item.constructor?.name ?? typeof handle;
+    if (kind === 'ChildProcess') {
+      const args = (item.spawnargs ?? []).slice(1, 6).map((arg) => path.basename(String(arg)).slice(0, 60));
+      return `ChildProcess pid=${item.pid} exit=${item.exitCode ?? 'none'} killed=${item.killed} args=${JSON.stringify(args)}`;
+    }
+    if (kind === 'Socket') {
+      return `Socket local=${item.localPort ?? '-'} remote=${item.remotePort ?? '-'} ${item.readyState ?? ''}${item.destroyed ? ' destroyed' : ''}`;
+    }
+    return kind;
+  }).join('; ') || 'none';
+}
+
+function phase(name: string) {
+  clearTimeout(watchdog);
+  // real-wait: bounds a stuck file on Windows CI so it fails with its phase instead of hanging the shard
+  watchdog = setTimeout(() => {
+    process.stderr.write(`[docs-ssh-diag] stuck ${STUCK_MS} ms after "${name}"; resources ${process.getActiveResourcesInfo().join(',')}; handles ${liveHandles()}\n`);
+    process.exit(1);
+  }, STUCK_MS);
+  watchdog.unref();
+}
+
+beforeEach((t) => phase(`start ${t.name}`));
+afterEach((t) => phase(`end ${t.name}`));
 
 function parseToolText(result: { content: Array<{ type: string; text?: string }> }): Record<string, any> {
   const text = result.content.find((part) => part.type === 'text')?.text ?? '{}';
@@ -57,7 +102,11 @@ async function connectFakePlatformDesktop(
 ) {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 32 * 1024 * 1024 });
   await once(wss, 'listening');
-  t.after(() => new Promise<void>((resolve) => wss.close(() => resolve())));
+  t.after(() => new Promise<void>((resolve) => {
+    phase('closing the fake desktop WebSocket server');
+    for (const client of wss.clients) client.terminate();
+    wss.close(() => resolve());
+  }));
   const accepted = new Promise<void>((resolve, reject) => {
     wss.once('connection', (serverSocket) => {
       bridge.accept(serverSocket).then(resolve, reject);
@@ -160,6 +209,7 @@ test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridge
   const names = listed.tools.map((entry: { name: string }) => entry.name).sort();
   assert.deepEqual(names, ['inspect_pdf', 'make_docx', 'make_pptx', 'make_xlsx', 'read_sheet', 'render_pdf']);
 
+  phase('writing documents through the isolated writer child');
   const docxRes = parseToolText(await client.callTool({
     name: 'make_docx',
     arguments: { outPath: 'documents/report.docx', title: 'Host Docs', markdown: '# Hello\n\nBody text.' },
@@ -350,14 +400,17 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   await fs.mkdir(profileDir, { recursive: true });
   await fs.mkdir(sshDir, { recursive: true, mode: 0o700 });
   const keyPath = path.join(sshDir, 'id_fixture');
-  await fs.writeFile(keyPath, CLIENT_KEY.private, { mode: 0o600 });
+  await fs.writeFile(keyPath, CLIENT_KEY.privateKey, { mode: 0o600 });
 
   let execCount = 0;
   let holdExecChannel: any = null;
   let holdExecStarted: (() => void) | null = null;
   let holdExecSignalled = false;
-  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.public);
-  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, (sshClient: any) => {
+  const clientPub = ssh2.utils.parseKey(CLIENT_KEY.publicKey);
+  const sshConnections = new Set<any>();
+  const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.privateKey] }, (sshClient: any) => {
+    sshConnections.add(sshClient);
+    sshClient.once('close', () => sshConnections.delete(sshClient));
     sshClient.on('error', () => {});
     sshClient.on('authentication', (ctx: any) => {
       if (
@@ -394,7 +447,7 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   sshServer.listen(0, '127.0.0.1');
   await once(sshServer, 'listening');
   const port = (sshServer.address() as { port: number }).port;
-  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.public).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
+  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.publicKey).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
 
   const userConfig = path.join(sshDir, 'config');
   const managedConfig = path.join(sshDir, 'cindy.conf');
@@ -488,9 +541,12 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   });
 
   t.after(async () => {
+    phase('closing the SSH runtime');
     sshBundle.close();
     retired.abort();
     await sshRuntime.close().catch(() => {});
+    phase('closing the fake SSH server');
+    for (const connection of sshConnections) connection.end();
     await new Promise<void>((resolve) => sshServer.close(() => resolve()));
     clearCurrentDbClient();
     commitVolatileAppSession('signed-out', null, true);
@@ -588,6 +644,7 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   guests.delete('sess-ssh-owner');
 
   const waitHoldExec = new Promise<void>((resolve) => { holdExecStarted = resolve; });
+  phase('in-flight ssh_exec until the profile hold');
   const inflightExec = client.callTool({
     name: 'call_tool',
     arguments: { name: 'ssh_exec', args: { host: 'fixture', command: 'hang-until-hold' } },
@@ -623,6 +680,7 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   holdExecSignalled = false;
   holdExecChannel = null;
   const waitSwitchExec = new Promise<void>((resolve) => { holdExecStarted = resolve; });
+  phase('in-flight ssh_exec until the account switch');
   const inflightSwitchExec = client.callTool({
     name: 'call_tool',
     arguments: { name: 'ssh_exec', args: { host: 'fixture', command: 'hang-until-hold' } },
@@ -1060,6 +1118,7 @@ test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hos
   );
   await extractEntered.promise;
 
+  phase('inspect_pdf while the review extractor is blocked');
   const inspectWhileReviewBlocked = parseToolText(await client.callTool({
     name: 'inspect_pdf',
     arguments: { path: 'sample.pdf' },
@@ -1067,6 +1126,7 @@ test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hos
   assert.equal(inspectWhileReviewBlocked.ok, true, JSON.stringify(inspectWhileReviewBlocked));
   assert.equal(inspectWhileReviewBlocked.numPages, 1);
 
+  phase('review extraction and inspect_pdf in parallel');
   releaseExtract.resolve(samplePdf);
   const [reviewRes, concurrentInspectRes] = await Promise.all([
     reviewJob,

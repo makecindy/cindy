@@ -1488,7 +1488,7 @@ describe("cindy_helper MCP server", () => {
         queued_count: 0,
         queue: [],
       });
-      expect(listSessionQueue).toHaveBeenCalledWith("session-1");
+      expect(listSessionQueue).toHaveBeenCalledWith("session-1", "dispatcher-session");
     } finally {
       await client.close();
       await server.close();

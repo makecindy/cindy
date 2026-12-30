@@ -6,6 +6,17 @@ export interface TrackedNotification {
   createdAt?: number;
 }
 
+export function trackedNotification(
+  id: string,
+  payload: Pick<TrackedNotification, 'sessionId' | 'kind'> & { requestId?: string },
+  pendingIds?: (sessionId: string) => string[],
+): TrackedNotification {
+  const { sessionId, kind } = payload;
+  const requestIds = kind !== 'needs-reply' ? []
+    : payload.requestId ? [payload.requestId] : pendingIds?.(sessionId) ?? [];
+  return { id, sessionId, kind, requestIds };
+}
+
 export interface NotificationDismissalState {
   pending: TrackedNotification[];
   retired: string[];

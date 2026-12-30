@@ -14,6 +14,7 @@ import { createAuthService } from './lib/authService';
 import { createLogger } from './lib/logger';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
 import { installIpcErrorToastText } from './lib/ipcErrorToastText';
+import { installNetworkFileKeyTransferFilter } from './lib/networkFileKeyTransfer';
 import { bootstrapMemorySettingsFromMain } from './lib/memorySettingsStore';
 import {
   getVoiceInputSettings,
@@ -52,6 +53,8 @@ import './styles/sortable.css';
 const disposeEarlyKeyDownCapture = installEarlyKeyDownCapture();
 installScrollbarAutoHide();
 installIpcErrorToastText();
+const disposeNetworkFileKeyTransferFilter = installNetworkFileKeyTransferFilter();
+import.meta.hot?.dispose(disposeNetworkFileKeyTransferFilter);
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();

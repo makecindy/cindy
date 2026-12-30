@@ -295,7 +295,7 @@ function wrapHandle(
           return lease.changeModel(next, async () => {
             await target.setModel!(modelForEngine(next), options);
             model = next;
-          });
+          }, target);
         };
       if (property === 'previewModelSwitch' && target.previewModelSwitch)
         return (next: string, options?: Parameters<NonNullable<AgentSessionHandle['previewModelSwitch']>>[1]) =>
