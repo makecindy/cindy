@@ -1490,15 +1490,22 @@ function createChatServer(
     if (current()) resolvedGroups.set(groupId, room);
     return room;
   };
-  async function publishActorProfile(profile: typeof profiles[number], found: Actor, request: typeof workApi) {
-    if (keptLocal(profile.id)) return;
-    if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
-      || !companion?.installConfirmed(profile.id))) return;
+  const companionApi = (gate?: typeof workGate): CompanionApi => (route, method = 'GET', data, actorId) => {
+    const check = currentCompanionRequestGuard();
+    return withoutCompanionRequestGuard(() => api(route, method, data, actorId, false, undefined, gate, check ? { check } : undefined));
+  };
+  async function publishActorProfile(profile: typeof profiles[number], found: Actor, request: CompanionApi) {
+    const canPublish = () => !found.disabled && !disabledUntilRead.has(found.id) && (!companionHome
+      || (found.homeDeviceId === selfDeviceId && !companion?.isShadowed(profile.id) && companion?.installConfirmed(profile.id, found.id)));
+    if (keptLocal(profile.id) || !canPublish()) return;
+    const profileRevision = companionHome ? localProfilesRevision : localProfilesRead;
     const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
     if (saved.profile.status !== 'active') return;
     const assertCurrent = () => {
       if (!current()) throw new Error('OWNER_CHANGED');
       if (keptLocal(profile.id)) throw new Error('TEAMMATE_KEPT_LOCAL');
+      if (!canPublish()) throw new Error('NOT_HOME');
+      if (profileRevision !== localProfilesRevision) throw new Error('COMPANION_STILL_CHANGING');
     };
     await publishCompanionActorProfile({
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
@@ -1516,10 +1523,10 @@ function createChatServer(
     return Promise.resolve();
   }
   let registryKey = '';
-  async function register(mode: 'background' | 'foreground', foregroundApi = api): Promise<void> {
+  async function register(mode: 'background' | 'foreground', foregroundGate?: typeof workGate): Promise<void> {
     const refreshActors = groupIdentity.pending();
     if (refreshActors) return mode === 'background' ? refreshActors : refreshActors.catch(error => {
-      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundApi);
+      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundGate);
       throw error;
     });
     if (selfId && groupIdentity.fresh() && !actorsStale) return;
@@ -1527,7 +1534,7 @@ function createChatServer(
       workGate.check();
       if (Date.now() < registrationRetryAt) throw new ChatResponseError('REGISTRATION_RETRY', 503, registrationRetryAt);
     }
-    const request = mode === 'foreground' ? foregroundApi : workApi;
+    const request = companionApi(mode === 'foreground' ? foregroundGate : workGate);
     return groupIdentity.refresh(() => (async () => {
       actorsStale = false;
       const profileRevision = localProfilesRevision;
@@ -1679,10 +1686,6 @@ function createChatServer(
     const self = selfDeviceId;
     if (companion && companionSelf !== self) { companion.dispose(); companion = undefined; }
     companionSelf = self;
-    const companionApi = (gate?: typeof workGate): CompanionApi => (route, method = 'GET', data, actorId) => {
-      const check = currentCompanionRequestGuard();
-      return withoutCompanionRequestGuard(() => api(route, method, data, actorId, false, undefined, gate, check ? { check } : undefined));
-    };
     companion ??= startCompanionCloud({ api: companionApi(), backgroundMirror: { api: companionApi(backgroundGate), check: backgroundGate.check }, backgroundIdentity: { api: companionApi(workGate), isDeferred: error => error instanceof WorkRequestDeferred },
       host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current: ownerCurrent, log: deps.log,
       transcriptPage: deps.chatHistoryStore ? async (roomId, actorId, before, refresh) => {
@@ -4286,7 +4289,7 @@ function createChatServer(
     refreshPendingInteraction: local.refreshPendingInteraction,
     listGroups: () => groupListReads.run(`${canWriteRoom()}:${optimisticReads.getVersion()}`, () => safe(async () => {
       backgroundGate.check();
-      if (!selfId) await register('foreground', backgroundApi);
+      if (!selfId) await register('foreground', backgroundGate);
       else await ensureRegistered();
       await syncPersonalList(false, backgroundApi); if (canWriteRoom()) beginUpgrade();
       if (optimisticReads.hasPending()) void flushOptimisticReads();
