@@ -572,9 +572,23 @@ function deferImportRecovery(job: Job): void {
   if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
 }
 
+async function resolveJobSources(job: Job): Promise<Map<string, SourceSession>> {
+  const { signal } = job.controller;
+  if (signal.aborted) return new Map();
+  const cancelled = Promise.withResolvers<Map<string, SourceSession>>();
+  const cancel = () => cancelled.resolve(new Map());
+  signal.addEventListener('abort', cancel, { once: true });
+  const scan = resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  try {
+    return await Promise.race([importExecution.getStore()?.track(scan) ?? scan, cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 async function runJob(job: Job): Promise<void> {
   const { signal } = job.controller;
-  const sources = await resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  const sources = await resolveJobSources(job);
   const queue = job.keys.filter((k) => {
     const item = itemView(job, k);
     if (signal.aborted || !isPendingItem(item)) return false;
@@ -587,6 +601,11 @@ async function runJob(job: Job): Promise<void> {
   const directories = new Map<string, Promise<boolean | null>>();
   const startBudget = importStartBudget();
   let activeWorkers = Math.min(CONCURRENCY, queue.length);
+  const othersFinished = Promise.withResolvers<void>();
+  const leave = () => {
+    activeWorkers -= 1;
+    if (activeWorkers === 0) othersFinished.resolve();
+  };
   const workers = Array.from({ length: activeWorkers }, () => withImportDirectoryCheck(signal, startBudget, async (check, available) => {
     const checkDirectory = (cwd: string) => {
       const known = directories.get(cwd);
@@ -595,14 +614,19 @@ async function runJob(job: Job): Promise<void> {
       directories.set(cwd, pending);
       return pending;
     };
+    let waiting = false;
     try {
       for (let key = queue.shift(); key; key = queue.shift()) {
         if (signal.aborted || !importAdmitted(job)) return;
         await importOne(job, key, sources.get(key)!, checkDirectory);
-        if (activeWorkers > 1 && !available()) return;
+        if (!waiting && activeWorkers > 1 && !available()) {
+          waiting = true;
+          leave();
+          await othersFinished.promise;
+        }
       }
     } finally {
-      activeWorkers -= 1;
+      if (!waiting) leave();
     }
   }));
   const settled = await Promise.allSettled(workers);

@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
   checkDirectory: vi.fn<() => Promise<boolean | null>>(),
+  failNextLookup: false,
+  resolveSources: vi.fn<() => Promise<Map<string, unknown>>>(),
   runWorker: vi.fn<(run: (check: () => Promise<boolean | null>, available: () => boolean) => Promise<void>) => Promise<void>>(),
   send: vi.fn(),
   warn: vi.fn(),
@@ -101,7 +103,10 @@ vi.mock('../../appSessionState.js', async original => ({
 }));
 vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientSnapshot: () => ({ clientEpoch: h.epoch, userId: h.owner }),
-  getDbClient: () => ({ queryOne: async () => h.existingSession }),
+  getDbClient: () => ({ queryOne: async () => {
+    if (h.failNextLookup) { h.failNextLookup = false; throw new Error('lookup failed'); }
+    return h.existingSession;
+  } }),
 }));
 vi.mock('../../device-link/broadcast-tap', () => ({ tapWindowBroadcast: h.tap }));
 vi.mock('../../localDb/provisionalSessions', () => ({ isProvisionalSession: () => false }));
@@ -128,7 +133,7 @@ vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   readPluginEngineModelCatalog: async () => undefined,
 }));
 vi.mock('../scan.js', () => ({
-  resolveSourceSessions: async () => new Map(h.sources),
+  resolveSourceSessions: () => h.resolveSources(),
   invalidateImportScan: vi.fn(),
   scanImportSources: async () => ({
     candidates: [
@@ -184,13 +189,14 @@ function source(id: string, project = false, archived = false, cwd = path.resolv
 
 beforeEach(() => {
   h.owner = 'owner-a'; h.generation = 1; h.epoch++;
-  h.existingSession = null; h.receipts.clear();
+  h.existingSession = null; h.failNextLookup = false; h.receipts.clear();
   h.sources.clear(); h.visible.clear();
   h.nativeAdapter = null; h.begins.length = 0; h.cards.length = 0; h.commits.length = 0;
   h.allocated.length = 0; h.removedDirs.length = 0; h.dirStats.clear(); h.nextIno = 1n;
   h.lstatHook = null; h.rmdirError = null;
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
+  h.resolveSources.mockReset().mockImplementation(async () => new Map(h.sources));
   h.runWorker.mockReset().mockImplementation(run => run(h.checkDirectory, () => true));
   h.send.mockReset(); h.warn.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
@@ -249,6 +255,30 @@ describe('import completion notifications without an import page', () => {
       : run(async () => { await failed.promise; return true; }, () => false));
     const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
     await vi.waitFor(() => expect(job.items.map(item => item.status)).toEqual(['ready', 'ready', 'ready', 'ready']));
+  });
+
+  it('returns to the remaining tasks when the healthy worker fails after the other one stepped back', async () => {
+    const steppedBack = deferred();
+    let workers = 0;
+    h.runWorker.mockImplementation(run => workers++ === 0
+      ? run(async () => null, () => { steppedBack.resolve(); return false; })
+      : run(async () => { await steppedBack.promise; h.failNextLookup = true; return true; }, () => true));
+    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
+    await vi.waitFor(() => expect(job.items[3]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed' }));
+    expect(job.items.slice(0, 2).map(item => item.status)).toEqual(['action', 'ready']);
+  });
+
+  it('finishes a cancelled import without waiting for its background scan', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    const scan = Promise.withResolvers<Map<string, unknown>>();
+    const key = source('waiting');
+    h.resolveSources.mockImplementationOnce(async () => new Map(h.sources)).mockImplementationOnce(() => scan.promise);
+    const job = await startImport([key]);
+    expect(cancelImport(job.requestId)).toBe(true);
+    await done.promise;
+    expect(job.status).toBe('cancelled');
+    expect(h.begins).toHaveLength(0);
+    scan.resolve(new Map(h.sources));
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {

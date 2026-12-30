@@ -350,7 +350,7 @@ async function snapshot(force: boolean, startBudget = scanStartBudget()): Promis
   if (inFlight?.scope === s) {
     const active = inFlight;
     const snapshotResult = await active.promise;
-    startBudget.limitTo(active.startBudget);
+    startBudget.continueFrom(active.startBudget);
     if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
       return snapshot(true, startBudget);
     }

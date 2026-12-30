@@ -17,8 +17,9 @@ const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedPro
 vi.mock('../sources/index.js', async () => {
   const { withDecodedProjectPaths } = await import('../directoryProbe');
   return { SOURCE_ADAPTERS: [{ id: 'codex', label: 'Codex', list: withDecodedProjectPaths(async (_ctx, decode) => {
-    if (fixtures.encodedProject) await decode(fixtures.encodedProject);
-    return { sessions: fixtures.sessions, internalCount: 0, unreadableCount: 0 };
+    const cwd = fixtures.encodedProject ? await decode(fixtures.encodedProject) : null;
+    const sessions = fixtures.sessions.map(session => session.cwd === 'decoded' ? { ...session, cwd } : session);
+    return { sessions, internalCount: 0, unreadableCount: 0 };
   }) }] };
 });
 vi.mock('../../localDb/client/current.js', () => ({
@@ -357,4 +358,19 @@ it('counts the time spent creating helpers that fail to launch', async () => {
   const { value } = await elapsed(() => scanImportSources());
   expect(value.candidates.map(c => c.missingDir)).toEqual(Array(40).fill(null));
   expect(fork).toHaveBeenCalledTimes(4);
+});
+
+it('keeps a project path restored by the first scan when a cold import scans again', async () => {
+  vi.useFakeTimers();
+  fixtures.encodedProject = 'Z-repo';
+  folders(1);
+  fixtures.sessions[0]!.cwd = 'decoded';
+  mockHelpers((child, request) => {
+    if (typeof request === 'string') return;
+    child.emit('message', { started: true });
+    child.emit('message', 'folder-restored');
+  });
+  const { value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
+  expect(value.get('codex:0')).toMatchObject({ cwd: 'folder-restored' });
+  expect((await scanImportSources()).candidates).toMatchObject([{ dialogue: false, missingDir: null }]);
 });

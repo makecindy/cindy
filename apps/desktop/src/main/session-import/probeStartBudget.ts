@@ -2,6 +2,7 @@ const SCAN_START_BUDGET_MS = 12_000;
 const IMPORT_START_BUDGET_MS = 20_000;
 
 export class ProbeStartBudget {
+  readonly decodedProjects = new Map<string, string>();
   private waiting = 0;
   private since = 0;
 
@@ -26,8 +27,9 @@ export class ProbeStartBudget {
     this.left = 0;
   }
 
-  limitTo(other: ProbeStartBudget): void {
+  continueFrom(other: ProbeStartBudget): void {
     this.left = Math.min(this.left, other.remainingMs);
+    for (const [name, directory] of other.decodedProjects) this.decodedProjects.set(name, directory);
   }
 }
 

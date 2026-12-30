@@ -160,11 +160,19 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
 export function withDecodedProjectPaths(
   list: (ctx: ScanContext, decode: (name: string) => Promise<string | null>) => Promise<SourceListResult>,
 ): (ctx: ScanContext) => Promise<SourceListResult> {
-  return ctx => withDirectoryProbe<{ encodedProject: string }, SourceListResult>(async probe => {
-    const cache = new Map<string, string | null>();
-    return list(ctx, async name => {
-      if (!cache.has(name)) cache.set(name, await probe({ encodedProject: name }));
-      return cache.get(name) ?? null;
-    });
-  }, { startBudget: ctx.probeStartBudget });
+  return ctx => {
+    const startBudget = ctx.probeStartBudget ?? scanStartBudget();
+    const { decodedProjects } = startBudget;
+    return withDirectoryProbe<{ encodedProject: string }, SourceListResult>(async probe => {
+      const unresolved = new Set<string>();
+      return list(ctx, async name => {
+        const known = decodedProjects.get(name);
+        if (known !== undefined || unresolved.has(name)) return known ?? null;
+        const decoded = await probe({ encodedProject: name });
+        if (decoded === null) unresolved.add(name);
+        else decodedProjects.set(name, decoded);
+        return decoded;
+      });
+    }, { startBudget });
+  };
 }
