@@ -714,6 +714,18 @@ const SilentTurnsListContext = createContext<{
   focusTarget: { row: null, message: null },
 });
 
+type FocusedItemStore = { scope: string; key: string | null; runKey: string | null; subscribe(l: () => void): () => void; set(scope: string, key: string | null, runKey: string | null): void };
+const FocusedItemStoreContext = createContext<FocusedItemStore>({ scope: '', key: null, runKey: null, subscribe: () => () => undefined, set: () => undefined });
+function createFocusedItemStore(scope: string, key: string | null, runKey: string | null): FocusedItemStore {
+  const listeners = new Set<() => void>();
+  const store: FocusedItemStore = { scope, key, runKey, subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l); }; }, set(s, k, r) {
+    if (store.scope === s && store.key === k && store.runKey === r) return;
+    store.scope = s; store.key = k; store.runKey = r;
+    for (const l of [...listeners]) l();
+  } };
+  return store;
+}
+
 function hasUnfollowedFreshLocalSend(
   items: readonly MobileMessageRenderItem[],
   followedKeys: ReadonlySet<string>,
@@ -905,23 +917,20 @@ function usePositionBoundHandler<Event, Position>(
   return useMemo(() => bindReadingPosition(runForPosition, position), [runForPosition, position]);
 }
 
-function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }: {
+function createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }: {
   actions: MessageActions;
   companionContinuationKeys: ReadonlySet<string>;
-  focusedItemKey: string | null | undefined;
-  focusRunKey: string | null;
+  focusScopeKey: string;
 }) {
   return ({ item }: { item: MobileMessageRenderItem }) => {
     if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
-    const isFocused = item.key === focusedItemKey;
     return (
       <DisclosureRow rowKey={item.key}>
         <SidebarRowLayout />
         <RenderListItemView
           actions={actions}
           companionTurnContinuation={companionContinuationKeys.has(item.key)}
-          focused={isFocused}
-          focusExpandKey={isFocused ? focusRunKey : null}
+          focusScopeKey={focusScopeKey}
           item={item}
         />
       </DisclosureRow>
@@ -4890,9 +4899,12 @@ export function MessageRenderer(incomingProps: {
     };
   }, [silentTurns, queueSilentTurnRelease, listRevealed, payload, isAwayFromBottom, inlineEditorCount, focusedItemKey, historyActive]);
 
+  const focusScopeKey = sessionId ? `${historyViewportKey}:${sessionId}` : historyViewportKey;
+  const [focusedItemStore] = useState(() => createFocusedItemStore(focusScopeKey, focusedItemKey || null, focusRunKey));
+  useLayoutEffect(() => { focusedItemStore.set(focusScopeKey, focusedItemKey || null, focusRunKey); }, [focusedItemStore, focusScopeKey, focusedItemKey, focusRunKey]);
   const renderMessageItem = useMemo(
-    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }),
-    [actions, focusedItemKey, focusRunKey, companionContinuationKeys],
+    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }),
+    [actions, focusScopeKey, companionContinuationKeys],
   );
   const messageListExtraData = useMemo(
     () => ({
@@ -4966,6 +4978,7 @@ export function MessageRenderer(incomingProps: {
     <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <SilentTurnsListContext.Provider value={silentTurnsListValue}>
+    <FocusedItemStoreContext.Provider value={focusedItemStore}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
@@ -5122,6 +5135,7 @@ export function MessageRenderer(incomingProps: {
                 </>
               </View>
     </ChatMediaTintColor.Provider>
+    </FocusedItemStoreContext.Provider>
     </SilentTurnsListContext.Provider>
     </CompanionChatContext.Provider>
     </TurnModelProvidersContext.Provider>
@@ -5467,16 +5481,18 @@ function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actio
 const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
-  focused,
-  focusExpandKey = null,
+  focusScopeKey,
   companionTurnContinuation,
 }: {
   item: MobileMessageRenderItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
-  focused: boolean;
-  focusExpandKey?: string | null;
+  focusScopeKey: string;
   companionTurnContinuation: boolean;
 }) {
+  const focusedItemStore = useContext(FocusedItemStoreContext);
+  const readFocusExpandKey = () => (focusedItemStore.scope === focusScopeKey && focusedItemStore.key === item.key ? focusedItemStore.runKey : null);
+  const focusExpandKey = useSyncExternalStore(focusedItemStore.subscribe, readFocusExpandKey, readFocusExpandKey);
+  const focused = focusExpandKey !== null;
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
