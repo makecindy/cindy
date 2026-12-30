@@ -50,6 +50,9 @@ import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/cod
 import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
 import { createHostSubscriptionAccounts } from '../assembly/subscription-accounts.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { createHostPiGoogleAiUltra } from '../assembly/pi-google-ai-ultra.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../desktop/src/shared/piGoogleAiUltra.js';
+import type { PtySpawnFn } from '../../../desktop/src/main/terminal/ptyFactory.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
@@ -96,6 +99,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
   readByokDisplayProviders?(onUnavailable?: () => void): Promise<import('@cindy/model-providers').ProviderView[]>;
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
+  getPiBinary?(): string | null; spawnPiTerminal?: PtySpawnFn;
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
   credentials: {
@@ -169,6 +173,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
       options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
+  });
+  const piGoogleAiUltra = createHostPiGoogleAiUltra({
+    piBinaryPath: () => options.getPiBinary?.() ?? null, isCurrent, held: profileHeld, spawnTerminal: options.spawnPiTerminal,
+    changed: () => { if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: PI_GOOGLE_AI_ULTRA_PROVIDER }); },
   });
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
@@ -269,6 +277,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const cache = createCatalogCache(() => { check(); return options.profileDir; });
   const cancelLogins = async () => {
     claudeNative.cancelClaudeCliLogin();
+    piGoogleAiUltra.cancelLogin();
     oauth.stopGenericOAuth();
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
@@ -292,6 +301,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return hasClaudeNativeLogin();
   };
   const api = {
+    piGoogleAiUltra,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -372,7 +382,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       };
       if (!readOnly()) await subscriptionAccounts.warm();
       const service = createProviderService({
-        getCatalog: getActiveCatalog,
+        getCatalog: () => piGoogleAiUltra.projectCatalog(getActiveCatalog()),
         projectProvider: provider => {
           const poolFields = readSubscriptionAccountPoolViewFields(provider.id);
           return poolFields ? { ...provider, ...poolFields } : provider;
@@ -394,7 +404,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           xai: () => safeRead('xai', hasGrokLogin, false),
         },
         customApiKeyConnected: provider => safeRead('custom provider', () => hasCustomProviderCredential(provider, readKey), false),
-        genericOAuthConnected: id => safeRead('generic OAuth', () => oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
+        genericOAuthConnected: id => safeRead('generic OAuth', () => id === PI_GOOGLE_AI_ULTRA_PROVIDER
+          ? piGoogleAiUltra.connected(readOnly()) : oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
         subscriptionPoolConnected: id => subscriptionAccounts.connected(id) ?? false,
         subscriptionReadUnavailable: subscriptionAccounts.unreadable,

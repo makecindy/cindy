@@ -5,7 +5,8 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
 import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
-import { useLayoutEffect, useState } from 'react';
+import type { ComposerPetSurface } from '@/components/chat/McpAppCard';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -56,6 +57,10 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  pet: vi.fn(),
+  petEvent: vi.fn(),
+  mountPet: vi.fn(),
+  releasePet: vi.fn(),
   renderGroupMentions: false,
   voiceBusy: false,
   startVoice: vi.fn(() => false),
@@ -116,6 +121,20 @@ vi.mock('react-i18next', async (original) => ({
   }),
 }));
 vi.mock('@/features/cc-agent/hooks/useRemoteSessionSync', () => ({ useRemoteSessionSync: () => {} }));
+vi.mock('@/cindy-brain/PluginUiContributions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/cindy-brain/PluginUiContributions')>(),
+  useComposerPet: mocks.pet,
+}));
+vi.mock('@/cindy-brain/PluginUiView', () => ({
+  PluginUiView: ({ petSurface }: { petSurface: ComposerPetSurface }) => {
+    useEffect(() => {
+      const disconnect = petSurface.connect(mocks.petEvent);
+      mocks.mountPet();
+      return () => { disconnect(); mocks.releasePet(); };
+    }, [petSurface]);
+    return <iframe title="group pet" />;
+  },
+}));
 vi.mock('react-router-dom', async (original) => ({
   ...(await original<typeof import('react-router-dom')>()),
   useLocation: () => ({ pathname: `/bots/groups/${mocks.groupId}`, search: mocks.locationSearch, key: mocks.locationKey, state: mocks.locationState }),
@@ -3469,6 +3488,125 @@ describe('BotGroupChatView', () => {
       await waitFor(() => expect(getBotGroupListSnapshot().loaded).toBe(true));
     }
     afterEach(() => resetBotGroupStoreForTests());
+
+    function enableGroupPet() {
+      mocks.pet.mockReturnValue({ instanceId: 'pet', ghost: { approval: { state: 'approved', revision: 'one' },
+        manifest: { name: 'Buddy' } }, pet: { view: 'buddy', width: 48, height: 60, overhang: 12 } });
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      mocks.petEvent.mockClear();
+      mocks.mountPet.mockClear();
+      mocks.releasePet.mockClear();
+      onTestFinished(() => { visibility.mockRestore(); mocks.pet.mockReset(); });
+    }
+
+    async function moveAcrossFrame(target: Element) {
+      fireEvent.pointerMove(target, { clientX: 50, clientY: 60 });
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+
+    function pointerEvents() {
+      return mocks.petEvent.mock.calls.filter(([event]) => event.kind === 'pointer');
+    }
+
+    it('hides the pet when the topic field detaches and reuses it on reopening', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+      enableGroupPet();
+      const view = renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+      const frame = await screen.findByTitle('group pet');
+      const timeline = screen.getByTestId('bot-group-timeline');
+      fireEvent.pointerMove(timeline);
+      fireEvent.click(screen.getByTestId('bot-group-topic-composer-close'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(0);
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-topic-title-input')).toBeNull();
+      fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(1);
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
+
+    it('routes pet drops to the current group after switching without remounting', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      enableGroupPet();
+      const view = renderView();
+      const frame = await screen.findByTitle('group pet');
+      const hit = frame.parentElement!.querySelector('[data-pet-hit]')!;
+      const file = diskFile('buddy.csv', 'text/csv');
+      const dataTransfer = { types: ['Files'], files: [file], items: [clipboardFileItem(file)], getData: () => '', dropEffect: 'none' };
+      fireEvent.dragEnter(screen.getByTestId('bot-group-timeline'), { dataTransfer });
+      fireEvent.dragEnter(hit, { dataTransfer });
+      fireEvent.dragLeave(screen.getByTestId('bot-group-timeline'), { dataTransfer });
+      expect(screen.getByTestId('bot-group-drop-hint')).toBeTruthy();
+      fireEvent.dragLeave(hit, { dataTransfer });
+      expect(screen.queryByTestId('bot-group-drop-hint')).toBeNull();
+      mocks.groupId = 'g2';
+      view.rerender(groupView());
+      expect(fireEvent.dragOver(hit, { dataTransfer })).toBe(true);
+      await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
+      await screen.findByRole('textbox');
+      fireEvent.dragEnter(hit, { dataTransfer });
+      fireEvent.dragOver(hit, { dataTransfer });
+      expect(dataTransfer.dropEffect).toBe('copy');
+      fireEvent.drop(hit, { dataTransfer });
+      expect(screen.queryByTestId('bot-group-drop-hint')).toBeNull();
+      expect(await screen.findByText('buddy.csv')).toBeTruthy();
+      expect(getDraft(botGroupAttachmentScope('g2'))?.attachments.map(file => file.name)).toEqual(['buddy.csv']);
+      expect(getDraft(botGroupAttachmentScope('g1'))?.attachments ?? []).toHaveLength(0);
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      view.unmount();
+    });
+
+    it('only forwards pointer movement from the main chat and pet while a thread is open', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+      enableGroupPet();
+      const view = renderView();
+      const frame = await screen.findByTitle('group pet');
+      fireEvent.click(screen.getAllByRole('button', { name: 'bots.groupChat.server.startTopic' })[0]!);
+      await moveAcrossFrame(await screen.findByRole('complementary', { name: 'bots.groupChat.server.topic' }));
+      expect(pointerEvents()).toHaveLength(0);
+      await moveAcrossFrame(screen.getByTestId('bot-group-timeline'));
+      expect(pointerEvents()).toHaveLength(1);
+      await moveAcrossFrame(frame.parentElement!.querySelector('[data-pet-hit]')!);
+      expect(pointerEvents()).toHaveLength(2);
+      view.unmount();
+    });
+
+    it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
+      const second = deferred<{ ok: true; group: BotGroupDetail }>();
+      mocks.getBotGroup.mockImplementation((id: string) => id === 'g1' ? Promise.resolve({ ok: true, group: detail() }) : second.promise);
+      enableGroupPet();
+      const view = renderView();
+      const firstInput = await screen.findByRole('textbox');
+      const frame = await screen.findByTitle('group pet');
+      mocks.groupId = 'g2';
+      view.rerender(groupView());
+      expect(firstInput.isConnected).toBe(false);
+      expect(frame.isConnected).toBe(true);
+      expect(frame.closest('[inert]')).toBeTruthy();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      await moveAcrossFrame(frame.closest('[data-pet-bounds]')!);
+      expect(pointerEvents()).toHaveLength(0);
+      await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
+      const secondInput = await screen.findByRole('textbox');
+      expect(secondInput).not.toBe(firstInput);
+      mocks.petEvent.mockClear();
+      fireEvent(secondInput, new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+      expect(mocks.petEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'typing' }));
+      expect(screen.getByTitle('group pet')).toBe(frame);
+      expect(frame.closest('[inert]')).toBeNull();
+      expect(mocks.mountPet).toHaveBeenCalledOnce();
+      expect(mocks.releasePet).not.toHaveBeenCalled();
+      view.unmount();
+      expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
 
     it('applies a newer restored roster while preserving the loaded history', async () => {
       const archived = detail({ serverBacked: true, revision: 6, archived: true,

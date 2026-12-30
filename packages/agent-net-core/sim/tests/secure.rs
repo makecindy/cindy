@@ -1467,3 +1467,370 @@ fn fallback_upgrades_in_progress_standby_measure_and_switches_after_two_silent_r
     let n2 = pair.responder.as_mut().expect("responder").recv(pair.now, &mut received);
     assert_eq!(&received[..n2], b"immediately silent direct path");
 }
+
+#[test]
+fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data() {
+    let mut pair = Pair::new(902, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    assert!(pair.initiator.is_established());
+    assert!(pair.responder.as_ref().expect("responder").is_established());
+    let mut buffer = [0u8; 2048];
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    let first_payload: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let mut queued = pair.initiator.send(pair.now, &first_payload);
+    assert!(queued > 0 && queued < first_payload.len());
+
+    let mut held_packets = Vec::new();
+    for _ in 0..4 {
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            held_packets.push(buffer[..size].to_vec());
+        }
+    }
+    assert!(held_packets.iter().any(|p| p.len() > 1100));
+
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    pair.now += 3_000_000;
+    assert!(pair.initiator.send_progress(pair.now).stalled_us >= 2_500_000);
+    pair.initiator.on_overlay_path_change(pair.now);
+    assert_eq!(pair.initiator.stats().srtt_us, 0);
+    assert_eq!(pair.initiator.send_progress(pair.now).stalled_us, 0);
+
+    let mut received = Vec::new();
+    let mut recv_buf = [0u8; 4096];
+    for packet in &held_packets {
+        let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, packet);
+    }
+    let mut drained = false;
+    let mut oversized_after_switch = 0usize;
+    for _ in 0..2_000 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            if size > 1100 {
+                oversized_after_switch += 1;
+            }
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        if queued < first_payload.len() {
+            queued += pair.initiator.send(pair.now, &first_payload[queued..]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            received.extend_from_slice(&recv_buf[..n]);
+        }
+        if pair.initiator.try_set_send_packet_size(1100) && queued == first_payload.len()
+            && received.len() == first_payload.len() && !pair.initiator.connection().has_unacked_data()
+        {
+            drained = true;
+            break;
+        }
+    }
+    assert!(drained);
+    assert!(oversized_after_switch <= held_packets.len() * 4,
+        "only bounded retransmits of already queued relay packets may exceed the RTC cap, got {oversized_after_switch}");
+    assert_eq!(received, first_payload);
+    assert_eq!(pair.initiator.active_send_packet_size(), 1100);
+
+    let second_payload: Vec<u8> = (0..24_000).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &second_payload), second_payload.len());
+    let mut second_received = Vec::new();
+    let mut max_packet = 0usize;
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            max_packet = max_packet.max(size);
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            second_received.extend_from_slice(&recv_buf[..n]);
+        }
+        if second_received.len() == second_payload.len() {
+            break;
+        }
+    }
+    assert_eq!(second_received, second_payload);
+    assert!(max_packet > 0 && max_packet <= 1100, "max packet during overlay cap was {max_packet}");
+    assert!(pair.initiator.try_set_send_packet_size(1326));
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+}
+
+#[test]
+fn deferred_overlay_mtu_shrink_caps_new_multi_stream_packets() {
+    let mut pair = Pair::new(905, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut buffer = [0u8; 2048];
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    let legacy_payload = vec![9u8; 4096];
+    assert_eq!(pair.initiator.send(pair.now, &legacy_payload), legacy_payload.len());
+    let old_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("pre-cap packet");
+    assert!(old_packet_size > 1100);
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+
+    let first = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("first fresh stream");
+    let second = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("second fresh stream");
+    let fresh_data = vec![4u8; 600];
+    assert_eq!(pair.initiator.send_stream(pair.now, first, &fresh_data), fresh_data.len());
+    assert_eq!(pair.initiator.send_stream(pair.now, second, &fresh_data), fresh_data.len());
+
+    let mut packets = 0;
+    while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+        packets += 1;
+        assert!(size <= 1100, "fresh packet exceeded deferred RTC cap: {size}");
+    }
+    assert!(packets > 0, "fresh streams should still make progress during deferred shrink");
+
+    pair.now += 3_000_000;
+    pair.initiator.tick(pair.now);
+    let legacy_retransmit_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("legacy segment retransmission");
+    assert!(legacy_retransmit_size > 1100, "the legacy segment must remain recoverable over the relay");
+}
+
+#[test]
+fn deferred_mtu_shrink_does_not_let_unencodable_parity_block_legacy_retransmission() {
+    let mut pair = Pair::new(906, Config { max_packet_size: 1400, send_packet_size: 1326, recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut buffer = [0u8; 2048];
+    let legacy_payload = vec![9u8; 4096];
+    assert_eq!(pair.initiator.send(pair.now, &legacy_payload), legacy_payload.len());
+    let old_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("pre-cap packet");
+    assert!(old_packet_size > 1100);
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+
+    let fresh_stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("fresh stream");
+    let fresh_data = vec![4u8; 2_048];
+    assert_eq!(pair.initiator.send_stream(pair.now, fresh_stream, &fresh_data), fresh_data.len());
+    let fresh_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("capped new packet");
+    assert!(fresh_packet_size <= 1100);
+    while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+        assert!(size <= 1100);
+    }
+    for _ in 0..100 {
+        assert!(pair.initiator.poll_transmit(pair.now, &mut buffer).is_none());
+        assert!(!pair.initiator.next_wake().is_some_and(|at| at <= pair.now), "unencodable parity must not create a due wake loop");
+    }
+
+    let mut retransmit_size = None;
+    for _ in 0..2_000 {
+        pair.now += 10_000;
+        pair.initiator.tick(pair.now);
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer)
+            && size > 1100
+        {
+            retransmit_size = Some(size);
+            break;
+        }
+        if pair.initiator.is_dead() { break; }
+    }
+    assert!(retransmit_size.is_some(), "legacy segment must remain recoverable despite pending unencodable parity: stats={:?} dead={}", pair.initiator.stats(), pair.initiator.is_dead());
+}
+
+#[test]
+fn fast_recovery_recomputes_parity_readiness_during_packet_assembly() {
+    let mut pair = Pair::new(907, Config { recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let streams = (0..16)
+        .map(|index| {
+            let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("stream");
+            let byte = index as u8;
+            assert_eq!(pair.initiator.send_stream(pair.now, stream, &[byte]), 1);
+            (stream, byte)
+        })
+        .collect::<Vec<_>>();
+    let mut dropped_first_data_packet = false;
+    let _ = pair.run_until(
+        pair.now + 100_000,
+        &mut |to_responder, packet| {
+            if to_responder && !dropped_first_data_packet {
+                dropped_first_data_packet = true;
+                None
+            } else {
+                Some(packet.to_vec())
+            }
+        },
+        &|_| false,
+    );
+    assert!(dropped_first_data_packet);
+    let responder = pair.responder.as_mut().expect("responder");
+    let mut byte = [0u8; 1];
+    for (stream, expected) in streams {
+        assert_eq!(responder.recv_stream(pair.now, stream, &mut byte), 1);
+        assert_eq!(byte[0], expected);
+    }
+    assert!(pair.initiator.stats().parity_packets > 0);
+    assert_eq!(pair.initiator.stats().retransmitted_segments, 0);
+}
+
+#[test]
+fn fast_recovery_parity_is_last_in_a_packet_with_mixed_segment_sizes() {
+    let mut pair = Pair::new(908, Config { recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut streams = Vec::new();
+    for index in 0..4 {
+        let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("small stream");
+        let bytes = vec![index as u8; 1];
+        assert_eq!(pair.initiator.send_stream(pair.now, stream, &bytes), bytes.len());
+        streams.push((stream, bytes));
+    }
+    for index in 0..4 {
+        let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("large stream");
+        let bytes = vec![0x80 + index as u8; 500];
+        assert_eq!(pair.initiator.send_stream(pair.now, stream, &bytes), bytes.len());
+        streams.push((stream, bytes));
+    }
+    let mut sent_to_responder = 0;
+    let _ = pair.run_until(
+        pair.now + 500_000,
+        &mut |to_responder, packet| {
+            if to_responder {
+                sent_to_responder += 1;
+                if matches!(sent_to_responder, 1 | 2 | 4) { return None; }
+            }
+            Some(packet.to_vec())
+        },
+        &|_| false,
+    );
+    assert!(pair.initiator.stats().parity_packets > 0);
+    let responder = pair.responder.as_mut().expect("responder");
+    for (stream, expected) in streams {
+        let mut actual = vec![0; expected.len()];
+        assert_eq!(responder.recv_stream(pair.now, stream, &mut actual), expected.len());
+        assert_eq!(actual, expected, "recovered bytes for stream {stream}");
+    }
+}
+
+#[test]
+fn flow_control_blocked_stream_does_not_report_transport_stall() {
+    let mut pair = Pair::new(903, Config::default(), b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    assert!(pair.initiator.is_established());
+    assert!(pair.responder.as_ref().expect("responder").is_established());
+
+    let payload = vec![7u8; 1024 * 1024];
+    assert!(pair.initiator.send(pair.now, &payload) > 0);
+    let mut buffer = [0u8; 2048];
+    for _ in 0..600 {
+        pair.now += 10_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+    }
+    let progress = pair.initiator.send_progress(pair.now + 3_000_000);
+    assert!(progress.queued.iter().sum::<usize>() > 0);
+    assert_eq!(progress.stalled_us, 0);
+}
+
+#[test]
+fn cancelling_a_deferred_mtu_shrink_restores_segment_size() {
+    let mut pair = Pair::new(904, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let payload: Vec<u8> = (0..48_000).map(|i| (i % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &payload), payload.len());
+    let mut buffer = [0u8; 2048];
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            held.push(buffer[..size].to_vec());
+        }
+    }
+    assert!(held.iter().any(|packet| packet.len() > 1100));
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+    assert!(pair.initiator.try_set_send_packet_size(1326));
+
+    let mut received = Vec::new();
+    let mut recv_buf = [0u8; 4096];
+    for packet in held {
+        let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &packet);
+    }
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            received.extend_from_slice(&recv_buf[..n]);
+        }
+        if received.len() == payload.len() { break; }
+    }
+    assert_eq!(received, payload);
+
+    let next: Vec<u8> = (0..24_000).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &next), next.len());
+    let mut next_received = Vec::new();
+    let mut max_packet = 0usize;
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            max_packet = max_packet.max(size);
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            next_received.extend_from_slice(&recv_buf[..n]);
+        }
+        if next_received.len() == next.len() { break; }
+    }
+    assert_eq!(next_received, next);
+    assert!(max_packet > 1100, "cancelled shrink must restore relay packet sizing, got {max_packet}B");
+}
