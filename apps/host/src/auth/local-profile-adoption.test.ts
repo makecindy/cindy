@@ -643,7 +643,6 @@ test('an already-adopted database resumes provider-key publication that was left
   const destination = path.join(safeDir, `owner_${dataOwnerStorageKey('cloud-keys')}_${storageKey}.enc`);
   const bytes = fs.readFileSync(destination);
 
-  // Simulate a crash between database publication and key publication.
   const db = createBetterSqliteDatabase(target, { readonly: true, fileMustExist: true });
   let fingerprint: string;
   try {
@@ -821,7 +820,6 @@ test('losing the profile while settling an existing database is surfaced, not sw
         ...realFs,
         pathExists: async (file) => {
           const exists = await realFs.pathExists(file);
-          // Desktop takes the profile once the existing database has been observed.
           if (file.endsWith('cloud-hold.db')) held = true;
           return exists;
         },

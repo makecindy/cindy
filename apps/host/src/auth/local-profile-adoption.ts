@@ -181,18 +181,10 @@ export async function adoptHostLocalProfileForCloudOwner(
     return { status: 'no-local-db' };
   }
 
-  // An unreadable owner marker only matters once we would actually claim or copy local data;
-  // an already-open cloud database must keep starting.
   if (claim.status === 'unreadable' && !(targetExists && !pendingPublication)) {
     return { status: 'failed', error: 'local profile owner marker is unreadable' };
   }
 
-  // Invariant: local data is adopted only while the cloud owner's database does not exist yet.
-  // An existing database is never replaced, refilled or rewritten, whatever its contents, so an
-  // account that already ran (or was emptied by its user) is left exactly as it is.
-  // The one thing still done for it is finishing provider-key publication that a crash or a
-  // transient fs error left staged. That is best effort, except that losing the profile (a
-  // Desktop hold, an owner change) is always surfaced.
   const settleExistingTarget = async (): Promise<void> => {
     if (claimedBySelf && isWritable(assertWritable)) {
       try {
@@ -200,7 +192,6 @@ export async function adoptHostLocalProfileForCloudOwner(
           await adoptLocalProfileDatabase(normalizedOwnerId, guardedDeps);
         }
       } catch {
-        // retried on the next start
       }
       await forgetFiles(userDataDir, normalizedOwnerId, assertWritable).catch(() => undefined);
     }
