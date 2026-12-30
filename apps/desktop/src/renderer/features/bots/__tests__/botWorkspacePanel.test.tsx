@@ -1412,6 +1412,38 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
+  it('retries a local task dismissal on refocus after done attention is cleared', () => {
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: { ...previous, platform: 'win32' } });
+    let mainFocused = false;
+    const notifications = new Set(['t-done', 't-other']);
+    h.clearSessionAttention.mockImplementationOnce(() => { if (mainFocused) notifications.delete('t-done'); return true; });
+    h.clearSystemSessionAttention.mockImplementationOnce(() => { if (mainFocused) notifications.delete('t-done'); });
+    try {
+      h.sessions = [makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 })];
+      h.attention.set('t-done', 'done');
+      const pane = () => <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-done' }} ctx={ctx} active shellVisible />;
+      const view = render(pane());
+      expect(h.clearSessionAttention).toHaveBeenCalledTimes(1);
+      expect(notifications.has('t-done')).toBe(true);
+      focusSpy.mockReturnValue(false);
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      h.attention.delete('t-done');
+      view.rerender(pane());
+      mainFocused = true;
+      focusSpy.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect([...notifications]).toEqual(['t-other']);
+      expect(h.clearSystemSessionAttention).toHaveBeenCalledExactlyOnceWith('t-done', 'passive', undefined, { dismissReadCompletions: true });
+      view.rerender(pane());
+      expect(h.clearSystemSessionAttention).toHaveBeenCalledTimes(1);
+    } finally {
+      focusSpy.mockRestore();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: previous });
+    }
+  });
+
   it('does not request completion dismissal when viewing a remote bot task in Level-2', () => {
     const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {

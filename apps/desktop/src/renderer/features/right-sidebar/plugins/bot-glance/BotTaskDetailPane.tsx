@@ -166,6 +166,7 @@ export function BotTaskDetailPane({
   );
   const viewedDeviceId = isRemoteHost ? effectiveDeviceId : undefined;
   const windowVisible = useWindowVisible(viewVisible);
+  const readAttempt = useRef<{ id: string; attempted: boolean } | null>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId, viewedDeviceId);
   const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
@@ -219,14 +220,25 @@ export function BotTaskDetailPane({
   }, [selectedTaskId, viewVisible, viewedDeviceId]);
 
   useEffect(() => {
-    if (!viewVisible || !selectedTaskId) return;
-    if (!isRemoteHost && !windowVisible) return;
+    if (!viewVisible || !selectedTaskId || (!isRemoteHost && !windowVisible)) {
+      readAttempt.current = null;
+      return;
+    }
     if (status === 'awaiting' || status === 'error' || status === 'running') return;
-    if (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done') return;
+    if (!isRemoteHost && readAttempt.current?.id !== selectedTaskId) readAttempt.current = { id: selectedTaskId, attempted: false };
+    if (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done') {
+      if (!isRemoteHost && selectedAttentionKind === undefined && !readAttempt.current?.attempted && window.electronAPI?.platform === 'win32') {
+        clearSystemSessionAttention(selectedTaskId, 'passive', undefined, { dismissReadCompletions: true });
+        if (readAttempt.current) readAttempt.current.attempted = true;
+      }
+      return;
+    }
     const clearOptions = isRemoteHost
       ? { intent: 'passive' as const, deviceId: viewedDeviceId }
       : { intent: 'passive' as const, dismissReadCompletions: true };
-    if (!clearSessionAttention(selectedTaskId, clearOptions) && isRemoteHost) {
+    if (clearSessionAttention(selectedTaskId, clearOptions)) {
+      if (!isRemoteHost && readAttempt.current) readAttempt.current.attempted = true;
+    } else if (isRemoteHost) {
       clearSystemSessionAttention(selectedTaskId, 'passive', viewedDeviceId);
     }
   }, [

@@ -156,7 +156,7 @@ function stub(): unknown {
   });
 }
 
-const clearAttention = vi.fn(async () => undefined);
+const clearAttention = vi.fn(async (_id?: string, ..._args: unknown[]) => undefined);
 const markRunRead = vi.fn(async () => undefined);
 
 function installElectronApi() {
@@ -315,6 +315,34 @@ describe('completion dismissal on session pages', () => {
     );
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('retries a ready plugin dismissal after its activity is cleared and focus returns', () => {
+    Object.assign(window.electronAPI, { platform: 'win32' });
+    let mainFocused = false;
+    const notifications = new Set(['plugin', 'other']);
+    const handle = async (id?: string) => { if (mainFocused && id) notifications.delete(id); };
+    clearAttention.mockImplementationOnce(handle).mockImplementationOnce(handle);
+    mocks.completion++;
+    const session = { id: 'plugin', source: 'plugin-page' } as Session;
+    const page = () => <MemoryRouter><PluginSessionContent session={session} ownsRoute={false} visible /></MemoryRouter>;
+    const view = render(page());
+    act(() => { view.getByRole('button').click(); });
+    expect(clearAttention).toHaveBeenCalledTimes(1);
+    expect(notifications.has('plugin')).toBe(true);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    mocks.completion = 0;
+    view.rerender(page());
+    expect(clearAttention).toHaveBeenCalledTimes(1);
+    mainFocused = true;
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(clearAttention).toHaveBeenCalledTimes(2);
+    expect([...notifications]).toEqual(['other']);
+    expect(clearAttention).toHaveBeenLastCalledWith('plugin', 'passive', undefined, { dismissReadCompletions: true });
+    view.rerender(page());
+    expect(clearAttention).toHaveBeenCalledTimes(2);
   });
 
   it('waits for a visible, ready local plugin page to gain focus', () => {
