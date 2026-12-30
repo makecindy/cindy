@@ -19,7 +19,7 @@ import {
   readBotReadPosition,
   seedBotReadPositions,
 } from '../botReadStateStore';
-import { applyBotReadStateUpdateAt, createBotReadStateLedger } from '../botReadStateStoreCore';
+import { applyBotReadStateUpdateAt, createBotReadStateLedger, readBotReadStateSnapshotAt, seedBotReadPositionsAt } from '../botReadStateStoreCore';
 
 const file = () => path.join(config.dir, 'bot-read-state.json');
 let tmpDir = '';
@@ -131,6 +131,63 @@ it('applies one { mark, seed, prune } report and leaves a failed write and its l
   } finally {
     off();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+it('restores renderer topic positions over automatic seeds without moving real acknowledgements back', () => {
+  seedBotReadPositions({ 'thread:restored': 2000 });
+  expect(loadBotReadState()['thread:restored']).toBe(2000);
+
+  applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } });
+  expect(loadBotReadState()['thread:restored']).toBe(1000);
+  expect(readAcknowledgedBotReadPosition('thread:restored')).toBeNull();
+  expect(applyBotReadStateUpdate({ seed: { 'thread:restored': 0.5 } })).toEqual([]);
+  expect(loadBotReadState()['thread:restored']).toBe(1000);
+
+  markBotReadPositions({ 'thread:restored': 2500 });
+  applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } });
+  expect(loadBotReadState()['thread:restored']).toBe(2500);
+  expect(readAcknowledgedBotReadPosition('thread:restored')).toBe(2500);
+});
+
+it('keeps a restored cursor over an existing automatic seed through repeated write failures and a late scan', () => {
+  seedBotReadPositions({ 'thread:restored': 2000 });
+  const changed = vi.fn();
+  const off = onBotReadStateChanged(changed);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => applyBotReadStateUpdate({ seed: { 'thread:restored': 1000 } })).toThrow(/ENOSPC/);
+    expect(loadBotReadState()).toEqual({ 'thread:restored': 1000 });
+    expect(() => seedBotReadPositions({ 'thread:restored': 3000 })).toThrow(/ENOSPC/);
+    expect(readBotReadStateSnapshotAt(config.dir)).toEqual({ positions: { 'thread:restored': 1000 }, acknowledgedPositions: {} });
+    expect(changed).not.toHaveBeenCalled();
+    write.mockRestore();
+    expect(loadBotReadState()).toEqual({ 'thread:restored': 1000 });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ positions: { 'thread:restored': 1000 }, acknowledgedPositions: {} });
+    expect(changed).toHaveBeenCalledExactlyOnceWith(['thread:restored']);
+  } finally {
+    write.mockRestore();
+    off();
+  }
+});
+
+it('shares a failed creation seed with the roster for the same owner and reconciles it with later reports', () => {
+  const ledger = createBotReadStateLedger(() => config.dir);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  try {
+    expect(() => seedBotReadPositionsAt(config.dir, { 'thread:new': 1 })).toThrow(/ENOSPC/);
+    ledger.seed({ 'thread:new': 200 });
+    expect(ledger.load()).toEqual({ 'thread:new': 1 });
+    expect(ledger.loadAcknowledged()).toEqual({});
+    ledger.update({ mark: { 'thread:new': 250 }, seed: { 'thread:new': 100 } });
+    expect(ledger.load()).toEqual({ 'thread:new': 250 });
+    expect(ledger.loadAcknowledged()).toEqual({ 'thread:new': 250 });
+  } finally {
+    write.mockRestore();
   }
 });
 

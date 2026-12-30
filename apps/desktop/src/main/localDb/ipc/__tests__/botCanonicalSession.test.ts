@@ -1,5 +1,5 @@
 import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
-import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
+import { applyBotReadStateUpdate, seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
@@ -6318,6 +6318,33 @@ describe('Bots list unread projection', () => {
     expect(state.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
   });
 
+  it('keeps a newly created topic seed in the ledger after its first write fails', async () => {
+    const { main } = await topicsFor('new-topic-seed-write-failure', 0);
+    insertMessage(main, { id: 'new-topic-seed-root', role: 'user', content: 'Root', createdAt: 10 });
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    });
+    let id = '';
+    try {
+      const created = await invoke('local-db:bots:dm-thread:ensure', {
+        botId: 'bot-1', rootSessionId: main, rootClientId: 'new-topic-seed-root',
+      });
+      id = created.sessionId;
+      expect(created).toMatchObject({ ok: true, created: true });
+      expect(write).toHaveBeenCalledOnce();
+      expect(String(write.mock.calls[0]?.[0])).toMatch(/\.bot-read-state\.json\.\d+\.[\da-f-]+\.tmp$/);
+    } finally {
+      write.mockRestore();
+    }
+
+    insertMessage(id, { id: 'new-topic-reply', role: 'assistant', content: 'First reply', createdAt: 200, agentMeta: { turnCompleted: true } });
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+    const state = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(state.positions[`thread:${id}`]).toBe(1);
+    expect(state.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+  });
+
   it('refreshes settlements between companion reads before seeding a later topic', async () => {
     const { topics: [firstTopic] } = await topicsFor('legacy-cross-companion-settlement', 1);
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Second', avatar: '🌱', capabilities: { harness: 'pi', model: 'grok-4.5', permissions: 'trusted' } });
@@ -6463,7 +6490,7 @@ describe('Bots list unread projection', () => {
   });
 
   it('keeps a restored topic cursor ahead of a host automatic seed and advances it for a real acknowledgement', async () => {
-    const { main } = await topicsFor('restored-topic-cursor', 0);
+    const { main, row, read } = await topicsFor('restored-topic-cursor', 0);
     const id = 'restored-topic-cursor-topic';
     insertMessage(main, { id: 'restored-topic-root', role: 'user', content: 'Root', createdAt: 10 });
     h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -6481,7 +6508,20 @@ describe('Bots list unread projection', () => {
     const [restored] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
     expect(restored.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
 
+    applyBotReadStateUpdate({ seed: { [`thread:${id}`]: 1000 } });
+    const restoredState = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(restoredState.positions[`thread:${id}`]).toBe(1000);
+    expect(restoredState.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+    expect(await row()).toMatchObject({ topicUnreadCount: 1 });
+    await expect(read(id, 1000)).resolves.toEqual({ effects: [], lastReadAt: 1000 });
+    expect(await row()).toMatchObject({ topicUnreadCount: 1 });
+
     markBotReadPositions({ [`thread:${id}`]: 2500 });
+    applyBotReadStateUpdate({ seed: { [`thread:${id}`]: 1000 } });
+    const afterStaleRestore = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(afterStaleRestore.positions[`thread:${id}`]).toBe(2500);
+    expect(afterStaleRestore.acknowledgedPositions[`thread:${id}`]).toBe(2500);
+    expect(await row()).toMatchObject({ topicUnreadCount: 0 });
     const [acknowledged] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
     expect(acknowledged.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(0);
   });

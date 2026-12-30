@@ -292,12 +292,13 @@ export function createBotReadStateProjection(deps: Dependencies) {
       emit();
       request();
     },
-    localMap(): Record<string, number> {
+    localMap(options?: { excludeAutomaticTopics?: boolean }): Record<string, number> {
       ensureOwner();
       const map: Record<string, number> = {};
       for (const row of [...records.values(), ...pending.values()]) {
         const id = row.identity;
         if (id.kind === 'remote-bot') continue;
+        if (options?.excludeAutomaticTopics && id.kind === 'thread' && row.legacyFloor === undefined && row.ackAt === undefined) continue;
         const key = id.kind === 'bot' ? id.id : `${id.kind}:${id.id}`;
         const at = read(id);
         if (at !== undefined) Object.defineProperty(map, key, { value: at, enumerable: true, configurable: true });

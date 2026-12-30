@@ -63,7 +63,7 @@ function bindHost(): void {
   }
   if (!seededHost && getBotReadStateSyncStatus().phase === 'ready') {
     seededHost = true;
-    reportToHost({ seed: botReadStateProjection.localMap() });
+    reportToHost({ seed: botReadStateProjection.localMap({ excludeAutomaticTopics: true }) });
   }
 }
 export function startBotReadStateSync(): () => void {

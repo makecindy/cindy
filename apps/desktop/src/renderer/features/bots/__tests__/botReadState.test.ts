@@ -256,6 +256,20 @@ describe('Bot read positions', () => {
       window.electronAPI = { maker: fixture.bridge } as unknown as Window['electronAPI'];
     }
   });
+  it('reports restored topic cursors to the host without echoing its provisional positions', async () => {
+    stop(); resetBotReadStateForTests();
+    localStorage.setItem('cindy.bots.readState.v1.owner-1', JSON.stringify({ 'thread:legacy': 1000 }));
+    const host = { ownerId: 'owner-1', positions: { 'thread:legacy': 2000, 'thread:auto': 3000 }, acknowledgedPositions: {} };
+    const update = vi.fn(async () => host);
+    window.electronAPI = { maker: fixture.bridge, localDb: { bots: { readState: {
+      get: async () => host, update, onChanged: () => () => {},
+    } } } } as unknown as Window['electronAPI'];
+    stop = startBotReadStateSync();
+    await ready();
+    expect(getBotLastReadAtMap()).toMatchObject({ 'thread:legacy': 1000, 'thread:auto': 3000 });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ ownerId: 'owner-1', seed: { 'thread:legacy': 1000 } });
+  });
+
   it('keeps host seeds distinct from actual reads and rejects late old-generation host replies', async () => {
     let push: ((payload: unknown, stamp?: unknown) => void) | undefined;
     let finish!: (state: { ownerId: string; positions: Record<string, number> }) => void;
