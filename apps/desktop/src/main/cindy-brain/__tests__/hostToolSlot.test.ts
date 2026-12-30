@@ -502,6 +502,7 @@ describe('plugin Host tool entry', () => {
     const noop = () => {};
     const retire = vi.fn(async () => {});
     const cancelMediaPreferences = vi.fn();
+    const cancelChangeChecks = vi.fn();
     const invocationState = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
@@ -527,6 +528,7 @@ describe('plugin Host tool entry', () => {
       dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      changeChecks: { cancelFor: cancelChangeChecks },
       routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
@@ -536,11 +538,13 @@ describe('plugin Host tool entry', () => {
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
       expect(cancelMediaPreferences).not.toHaveBeenCalled();
+      expect(cancelChangeChecks).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
       if (environment === 'host') {
         expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(cancelChangeChecks).toHaveBeenCalledWith('dashboard');
         expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
       }
       expect(retire).not.toHaveBeenCalled();
