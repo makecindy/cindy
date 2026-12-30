@@ -1924,8 +1924,7 @@ impl Connection {
     }
 
     fn parity_fits_current_send_limit(&self) -> bool {
-        let packet_size = (self.max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size);
-        self.parity_frame_len() <= packet_size.saturating_sub(self.overhead + wire::PACKET_HEADER_LEN)
+        self.parity_frame_len() <= self.capped_packet_size().saturating_sub(self.overhead + wire::PACKET_HEADER_LEN)
     }
 
     fn parity_interval(&self) -> Option<u32> {
@@ -2158,15 +2157,10 @@ impl Connection {
             used = self.write_grants(out, used);
         }
 
-        let parity_due = self.parity_due(now_us);
         let capped_payload_size = capped_packet_size.saturating_sub(self.overhead);
-        let parity_fits = parity_due
-            && !oversized_duplicate
-            && used + self.parity_frame_len() <= capped_payload_size;
-        let mut parity_sent = false;
-        if !oversized_duplicate && parity_fits && self.may_send(now_us) {
+        let parity_sent = !oversized_duplicate && self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= capped_payload_size;
+        if parity_sent {
             used = self.write_parity(out, used, now_us);
-            parity_sent = true;
         }
 
         while !oversized_retransmit && !parity_sent && bundled_count < duplicate_limit && self.may_send(now_us) {
@@ -2245,7 +2239,6 @@ impl Connection {
             && self.config.recovery_policy != RecoveryPolicy::Lean
             && count > 0
             && !parity_sent
-            && !self.parity_due(now_us)
             && bundling
             && (!small_copied || burst_losses)
         {
@@ -2445,6 +2438,30 @@ mod tests {
         assert!(stalled.finish_stream(fin));
         assert!(stalled.cut_segment(NOW, fin, usize::MAX).is_some());
         assert_eq!(stalled.send_progress(NOW).stalled_us, NOW);
+    }
+
+    #[test]
+    fn fast_warmup_bundles_previous_data_when_parity_becomes_due() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config.clone(), 0);
+        let mut receiver = Connection::new(config, 0);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let first = sender.open_stream(Priority::Normal).unwrap();
+        let second = sender.open_stream(Priority::Normal).unwrap();
+        assert_eq!(sender.send_stream(0, first, b"a"), 1);
+        sender.poll_transmit(0, &mut out).expect("first data packet");
+        assert_eq!(sender.send_stream(1_000, second, b"b"), 1);
+        let size = sender.poll_transmit(1_000, &mut out).expect("second data packet");
+        receiver.on_packet(1_000, &out[..size]).unwrap();
+        assert!(sender.parity_due(1_000));
+        sender.poll_transmit(2_000, &mut out).expect("independent repair packet");
+        assert_eq!(sender.stats().parity_packets, 1);
+        assert_eq!(sender.stats().retransmitted_segments, 0);
+        for (stream, expected) in [(first, b'a'), (second, b'b')] {
+            let mut data = [0];
+            assert_eq!(receiver.recv_stream(2_000, stream, &mut data), 1);
+            assert_eq!(data, [expected]);
+        }
     }
 
     #[test]
