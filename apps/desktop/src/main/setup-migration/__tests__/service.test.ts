@@ -474,6 +474,7 @@ describe('setup migration service', () => {
     });
     const attach = (canScanHostSkills: boolean) => installSetupWindow({
       owner: () => 'owner-a', service, canScanHostSkills,
+      accountState: () => ({ generation: 1, boundaryPending: false }),
       capture: () => ({ document: frame, senderId: sender.id, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
     });
     const read = (facts: Record<string, unknown>, data = source) =>
