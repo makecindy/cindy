@@ -33,6 +33,7 @@ import { withProviderAppAttribution } from '../maker-host/provider-app-attributi
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
+import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS } from '../provider-group/usage.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
 import {
   isRemoteUtilityRoute,
@@ -1510,6 +1511,8 @@ async function requestBuiltinProviderText(
   }
 
   if (isOpenAiSubscriptionProvider(input.provider)) {
+    const totalTimeoutMs = input.timeoutMs ?? 90_000;
+    const startedAt = Date.now();
     return requestUtilityTextWithinTimeout(async (signal) => {
       let lease: Awaited<ReturnType<NonNullable<OneShotCandidatesPorts['acquireSubscriptionAccount']>>> = null;
       try {
@@ -1535,12 +1538,20 @@ async function requestBuiltinProviderText(
               return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
             }
             if (input.reservePercent) {
+              const remainingMs = Math.max(0, totalTimeoutMs - (Date.now() - startedAt));
               const belowReserve = await ports.readLegacySubscriptionBelowReserve(
                 'openai',
                 normalizedModel,
                 input.reservePercent,
                 input.provider.id,
                 creds.accountId,
+                {
+                  signal,
+                  waitTimeoutMs: Math.max(
+                    0,
+                    Math.min(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, Math.floor(remainingMs * 0.25)),
+                  ),
+                },
               );
               if (signal.aborted) return cancelledUtilityTextResult(profile);
               if (!credentialStillCurrent?.() || belowReserve === true) {

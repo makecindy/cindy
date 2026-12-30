@@ -16,6 +16,7 @@ const env = vi.hoisted(() => ({
   resolveProxy: vi.fn(async () => null),
   readNativeAccount: vi.fn(),
   readNativeAccountUsage: vi.fn(),
+  onWriteUsage: null as null | ((payload: unknown) => Promise<void>),
 }));
 
 vi.mock('electron', () => ({
@@ -116,6 +117,26 @@ vi.mock('../../maker-host/nativeProviderAuthBinding.js', async (original) => {
   };
 });
 
+vi.mock('../../localDb/client/current.js', async (original) => {
+  const actual = await original<typeof import('../../localDb/client/current.js')>();
+  return {
+    ...actual,
+    getCurrentDbClientUserId: () => env.ownerId,
+  };
+});
+
+vi.mock('../../usage/accountUsageStorage.js', async (original) => {
+  const actual = await original<typeof import('../../usage/accountUsageStorage.js')>();
+  return {
+    ...actual,
+    readStoredLegacyAccountUsage: async () => null,
+    writeStoredLegacyAccountUsage: async (...args: Parameters<typeof actual.writeStoredLegacyAccountUsage>) => {
+      if (env.onWriteUsage) await env.onWriteUsage(args[2]);
+      return actual.writeStoredLegacyAccountUsage(...args);
+    },
+  };
+});
+
 vi.mock('../../subscription-accounts/nativeCli.js', async (original) => {
   const actual = await original<typeof import('../../subscription-accounts/nativeCli.js')>();
   return {
@@ -129,7 +150,11 @@ import * as subscriptionRuntime from '../../subscription-accounts/runtime.js';
 import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
 import { readCodexAccountUsageSnapshotWithWebRefresh } from '../../maker-ipc/usage.js';
-import { forgetCodexAccountUsageSnapshots } from '../../usageBroadcaster.js';
+import {
+  forgetCodexAccountUsageSnapshots,
+  peekCodexAccountUsageSnapshot,
+  recordCodexAccountUsageSnapshot,
+} from '../../usageBroadcaster.js';
 import { requestUtilityText } from '../oneShotCandidates.js';
 
 const EXTRA_PROVIDER_ID = 'openai-extra';
@@ -253,6 +278,7 @@ describe('requestUtilityText independent OpenAI account reserve', () => {
     ).setIndependentCodexUsageReader;
     configureReader?.(readCodexAccountUsageSnapshotWithWebRefresh);
     env.whamFetch.mockReset();
+    env.onWriteUsage = null;
     env.resolveProxy.mockReset().mockResolvedValue(null);
     env.undiciFetch.mockReset().mockResolvedValue(makeResponsesOk());
     env.readNativeAccount.mockReset().mockResolvedValue({
@@ -468,5 +494,383 @@ describe('requestUtilityText independent OpenAI account reserve', () => {
     expect(env.undiciFetch).toHaveBeenCalledTimes(1);
     const headers = new Headers((env.undiciFetch.mock.calls[0]?.[1] as { headers?: HeadersInit } | undefined)?.headers);
     expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+  });
+
+  it.each([
+    { status: 200, expectOk: false },
+    { status: 429, expectOk: true },
+    { status: 500, expectOk: true },
+  ])('reuses fresh quota or backs off across 5 sequential requests (HTTP $status)', async ({ status, expectOk }) => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: `sub-seq-${status}`,
+      email: `seq-${status}@example.com`,
+      workspaceId: `ws-seq-${status}`,
+    });
+    env.whamFetch.mockImplementation(async () =>
+      status === 200 ? makeWhamResponse(90) : new Response('err', { status }),
+    );
+
+    for (let i = 0; i < 5; i++) {
+      const result = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+      });
+      expect(result.ok).toBe(expectOk);
+    }
+
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.undiciFetch).toHaveBeenCalledTimes(expectOk ? 5 : 0);
+  });
+
+  it.each([
+    { status: 200, expectOk: false },
+    { status: 429, expectOk: true },
+    { status: 500, expectOk: true },
+  ])('coalesces 6 concurrent requests for the same account into a single WHAM fetch (HTTP $status)', async ({ status, expectOk }) => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: `sub-conc-${status}`,
+      email: `conc-${status}@example.com`,
+      workspaceId: `ws-conc-${status}`,
+    });
+    let fetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    env.whamFetch.mockImplementation(async () => {
+      fetchStarted();
+      await gate;
+      return status === 200 ? makeWhamResponse(90) : new Response('err', { status });
+    });
+
+    const pending = Promise.all(
+      Array.from({ length: 6 }, () =>
+        requestUtilityText({} as never, 'hello', {
+          providerId: EXTRA_PROVIDER_ID,
+          agentKind: 'codex',
+          model: MODEL_ID,
+          reservePercent: 20,
+        }),
+      ),
+    );
+    await fetchStartedPromise;
+    await Promise.resolve();
+    releaseFetch();
+    const results = await pending;
+
+    for (const result of results) {
+      expect(result.ok).toBe(expectOk);
+    }
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.undiciFetch).toHaveBeenCalledTimes(expectOk ? 6 : 0);
+  });
+
+  it('still dispatches a 1-second-budget request when WHAM hangs', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-1s-budget',
+      email: 'budget@example.com',
+      workspaceId: 'ws-1s-budget',
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    env.whamFetch.mockImplementation(async () => {
+      await gate;
+      return makeWhamResponse(90);
+    });
+
+    const started = Date.now();
+    try {
+      const result = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+        timeoutMs: 1_000,
+      });
+      const elapsed = Date.now() - started;
+      expect(result).toMatchObject({ ok: true, text: 'ok' });
+      expect(env.undiciFetch).toHaveBeenCalledTimes(1);
+      expect(elapsed).toBeLessThan(900);
+    } finally {
+      releaseFetch();
+    }
+  });
+
+  it('does not let a windowless plan_type response renew an expired low-quota window', async () => {
+    let now = 1_780_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+        subject: 'sub-windowless-renew',
+        email: 'renew@example.com',
+        workspaceId: 'ws-windowless-renew',
+      });
+      env.whamFetch.mockImplementationOnce(async () => makeWhamResponse(95));
+      const first = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+      });
+      expect(first).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(env.undiciFetch).not.toHaveBeenCalled();
+
+      now += 11 * 60_000;
+      env.whamFetch.mockImplementationOnce(async () =>
+        new Response(JSON.stringify({ plan_type: 'plus' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      const second = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+      });
+      expect(second).toMatchObject({ ok: true, text: 'ok' });
+      expect(env.undiciFetch).toHaveBeenCalledTimes(1);
+      expect(env.whamFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('returns promptly when cancelled during quota read without aborting the shared refresh', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-cancel-read',
+      email: 'cancel@example.com',
+      workspaceId: 'ws-cancel-read',
+    });
+    let fetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let whamSignalAborted = false;
+    env.whamFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        whamSignalAborted = true;
+      });
+      fetchStarted();
+      await gate;
+      return makeWhamResponse(90);
+    });
+
+    const controller = new AbortController();
+    const started = Date.now();
+    try {
+      const pending = requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+        signal: controller.signal,
+      });
+      await fetchStartedPromise;
+      controller.abort();
+      const result = await pending;
+      const elapsed = Date.now() - started;
+      expect(result.ok).toBe(false);
+      expect(elapsed).toBeLessThan(500);
+      expect(env.undiciFetch).not.toHaveBeenCalled();
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+      expect(whamSignalAborted).toBe(false);
+    } finally {
+      releaseFetch();
+    }
+  });
+
+  it('does not misattribute an unattributed prior web window after merging a windowless plan_type response', async () => {
+    let now = 1_780_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+        subject: 'sub-account-b',
+        email: 'b@example.com',
+        workspaceId: 'ws-account-b',
+      });
+      const resetsAt = Math.floor(now / 1000) + 7200;
+      await recordCodexAccountUsageSnapshot(
+        {
+          accountId: 'ws-account-b',
+          source: 'codex-app-server',
+          updatedAt: now - 120_000,
+          primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+        },
+        EXTRA_PROVIDER_ID,
+      );
+      await recordCodexAccountUsageSnapshot(
+        {
+          accountId: null,
+          source: 'openai-web',
+          updatedAt: now - 120_000,
+          primary: { usedPercent: 95, windowMinutes: 300, resetsAt },
+        },
+        EXTRA_PROVIDER_ID,
+      );
+      env.whamFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ plan_type: 'plus' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+      const result = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+      });
+
+      expect(result).toMatchObject({ ok: true, text: 'ok' });
+      expect(env.undiciFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('still blocks via memory peek when WHAM returns 95% before timeout but disk write crosses the wait cap', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-slow-write',
+      email: 'slow-write@example.com',
+      workspaceId: 'ws-slow-write',
+    });
+    let writeStarted = false;
+    let releaseDisk!: () => void;
+    const diskGate = new Promise<void>((resolve) => { releaseDisk = resolve; });
+    env.onWriteUsage = async (payload) => {
+      if (payload !== null) writeStarted = true;
+      await diskGate;
+    };
+    env.whamFetch.mockImplementation(async () => makeWhamResponse(95));
+
+    try {
+      const result = await requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+        timeoutMs: 1_000,
+      });
+      expect(writeStarted).toBe(true);
+      expect(result).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(env.undiciFetch).not.toHaveBeenCalled();
+    } finally {
+      releaseDisk();
+    }
+  });
+
+  it('blocks via synchronous memory peek when a staggered account-switch clear stalls on disk while a peer writes 95% to memory', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-old-a',
+      email: 'old-a@example.com',
+      workspaceId: 'ws-old-a',
+    });
+    const resetsAt = Math.floor(Date.now() / 1000) + 7200;
+    await recordCodexAccountUsageSnapshot(
+      {
+        accountId: 'ws-old-a',
+        windowsAccountId: 'ws-old-a',
+        source: 'openai-web',
+        updatedAt: Date.now(),
+        windowsUpdatedAt: Date.now(),
+        primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+      },
+      EXTRA_PROVIDER_ID,
+    );
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-new-b',
+      email: 'new-b@example.com',
+      workspaceId: 'ws-new-b',
+    });
+
+    let clearStarted!: () => void;
+    const clearStartedPromise = new Promise<void>((resolve) => { clearStarted = resolve; });
+    let releaseDisk!: () => void;
+    const diskGate = new Promise<void>((resolve) => { releaseDisk = resolve; });
+    env.onWriteUsage = async (payload) => {
+      if (payload === null) clearStarted();
+      await diskGate;
+    };
+    env.whamFetch.mockImplementation(async () => makeWhamResponse(95));
+
+    try {
+      const firstPromise = requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+        timeoutMs: 1_000,
+      });
+      await clearStartedPromise;
+
+      const secondPromise = requestUtilityText({} as never, 'hello', {
+        providerId: EXTRA_PROVIDER_ID,
+        agentKind: 'codex',
+        model: MODEL_ID,
+        reservePercent: 20,
+        timeoutMs: 1_000,
+      });
+
+      await vi.waitFor(() => {
+        expect(peekCodexAccountUsageSnapshot(EXTRA_PROVIDER_ID)?.webSnapshot?.primary?.usedPercent).toBe(95);
+      });
+
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(first).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(second).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+      expect(env.undiciFetch).not.toHaveBeenCalled();
+    } finally {
+      releaseDisk();
+    }
+  });
+
+  it('keeps blocking within 30s after an unattributed app-server bucket is recorded alongside account B web quota', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-app-bucket-b',
+      email: 'app-b@example.com',
+      workspaceId: 'ws-app-bucket-b',
+    });
+    env.whamFetch.mockImplementation(async () => makeWhamResponse(95));
+
+    const first = await requestUtilityText({} as never, 'hello', {
+      providerId: EXTRA_PROVIDER_ID,
+      agentKind: 'codex',
+      model: MODEL_ID,
+      reservePercent: 20,
+    });
+    expect(first).toMatchObject({ ok: false, reason: 'no_candidate' });
+
+    const resetsAt = Math.floor(Date.now() / 1000) + 7200;
+    await recordCodexAccountUsageSnapshot(
+      {
+        source: 'codex-app-server',
+        updatedAt: Date.now(),
+        primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+      },
+      EXTRA_PROVIDER_ID,
+    );
+
+    const second = await requestUtilityText({} as never, 'hello', {
+      providerId: EXTRA_PROVIDER_ID,
+      agentKind: 'codex',
+      model: MODEL_ID,
+      reservePercent: 20,
+    });
+    expect(second).toMatchObject({ ok: false, reason: 'no_candidate' });
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.undiciFetch).not.toHaveBeenCalled();
   });
 });

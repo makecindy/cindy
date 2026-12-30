@@ -1,7 +1,7 @@
 import { net } from 'electron';
 
 import { createLogger } from '../logger.js';
-import type { CreditsSnapshot, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
+import type { CodexWebRateLimitSnapshot, CreditsSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 
 const log = createLogger('usage:codex-web');
 
@@ -14,6 +14,22 @@ export class CodexWebUsageUnauthorizedError extends Error {
   constructor(status: number) {
     super(`Codex web usage unauthorized (${status})`);
     this.name = 'CodexWebUsageUnauthorizedError';
+    this.status = status;
+  }
+}
+
+export class CodexWebUsageTransientError extends Error {
+  readonly code: 'http_status' | 'network_or_timeout';
+  readonly status?: number;
+
+  constructor(code: 'http_status' | 'network_or_timeout', status?: number) {
+    super(
+      status !== undefined
+        ? `Codex web usage transient error (${status})`
+        : `Codex web usage transient error (${code})`,
+    );
+    this.name = 'CodexWebUsageTransientError';
+    this.code = code;
     this.status = status;
   }
 }
@@ -103,7 +119,7 @@ function normalizeCredits(
 export function codexWebUsageResponseToSnapshot(
   data: CodexWebUsageResponse,
   now: number = Date.now(),
-): RateLimitSnapshot | null {
+): CodexWebRateLimitSnapshot | null {
   const primary = toRateLimitWindow(data.rate_limit?.primary_window);
   const secondary = toRateLimitWindow(data.rate_limit?.secondary_window);
   const credits = normalizeCredits(data.credits);
@@ -118,6 +134,7 @@ export function codexWebUsageResponseToSnapshot(
     rateLimitReachedType: data.rate_limit?.limit_reached ? 'rate_limit_reached' : null,
     source: 'openai-web',
     updatedAt: now,
+    ...(primary || secondary ? { windowsUpdatedAt: now } : {}),
   };
 }
 
@@ -127,8 +144,9 @@ export async function fetchCodexWebUsageSnapshot(
     accountId?: string | null;
     fetchFn?: typeof fetch;
     timeoutMs?: number;
+    throwOnTransientError?: boolean;
   },
-): Promise<RateLimitSnapshot | null> {
+): Promise<CodexWebRateLimitSnapshot | null> {
   const controller = new AbortController();
   const timeout = setTimeout(
     () => controller.abort(),
@@ -147,17 +165,30 @@ export async function fetchCodexWebUsageSnapshot(
       signal: controller.signal,
     });
     if (!res.ok) {
-      log.warn('codex web usage fetch failed', { status: res.status });
       if (res.status === 401 || res.status === 403) {
+        log.warn('codex web usage fetch failed', { status: res.status });
         throw new CodexWebUsageUnauthorizedError(res.status);
       }
+      if (opts.throwOnTransientError) {
+        throw new CodexWebUsageTransientError('http_status', res.status);
+      }
+      log.warn('codex web usage fetch failed', { status: res.status });
       return null;
     }
     const data = await res.json() as CodexWebUsageResponse;
     const snapshot = codexWebUsageResponseToSnapshot(data);
-    return snapshot ? { ...snapshot, accountId: opts.accountId ?? null } : null;
+    return snapshot
+      ? {
+          ...snapshot,
+          accountId: opts.accountId ?? null,
+          ...(snapshot.windowsUpdatedAt != null ? { windowsAccountId: opts.accountId ?? null } : {}),
+        }
+      : null;
   } catch (err) {
-    if (err instanceof CodexWebUsageUnauthorizedError) throw err;
+    if (err instanceof CodexWebUsageUnauthorizedError || err instanceof CodexWebUsageTransientError) throw err;
+    if (opts.throwOnTransientError) {
+      throw new CodexWebUsageTransientError('network_or_timeout');
+    }
     log.warn('codex web usage fetch failed', {
       error: err instanceof Error ? err.message : String(err),
     });

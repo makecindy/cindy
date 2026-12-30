@@ -16,6 +16,7 @@ const env = vi.hoisted(() => ({
   outboundFetch: vi.fn(),
   readNativeAccount: vi.fn(),
   readNativeAccountUsage: vi.fn(),
+  onWriteUsage: null as null | ((payload: unknown) => Promise<void>),
 }));
 
 vi.mock('electron', () => ({
@@ -100,6 +101,26 @@ vi.mock('../../maker-host/nativeProviderAuthBinding.js', async (original) => {
   };
 });
 
+vi.mock('../../localDb/client/current.js', async (original) => {
+  const actual = await original<typeof import('../../localDb/client/current.js')>();
+  return {
+    ...actual,
+    getCurrentDbClientUserId: () => env.ownerId,
+  };
+});
+
+vi.mock('../../usage/accountUsageStorage.js', async (original) => {
+  const actual = await original<typeof import('../../usage/accountUsageStorage.js')>();
+  return {
+    ...actual,
+    readStoredLegacyAccountUsage: async () => null,
+    writeStoredLegacyAccountUsage: async (...args: Parameters<typeof actual.writeStoredLegacyAccountUsage>) => {
+      if (env.onWriteUsage) await env.onWriteUsage(args[2]);
+      return actual.writeStoredLegacyAccountUsage(...args);
+    },
+  };
+});
+
 vi.mock('../../subscription-accounts/nativeCli.js', async (original) => {
   const actual = await original<typeof import('../../subscription-accounts/nativeCli.js')>();
   return {
@@ -113,7 +134,12 @@ import * as subscriptionRuntime from '../../subscription-accounts/runtime.js';
 import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
 import { readCodexAccountUsageSnapshotWithWebRefresh } from '../../maker-ipc/usage.js';
-import { forgetCodexAccountUsageSnapshots } from '../../usageBroadcaster.js';
+import {
+  forgetCodexAccountUsageSnapshots,
+  peekCodexAccountUsageSnapshot,
+  readCodexAccountUsageSnapshot,
+  recordCodexAccountUsageSnapshot,
+} from '../../usageBroadcaster.js';
 import { OPENAI_DECISION_EXECUTION, OPENAI_DECISION_MODEL } from '../decisionModelExecution.js';
 import { runOpenAiNativeDecisions } from '../openaiNativeDecisions.js';
 import type { OwnDecisionModel } from '../ownModels.js';
@@ -271,6 +297,7 @@ describe('runOpenAiNativeDecisions independent OpenAI account reserve', () => {
     ).setIndependentCodexUsageReader;
     configureReader?.(readCodexAccountUsageSnapshotWithWebRefresh);
     env.whamFetch.mockReset();
+    env.onWriteUsage = null;
     env.outboundFetch.mockReset().mockImplementation(async (_url: string, _init: RequestInit, beforeDispatch?: () => void) => {
       beforeDispatch?.();
       return decisionOkResponse();
@@ -491,5 +518,434 @@ describe('runOpenAiNativeDecisions independent OpenAI account reserve', () => {
     await expect(
       subscriptionRuntime.readLegacySubscriptionBelowReserve('openai', OPENAI_DECISION_MODEL, 20),
     ).resolves.toBe(true);
+  });
+
+  it.each([
+    { status: 200, expectOk: false },
+    { status: 429, expectOk: true },
+    { status: 500, expectOk: true },
+  ])('reuses fresh quota or backs off across 5 sequential requests (HTTP $status)', async ({ status, expectOk }) => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: `sub-seq-${status}`,
+      email: `seq-${status}@example.com`,
+      workspaceId: `ws-seq-${status}`,
+    });
+    env.whamFetch.mockImplementation(async () =>
+      status === 200 ? makeWhamResponse(90) : new Response('err', { status }),
+    );
+
+    for (let i = 0; i < 5; i++) {
+      const result = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(result.ok).toBe(expectOk);
+    }
+
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.outboundFetch).toHaveBeenCalledTimes(expectOk ? 5 : 0);
+  });
+
+  it.each([
+    { status: 200, expectOk: false },
+    { status: 429, expectOk: true },
+    { status: 500, expectOk: true },
+  ])('coalesces 6 concurrent requests for the same account into a single WHAM fetch (HTTP $status)', async ({ status, expectOk }) => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: `sub-conc-${status}`,
+      email: `conc-${status}@example.com`,
+      workspaceId: `ws-conc-${status}`,
+    });
+    let fetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    env.whamFetch.mockImplementation(async () => {
+      fetchStarted();
+      await gate;
+      return status === 200 ? makeWhamResponse(90) : new Response('err', { status });
+    });
+
+    const pending = Promise.all(
+      Array.from({ length: 6 }, () =>
+        runOpenAiNativeDecisions({
+          model: makeDecisionModel(EXTRA_PROVIDER_ID),
+          questions: QUESTIONS,
+          state: 'hello',
+          context: DECISION_CONTEXT,
+          remote: { ownComputer: true, reservePercent: 20 },
+        }),
+      ),
+    );
+    await fetchStartedPromise;
+    await Promise.resolve();
+    releaseFetch();
+    const results = await pending;
+
+    for (const result of results) {
+      expect(result.ok).toBe(expectOk);
+    }
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.outboundFetch).toHaveBeenCalledTimes(expectOk ? 6 : 0);
+  });
+
+  it('does not let a windowless plan_type response renew an expired low-quota window', async () => {
+    let now = 1_780_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+        subject: 'sub-windowless-renew',
+        email: 'renew@example.com',
+        workspaceId: 'ws-windowless-renew',
+      });
+      env.whamFetch.mockImplementationOnce(async () => makeWhamResponse(95));
+      const first = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(first).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+      expect(env.outboundFetch).not.toHaveBeenCalled();
+
+      now += 11 * 60_000;
+      env.whamFetch.mockImplementationOnce(async () =>
+        new Response(JSON.stringify({ plan_type: 'plus' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      const second = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(second).toMatchObject({ ok: true });
+      expect(env.outboundFetch).toHaveBeenCalledTimes(1);
+      expect(env.whamFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('caps waiting on a hung WHAM endpoint and still dispatches the decision request', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-hung-wham',
+      email: 'hung@example.com',
+      workspaceId: 'ws-hung-wham',
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    env.whamFetch.mockImplementation(async () => {
+      await gate;
+      return makeWhamResponse(90);
+    });
+
+    const started = Date.now();
+    try {
+      const result = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      const elapsed = Date.now() - started;
+      expect(result).toMatchObject({ ok: true });
+      expect(env.outboundFetch).toHaveBeenCalledTimes(1);
+      expect(elapsed).toBeLessThan(2_500);
+    } finally {
+      releaseFetch();
+    }
+  });
+
+  it('returns promptly when cancelled during quota read without aborting the shared refresh', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-cancel-read',
+      email: 'cancel@example.com',
+      workspaceId: 'ws-cancel-read',
+    });
+    let fetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let whamSignalAborted = false;
+    env.whamFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        whamSignalAborted = true;
+      });
+      fetchStarted();
+      await gate;
+      return makeWhamResponse(90);
+    });
+
+    const controller = new AbortController();
+    const started = Date.now();
+    try {
+      const pending = runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: { ...DECISION_CONTEXT, signal: controller.signal },
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      await fetchStartedPromise;
+      controller.abort();
+      const result = await pending;
+      const elapsed = Date.now() - started;
+      expect(result.ok).toBe(false);
+      expect(elapsed).toBeLessThan(500);
+      expect(env.outboundFetch).not.toHaveBeenCalled();
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+      expect(whamSignalAborted).toBe(false);
+    } finally {
+      releaseFetch();
+    }
+  });
+
+  it('does not misattribute an unattributed prior web window after merging a windowless plan_type response while preserving UI display', async () => {
+    let now = 1_780_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+        subject: 'sub-account-b',
+        email: 'b@example.com',
+        workspaceId: 'ws-account-b',
+      });
+      const resetsAt = Math.floor(now / 1000) + 7200;
+      await recordCodexAccountUsageSnapshot(
+        {
+          accountId: 'ws-account-b',
+          source: 'codex-app-server',
+          updatedAt: now - 120_000,
+          primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+        },
+        EXTRA_PROVIDER_ID,
+      );
+      await recordCodexAccountUsageSnapshot(
+        {
+          accountId: null,
+          source: 'openai-web',
+          updatedAt: now - 120_000,
+          primary: { usedPercent: 95, windowMinutes: 300, resetsAt },
+        },
+        EXTRA_PROVIDER_ID,
+      );
+      env.whamFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ plan_type: 'plus' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+      const result = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(env.outboundFetch).toHaveBeenCalledTimes(1);
+      const displayed = await readCodexAccountUsageSnapshot(EXTRA_PROVIDER_ID);
+      expect(displayed?.webSnapshot?.primary?.usedPercent).toBe(95);
+      expect(displayed?.webSnapshot?.planType).toBe('plus');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('backs off exponentially across 429/500 failures beyond 30s and recovers on 200', async () => {
+    let now = 1_780_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+        subject: 'sub-backoff-prog',
+        email: 'backoff@example.com',
+        workspaceId: 'ws-backoff-prog',
+      });
+      env.whamFetch
+        .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+        .mockResolvedValueOnce(new Response('server error', { status: 500 }))
+        .mockImplementationOnce(async () => makeWhamResponse(90));
+
+      const first = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(first.ok).toBe(true);
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+
+      now += 31_000;
+      const withinInitialBackoff = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(withinInitialBackoff.ok).toBe(true);
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+
+      now += 5 * 60_000;
+      const secondFail = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(secondFail.ok).toBe(true);
+      expect(env.whamFetch).toHaveBeenCalledTimes(2);
+
+      now += 6 * 60_000;
+      const withinDoubledBackoff = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(withinDoubledBackoff.ok).toBe(true);
+      expect(env.whamFetch).toHaveBeenCalledTimes(2);
+
+      now += 5 * 60_000;
+      const recovered = await runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      expect(recovered).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+      expect(env.whamFetch).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('blocks via synchronous memory peek when a staggered account-switch clear stalls on disk while a peer writes 95% to memory', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-old-a',
+      email: 'old-a@example.com',
+      workspaceId: 'ws-old-a',
+    });
+    const resetsAt = Math.floor(Date.now() / 1000) + 7200;
+    await recordCodexAccountUsageSnapshot(
+      {
+        accountId: 'ws-old-a',
+        windowsAccountId: 'ws-old-a',
+        source: 'openai-web',
+        updatedAt: Date.now(),
+        windowsUpdatedAt: Date.now(),
+        primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+      },
+      EXTRA_PROVIDER_ID,
+    );
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-new-b',
+      email: 'new-b@example.com',
+      workspaceId: 'ws-new-b',
+    });
+
+    let clearStarted!: () => void;
+    const clearStartedPromise = new Promise<void>((resolve) => { clearStarted = resolve; });
+    let releaseDisk!: () => void;
+    const diskGate = new Promise<void>((resolve) => { releaseDisk = resolve; });
+    env.onWriteUsage = async (payload) => {
+      if (payload === null) clearStarted();
+      await diskGate;
+    };
+    env.whamFetch.mockImplementation(async () => makeWhamResponse(95));
+
+    try {
+      const firstPromise = runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+      await clearStartedPromise;
+
+      const secondPromise = runOpenAiNativeDecisions({
+        model: makeDecisionModel(EXTRA_PROVIDER_ID),
+        questions: QUESTIONS,
+        state: 'hello',
+        context: DECISION_CONTEXT,
+        remote: { ownComputer: true, reservePercent: 20 },
+      });
+
+      await vi.waitFor(() => {
+        expect(peekCodexAccountUsageSnapshot(EXTRA_PROVIDER_ID)?.webSnapshot?.primary?.usedPercent).toBe(95);
+      });
+
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(first).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+      expect(second).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+      expect(env.whamFetch).toHaveBeenCalledTimes(1);
+      expect(env.outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      releaseDisk();
+    }
+  });
+
+  it('keeps blocking within 30s after an unattributed app-server bucket is recorded alongside account B web quota', async () => {
+    writeExtraCodexAccount(EXTRA_PROVIDER_ID, {
+      subject: 'sub-app-bucket-b',
+      email: 'app-b@example.com',
+      workspaceId: 'ws-app-bucket-b',
+    });
+    env.whamFetch.mockImplementation(async () => makeWhamResponse(95));
+
+    const first = await runOpenAiNativeDecisions({
+      model: makeDecisionModel(EXTRA_PROVIDER_ID),
+      questions: QUESTIONS,
+      state: 'hello',
+      context: DECISION_CONTEXT,
+      remote: { ownComputer: true, reservePercent: 20 },
+    });
+    expect(first).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+
+    const resetsAt = Math.floor(Date.now() / 1000) + 7200;
+    await recordCodexAccountUsageSnapshot(
+      {
+        source: 'codex-app-server',
+        updatedAt: Date.now(),
+        primary: { usedPercent: 10, windowMinutes: 300, resetsAt },
+      },
+      EXTRA_PROVIDER_ID,
+    );
+
+    const second = await runOpenAiNativeDecisions({
+      model: makeDecisionModel(EXTRA_PROVIDER_ID),
+      questions: QUESTIONS,
+      state: 'hello',
+      context: DECISION_CONTEXT,
+      remote: { ownComputer: true, reservePercent: 20 },
+    });
+    expect(second).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE' });
+    expect(env.whamFetch).toHaveBeenCalledTimes(1);
+    expect(env.outboundFetch).not.toHaveBeenCalled();
   });
 });

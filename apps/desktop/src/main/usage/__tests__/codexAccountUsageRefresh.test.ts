@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCodexAccountUsageSnapshotReader } from '../codexAccountUsageRefresh';
-import type { RateLimitSnapshot } from '../../usageBroadcaster';
+import type { CodexWebRateLimitSnapshot, RateLimitSnapshot } from '../../usageBroadcaster';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -491,5 +491,42 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
       expect(cached).toEqual(makeSnapshot('recovered'));
     });
+  });
+
+  it('releases reserve-mode cooldown and backoff when the system clock rolls back beyond tolerance', async () => {
+    let now = 1_780_000_000_000;
+    let cached: CodexWebRateLimitSnapshot | null = null;
+    const fetchWebUsageSnapshot = vi.fn()
+      .mockRejectedValueOnce(new Error('rate limited'))
+      .mockImplementationOnce(async () => ({
+        source: 'openai-web',
+        accountId: 'account-id',
+        windowsAccountId: 'account-id',
+        updatedAt: now,
+        windowsUpdatedAt: now,
+        primary: { usedPercent: 90, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 3600 },
+      }));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => { cached = null; },
+      readCachedSnapshot: async () => cached,
+      peekCachedSnapshot: () => cached,
+      now: () => now,
+      onRefreshError: vi.fn(),
+    });
+
+    await expect(reader({ maxAgeMs: 30_000, waitTimeoutMs: 1_500 })).resolves.toBeNull();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now -= 30_000;
+    await expect(reader({ maxAgeMs: 30_000, waitTimeoutMs: 1_500 })).resolves.toBeNull();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now -= 61_000;
+    const recovered = await reader({ maxAgeMs: 30_000, waitTimeoutMs: 1_500 });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+    expect(recovered?.primary?.usedPercent).toBe(90);
   });
 });

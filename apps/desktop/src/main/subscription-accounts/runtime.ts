@@ -35,7 +35,9 @@ import {
   providerGroupMemberUsageState,
   providerGroupUsageSnapshot,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS,
+  PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
 } from '../provider-group/usage.js';
+import { codexWebSnapshotWindowsMeta } from '../usage/codexAccountUsageRefresh.js';
 import {
   coolingScope,
   currentCooling,
@@ -2900,26 +2902,33 @@ export async function readBoundSubscriptionBelowReserve(
 
 export type IndependentCodexUsageReader = (
   providerId: string,
-  options?: { fresh?: boolean },
+  options?: {
+    fresh?: boolean;
+    maxAgeMs?: number;
+    waitTimeoutMs?: number;
+    signal?: AbortSignal;
+  },
 ) => Promise<unknown>;
+
+export interface IndependentCodexReserveReadOptions {
+  signal?: AbortSignal;
+  waitTimeoutMs?: number;
+}
+
+const INDEPENDENT_RESERVE_WAIT_BUDGET_FRACTION = 0.25;
+
+export function reserveUsageWaitTimeoutMs(remainingMs: number): number {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+  return Math.max(
+    0,
+    Math.min(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, Math.floor(remainingMs * INDEPENDENT_RESERVE_WAIT_BUDGET_FRACTION)),
+  );
+}
 
 let independentCodexUsageReader: IndependentCodexUsageReader | null = null;
 
 export function setIndependentCodexUsageReader(reader: IndependentCodexUsageReader | null): void {
   independentCodexUsageReader = reader;
-}
-
-function codexWebSnapshotAccountId(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  if (record.webSnapshot && typeof record.webSnapshot === 'object' && !Array.isArray(record.webSnapshot)) {
-    const webAccountId = (record.webSnapshot as Record<string, unknown>).accountId;
-    return typeof webAccountId === 'string' && webAccountId.length > 0 ? webAccountId : null;
-  }
-  if (record.source === 'openai-web') {
-    return typeof record.accountId === 'string' && record.accountId.length > 0 ? record.accountId : null;
-  }
-  return null;
 }
 
 export async function readLegacySubscriptionBelowReserve(
@@ -2928,12 +2937,14 @@ export async function readLegacySubscriptionBelowReserve(
   reservePercent: number,
   providerId?: string,
   expectedAccountId?: string | null,
+  options?: IndependentCodexReserveReadOptions,
 ): Promise<boolean | undefined> {
   if (reservePercent <= 0) return false;
   const state = currentRuntime();
   assertOwner(state);
   if (providerId !== undefined && providerId !== provider) {
     if (provider !== 'openai' || !providerId || providerId.trim() !== providerId) return undefined;
+    if (options?.signal?.aborted) return undefined;
     const ref = resolveSubscriptionPoolProvider(providerId);
     if (ref?.apiKey) return false;
     if (ref?.created) return undefined;
@@ -2941,7 +2952,11 @@ export async function readLegacySubscriptionBelowReserve(
     if (!reader) return undefined;
     let raw: unknown;
     try {
-      raw = await reader(providerId, { fresh: true });
+      raw = await reader(providerId, {
+        maxAgeMs: NEAR_RESERVE_USAGE_TTL_MS,
+        waitTimeoutMs: options?.waitTimeoutMs ?? PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
+        signal: options?.signal,
+      });
     } catch (error) {
       assertOwner(state);
       if (!(error instanceof Error) || error.message !== 'Unknown OpenAI account provider') {
@@ -2950,8 +2965,15 @@ export async function readLegacySubscriptionBelowReserve(
       return undefined;
     }
     assertOwner(state);
-    if (expectedAccountId && codexWebSnapshotAccountId(raw) !== expectedAccountId) return undefined;
-    const codexUsage = providerGroupCodexUsageSnapshot(raw);
+    if (options?.signal?.aborted) return undefined;
+    const meta = codexWebSnapshotWindowsMeta(raw);
+    if (!meta || meta.windowsUpdatedAt === null) return undefined;
+    if (expectedAccountId && meta.accountId !== expectedAccountId) return undefined;
+    const codexUsage = providerGroupCodexUsageSnapshot({
+      ...meta.snapshot,
+      source: 'openai-web',
+      updatedAt: meta.windowsUpdatedAt,
+    });
     if (!codexUsage) return undefined;
     return poolBoundBelowReserve('openai', { codexUsage }, model ?? '', reservePercent, Date.now(), 'openai-web');
   }

@@ -4,7 +4,11 @@ import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { getChatgptBridgeAuthForDispatch } from '../maker-host/anthropic-responses-bridge-host.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
-import { acquireSubscriptionAccount, readLegacySubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
+import {
+  acquireSubscriptionAccount,
+  readLegacySubscriptionBelowReserve,
+  reserveUsageWaitTimeoutMs,
+} from '../subscription-accounts/runtime.js';
 import { MAX_BYTES, prepareState, responseJson, type EvaluationContext } from './decisionInput.js';
 import { OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_EXECUTION, OPENAI_DECISION_MODEL } from './decisionModelExecution.js';
 import { readDecisionQuestions } from './decisionQuestions.js';
@@ -56,6 +60,7 @@ export async function runOpenAiNativeDecisions(options: {
     maxQuestions: OPENAI_DECISION_EXECUTION.capabilities.max_questions, minOptions: 2, maxOptions: 255,
   });
   if (typeof questions === 'string') return evaluationFailure('INVALID_INPUT', questions);
+  const startedAt = Date.now();
   const signal = AbortSignal.any([AbortSignal.timeout(NATIVE_TIMEOUT_MS), ...(context.signal ? [context.signal] : [])]);
   const assertCurrent = () => {
     signal.throwIfAborted();
@@ -107,6 +112,10 @@ export async function runOpenAiNativeDecisions(options: {
             options.remote.reservePercent,
             model.provider_id,
             auth.accountId,
+            {
+              signal,
+              waitTimeoutMs: reserveUsageWaitTimeoutMs(NATIVE_TIMEOUT_MS - (Date.now() - startedAt)),
+            },
           );
           assertCurrent();
           if (!credentialStillCurrent()) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证已变化');

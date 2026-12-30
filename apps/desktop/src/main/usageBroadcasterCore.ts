@@ -260,9 +260,14 @@ export async function readAgentTodayUsage(agentKind: AgentKind): Promise<AgentTo
   return { day: localDayKey() };
 }
 
+export interface CodexWebRateLimitSnapshot extends RateLimitSnapshot {
+  windowsUpdatedAt?: number | null;
+  windowsAccountId?: string | null;
+}
+
 export interface CodexAccountUsagePayload extends RateLimitSnapshot {
   nativeAccountPool?: boolean;
-  webSnapshot?: RateLimitSnapshot | null;
+  webSnapshot?: CodexWebRateLimitSnapshot | null;
   appServerBuckets?: Record<string, RateLimitSnapshot> | null;
 }
 
@@ -331,10 +336,32 @@ function sanitizeCodexBuckets(raw: Record<string, unknown>): Record<string, Rate
   return out;
 }
 
+function resolvedCodexWindowsUpdatedAt(snapshot: CodexWebRateLimitSnapshot): number | null {
+  if (Object.prototype.hasOwnProperty.call(snapshot, 'windowsUpdatedAt')) {
+    return typeof snapshot.windowsUpdatedAt === 'number' && Number.isFinite(snapshot.windowsUpdatedAt)
+      ? snapshot.windowsUpdatedAt
+      : null;
+  }
+  return hasCodexUsageWindow(snapshot) && typeof snapshot.updatedAt === 'number' && Number.isFinite(snapshot.updatedAt)
+    ? snapshot.updatedAt
+    : null;
+}
+
+function resolvedCodexWindowsAccountId(snapshot: CodexWebRateLimitSnapshot): string | null {
+  if (Object.prototype.hasOwnProperty.call(snapshot, 'windowsAccountId')) {
+    return typeof snapshot.windowsAccountId === 'string' && snapshot.windowsAccountId.length > 0
+      ? snapshot.windowsAccountId
+      : null;
+  }
+  return typeof snapshot.accountId === 'string' && snapshot.accountId.length > 0
+    ? snapshot.accountId
+    : null;
+}
+
 function mergeCodexAccountUsageSnapshot(
-  previous: RateLimitSnapshot | null,
-  incoming: RateLimitSnapshot,
-): RateLimitSnapshot {
+  previous: CodexWebRateLimitSnapshot | null,
+  incoming: CodexWebRateLimitSnapshot,
+): CodexWebRateLimitSnapshot {
   if (!previous) return incoming;
   const keepPreviousWebFields =
     previous.source === 'openai-web'
@@ -384,6 +411,16 @@ function mergeCodexAccountUsageSnapshot(
     limitId: incoming.limitId ?? previous.limitId,
     limitName: incoming.limitName ?? previous.limitName,
     updatedAt: incoming.updatedAt ?? previous.updatedAt,
+    windowsUpdatedAt: keepPreviousWindows
+      ? resolvedCodexWindowsUpdatedAt(previous)
+      : hasCodexUsageWindow(incoming)
+        ? resolvedCodexWindowsUpdatedAt(incoming)
+        : null,
+    windowsAccountId: keepPreviousWindows
+      ? resolvedCodexWindowsAccountId(previous)
+      : hasCodexUsageWindow(incoming)
+        ? resolvedCodexWindowsAccountId(incoming)
+        : null,
     accountId: incoming.accountId ?? previous.accountId,
   };
 }

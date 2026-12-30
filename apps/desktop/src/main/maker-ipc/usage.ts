@@ -29,6 +29,7 @@ import { createCodexAccountUsageSnapshotReader } from '../usage/codexAccountUsag
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getDisplayReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import {
+  CodexWebUsageTransientError,
   CodexWebUsageUnauthorizedError,
   fetchCodexWebUsageSnapshot,
 } from '../usage/codexWebUsage.js';
@@ -58,6 +59,7 @@ import {
   clearClaudeSubscriptionUsageSnapshot,
   clearCodexAccountUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
   readCodexAccountUsageSnapshot,
@@ -240,7 +242,14 @@ let codexReadersOwner = '';
 const codexUsageReaders = new Map<string, ReturnType<typeof createCodexAccountUsageSnapshotReader>>();
 export function readCodexAccountUsageSnapshotWithWebRefresh(
   requestedProviderId?: string,
-  options?: { fresh?: boolean; activity?: boolean; manual?: boolean },
+  options?: {
+    fresh?: boolean;
+    activity?: boolean;
+    manual?: boolean;
+    maxAgeMs?: number;
+    waitTimeoutMs?: number;
+    signal?: AbortSignal;
+  },
 ) {
   const providerId = normalizeCodexUsageProvider(requestedProviderId);
   const scope = activeOwnerScopeKey();
@@ -256,7 +265,7 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       if (!current()) throw new Error('Account scope changed');
       return credentials;
     },
-    fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
+    fetchWebUsageSnapshot: (args) => fetchCodexWebUsageSnapshot({ ...args, throwOnTransientError: true }),
     recordSnapshot: (snapshot) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();
       observeCodexProviderCapacityQuota(providerId, snapshot, snapshot.updatedAt ?? Date.now());
@@ -270,9 +279,21 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
+    peekCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? peekCodexAccountUsageSnapshot(providerId) : null,
+    captureCredentialsCurrentSync: (accessToken, accountId) => {
+      const proof = desktopCodexAuthAdapter.captureOAuthDispatchProof(accessToken, accountId, providerId ?? 'openai');
+      return proof ? () => scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && proof() : null;
+    },
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
     onRefreshError: (err) => {
+      if (err instanceof CodexWebUsageTransientError) {
+        log.warn('codex web usage refresh failed', {
+          code: err.code,
+          ...(err.status !== undefined ? { status: err.status } : {}),
+        });
+        return;
+      }
       log.warn('codex web usage refresh failed:', err instanceof Error ? err.message : String(err));
     },
   });
