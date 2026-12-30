@@ -274,6 +274,355 @@ test('SSH directory: Linux mount evidence distinguishes filesystem names and sub
   assert.equal(directoryChainsAreLocal(directories, 'linux'), false);
 });
 
+test('SSH directory: Linux btrfs accepts subvolume mounts and anonymous device numbers when statfs confirms btrfs', async t => {
+  let mountinfo = '';
+  let magic = 0x9123683en;
+  t.mock.method(fs, 'readFileSync', (file) => {
+    assert.equal(file, '/proc/self/mountinfo');
+    return mountinfo;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: magic }));
+
+  const btrfsChain = [[
+    { path: '/home/user/.ssh', dev: 40n, ino: 258n },
+    { path: '/home/user', dev: 40n, ino: 257n },
+    { path: '/home', dev: 40n, ino: 256n },
+    { path: '/', dev: 38n, ino: 256n },
+  ]];
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), true);
+
+  magic = 0xef53n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x6969n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x9123683en;
+  mountinfo = '1 0 0:32 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), true);
+
+  magic = 0xef53n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x9123683en;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 2 0:34 /alt-home /home rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/alt-home',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  const ext4Chain = [[{ path: '/home/user', dev: 2049n, ino: 12n }, { path: '/home', dev: 2049n, ino: 6n }, { path: '/', dev: 2049n, ino: 2n }]];
+  magic = 0xef53n;
+  mountinfo = '1 0 8:1 / / rw - ext4 /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), true);
+
+  mountinfo = '1 0 8:2 / / rw - ext4 /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), false);
+
+  mountinfo = [
+    '1 0 8:1 / / rw - ext4 /dev/nvme0n1p3 rw',
+    '2 1 8:1 /sub/home /home rw - ext4 /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), false);
+
+  const f = fixture(t);
+  const physical = new Map([
+    [path.dirname(f.files.userConfig), '/home/user/.ssh'],
+    [f.profileDir, '/home/user/.config/Cindy'],
+    [f.stateDir, '/home/user/.cindy/.locks'],
+  ]);
+  const inodes = new Map([
+    ['/', 256n],
+    ['/home', 256n],
+    ['/home/user', 257n],
+    ['/home/user/.ssh', 258n],
+    ['/home/user/.config', 259n],
+    ['/home/user/.config/Cindy', 260n],
+    ['/home/user/.cindy', 261n],
+    ['/home/user/.cindy/.locks', 262n],
+  ]);
+  t.mock.method(fs, 'realpathSync', file => physical.get(file) ?? file);
+  t.mock.method(fs, 'statSync', file => ({
+    dev: file === '/' ? 38n : 40n,
+    ino: inodes.get(file),
+    isDirectory: () => true,
+  }));
+  magic = 0x9123683en;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  const location = await checkSshDirectoryLocation(f.options, 'linux');
+  location.assertCurrent();
+});
+
+test('SSH directory: Linux btrfs rejects bind mounts and subvolumes overlapping SSH directory', async t => {
+  let mountinfo = '';
+  t.mock.method(fs, 'readFileSync', (file) => {
+    assert.equal(file, '/proc/self/mountinfo');
+    return mountinfo;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: 0x9123683en }));
+
+  const f = fixture(t);
+  const sshPath = path.dirname(f.files.userConfig);
+  const physical = new Map([
+    [sshPath, '/home/user/.ssh'],
+    [f.profileDir, '/tmp/profile'],
+    [f.stateDir, '/home/user/.cindy/.locks'],
+  ]);
+  const inodes = new Map([
+    ['/', 256n],
+    ['/home', 256n],
+    ['/home/user', 257n],
+    ['/home/user/.ssh', 258n],
+    ['/home/user/.config', 259n],
+    ['/home/user/.config/Cindy', 260n],
+    ['/home/user/.cindy', 261n],
+    ['/home/user/.cindy/.locks', 262n],
+    ['/tmp', 270n],
+    ['/tmp/profile', 299n],
+  ]);
+  const realpath = fs.realpathSync;
+  const lstat = fs.lstatSync;
+  let sshMissing = false;
+  const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  t.mock.method(fs, 'realpathSync', file => {
+    if (sshMissing && file === sshPath) throw enoent;
+    if (sshMissing && file === path.dirname(sshPath)) return '/home/user';
+    return physical.get(file) ?? realpath(file);
+  });
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    if (sshMissing && file === sshPath) throw enoent;
+    return lstat(file, options);
+  });
+  t.mock.method(fs, 'statSync', file => ({
+    dev: file === '/' || file === '/tmp' ? 38n : 40n,
+    ino: inodes.get(file),
+    isDirectory: () => true,
+  }));
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:33 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:33 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:35 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/home/user/.ssh/inside',
+    '',
+  ].join('\n');
+  inodes.set('/tmp/profile', 256n);
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/home/user/.config/Cindy');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  sshMissing = true;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  const location = await checkSshDirectoryLocation(f.options, 'linux', { allowMissingSshDir: true });
+  location.assertCurrent();
+});
+
+test('SSH directory: Linux btrfs overlap check distinguishes independent btrfs filesystems and rejects same-filesystem aliases', async t => {
+  let mountinfo = '';
+  const sysfsFiles = new Map();
+  const sysfsDirs = new Map();
+  t.mock.method(fs, 'readFileSync', (file) => {
+    if (file === '/proc/self/mountinfo') return mountinfo;
+    if (sysfsFiles.has(file)) return sysfsFiles.get(file);
+    throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
+  });
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, options) => {
+    if (dir === '/sys/fs/btrfs' || String(dir).startsWith('/sys/fs/btrfs/')) {
+      if (sysfsDirs.has(dir)) return sysfsDirs.get(dir);
+      throw Object.assign(new Error(`ENOENT: ${dir}`), { code: 'ENOENT' });
+    }
+    return readdir(dir, options);
+  });
+  let fsMagic = 0x9123683en;
+  t.mock.method(fs, 'statfsSync', () => ({ type: fsMagic }));
+
+  const f = fixture(t);
+  const sshPath = path.dirname(f.files.userConfig);
+  const physical = new Map([
+    [sshPath, '/home/user/.ssh'],
+    [f.profileDir, '/home/user/.config/Cindy'],
+    [f.stateDir, '/home/user/.cindy/.locks'],
+  ]);
+  const inodes = new Map([
+    ['/', 256n],
+    ['/home', 256n],
+    ['/home/user', 257n],
+    ['/home/user/.ssh', 256n],
+    ['/home/user/.config', 259n],
+    ['/home/user/.config/Cindy', 260n],
+    ['/home/user/.cindy', 261n],
+    ['/home/user/.cindy/.locks', 262n],
+    ['/tmp', 270n],
+    ['/tmp/profile', 256n],
+  ]);
+  const blockDevices = new Map();
+  let fixedDirDev = null;
+  const realpath = fs.realpathSync;
+  t.mock.method(fs, 'realpathSync', file => physical.get(file) ?? realpath(file));
+  t.mock.method(fs, 'statSync', file => {
+    if (blockDevices.has(file)) {
+      return {
+        dev: 5n,
+        ino: 1n,
+        rdev: blockDevices.get(file),
+        isDirectory: () => false,
+        isBlockDevice: () => true,
+      };
+    }
+    if (!inodes.has(file)) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
+    return {
+      dev: fixedDirDev ?? (file === '/' || file === '/tmp' ? 38n : file === '/home/user/.ssh' ? 45n : 40n),
+      ino: inodes.get(file),
+      isDirectory: () => true,
+      isBlockDevice: () => false,
+    };
+  });
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-root rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-root rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-ssh rw,subvol=/',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/tmp/profile');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-root rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-root rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-ssh rw,subvol=/',
+    '4 1 0:46 /inside /tmp/profile rw,relatime shared:4 - btrfs /dev/fixture-ssh rw,subvol=/inside',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  blockDevices.set('/dev/fixture-ssh', 2049n);
+  blockDevices.set('/dev/disk/by-uuid/same-ssh', 2049n);
+  blockDevices.set('/dev/fixture-root', 2065n);
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-root rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-root rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-ssh rw,subvol=/',
+    '4 1 0:46 /inside /tmp/profile rw,relatime shared:4 - btrfs /dev/disk/by-uuid/same-ssh rw,subvol=/inside',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  const sharedUuid = '11111111-2222-3333-4444-555555555555';
+  const otherUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  blockDevices.set('/dev/fixture-raid-a', 2049n);
+  blockDevices.set('/dev/fixture-raid-b', 2065n);
+  blockDevices.set('/dev/fixture-other', 2081n);
+  sysfsDirs.set('/sys/fs/btrfs', [sharedUuid, otherUuid]);
+  sysfsDirs.set(`/sys/fs/btrfs/${sharedUuid}/devices`, ['sda1', 'sdb1']);
+  sysfsDirs.set(`/sys/fs/btrfs/${otherUuid}/devices`, ['sdc1']);
+  sysfsFiles.set(`/sys/fs/btrfs/${sharedUuid}/devices/sda1/dev`, '8:1\n');
+  sysfsFiles.set(`/sys/fs/btrfs/${sharedUuid}/devices/sdb1/dev`, '8:17\n');
+  sysfsFiles.set(`/sys/fs/btrfs/${otherUuid}/devices/sdc1/dev`, '8:33\n');
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '4 1 0:46 /inside /tmp/profile rw,relatime shared:4 - btrfs /dev/fixture-raid-b rw,subvol=/inside',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/home/user/.config/Cindy');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '',
+  ].join('\n');
+  const distinctByUuid = await checkSshDirectoryLocation(f.options, 'linux');
+  distinctByUuid.assertCurrent();
+
+  sysfsDirs.clear();
+  sysfsFiles.clear();
+  assert.throws(() => distinctByUuid.assertCurrent(), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/tmp/profile');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '4 1 0:46 /inside /tmp/profile rw,relatime shared:4 - btrfs /dev/fixture-raid-b rw,subvol=/inside',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  sysfsDirs.set('/sys/fs/btrfs', [sharedUuid]);
+  sysfsDirs.set(`/sys/fs/btrfs/${sharedUuid}/devices`, ['sda1']);
+  sysfsFiles.set(`/sys/fs/btrfs/${sharedUuid}/devices/sda1/dev`, '8:1\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+  physical.set(f.profileDir, '/home/user/.config/Cindy');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '3 2 0:45 / /home/user/.ssh rw,relatime shared:3 - btrfs /dev/fixture-raid-a rw,subvol=/',
+    '',
+  ].join('\n');
+  assert.throws(() => distinctByUuid.assertCurrent(), { reason: 'unavailable' });
+
+  sysfsDirs.clear();
+  sysfsFiles.clear();
+  inodes.set('/home/user/.ssh', 258n);
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/fixture-other rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/fixture-other rw,subvol=/home',
+    '',
+  ].join('\n');
+  const normalBtrfsWithoutSysfs = await checkSshDirectoryLocation(f.options, 'linux');
+  normalBtrfsWithoutSysfs.assertCurrent();
+
+  fsMagic = 0xef53n;
+  fixedDirDev = 2049n;
+  mountinfo = '1 0 8:1 / / rw - ext4 /dev/fixture-ext4 rw\n';
+  const ext4WithoutSysfs = await checkSshDirectoryLocation(f.options, 'linux');
+  ext4WithoutSysfs.assertCurrent();
+});
+
 test('SSH directory: one asynchronous Windows volume query per operation and none during rechecks', async t => {
   const root = { path: 'C:\\', dev: 0xfedcba98n, ino: 2n };
   const state = { path: 'C:\\state', dev: root.dev, ino: 3n };

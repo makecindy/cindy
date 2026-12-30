@@ -1,6 +1,6 @@
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
-  hasPendingSessionInterruption,
+  pendingSessionInterruptionKind,
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
@@ -43,7 +43,7 @@ export function resolveCollapsedAttention({
   const errorSessionIds: string[] = [];
 
   for (const session of sessions) {
-    if (hasPendingSessionInterruption(session) && !isInterruptedAwaitingAnswer(session.id)) {
+    if (pendingSessionInterruptionKind(session) === 'interrupted' && !isInterruptedAwaitingAnswer(session.id)) {
       errorSessionIds.push(session.id);
       continue;
     }

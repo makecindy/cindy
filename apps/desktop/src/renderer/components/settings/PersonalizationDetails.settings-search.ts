@@ -126,6 +126,7 @@ export const personalizationDetailsSettings = defineSettings({
     keywordKeys: [
       'settings.auxiliaryModels.testingHint',
       'settings.auxiliaryModels.claudeSubscriptionHint',
+      'settings.auxiliaryModels.remoteModelsHint',
       'settings.auxiliaryModels.compatibilityHint',
       'settings.auxiliaryModels.autoReviewBillingHint',
       'settings.auxiliaryModels.singleCandidateHint',

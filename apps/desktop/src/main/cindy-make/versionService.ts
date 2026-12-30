@@ -2,12 +2,16 @@ import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import originalFs from 'original-fs';
+import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
   CINDY_PERSONAL_VERSION,
   type CindyVersionInfo,
   type CindyVersionsState,
 } from '../../shared/cindyVersions.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
+import { desktopRuntimeKind } from '../hostDelegationEnv.js';
+import { hasManagedRetirement } from '../profileHandoverLauncher.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -28,6 +32,7 @@ import {
   readVersionJson,
   selectedVersion,
   versionDirectory,
+  versionError,
   versionsRoot,
   VERSION_ID,
   withVersionStore,
@@ -41,8 +46,17 @@ export function configureCindyVersions(probe: () => boolean, buildProbe: () => b
   makeBusy = probe;
   buildBusy = buildProbe;
 }
+function isPersonalVersionBlockedByHost(profile: string): boolean {
+  return (
+    hasManagedRetirement() ||
+    desktopRuntimeKind(process.env) === 'client' ||
+    isHostProfileAdopted(profile)
+  );
+}
+
 export async function getCindyVersions(): Promise<CindyVersionsState> {
-  const profile = app.getPath('userData');
+  const profile = resolveBusinessUserDataDir(app.getPath('userData'));
+  const hostBlocked = isPersonalVersionBlockedByHost(profile);
   const currentId = getCurrentCindyVersionId();
   const original =
     currentId === 'original' ? describeOriginalVersion() : readOriginalVersion(profile);
@@ -65,12 +79,15 @@ export async function getCindyVersions(): Promise<CindyVersionsState> {
     compatible: true,
   };
   const personal = listPersonalVersions(profile, original)[0];
+  const personalInfo = personal
+    ? { ...personal, id: CINDY_PERSONAL_VERSION, ...(hostBlocked ? { compatible: false } : {}) }
+    : undefined;
   const publicId = (id: string) => (id === 'original' ? id : CINDY_PERSONAL_VERSION);
   return {
     currentId: publicId(currentId),
     selectedId: publicId(selectedVersion(profile)),
     switching: isCindyVersionSwitching(),
-    versions: [originalInfo, ...(personal ? [{ ...personal, id: CINDY_PERSONAL_VERSION }] : [])],
+    versions: [originalInfo, ...(personalInfo ? [personalInfo] : [])],
     currentVersion:
       currentId === 'original'
         ? originalInfo
@@ -89,15 +106,18 @@ export async function actCindyVersion(action: unknown, id: unknown): Promise<Cin
   )
     throwIpcError('INVALID_PARAMS', 'Invalid version action');
   const scope = captureDataOwnerBroadcastScope();
-  const profile = app.getPath('userData');
+  const profile = resolveBusinessUserDataDir(app.getPath('userData'));
   const current = () =>
-    isDataOwnerBroadcastScopeCurrent(scope) && app.getPath('userData') === profile;
+    isDataOwnerBroadcastScopeCurrent(scope) && resolveBusinessUserDataDir(app.getPath('userData')) === profile;
   try {
     if (action === 'switch' && buildBusy())
       throwIpcError('PRECONDITION_FAILED', 'building');
     if ((action === 'remove' && makeBusy()) || isCindyVersionSwitching())
       throwIpcError('PRECONDITION_FAILED', 'busy');
     if (action === 'switch') {
+      if (id !== 'original' && isPersonalVersionBlockedByHost(profile)) {
+        throw versionError('incompatible');
+      }
       const targetId = id === 'original' ? id : personalVersionId(profile);
       if (!targetId) throwIpcError('PRECONDITION_FAILED', 'unavailable');
       if (getCurrentCindyVersionId() === targetId) return getCindyVersions();

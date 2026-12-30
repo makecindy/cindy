@@ -183,6 +183,7 @@ export interface NormalizedRemoteMessage {
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
   isSyntheticTrigger?: boolean;
+  hasOpenQuestion?: boolean;
 }
 
 export interface NormalizedSessionOrigin {
@@ -228,6 +229,7 @@ export interface NormalizedToolMedia {
   cacheKey?: string;
   previewable: boolean;
   actions?: NormalizedToolMediaActions;
+  cardId?: string;
 }
 
 export interface NormalizedToolMediaActionButton {
@@ -439,6 +441,10 @@ export function normalizeRemoteMessages(
     if (message.role === 'ask_user') {
       const ask = normalizeAskUser(message, options.pendingQuestionIds, relocatedAskCreatedAt.get(message));
       if (ask) result.push(ask);
+      else if (readRecord(message.content)?.status === 'pending') {
+        const asked = result.findLast(row => row.kind === 'user');
+        if (asked) asked.hasOpenQuestion = true;
+      }
       continue;
     }
 

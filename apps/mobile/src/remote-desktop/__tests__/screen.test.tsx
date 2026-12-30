@@ -1,6 +1,8 @@
 import { GeometryContext } from "@/platform/AdaptiveWindowContext";
 import type { WindowGeometry } from "@/platform/windowGeometry";
 // @vitest-environment jsdom
+import { setStructuredDiagnosticSink } from "@/debug/structuredDiagnosticEvents";
+import type { StructuredDiagnosticEventInput } from "@cindy/maker-shared/diagnostic-events";
 import {
   act,
   createElement,
@@ -3075,7 +3077,7 @@ describe("remote desktop controls", () => {
   };
 
   const routeKey = "cindy.mobile.remote-desktop.route.v1.computer";
-  const connectWithRoute = async (route: "preferDirect" | "direct", native = false, supported = true) => {
+  const connectWithRoute = async (route: "auto" | "preferDirect" | "direct", native = false, supported = true) => {
     fixture.trickleIce = fixture.iceRegion = true;
     fixture.iceTransportPolicy = supported;
     fixture.nativeMedia = native;
@@ -3200,6 +3202,76 @@ describe("remote desktop controls", () => {
     expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
     expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
     expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it.each([false, true])("moves Auto to a relay and says why after two direct attempts without a picture (native=%s)", async (native) => {
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    const recorded: StructuredDiagnosticEventInput[] = [];
+    setStructuredDiagnosticSink((event) => void recorded.push(event));
+    try {
+      await connectWithRoute("auto", native);
+      const emit = (data: object) => native ? act(async () => {
+        fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) } });
+      }) : viewerMessage(data);
+      const start = async (attemptId: string) => {
+        await emit({ type: "iceConfig", attemptId });
+        await emit({ type: "offer", attemptId, sdp: "offer" });
+        return requests().findLast((request) => request.op === "offer")?.iceRoute;
+      };
+      expect(await start("one")).toBe("direct");
+      await emit({ type: "network", attemptId: "one", transport: "direct", bytesPerSecond: 0, decodedFps: 0 });
+      await emit({ type: "fallback", attemptId: "one", reason: "first-frame-timeout" });
+      expect(await start("two")).toBe("direct");
+      await emit({ type: "network", attemptId: "two", transport: "direct", bytesPerSecond: 800, decodedFps: 0 });
+      await emit({ type: "fallback", attemptId: "two", reason: "first-frame-timeout" });
+      expect(await start("three")).toBe("relay");
+      await emit({ type: "streaming", attemptId: "three" });
+      expect(recorded.filter((event) => event.code === "RTC_MEDIA_FALLBACK").map((event) => event.meta)).toEqual([
+        expect.objectContaining({ reason: "first-frame-timeout", channel: "direct", phase: "not-growing" }),
+        expect.objectContaining({ reason: "first-frame-timeout", channel: "direct", phase: "receiving" }),
+      ]);
+      expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+      expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    } finally {
+      setStructuredDiagnosticSink(null);
+    }
+  });
+
+  it("stays direct when a picture was shown between two missing first frames", async () => {
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connectWithRoute("auto");
+    const start = async (attemptId: string) => {
+      await viewerMessage({ type: "iceConfig", attemptId });
+      await viewerMessage({ type: "offer", attemptId, sdp: "offer" });
+      return requests().findLast((request) => request.op === "offer")?.iceRoute;
+    };
+    expect(await start("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "first-frame-timeout" });
+    expect(await start("two")).toBe("direct");
+    await viewerMessage({ type: "streaming", attemptId: "two" });
+    expect(await start("three")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "three", reason: "first-frame-timeout" });
+    expect(await start("four")).toBe("direct");
+  });
+
+  it("does not reuse first frame evidence after the viewer reloads", async () => {
+    const recorded: StructuredDiagnosticEventInput[] = [];
+    setStructuredDiagnosticSink((event) => void recorded.push(event));
+    try {
+      await connectWithRoute("preferDirect");
+      await viewerMessage({ type: "iceConfig", attemptId: "1" });
+      await viewerMessage({ type: "network", attemptId: "1", transport: "direct", bytesPerSecond: 800, decodedFps: 0 });
+      act(() => fixture.crashed!());
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      await connect();
+      await viewerMessage({ type: "iceConfig", attemptId: "1" });
+      await viewerMessage({ type: "fallback", attemptId: "1", reason: "first-frame-timeout" });
+      expect(recorded.filter((event) => event.code === "RTC_MEDIA_FALLBACK").map((event) => event.meta)).toEqual([
+        expect.objectContaining({ reason: "first-frame-timeout", channel: "unknown", phase: "unknown" }),
+      ]);
+    } finally {
+      setStructuredDiagnosticSink(null);
+    }
   });
 
   it("shows screenshots while rebuilding an active native video route", async () => {

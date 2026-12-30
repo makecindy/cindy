@@ -10,6 +10,7 @@ import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/local
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
+import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
@@ -224,7 +225,10 @@ async function verifyManagedRemoteDaemonLink(
 }
 
 async function scanSharedProfile(root: string, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
-  const managedLinks = await readManagedSkillLinks(root);
+  const [managedLinks, managedCodexLinks] = await Promise.all([
+    readManagedSkillLinks(root),
+    readManagedCodexLinks(root),
+  ]);
   const shm = new Map<string, string>();
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
@@ -268,6 +272,37 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
     }
     return true;
   }
+  async function scanCustomVersionsDirectory(versionsDir: string) {
+    for (const versionName of (await readdir(versionsDir)).sort()) {
+      const versionPath = join(versionsDir, versionName);
+      const versionStat = await lstat(versionPath, { bigint: true });
+      if (versionStat.isFile()) {
+        if (versionStat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        hash.update(encodeFields(versionPath, versionStat));
+        continue;
+      }
+      if (!versionStat.isDirectory() || await realpath(versionPath) !== versionPath) {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      hash.update(encodeFields(versionPath, versionStat));
+      for (const entryName of (await readdir(versionPath)).sort()) {
+        const entryPath = join(versionPath, entryName);
+        const entryStat = await lstat(entryPath, { bigint: true });
+        if (entryStat.isFile()) {
+          if (entryStat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+          hash.update(encodeFields(entryPath, entryStat));
+          continue;
+        }
+        if (!entryStat.isDirectory() || await realpath(entryPath) !== entryPath) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        hash.update(encodeFields(entryPath, entryStat));
+        if (entryName !== 'runtime') {
+          await visit(entryPath);
+        }
+      }
+    }
+  }
   async function visit(directory: string) {
     const names = new Set((await readdir(directory)).sort());
     const recoveryFileName = directory === desktopServiceStateDir
@@ -295,10 +330,20 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
         continue;
       }
-      if (directory === join(root, 'cindy-versions') && (name === 'selected.json' || name === 'versions'))
+      if (directory === join(root, 'cindy-versions') && name === 'versions') {
+        if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        hash.update(encodeFields(path, stat));
+        await scanCustomVersionsDirectory(path);
+        continue;
+      }
+      if (directory === join(root, 'cindy-versions') && name === 'selected.json') {
+        if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      if (directory === join(root, 'cindy-versions') && stat.isFile() && stat.nlink !== 1n)
         throw new AdmissionError('HANDOVER_UNVERIFIED');
-      if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name))
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name)) {
+        if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
       if (managedDaemonDirs.has(directory) && MANAGED_REMOTE_DAEMON_LINKS.has(name)) {
         const linkTarget = await verifyManagedRemoteDaemonLink(directory, path, stat);
         hash.update(encodeFields(path, stat));
@@ -321,6 +366,12 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
       if (managedTarget !== null) {
         hash.update(encodeFields(path, stat));
         hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
+        continue;
+      }
+      const managedCodexTarget = path !== logs ? await managedCodexLinks.verify(path, stat) : null;
+      if (managedCodexTarget !== null) {
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-codex-link', path, managedCodexTarget]));
         continue;
       }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');

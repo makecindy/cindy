@@ -8,6 +8,7 @@ export const COMPOSER_DRAFT_MUTATE_CHANNEL = 'maker:composer-draft:mutate';
 export const COMPOSER_DRAFT_CHANGED_CHANNEL = 'maker:composer-draft:changed';
 
 export const COMPOSER_DRAFT_MAX_TEXT_BYTES = 512 * 1024;
+export const COMPOSER_DRAFT_MAX_ANNOTATION_BYTES = 512 * 1024;
 export const COMPOSER_DRAFT_MAX_ATTACHMENTS = 20;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -29,6 +30,79 @@ const ATTACHMENT_CATEGORIES = new Set<ComposerDraftAttachmentCategory>([
 const BLOB_URL_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]{1,10}$/i;
 const SESSION_KEY_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
+export type ComposerDraftAnnotationMarkKind =
+  | 'pen'
+  | 'rect'
+  | 'ellipse'
+  | 'polygon'
+  | 'line'
+  | 'arrow'
+  | 'step'
+  | 'text'
+  | 'crop';
+
+export type ComposerDraftAnnotationMarkInk =
+  | 'red'
+  | 'yellow'
+  | 'green'
+  | 'blue'
+  | 'black'
+  | 'white';
+
+export type ComposerDraftAnnotationMarkSize = 0 | 1 | 2;
+
+export interface ComposerDraftAnnotationMark {
+  points: { x: number; y: number }[];
+  kind?: ComposerDraftAnnotationMarkKind;
+  ink?: ComposerDraftAnnotationMarkInk;
+  size?: ComposerDraftAnnotationMarkSize;
+  filled?: boolean;
+  text?: string;
+  step?: number;
+  fitted?: boolean;
+}
+
+export interface ComposerDraftAnnotationImageSize {
+  width: number;
+  height: number;
+}
+
+const ANNOTATION_MARK_KINDS = new Set<ComposerDraftAnnotationMarkKind>([
+  'pen',
+  'rect',
+  'ellipse',
+  'polygon',
+  'line',
+  'arrow',
+  'step',
+  'text',
+  'crop',
+]);
+
+const ANNOTATION_MARK_INKS = new Set<ComposerDraftAnnotationMarkInk>([
+  'red',
+  'yellow',
+  'green',
+  'blue',
+  'black',
+  'white',
+]);
+
+const ANNOTATION_MARK_MIN_POINTS: Record<ComposerDraftAnnotationMarkKind, number> = {
+  pen: 1,
+  rect: 2,
+  ellipse: 2,
+  polygon: 3,
+  line: 2,
+  arrow: 2,
+  step: 1,
+  text: 1,
+  crop: 2,
+};
+
+const MAX_ANNOTATION_TEXT_LENGTH = 500;
+const MAX_ANNOTATION_STEP = 999;
+
 export interface ComposerDraftAttachment {
   id: string;
   name: string;
@@ -41,6 +115,8 @@ export interface ComposerDraftAttachment {
   originalName?: string;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
+  annotationStrokes?: ComposerDraftAnnotationMark[];
+  annotationImageSize?: ComposerDraftAnnotationImageSize;
   addedAt: number;
   sourceDeviceId?: string;
 }
@@ -58,6 +134,8 @@ export interface ComposerDraftAttachmentInput {
   originalName?: string;
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
+  annotationStrokes?: ComposerDraftAnnotationMark[];
+  annotationImageSize?: ComposerDraftAnnotationImageSize;
   addedAt?: number;
 }
 
@@ -212,6 +290,94 @@ function readRichDoc(value: unknown): Record<string, unknown> | null | undefined
   }
 }
 
+function parseAnnotationPoints(value: unknown): { x: number; y: number }[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const points: { x: number; y: number }[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const { x, y } = item as { x?: unknown; y?: unknown };
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return null;
+    }
+    points.push({ x, y });
+  }
+  return points;
+}
+
+function parseAnnotationMark(value: unknown): ComposerDraftAnnotationMark | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const points = parseAnnotationPoints(source.points);
+  if (!points) return null;
+  const kind = source.kind ?? 'pen';
+  if (typeof kind !== 'string' || !ANNOTATION_MARK_KINDS.has(kind as ComposerDraftAnnotationMarkKind)) {
+    return null;
+  }
+  const known = kind as ComposerDraftAnnotationMarkKind;
+  if (points.length < ANNOTATION_MARK_MIN_POINTS[known]) return null;
+  const mark: ComposerDraftAnnotationMark = { points };
+  if (known !== 'pen') mark.kind = known;
+  if (source.ink !== undefined && source.ink !== 'red') {
+    if (typeof source.ink !== 'string' || !ANNOTATION_MARK_INKS.has(source.ink as ComposerDraftAnnotationMarkInk)) {
+      return null;
+    }
+    mark.ink = source.ink as ComposerDraftAnnotationMarkInk;
+  }
+  if (source.size === 0 || source.size === 2) mark.size = source.size;
+  if (source.filled === true) mark.filled = true;
+  if (source.fitted === true) mark.fitted = true;
+  if (known === 'text') {
+    if (typeof source.text !== 'string' || !source.text.trim()) return null;
+    mark.text = source.text.slice(0, MAX_ANNOTATION_TEXT_LENGTH);
+  }
+  if (known === 'step') {
+    const step = source.step;
+    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > MAX_ANNOTATION_STEP) {
+      return null;
+    }
+    mark.step = step;
+  }
+  return mark;
+}
+
+export function parseComposerDraftAnnotationStrokes(
+  value: unknown,
+): ComposerDraftAnnotationMark[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const marks: ComposerDraftAnnotationMark[] = [];
+  for (const item of value) {
+    const mark = parseAnnotationMark(item);
+    if (!mark) return undefined;
+    marks.push(mark);
+  }
+  try {
+    if (utf16ByteLength(JSON.stringify(marks)) > COMPOSER_DRAFT_MAX_ANNOTATION_BYTES) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return marks;
+}
+
+export function parseComposerDraftAnnotationImageSize(
+  value: unknown,
+): ComposerDraftAnnotationImageSize | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { width, height } = value as { width?: unknown; height?: unknown };
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  return { width, height };
+}
+
 export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttachment | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -230,6 +396,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
   const originalName = readOptionalShortString(raw.originalName, 512);
   const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
   const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
+  const annotationStrokes = category === 'image' ? parseComposerDraftAnnotationStrokes(raw.annotationStrokes) : undefined;
+  const annotationImageSize = annotationStrokes ? parseComposerDraftAnnotationImageSize(raw.annotationImageSize) : undefined;
   const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
   return {
     id,
@@ -243,6 +411,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
     ...(originalName ? { originalName } : {}),
     ...(cacheUrlShared ? { cacheUrlShared } : {}),
     ...(stagedPathShared ? { stagedPathShared } : {}),
+    ...(annotationStrokes ? { annotationStrokes } : {}),
+    ...(annotationImageSize ? { annotationImageSize } : {}),
     addedAt,
     ...(sourceDeviceId ? { sourceDeviceId } : {}),
   };
@@ -267,6 +437,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
   const originalName = readOptionalShortString(raw.originalName, 512);
   const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
   const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
+  const annotationStrokes = category === 'image' ? parseComposerDraftAnnotationStrokes(raw.annotationStrokes) : undefined;
+  const annotationImageSize = annotationStrokes ? parseComposerDraftAnnotationImageSize(raw.annotationImageSize) : undefined;
   const addedAt = readFiniteNonNegativeInt(raw.addedAt);
   return {
     id,
@@ -281,6 +453,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
     ...(originalName ? { originalName } : {}),
     ...(cacheUrlShared ? { cacheUrlShared } : {}),
     ...(stagedPathShared ? { stagedPathShared } : {}),
+    ...(annotationStrokes ? { annotationStrokes } : {}),
+    ...(annotationImageSize ? { annotationImageSize } : {}),
     ...(addedAt !== undefined ? { addedAt } : {}),
   };
 }

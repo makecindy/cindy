@@ -21,6 +21,29 @@ interface StoredIdentity {
   agentNet?: { certificate: DeviceCertificate; rootPublicKey: string; signingPrivateKey: string; transportPrivateKey: string };
 }
 
+export interface AgentNetStoredIdentity {
+  seed: string;
+  seedContext: string;
+  agentNet?: {
+    certificate: DeviceCertificate;
+    rootPublicKey: string;
+    signingPrivateKey: string;
+    transportPrivateKey: string;
+  };
+}
+
+export interface AgentNetNodeIdentityStore {
+  read(input: { base: string; subject: string; deviceId: string }): Promise<AgentNetStoredIdentity | null>;
+  ensureSeed(input: { base: string; subject: string; deviceId: string }): Promise<AgentNetStoredIdentity>;
+  saveEnrollment(input: {
+    base: string;
+    subject: string;
+    deviceId: string;
+    expectedSeed: string;
+    agentNet: NonNullable<AgentNetStoredIdentity['agentNet']>;
+  }): Promise<AgentNetStoredIdentity>;
+}
+
 export interface AgentNetNodePorts {
   base(): string | null;
   subject(): string | null;
@@ -30,6 +53,7 @@ export interface AgentNetNodePorts {
   current(): boolean;
   readSecret(key: string): Promise<string | null>;
   writeSecret(key: string, value: string): Promise<void>;
+  identityStore?: AgentNetNodeIdentityStore;
   enroll(base: string, body: unknown): Promise<unknown>;
   fetch: typeof fetch;
   createWebSocket(url: string, options: { headers?: Record<string, string> }): Promise<unknown>;
@@ -125,20 +149,26 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     if (value?.version !== 1 || typeof value.seed !== 'string') throw new Error('AGENT_NET_IDENTITY_UNREADABLE');
     return value;
   };
-  const identity = (slot: string, stored: StoredIdentity): Identity => {
+  const readStoredIdentity = async (base: string, subject: string, deviceId: string): Promise<AgentNetStoredIdentity | null> => {
+    if (ports.identityStore) return ports.identityStore.read({ base, subject, deviceId });
+    const slot = slotFor(base, subject);
+    const stored = await read(slot);
+    return stored ? { seed: stored.seed, seedContext: slot, ...(stored.agentNet ? { agentNet: stored.agentNet } : {}) } : null;
+  };
+  const identity = (stored: AgentNetStoredIdentity): Identity => {
     const enrolled = stored.agentNet, deviceId = ports.deviceId();
     if (!deviceId) throw new Error('AGENT_NET_DEVICE_ID_REQUIRED');
-    if (!enrolled) return identityFromSeed(slot, stored.seed, deviceId);
+    if (!enrolled) return identityFromSeed(stored.seedContext, stored.seed, deviceId);
     const signingPrivateKey = createPrivateKey(enrolled.signingPrivateKey), transportPrivateKey = createPrivateKey(enrolled.transportPrivateKey);
     const c = enrolled.certificate;
     if (!verifyCertificate(enrolled.rootPublicKey, c, c.issuedAt) || c.subject !== ports.subject() || c.deviceId !== deviceId
       || c.signingKey !== publicBytes(signingPrivateKey) || c.transportKey !== publicBytes(transportPrivateKey)) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
     return { deviceId: c.deviceId, signingPrivateKey, transportPrivateKey, signingKey: c.signingKey, transportKey: c.transportKey };
   };
-  const toClient = (base: string, slot: string, stored: StoredIdentity): AgentNetClient | null => {
+  const toClient = (base: string, stored: AgentNetStoredIdentity): AgentNetClient | null => {
     const enrolled = stored.agentNet;
     if (!enrolled || enrolled.certificate.expiresAt <= Date.now()) return null;
-    return new AgentNetClient(base, identity(slot, stored), enrolled.certificate, enrolled.rootPublicKey, undefined, {
+    return new AgentNetClient(base, identity(stored), enrolled.certificate, enrolled.rootPublicKey, undefined, {
       fetch: ports.fetch, createWebSocket: (url, options) => ports.createWebSocket(url, options) as never,
       mediaRoute: mediaRouteFor(base) });
   };
@@ -158,22 +188,47 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         assertCurrent();
         if (ports.base() !== base || ports.subject() !== subject) throw new Error('AGENT_NET_OWNER_CHANGED');
       }
-      let stored = await read(slot); assertCurrent();
-      if (!stored) { stored = { version: 1, seed: randomBytes(32).toString('base64url') }; await ports.writeSecret(slot, JSON.stringify(stored)); }
-      const ready = rejoin ? null : toClient(base, slot, stored);
+      const deviceId = ports.deviceId();
+      if (!deviceId) throw new Error('AGENT_NET_DEVICE_ID_REQUIRED');
+      let stored: AgentNetStoredIdentity;
+      if (ports.identityStore) {
+        stored = await ports.identityStore.ensureSeed({ base, subject, deviceId });
+        assertCurrent();
+      } else {
+        let legacy = await read(slot); assertCurrent();
+        if (!legacy) { legacy = { version: 1, seed: randomBytes(32).toString('base64url') }; await ports.writeSecret(slot, JSON.stringify(legacy)); }
+        stored = { seed: legacy.seed, seedContext: slot, ...(legacy.agentNet ? { agentNet: legacy.agentNet } : {}) };
+      }
+      const ready = rejoin ? null : toClient(base, stored);
       if (ready && ready.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS) return ready;
-      const keys = identity(slot, stored);
+      const keys = identity(stored);
       const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy'));
       let response: unknown;
       try { response = await ports.enroll(base, rejoin ? { ...request, rejoin: true } : request); }
       catch (error) { assertCurrent(); if (ready) return ready; throw error; }
       assertCurrent();
       const enrolled = acceptEnrollment(keys, response, subject, stored.agentNet?.rootPublicKey);
-      const next: StoredIdentity = { ...stored, agentNet: { ...enrolled,
+      const nextAgentNet = {
+        ...enrolled,
         signingPrivateKey: String(keys.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
-        transportPrivateKey: String(keys.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })) } };
-      await ports.writeSecret(slot, JSON.stringify(next)); assertCurrent();
-      return toClient(base, slot, next)!;
+        transportPrivateKey: String(keys.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+      };
+      let next: AgentNetStoredIdentity;
+      if (ports.identityStore) {
+        next = await ports.identityStore.saveEnrollment({
+          base,
+          subject,
+          deviceId,
+          expectedSeed: stored.seed,
+          agentNet: nextAgentNet,
+        });
+      } else {
+        const legacyNext: StoredIdentity = { version: 1, seed: stored.seed, agentNet: nextAgentNet };
+        await ports.writeSecret(slot, JSON.stringify(legacyNext));
+        next = { seed: stored.seed, seedContext: slot, agentNet: nextAgentNet };
+      }
+      assertCurrent();
+      return toClient(base, next)!;
     })();
     if (rejoin) rejoining = work; else enrolling = work;
     void work.then((api) => { if (ports.current()) member = api; }, () => undefined);
@@ -185,18 +240,18 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   }
 
   function loadMember(): Promise<void> {
-    const base = ports.base(), subject = ports.subject();
-    if (!base || !subject || !ports.deviceId() || !ports.current()) return Promise.resolve();
-    const slot = slotFor(base, subject);
-    if (loading?.slot === slot) return loading.done;
-    const attempt: { slot: string; done: Promise<void> } = { slot, done: Promise.resolve() };
+    const base = ports.base(), subject = ports.subject(), deviceId = ports.deviceId();
+    if (!base || !subject || !deviceId || !ports.current()) return Promise.resolve();
+    const loadKey = JSON.stringify([base, subject, deviceId]);
+    if (loading?.slot === loadKey) return loading.done;
+    const attempt: { slot: string; done: Promise<void> } = { slot: loadKey, done: Promise.resolve() };
     attempt.done = (async () => {
       try {
-        const stored = await read(slot);
-        const api = stored && ports.current() ? toClient(base, slot, stored) : null;
+        const stored = await readStoredIdentity(base, subject, deviceId);
+        const api = stored && ports.current() ? toClient(base, stored) : null;
         if (api && !member && ports.subject() === subject) member = api;
         if (stored?.agentNet && ports.current() && ports.subject() === subject)
-          statement = { identity: identity(slot, stored), certificate: stored.agentNet.certificate };
+          statement = { identity: identity(stored), certificate: stored.agentNet.certificate };
       } catch {
         if (loading === attempt) loading = null;
         ports.log.warn('agent-net identity unavailable for the transport statement');
@@ -406,9 +461,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     },
     member: (): Promise<AgentNetClient> => ensureClient(),
     async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
-      const base = ports.base(), subject = ports.subject();
-      if (!base || !subject || !ports.deviceId()) { membership?.reset(); return 'skipped'; }
-      if (options?.force !== true && !ports.enabled() && !(await read(slotFor(base, subject)))?.agentNet) {
+      const base = ports.base(), subject = ports.subject(), deviceId = ports.deviceId();
+      if (!base || !subject || !deviceId) { membership?.reset(); return 'skipped'; }
+      if (options?.force !== true && !ports.enabled() && !(await readStoredIdentity(base, subject, deviceId))?.agentNet) {
         membership?.reset();
         return 'skipped';
       }
@@ -423,7 +478,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const listed = await Promise.race([(ports.deviceLinkDeviceIds?.() ?? Promise.resolve(null)).catch(() => null),
         new Promise<null>((resolve) => { setTimeout(() => resolve(null), 3_000).unref?.(); })]);
       if (listed && !listed.includes(self)) return true;
-      if (!(await read(slotFor(base, subject)))?.agentNet) return false;
+      if (!(await readStoredIdentity(base, subject, self))?.agentNet) return false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
@@ -507,8 +562,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const base = ports.base(), subject = ports.subject();
       if (!base || !subject) return null;
       const deviceId = ports.deviceId();
+      if (!deviceId) return null;
       const isCurrent = () => active() && base === ports.base() && subject === ports.subject() && deviceId === ports.deviceId();
-      const stored = await read(slotFor(base, subject)).catch(() => null);
+      const stored = await readStoredIdentity(base, subject, deviceId).catch(() => null);
       const enrolled = stored?.agentNet;
       if (!enrolled || !isCurrent()) return null;
       if (renew && enrolled.certificate.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) {
@@ -524,6 +580,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         };
       }
       if (enrolled.certificate.expiresAt <= Date.now()) return null;
+      try { identity(stored); } catch { return null; }
       return {
         relayUrl: base,
         certificate: enrolled.certificate,

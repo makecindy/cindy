@@ -46,7 +46,7 @@ function cleanHintList(values: readonly string[] | undefined): string[] {
   return result;
 }
 
-export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined): Required<PublisherAudienceHint> | null {
+export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined) {
   if (!hint) return null;
   const normalized = {
     departments: cleanHintList(hint.departments),
@@ -58,7 +58,7 @@ export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined): 
 
 export async function resolveAudienceHint(
   api: AudienceContextDeps['api'],
-  hint: Required<PublisherAudienceHint>,
+  hint: NonNullable<ReturnType<typeof normalizeAudienceHint>>,
   signal: AbortSignal,
 ): Promise<{
   departmentIds: string[];
@@ -140,7 +140,7 @@ export async function loadPublisherAudienceContext(
 ): Promise<PublisherAudienceContext> {
   const hint = normalizeAudienceHint(input.hint);
   const keep = (reason?: 'legacyRoles'): PublisherAudienceContext =>
-    hint ? { kind: 'blocked', reason: reason ?? 'locked' } : { kind: 'locked', ...(reason ? { reason } : {}) };
+    hint || input.hint?.mode ? { kind: 'blocked', reason: reason ?? 'locked' } : { kind: 'locked', ...(reason ? { reason } : {}) };
   let context: Awaited<ReturnType<PluginAuthorApi['publishContext']>>;
   try {
     context = await deps.api.publishContext(input.ghostId, signal);
@@ -158,7 +158,11 @@ export async function loadPublisherAudienceContext(
     members = context.visibilityAudienceMembers;
   }
 
-  if (!hint) return { kind: 'editable', isNew, current, initial: current, members, unresolved: [] };
+  if (!hint) {
+    return {
+      kind: 'editable', isNew, current, initial: input.hint?.mode === 'all' ? ALL : current, members, unresolved: [],
+    };
+  }
   const resolved = await resolveAudienceHint(deps.api, hint, signal);
   const initial: AuthorVisibilityAudience | { type: 'matchAny' } = {
     type: 'matchAny',
@@ -187,9 +191,10 @@ export class PublisherAudienceInvalidError extends Error {}
 export function audienceToSend(
   context: PublisherAudienceContext | null,
   decision: PluginPublisherConfirmDecision,
+  explicit = false,
 ): VisibilityAudience | undefined {
   if (!context || context.kind !== 'editable' || decision.visibilityAudience === undefined) return undefined;
-  if (sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
+  if (!explicit && sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
   let chosen: VisibilityAudience;
   try {
     const existingRoles = context.current.type === 'matchAny' ? context.current.roles ?? [] : [];
@@ -197,6 +202,7 @@ export function audienceToSend(
   } catch {
     throw new PublisherAudienceInvalidError('Invalid visibility audience');
   }
+  if (explicit) return chosen;
   if (context.isNew && chosen.type === 'all') return undefined;
   if (sameAuthorAudience(chosen, context.current)) return undefined;
   return chosen;

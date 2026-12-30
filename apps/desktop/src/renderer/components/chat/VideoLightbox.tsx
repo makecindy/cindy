@@ -31,12 +31,8 @@ import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter,
 import { RemoteFileWaiting } from './RemoteFileWaiting';
 import { hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
-import {
-  isRemoteMediaUrl,
-  nextRemoteMediaManualRetryToken,
-  parseRemoteMediaUrl,
-  toRemoteMediaManualRetryUrl,
-} from '../../../shared/remoteMediaUrl';
+import { freshMediaUrl } from '../../../shared/mediaReload';
+import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 import { videoCoverUrl } from '../../../shared/videoCoverUrl';
 
 const FIRST_FRAME_TIMEOUT_MS = 8_000;
@@ -116,11 +112,8 @@ function VideoLightboxContent({
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [manualRetry, setManualRetry] = useState<{ src: string; token: string } | null>(null);
-  const mediaSrc =
-    manualRetry?.src === src && isRemoteMediaUrl(src)
-      ? toRemoteMediaManualRetryUrl(src, manualRetry.token)
-      : src;
+  const [reloaded, setReloaded] = useState<{ src: string; url: string } | null>(null);
+  const mediaSrc = reloaded?.src === src ? reloaded.url : src;
   const isClosingRef = useRef(false);
   const [readySrc, setReadySrc] = useState<string | null>(null);
   const waiting = isRemoteMediaUrl(src) && !failed && readySrc !== mediaSrc;
@@ -362,11 +355,7 @@ function VideoLightboxContent({
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
               onClick={() => {
                 setFailed(false);
-                if (isRemoteMediaUrl(src)) {
-                  setManualRetry({ src, token: nextRemoteMediaManualRetryToken() });
-                } else {
-                  videoRef.current?.load();
-                }
+                setReloaded({ src, url: freshMediaUrl(src) });
               }}
             >
               {t('attachmentPreview.retry')}
