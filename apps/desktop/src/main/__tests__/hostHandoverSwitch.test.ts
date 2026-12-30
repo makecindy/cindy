@@ -75,7 +75,8 @@ describe('the switch that lets this computer move to the Host', () => {
   });
 
   it('stays off for this start even when that cannot be saved', () => {
-    mkdirSync(saved());
+    rmSync(appData, { recursive: true });
+    writeFileSync(appData, '');
     const current = start('off', [ARGUMENT]);
     expect(current.open()).toBe(true);
     expect(current.abandon()).toBe('unsaved');
