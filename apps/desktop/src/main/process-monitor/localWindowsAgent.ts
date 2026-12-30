@@ -1,17 +1,61 @@
-import { normalizeWin32ExecutablePath } from '../utils/win32NativeProbe.js';
+import {
+  normalizeWin32ExecutablePath,
+  readWin32ProcessIdentityNative,
+  type Win32NativeProcessIdentityResult,
+} from '../utils/win32NativeProbe.js';
 import type { OsProcessRow } from './agent-scan.js';
-import type { AgentProcessRegistration, RegisteredLocalAgentProcess } from './codex-process-registry.js';
+import type {
+  AgentProcessRegistration,
+  RegisteredLocalAgentProcess,
+  RegisteredProcessIdentity,
+} from './codex-process-registry.js';
 
 export type ListLocalAgentProcesses = () => readonly RegisteredLocalAgentProcess[];
+export type ReadWin32NativeIdentity = (pid: number) => Win32NativeProcessIdentityResult;
+
+function readNativeIdentitySafe(
+  pid: number,
+  readNativeIdentity: ReadWin32NativeIdentity,
+): Win32NativeProcessIdentityResult | null {
+  try {
+    return readNativeIdentity(pid);
+  } catch {
+    return null;
+  }
+}
+
+export function matchesWindowsLocalExecutableWithIdentity(
+  pid: number,
+  expectedExecutablePath: string,
+  scannedExecutablePath: string,
+  scannedCommandLine: string,
+  identity: RegisteredProcessIdentity | null | undefined,
+  readNativeIdentity: ReadWin32NativeIdentity = readWin32ProcessIdentityNative,
+): boolean {
+  if (!expectedExecutablePath) return false;
+  if (matchesWindowsLocalExecutable(expectedExecutablePath, scannedExecutablePath, scannedCommandLine)) {
+    return true;
+  }
+  if (!identity) return false;
+  if (!matchesWindowsLocalExecutable(expectedExecutablePath, identity.executable, '')) return false;
+  const native = readNativeIdentitySafe(pid, readNativeIdentity);
+  if (!native || native.status !== 'ok') return false;
+  if (native.creationTimeTicks !== identity.start) return false;
+  return (
+    normalizeWin32ExecutablePath(native.executablePath) ===
+    normalizeWin32ExecutablePath(identity.executable)
+  );
+}
 
 export function localWindowsAgentKind(
   row: OsProcessRow,
   registration: AgentProcessRegistration | null,
   entries?: readonly RegisteredLocalAgentProcess[],
+  readNativeIdentity: ReadWin32NativeIdentity = readWin32ProcessIdentityNative,
 ): 'claude' | 'codex' | null {
   if (!registration || (registration.kind !== 'claude' && registration.kind !== 'codex')) return null;
   const entry = entries?.find(item => item.pid === row.pid && item.kind === registration.kind);
-  if (!entry?.executablePath || !matchesWindowsLocalExecutable(entry.executablePath, row.executablePath ?? '', row.cmdLineLower)) return null;
+  if (!entry?.executablePath) return null;
   const identity = registration.osIdentity;
   if (identity) {
     if (!matchesWindowsLocalExecutable(entry.executablePath, identity.executable, '')) return null;
@@ -19,6 +63,18 @@ export function localWindowsAgentKind(
     const matchesAtCimMicrosecondPrecision =
       start && /^\d+0$/.test(start) && start.slice(0, -1) === identity.start.slice(0, -1);
     if (start !== identity.start && !matchesAtCimMicrosecondPrecision) return null;
+  }
+  if (
+    !matchesWindowsLocalExecutableWithIdentity(
+      row.pid,
+      entry.executablePath,
+      row.executablePath ?? '',
+      row.cmdLineLower,
+      identity,
+      readNativeIdentity,
+    )
+  ) {
+    return null;
   }
   return registration.kind;
 }

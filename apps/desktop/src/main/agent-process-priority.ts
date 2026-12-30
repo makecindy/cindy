@@ -5,8 +5,16 @@ import { promisify } from 'node:util';
 import { app } from 'electron';
 
 import { engineRoot } from './agent-binaries/managed-root.js';
-import type { RegisteredLocalAgentProcess } from './process-monitor/codex-process-registry.js';
-import { matchesWindowsLocalExecutable } from './process-monitor/localWindowsAgent.js';
+import {
+  resolveAgentProcessRegistration,
+  type AgentProcessRegistration,
+  type RegisteredLocalAgentProcess,
+  type RegisteredProcessIdentity,
+} from './process-monitor/codex-process-registry.js';
+import {
+  matchesWindowsLocalExecutableWithIdentity,
+  type ReadWin32NativeIdentity,
+} from './process-monitor/localWindowsAgent.js';
 import {
   classifyAgentCommandLine,
   registerEngineRootMarkers,
@@ -171,9 +179,22 @@ export const WINDOWS_AGENT_PROCESS_NAMES = ['claude.exe', 'codex.exe', 'pi.exe']
 
 function normalizeRegisteredLocalProcesses(
   entries: readonly RegisteredLocalAgentProcess[] | undefined,
-): Array<{ pid: number; kind: 'claude' | 'codex'; executablePath: string }> {
+): Array<{
+  pid: number;
+  kind: 'claude' | 'codex';
+  executablePath: string;
+  osIdentity?: RegisteredProcessIdentity | null;
+}> {
   if (!entries || entries.length === 0) return [];
-  const out = new Map<number, { pid: number; kind: 'claude' | 'codex'; executablePath: string }>();
+  const out = new Map<
+    number,
+    {
+      pid: number;
+      kind: 'claude' | 'codex';
+      executablePath: string;
+      osIdentity?: RegisteredProcessIdentity | null;
+    }
+  >();
   for (const entry of entries) {
     if (
       typeof entry.pid === 'number' &&
@@ -184,7 +205,12 @@ function normalizeRegisteredLocalProcesses(
       entry.executablePath.trim().length > 0 &&
       !out.has(entry.pid)
     ) {
-      out.set(entry.pid, { pid: entry.pid, kind: entry.kind, executablePath: entry.executablePath });
+      out.set(entry.pid, {
+        pid: entry.pid,
+        kind: entry.kind,
+        executablePath: entry.executablePath,
+        ...(entry.osIdentity !== undefined ? { osIdentity: entry.osIdentity } : {}),
+      });
     }
   }
   return [...out.values()];
@@ -250,6 +276,10 @@ export function parseWindowsAgentProcesses(
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+  options?: {
+    resolveRegistration?: (pid: number) => AgentProcessRegistration | null;
+    readNativeIdentity?: ReadWin32NativeIdentity;
+  },
 ): AgentProcessRow[] {
   const rows: AgentProcessRow[] = [];
   const seen = new Set<number>();
@@ -257,6 +287,7 @@ export function parseWindowsAgentProcesses(
   const localByPid = new Map(
     normalizeRegisteredLocalProcesses(localAgentProcesses).map((entry) => [entry.pid, entry]),
   );
+  const resolveRegistration = options?.resolveRegistration ?? resolveAgentProcessRegistration;
 
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
@@ -270,7 +301,24 @@ export function parseWindowsAgentProcesses(
         continue;
       }
       const entry = localByPid.get(pid);
-      if (!entry || !matchesWindowsLocalExecutable(entry.executablePath, parts[3] ?? '', parts.slice(4).join('|'))) {
+      if (!entry) continue;
+      const registration = entry.osIdentity === undefined ? resolveRegistration(pid) : null;
+      const identity =
+        entry.osIdentity !== undefined
+          ? entry.osIdentity
+          : registration?.kind === entry.kind
+            ? registration.osIdentity
+            : null;
+      if (
+        !matchesWindowsLocalExecutableWithIdentity(
+          pid,
+          entry.executablePath,
+          parts[3] ?? '',
+          parts.slice(4).join('|'),
+          identity,
+          options?.readNativeIdentity,
+        )
+      ) {
         continue;
       }
       seen.add(pid);

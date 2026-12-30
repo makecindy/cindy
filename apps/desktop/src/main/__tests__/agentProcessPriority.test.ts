@@ -472,4 +472,77 @@ describe('agent process discovery', () => {
     expect(script).not.toContain(codexExe);
     expect(script).not.toContain(claudeExe);
   });
+
+  it('matches junction-launched Windows local CLI processes via native PID identity while rejecting reused PIDs and missing osIdentity', () => {
+    const selfPid = 4242;
+    const juncExe = 'C:\\Users\\dev\\scoop\\apps\\codex\\current\\codex.exe';
+    const v1Exe = 'C:\\Users\\dev\\scoop\\apps\\codex\\1.0.0\\codex.exe';
+    const v2Exe = 'C:\\Users\\dev\\scoop\\apps\\codex\\2.0.0\\codex.exe';
+    const stdout = [
+      `LOCAL|7001|${selfPid}|${juncExe}|"${juncExe}" app-server`,
+      `LOCAL|7002|${selfPid}|${juncExe}|"${juncExe}" app-server`,
+      `LOCAL|7003|${selfPid}|${juncExe}|"${juncExe}" app-server`,
+      `LOCAL|7004|${selfPid}|${juncExe}|"${juncExe}" app-server`,
+      `LOCAL|7005|${selfPid}|${v1Exe}|"${v1Exe}" app-server`,
+    ].join('\r\n');
+
+    const readNativeIdentity = vi.fn((pid: number) => {
+      if (pid === 7001) {
+        return { status: 'ok' as const, creationTimeTicks: '100', executablePath: v1Exe, commandLine: juncExe };
+      }
+      if (pid === 7002) {
+        return { status: 'ok' as const, creationTimeTicks: '200', executablePath: v1Exe, commandLine: juncExe };
+      }
+      if (pid === 7003) {
+        return { status: 'ok' as const, creationTimeTicks: '100', executablePath: v2Exe, commandLine: juncExe };
+      }
+      return { status: 'missing' as const };
+    });
+
+    const rows = __testing.parseWindowsAgentProcesses(
+      stdout,
+      selfPid,
+      [],
+      [
+        {
+          pid: 7001,
+          kind: 'codex',
+          executablePath: v1Exe.toLowerCase(),
+          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h1' },
+        },
+        {
+          pid: 7002,
+          kind: 'codex',
+          executablePath: v1Exe.toLowerCase(),
+          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h2' },
+        },
+        {
+          pid: 7003,
+          kind: 'codex',
+          executablePath: v1Exe.toLowerCase(),
+          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h3' },
+        },
+        {
+          pid: 7004,
+          kind: 'codex',
+          executablePath: v1Exe.toLowerCase(),
+        },
+        {
+          pid: 7005,
+          kind: 'codex',
+          executablePath: v1Exe.toLowerCase(),
+          osIdentity: { start: '100', executable: v1Exe.toLowerCase(), commandHash: 'h5' },
+        },
+      ],
+      { resolveRegistration: () => null, readNativeIdentity },
+    );
+
+    expect(rows).toEqual([
+      { pid: 7001, kind: 'codex' },
+      { pid: 7005, kind: 'codex' },
+    ]);
+    expect(readNativeIdentity).toHaveBeenCalledTimes(3);
+    expect(readNativeIdentity).not.toHaveBeenCalledWith(7004);
+    expect(readNativeIdentity).not.toHaveBeenCalledWith(7005);
+  });
 });
