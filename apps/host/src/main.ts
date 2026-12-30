@@ -6,7 +6,10 @@ import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
-import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import {
+  WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  wireHostWindowsShutdown,
+} from './assembly/windows-shutdown.ts';
 import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
@@ -528,6 +531,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { wireHelperSessionTools } from './assembly/helper-session-tools.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -2009,6 +2013,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }, pluginId);
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
+  const isSessionWaitingOrPendingSync = (sessionId: string) =>
+    inputQueue.hasPendingQueuedWork(sessionId)
+    || interactionBroker.hasPending(sessionId)
+    || fileConfirmation.pendingSnapshots(sessionId).length > 0
+    || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0;
   const hibernation: HibernateTaskWorktreePorts = {
     fsOps: fsPromises,
     withAccountContext: async (_callerSessionId, run) => {
@@ -2040,11 +2049,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getCurrentDbClientSnapshot(),
       ),
     isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
-    isSessionWaitingOrPending: async (sessionId) =>
-      inputQueue.hasPendingQueuedWork(sessionId)
-      || interactionBroker.hasPending(sessionId)
-      || fileConfirmation.pendingSnapshots(sessionId).length > 0
-      || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
+    isSessionWaitingOrPending: async (sessionId) => isSessionWaitingOrPendingSync(sessionId),
     isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
     hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
     quiesceIdleRuntime: async (sessionId) => {
@@ -2135,6 +2140,29 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
     },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
+    sessionTools: wireHelperSessionTools({
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      activeInputClientIds: id => inputQueue.activeInputClientIds(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      updateSession: (sessionId, patch, options, assertWriteAllowed, onWriteDispatched) =>
+        serverDeps.updateSession(sessionId, patch, options, assertWriteAllowed, onWriteDispatched),
+      whenTurnErrorPersisted: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
+      isBusyForArchive: isHostTaskBusyForArchive,
+      readArchiveProtection: () => wave4.readArchiveProtection(),
+      acknowledgeSessionRead: taskId => deviceLink?.acknowledgeSessionRead(taskId, 'explicit') ?? Promise.resolve(),
+      publish: event => eventHub.publish(event),
+      schedules: hostScheduler.operations,
+      captureMaintenance: wiredMaintenance.capture,
+      isWaitingOrPending: isSessionWaitingOrPendingSync,
+      isSessionRunning: id => inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
+      onManualTitleWrite: id => hostAutoTitle.markManuallyRenamed(id),
+      executeTaskTags: taskTags.executeTaskTags,
+      worktree: {
+        lifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
+        onChanged: sessionId => hibernation.onWorktreeChanged(sessionId),
+      },
+    }),
     groupChat: {
       getService: () => groupEntry?.agentTools,
       pluginMarket: {
@@ -7496,8 +7524,8 @@ const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
   eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
 });
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
-const runStop = (owner: HostStopOwner) => {
-  if (shuttingDown) return;
+const runDrain = (owner: HostStopOwner): Promise<void> => {
+  if (shuttingDown) return Promise.resolve();
   const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
     identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
@@ -7512,11 +7540,8 @@ const runStop = (owner: HostStopOwner) => {
   hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  const shutdown = async () => {
-    await plugins?.flushPluginCalls().catch(() => undefined);
-    return shutdownAfterUsage();
-  };
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
+    requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&
@@ -7551,15 +7576,21 @@ const runStop = (owner: HostStopOwner) => {
     },
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
-  void finishHostStop(owner, {
-    shutdown,
-    finishClean: () => profileOccupancy.finishCleanShutdown(removeEndpoint),
-    closeAfter: () => profileOccupancy.closeAfterShutdown(releaseService),
-    ownershipLost: () => cutoverSignal?.aborted === true,
-  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } })
-    .finally(() => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); });
+  return (async () => {
+    await plugins?.flushPluginCalls().catch(() => undefined);
+    return shutdownAfterUsage();
+  })();
 };
-const hostStop = assembleHostStop(runStop, process, cutoverSignal);
+const hostStop = wireHostWindowsShutdown({
+  target: process,
+  ownership: cutoverSignal,
+  directoryPinBinary: layout.directoryPinBinary,
+  profileOccupancy,
+  removeEndpoint: () => { removeEndpoint?.(); },
+  releaseService,
+  runDrain,
+  onAfterClose: () => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); },
+});
 const stop = hostStop.stop;
 if (!shuttingDown) {
   linuxInstallWatch = startLinuxInstallWatch({

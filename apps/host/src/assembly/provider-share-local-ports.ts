@@ -74,6 +74,7 @@ export interface HostShareLocalPortsSources {
     remoteModelAccess: HostShareAttributionPolicyInputs['remoteModelAccess'];
   };
   remoteInvocationAllowed(providerId: string): boolean;
+  beforeShareLink?(providerId: string, loadRoute: () => Promise<void>): Promise<void>;
   pricing: { getGatewayModelPricing(): Promise<ModelPricingCatalog | null> };
   usageService(): Pick<HostUsageService, 'readCodexRateLimits'> & HostShareAttributionPolicyInputs['usageService'] | null;
   enterpriseQuota: Pick<HostEnterpriseQuotaReader, 'readSnapshot' | 'readQuotaClear' | 'triggerRefresh'>;
@@ -185,6 +186,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
       authEndpoint: () => sources.endpoints().authApiBaseUrl,
       deviceId: () => sources.selfDeviceId(),
       link,
+      ...(sources.beforeShareLink ? { beforeCreate: sources.beforeShareLink } : {}),
     },
     guestRequest: {
       authApiBaseUrl: () => sources.endpoints().authApiBaseUrl,
