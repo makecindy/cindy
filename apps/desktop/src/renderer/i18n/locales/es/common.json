@@ -27635,7 +27635,8 @@
         "correctionNeedsReview": "Mensaje citado corregido · revisión pendiente",
         "correctionPartiallyAdopted": "Revisión pendiente en algunos informes",
         "correctionUnreferenced": "Aún no citada en informes cargados",
-        "directReportRecorded": "Informe registrado"
+        "directReportRecorded": "Informe registrado",
+        "correctionSuperseded": "Reemplazada por una actualización más reciente"
       },
       "legend": {
         "peerMessage": "Mensaje entre pares",
@@ -27676,7 +27677,8 @@
         "independentDeliveryNote": "Los avisos a Lead y al emisor original se rastrean de forma independiente.",
         "affectedReportsTitle": "Afecta a {{count}} informes por revisar",
         "loadedCorrectionsTitle": "Correcciones cargadas de este mensaje",
-        "loadedCorrectionsScopeNote": "Solo se muestran correcciones de las páginas cargadas; el historial anterior no se consulta."
+        "loadedCorrectionsScopeNote": "Solo se muestran correcciones de las páginas cargadas; el historial anterior no se consulta.",
+        "loadedCorrectionsEmptyScopeNote": "No se encontraron correcciones directas; si el historial anterior no se consultó por completo, solo se revisan las páginas cargadas."
       },
       "receipt": {
         "accepted": "Aceptado",
@@ -27710,7 +27712,15 @@
       "queueVisibleCountText": "{{count}} elementos visibles en cola",
       "queueVisibleEmpty": "No hay elementos visibles en cola",
       "queueFullOrderNote": "Las posiciones reflejan la cola completa del destinatario; las entradas normales previas no se muestran aquí.",
-      "reviewsUnavailable": "Estado de revisión no disponible"
+      "reviewsUnavailable": "Estado de revisión no disponible",
+      "error": {
+        "deltaStalled": "La sincronización se pausó temporalmente. Haz clic en Reintentar para continuar.",
+        "readFailed": "No se pudo sincronizar la actividad de colaboración. Haz clic en Reintentar.",
+        "reviewsFailed": "El estado de revisiones pendientes no está disponible temporalmente. Haz clic en Reintentar.",
+        "liveQueueFailed": "El estado de la cola en vivo no está disponible temporalmente. Haz clic en Reintentar.",
+        "detailFailed": "No se pudieron cargar los detalles del mensaje. Inténtalo de nuevo.",
+        "detailNotFound": "No se encontró el registro del mensaje. Es posible que se haya restablecido o no esté disponible."
+      }
     }
   },
   "splitGroup": {

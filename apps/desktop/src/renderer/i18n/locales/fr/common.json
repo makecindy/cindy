@@ -27635,7 +27635,8 @@
         "correctionNeedsReview": "Message cité corrigé · révision en attente",
         "correctionPartiallyAdopted": "Révision en attente sur certains rapports",
         "correctionUnreferenced": "Pas encore citée dans les rapports chargés",
-        "directReportRecorded": "Rapport enregistré"
+        "directReportRecorded": "Rapport enregistré",
+        "correctionSuperseded": "Remplacée par une mise à jour plus récente"
       },
       "legend": {
         "peerMessage": "Message pair",
@@ -27676,7 +27677,8 @@
         "independentDeliveryNote": "Les alertes destinées au Lead et au rapporteur sont suivies séparément.",
         "affectedReportsTitle": "Concerne {{count}} rapports à réviser",
         "loadedCorrectionsTitle": "Corrections chargées visant ce message",
-        "loadedCorrectionsScopeNote": "Seules les corrections des pages déjà chargées sont affichées ; l’historique plus ancien n’est pas interrogé."
+        "loadedCorrectionsScopeNote": "Seules les corrections des pages déjà chargées sont affichées ; l’historique plus ancien n’est pas interrogé.",
+        "loadedCorrectionsEmptyScopeNote": "Aucune correction directe trouvée ; si l'historique antérieur n'a pas été interrogé, seules les pages chargées sont vérifiées."
       },
       "receipt": {
         "accepted": "Accepté",
@@ -27710,7 +27712,15 @@
       "queueVisibleCountText": "{{count}} éléments visibles en file",
       "queueVisibleEmpty": "Aucun élément visible en file",
       "queueFullOrderNote": "Les positions suivent la file complète du destinataire ; les saisies ordinaires précédentes ne sont pas affichées.",
-      "reviewsUnavailable": "État de révision indisponible"
+      "reviewsUnavailable": "État de révision indisponible",
+      "error": {
+        "deltaStalled": "Synchronisation temporairement interrompue. Cliquez sur Réessayer pour reprendre.",
+        "readFailed": "Impossible de synchroniser l'activité de collaboration. Cliquez sur Réessayer.",
+        "reviewsFailed": "L'état des révisions en attente est temporairement indisponible. Cliquez sur Réessayer.",
+        "liveQueueFailed": "L'état de la file en direct est temporairement indisponible. Cliquez sur Réessayer.",
+        "detailFailed": "Impossible de charger les détails du message. Veuillez réessayer.",
+        "detailNotFound": "Enregistrement du message introuvable. Il a peut-être été réinitialisé ou est inaccessible."
+      }
     }
   },
   "splitGroup": {

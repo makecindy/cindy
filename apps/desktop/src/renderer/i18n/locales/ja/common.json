@@ -27109,7 +27109,8 @@
         "correctionNeedsReview": "引用済みメッセージの訂正 · 再確認待ち",
         "correctionPartiallyAdopted": "一部のレポートが再確認待ち",
         "correctionUnreferenced": "読み込み済みレポートでは未引用",
-        "directReportRecorded": "レポート登録済み"
+        "directReportRecorded": "レポート登録済み",
+        "correctionSuperseded": "後続の更新で置き換え済み"
       },
       "legend": {
         "peerMessage": "仲間メッセージ",
@@ -27150,7 +27151,8 @@
         "independentDeliveryNote": "Lead 宛と元の報告者宛の通知状態は個別に記録されます。",
         "affectedReportsTitle": "再確認待ちレポート {{count}} 件に影響",
         "loadedCorrectionsTitle": "読み込み済みの関連訂正",
-        "loadedCorrectionsScopeNote": "現在読み込み済みのページ内の訂正のみ表示しています。古い履歴は逆引きしていません。"
+        "loadedCorrectionsScopeNote": "現在読み込み済みのページ内の訂正のみ表示しています。古い履歴は逆引きしていません。",
+        "loadedCorrectionsEmptyScopeNote": "直接の訂正は見つかりませんでした。古い履歴が逆引きされていない場合は読み込み済みページのみが対象です。"
       },
       "receipt": {
         "accepted": "受信済み",
@@ -27184,7 +27186,15 @@
       "queueVisibleCountText": "表示可能な連携待機 {{count}} 件",
       "queueVisibleEmpty": "表示可能な連携待機はありません",
       "queueFullOrderNote": "順位は受信メンバー全体のキュー基準です。前の通常入力は表示されません。",
-      "reviewsUnavailable": "再確認状態の取得に失敗"
+      "reviewsUnavailable": "再確認状態の取得に失敗",
+      "error": {
+        "deltaStalled": "同期が一時停止しました。再試行をクリックして更新を続けてください。",
+        "readFailed": "コラボレーション履歴を同期できませんでした。再試行してください。",
+        "reviewsFailed": "確認待ちステータスを一時的に取得できません。再試行して更新してください。",
+        "liveQueueFailed": "リアルタイム待機列の状態を一時的に取得できません。再試行して更新してください。",
+        "detailFailed": "メッセージ詳細を読み込めませんでした。もう一度お試しください。",
+        "detailNotFound": "メッセージ記録が見つかりません。リセットされたか閲覧権限がありません。"
+      }
     }
   },
   "splitGroup": {

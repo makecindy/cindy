@@ -27294,7 +27294,8 @@
         "correctionNeedsReview": "Corrected cited evidence · pending review",
         "correctionPartiallyAdopted": "Pending review on some reports",
         "correctionUnreferenced": "Not yet cited by any loaded report",
-        "directReportRecorded": "Report recorded"
+        "directReportRecorded": "Report recorded",
+        "correctionSuperseded": "Superseded by a newer update"
       },
       "legend": {
         "peerMessage": "Peer message",
@@ -27335,7 +27336,8 @@
         "independentDeliveryNote": "Lead and reporter reminders are tracked independently.",
         "affectedReportsTitle": "Affects {{count}} reports pending review",
         "loadedCorrectionsTitle": "Loaded corrections referencing this message",
-        "loadedCorrectionsScopeNote": "Only corrections in currently loaded pages are shown; older history is not reverse-queried."
+        "loadedCorrectionsScopeNote": "Only corrections in currently loaded pages are shown; older history is not reverse-queried.",
+        "loadedCorrectionsEmptyScopeNote": "No direct corrections found; if older history was not reverse-queried, only loaded pages are checked."
       },
       "receipt": {
         "accepted": "Accepted",
@@ -27369,7 +27371,15 @@
       "queueVisibleCountText": "{{count}} visible collaboration items queued",
       "queueVisibleEmpty": "No visible collaboration items queued",
       "queueFullOrderNote": "Positions follow the recipient full queue; ordinary inputs ahead are not shown here.",
-      "reviewsUnavailable": "Pending reviews unavailable"
+      "reviewsUnavailable": "Pending reviews unavailable",
+      "error": {
+        "deltaStalled": "Sync paused temporarily. Click Retry to resume.",
+        "readFailed": "Unable to sync collaboration activity. Click Retry to try again.",
+        "reviewsFailed": "Pending review status is temporarily unavailable. Click Retry to refresh.",
+        "liveQueueFailed": "Live queue status is temporarily unavailable. Click Retry to refresh.",
+        "detailFailed": "Unable to load message details. Try again.",
+        "detailNotFound": "Message record not found. It may have been reset or is unavailable."
+      }
     }
   },
   "splitGroup": {

@@ -27296,7 +27296,8 @@
         "correctionNeedsReview": "Zitierte Nachricht korrigiert · Prüfung offen",
         "correctionPartiallyAdopted": "Prüfung bei einigen Berichten offen",
         "correctionUnreferenced": "In geladenen Berichten noch nicht zitiert",
-        "directReportRecorded": "Bericht erfasst"
+        "directReportRecorded": "Bericht erfasst",
+        "correctionSuperseded": "Durch eine neuere Aktualisierung ersetzt"
       },
       "legend": {
         "peerMessage": "Peer-Nachricht",
@@ -27337,7 +27338,8 @@
         "independentDeliveryNote": "Hinweise an Lead und Absender werden unabhängig verfolgt.",
         "affectedReportsTitle": "Betrifft {{count}} Berichte zur Prüfung",
         "loadedCorrectionsTitle": "Geladene Korrekturen zu dieser Nachricht",
-        "loadedCorrectionsScopeNote": "Es werden nur Korrekturen aus bereits geladenen Seiten angezeigt; ältere Verläufe werden nicht rückabgefragt."
+        "loadedCorrectionsScopeNote": "Es werden nur Korrekturen aus bereits geladenen Seiten angezeigt; ältere Verläufe werden nicht rückabgefragt.",
+        "loadedCorrectionsEmptyScopeNote": "Keine direkten Korrekturen gefunden; falls ältere Einträge nicht abgefragt wurden, gelten nur geladene Seiten."
       },
       "receipt": {
         "accepted": "Angenommen",
@@ -27371,7 +27373,15 @@
       "queueVisibleCountText": "{{count}} sichtbare Einträge in Warteschlange",
       "queueVisibleEmpty": "Keine sichtbaren Einträge in Warteschlange",
       "queueFullOrderNote": "Positionen beziehen sich auf die gesamte Warteschlange; normale Eingaben davor werden nicht angezeigt.",
-      "reviewsUnavailable": "Prüfstatus nicht verfügbar"
+      "reviewsUnavailable": "Prüfstatus nicht verfügbar",
+      "error": {
+        "deltaStalled": "Synchronisierung vorübergehend angehalten. Klicken Sie zum Fortsetzen auf Erneut versuchen.",
+        "readFailed": "Kollaborationsaktivitäten konnten nicht synchronisiert werden. Bitte erneut versuchen.",
+        "reviewsFailed": "Ausstehender Prüfstatus ist vorübergehend nicht verfügbar. Zum Aktualisieren erneut versuchen.",
+        "liveQueueFailed": "Live-Warteschlangenstatus ist vorübergehend nicht verfügbar. Zum Aktualisieren erneut versuchen.",
+        "detailFailed": "Nachrichtendetails konnten nicht geladen werden. Bitte erneut versuchen.",
+        "detailNotFound": "Nachrichteneintrag nicht gefunden. Er wurde möglicherweise zurückgesetzt oder ist nicht verfügbar."
+      }
     }
   },
   "splitGroup": {

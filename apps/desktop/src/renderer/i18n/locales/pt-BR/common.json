@@ -27635,7 +27635,8 @@
         "correctionNeedsReview": "Mensagem citada corrigida · revisão pendente",
         "correctionPartiallyAdopted": "Revisão pendente em alguns relatórios",
         "correctionUnreferenced": "Ainda não citada nos relatórios carregados",
-        "directReportRecorded": "Relatório registrado"
+        "directReportRecorded": "Relatório registrado",
+        "correctionSuperseded": "Substituída por uma atualização mais recente"
       },
       "legend": {
         "peerMessage": "Mensagem entre pares",
@@ -27676,7 +27677,8 @@
         "independentDeliveryNote": "Os avisos ao Lead e ao relator são acompanhados de forma independente.",
         "affectedReportsTitle": "Afeta {{count}} relatórios para revisar",
         "loadedCorrectionsTitle": "Correções carregadas desta mensagem",
-        "loadedCorrectionsScopeNote": "Apenas correções das páginas carregadas são exibidas; o histórico anterior não é consultado."
+        "loadedCorrectionsScopeNote": "Apenas correções das páginas carregadas são exibidas; o histórico anterior não é consultado.",
+        "loadedCorrectionsEmptyScopeNote": "Nenhuma correção direta encontrada; se o histórico anterior não foi consultado por completo, apenas as páginas carregadas são verificadas."
       },
       "receipt": {
         "accepted": "Aceita",
@@ -27710,7 +27712,15 @@
       "queueVisibleCountText": "{{count}} itens visíveis na fila",
       "queueVisibleEmpty": "Nenhum item visível na fila",
       "queueFullOrderNote": "As posições seguem a fila completa do destinatário; entradas comuns anteriores não são exibidas aqui.",
-      "reviewsUnavailable": "Status de revisão indisponível"
+      "reviewsUnavailable": "Status de revisão indisponível",
+      "error": {
+        "deltaStalled": "A sincronização pausou temporariamente. Clique em Tentar novamente para continuar.",
+        "readFailed": "Não foi possível sincronizar a atividade de colaboração. Clique em Tentar novamente.",
+        "reviewsFailed": "O status das revisões pendentes está temporariamente indisponível. Clique em Tentar novamente.",
+        "liveQueueFailed": "O status da fila ao vivo está temporariamente indisponível. Clique em Tentar novamente.",
+        "detailFailed": "Não foi possível carregar os detalhes da mensagem. Tente novamente.",
+        "detailNotFound": "Registro da mensagem não encontrado. Ele pode ter sido redefinido ou estar indisponível."
+      }
     }
   },
   "splitGroup": {

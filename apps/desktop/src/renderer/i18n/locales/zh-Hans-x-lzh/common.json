@@ -27109,7 +27109,8 @@
         "correctionNeedsReview": "所引之讯已更 · 待复核",
         "correctionPartiallyAdopted": "尚有禀报待复核",
         "correctionUnreferenced": "未见禀报所引",
-        "directReportRecorded": "禀报已录"
+        "directReportRecorded": "禀报已录",
+        "correctionSuperseded": "已为后更所代"
       },
       "legend": {
         "peerMessage": "同侪消息",
@@ -27150,7 +27151,8 @@
         "independentDeliveryNote": "致 Lead 与原呈报者之警各自独记。",
         "affectedReportsTitle": "涉 {{count}} 份待复核禀报",
         "loadedCorrectionsTitle": "已载相关更正",
-        "loadedCorrectionsScopeNote": "仅列今已载页中指此讯之更正，往昔未溯。"
+        "loadedCorrectionsScopeNote": "仅列今已载页中指此讯之更正，往昔未溯。",
+        "loadedCorrectionsEmptyScopeNote": "今未见直接更正；若昔史未尽反查，仅据已载之页。"
       },
       "receipt": {
         "accepted": "已纳",
@@ -27184,7 +27186,15 @@
       "queueVisibleCountText": "{{count}} 条可见协同候列",
       "queueVisibleEmpty": "今无可见协同候列",
       "queueFullOrderNote": "位次依收件成员全列而计，前序常言不列于此。",
-      "reviewsUnavailable": "待覆核状读取有误"
+      "reviewsUnavailable": "待覆核状读取有误",
+      "error": {
+        "deltaStalled": "同步暂滞，请点击重试以续。",
+        "readFailed": "暂未能同步协同动态，请点击重试。",
+        "reviewsFailed": "待复核之状暂不可得，请点击重试。",
+        "liveQueueFailed": "实时候列之状暂不可得，请点击重试。",
+        "detailFailed": "暂未能载入消息详情，请重试。",
+        "detailNotFound": "未觅得此消息之录，或已重置，或无权览。"
+      }
     }
   },
   "splitGroup": {

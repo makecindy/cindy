@@ -27112,7 +27112,8 @@
         "correctionNeedsReview": "更正了已引用的消息 · 待复核",
         "correctionPartiallyAdopted": "部分汇报待复核",
         "correctionUnreferenced": "尚未见汇报引用",
-        "directReportRecorded": "已登记汇报"
+        "directReportRecorded": "已登记汇报",
+        "correctionSuperseded": "已由后续更新替代"
       },
       "legend": {
         "peerMessage": "同伴消息",
@@ -27153,7 +27154,8 @@
         "independentDeliveryNote": "发给 Lead 与原汇报成员的提醒各自独立追踪状态。",
         "affectedReportsTitle": "涉及 {{count}} 份待复核汇报",
         "loadedCorrectionsTitle": "当前已加载的相关更正",
-        "loadedCorrectionsScopeNote": "仅展示当前已加载页面中指向本条的更正；更早历史暂未反查。"
+        "loadedCorrectionsScopeNote": "仅展示当前已加载页面中指向本条的更正；更早历史暂未反查。",
+        "loadedCorrectionsEmptyScopeNote": "当前未见直接更正；若更早历史未全量反查，仅反映已加载页面中的记录。"
       },
       "receipt": {
         "accepted": "已接收",
@@ -27187,7 +27189,15 @@
       "queueVisibleCountText": "{{count}} 条可见协同排队",
       "queueVisibleEmpty": "当前无可见协同排队",
       "queueFullOrderNote": "位次按收件成员完整队列计算，前方普通输入不在此展示。",
-      "reviewsUnavailable": "待复核状态读取失败"
+      "reviewsUnavailable": "待复核状态读取失败",
+      "error": {
+        "deltaStalled": "同步暂时停滞，请点击重试继续更新。",
+        "readFailed": "暂时无法同步协同动态，请点击重试。",
+        "reviewsFailed": "待复核状态暂时不可用，请点击重试。",
+        "liveQueueFailed": "实时排队状态暂时不可用，请点击重试。",
+        "detailFailed": "暂时无法加载消息详情，请重试。",
+        "detailNotFound": "未找到该消息记录，可能已重置或无权查看。"
+      }
     }
   },
   "splitGroup": {

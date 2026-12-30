@@ -33,6 +33,7 @@ import {
   buildBezierConnector,
   buildPeerBoardMembers,
   buildPeerBoardTimelineItems,
+  buildReviewBellHints,
   classifyCorrectionBoardStatus,
   computePeerBoardFlowLayout,
   computePeerBoardMapLayout,
@@ -83,6 +84,7 @@ type ActorRoleState = 'idle' | 'sender' | 'receiver' | 'recorded' | 'alerted' | 
 
 interface CanvasBellBadge {
   key: string;
+  pairKey: string;
   sessionId: string;
   itemId: string;
   reportMessageId: string;
@@ -636,10 +638,29 @@ export function OrcaPeerBoardView({
       if (classification.status === 'adopted') {
         return t('orca.peerBoard.hub.correctionAdopted');
       }
+      if (classification.status === 'superseded') {
+        return t('orca.peerBoard.hub.correctionSuperseded');
+      }
       return t('orca.peerBoard.hub.correctionUnreferenced');
     }
-    return t('orca.peerBoard.hub.peerLinked');
+    return t('orca.peerBoard.legend.peerMessage');
   }, [effectiveFocusedItem, scopedPendingReviews, sync.state, t]);
+
+  const sessionsWithQueuedEvidence = useMemo(() => {
+    const set = new Set<string>();
+    for (const msg of Object.values(sync.state.messagesById)) {
+      if (msg.deliveryStatus === 'queued') set.add(msg.recipientSessionId);
+    }
+    for (const msg of Object.values(sync.state.pendingOutOfWindowById)) {
+      if (msg.deliveryStatus === 'queued') set.add(msg.recipientSessionId);
+    }
+    for (const item of timelineItems) {
+      if (item.kind === 'review_notice' && item.receipt.tone === 'queued') {
+        set.add(item.recipientSessionId);
+      }
+    }
+    return set;
+  }, [sync.state.messagesById, sync.state.pendingOutOfWindowById, timelineItems]);
 
   const primaryFocusedPair = focusedReviewPairs[0] ?? null;
 
@@ -701,6 +722,7 @@ export function OrcaPeerBoardView({
       seen.add(dedupeKey);
       badges.push({
         key: dedupeKey,
+        pairKey: pair.key,
         sessionId: status.targetSessionId,
         itemId,
         reportMessageId: pair.reportMessageId,
@@ -725,6 +747,15 @@ export function OrcaPeerBoardView({
     }
     return { bySession, roleCounts };
   }, [activeCanvasPairs, canvasPairsAreAmbient, effectiveFocusedId]);
+
+  const bellHintsByPairKey = useMemo(
+    () =>
+      buildReviewBellHints({
+        pairs: activeCanvasPairs,
+        displayNameOf,
+      }),
+    [activeCanvasPairs, displayNameOf],
+  );
 
   const flowLayout = useMemo(() => {
     const bellCountBySession: Record<string, number> = {};
@@ -1299,6 +1330,20 @@ export function OrcaPeerBoardView({
     sync.state.resetReason === 'team_deleted'
     || sync.errorCode === 'TEAM_NOT_FOUND';
 
+  const localizedBoardErrorText = useMemo(() => {
+    if (!sync.errorCode && !sync.errorMessage) return null;
+    if (sync.errorCode === 'DELTA_STALLED') {
+      return t('orca.peerBoard.error.deltaStalled');
+    }
+    if (sync.errorSource === 'reviews') {
+      return t('orca.peerBoard.error.reviewsFailed');
+    }
+    if (sync.errorSource === 'liveQueue') {
+      return t('orca.peerBoard.error.liveQueueFailed');
+    }
+    return t('orca.peerBoard.error.readFailed');
+  }, [sync.errorCode, sync.errorMessage, sync.errorSource, t]);
+
   const isHubBlocked =
     effectiveFocusedItem?.kind === 'review_notice'
       ? Boolean(focusedLeadReceipt && isUndeliveredTone(focusedLeadReceipt.tone))
@@ -1536,14 +1581,23 @@ export function OrcaPeerBoardView({
               )}
             </div>
 
-            {sync.errorMessage && (
+            {localizedBoardErrorText && (
               <div
                 role="alert"
                 data-testid="orca-peer-board-error-bar"
+                data-error-code={sync.errorCode ?? ''}
+                data-error-source={sync.errorSource ?? ''}
                 className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] px-3 py-1.5 text-12 text-[var(--error-fg)]"
               >
-                <span className="truncate">{sync.errorMessage}</span>
-                <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => void sync.reload()}>
+                <span className="truncate">{localizedBoardErrorText}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  tone="quiet"
+                  data-testid="orca-peer-board-error-retry"
+                  onClick={() => void sync.reload()}
+                >
                   {t('orca.peerBoard.retry')}
                 </Button>
               </div>
@@ -1655,7 +1709,7 @@ export function OrcaPeerBoardView({
                     const paused = Boolean(sync.state.liveQueue?.queuePausedBySession[node.member.sessionId]);
                     const nodeSubtitle = paused
                       ? t('orca.peerBoard.memberPaused')
-                      : node.restored === false && !node.busy
+                      : node.restored === false && !node.busy && sessionsWithQueuedEvidence.has(node.member.sessionId)
                         ? t('orca.peerBoard.queueRestoringShort')
                         : node.member.computerName;
                     return (
@@ -1731,7 +1785,16 @@ export function OrcaPeerBoardView({
                       >
                         {bells.map((bell) => {
                           const multiForRole = canvasBellGroups.roleCounts[bell.role] > 1;
+                          const roleLabel =
+                            bell.role === 'reporter'
+                              ? t('orca.peerBoard.originalReporterShort')
+                              : t('orca.peerBoard.reviewTriggerLabel');
                           const label = formatReceiptLabel(bell.receipt);
+                          const hint = bellHintsByPairKey[bell.pairKey] ?? '';
+                          const visibleText = multiForRole && hint ? `${label} · ${hint}` : label;
+                          const fullTitle = multiForRole && hint
+                            ? `${roleLabel} · ${label} · ${hint}`
+                            : `${roleLabel} · ${label}`;
                           return (
                             <button
                               key={bell.key}
@@ -1747,6 +1810,8 @@ export function OrcaPeerBoardView({
                               data-ambient={bell.ambient ? 'true' : 'false'}
                               data-active={bell.active ? 'true' : 'false'}
                               data-tone={bell.receipt.tone}
+                              title={fullTitle}
+                              aria-label={fullTitle}
                               className="peer-board-bell-pill"
                               onClick={() => {
                                 const target = itemById[bell.itemId];
@@ -1754,8 +1819,8 @@ export function OrcaPeerBoardView({
                                 else openDetailById(bell.reportMessageId, false);
                               }}
                             >
-                              <BellRing size={11} aria-hidden />
-                              <span>{multiForRole ? `${bell.reportMessageId} · ${label}` : label}</span>
+                              <BellRing size={11} className="shrink-0" aria-hidden />
+                              <span className="truncate">{visibleText}</span>
                             </button>
                           );
                         })}
@@ -1765,7 +1830,6 @@ export function OrcaPeerBoardView({
 
                   {effectiveFocusedItem?.kind === 'message'
                     && isUndeliveredTone(effectiveFocusedItem.receipt.tone)
-                    && !canvasBellGroups.bySession.has(effectiveFocusedItem.recipientSessionId)
                     && mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId] && (
                       <span
                         data-testid="orca-peer-board-map-undelivered-pill"
@@ -1773,7 +1837,11 @@ export function OrcaPeerBoardView({
                         className="peer-board-undelivered-pill"
                         style={{
                           left: `${mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.x}px`,
-                          top: `${mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.y + 48}px`,
+                          top: `${
+                            canvasBellGroups.bySession.has(effectiveFocusedItem.recipientSessionId)
+                              ? Math.max(8, mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.y - 68)
+                              : mapLayout.nodeBySessionId[effectiveFocusedItem.recipientSessionId]!.y + 48
+                          }px`,
                         }}
                       >
                         <XCircle size={11} aria-hidden />
@@ -1903,7 +1971,7 @@ export function OrcaPeerBoardView({
                       || roleState === 'unknown';
                     const idleSubtitle = paused
                       ? t('orca.peerBoard.memberPaused')
-                      : node.restored === false && !node.busy
+                      : node.restored === false && !node.busy && sessionsWithQueuedEvidence.has(node.member.sessionId)
                         ? t('orca.peerBoard.queueRestoringShort')
                         : node.member.computerName;
                     return (
@@ -1996,6 +2064,13 @@ export function OrcaPeerBoardView({
                               ? t('orca.peerBoard.originalReporterShort')
                               : t('orca.peerBoard.reviewTriggerLabel');
                           const receiptLabel = formatReceiptLabel(bell.receipt);
+                          const hint = bellHintsByPairKey[bell.pairKey] ?? '';
+                          const visibleText = multiForRole && hint
+                            ? `${receiptLabel} · ${hint}`
+                            : `${roleLabel} · ${receiptLabel}`;
+                          const fullTitle = multiForRole && hint
+                            ? `${roleLabel} · ${receiptLabel} · ${hint}`
+                            : `${roleLabel} · ${receiptLabel}`;
                           return (
                             <button
                               key={`flow:${bell.key}`}
@@ -2011,6 +2086,8 @@ export function OrcaPeerBoardView({
                               data-ambient={bell.ambient ? 'true' : 'false'}
                               data-active={bell.active ? 'true' : 'false'}
                               data-tone={bell.receipt.tone}
+                              title={fullTitle}
+                              aria-label={fullTitle}
                               className="peer-board-other-bell"
                               onClick={() => {
                                 const target = itemById[bell.itemId];
@@ -2019,11 +2096,7 @@ export function OrcaPeerBoardView({
                               }}
                             >
                               <BellRing size={11} className="shrink-0" aria-hidden />
-                              <span className="truncate">
-                                {multiForRole
-                                  ? `${bell.reportMessageId} · ${roleLabel} · ${receiptLabel}`
-                                  : `${roleLabel} · ${receiptLabel}`}
-                              </span>
+                              <span className="truncate">{visibleText}</span>
                             </button>
                           );
                         })}
@@ -2264,12 +2337,34 @@ export function OrcaPeerBoardView({
                       <Spinner size={14} />
                       {t('orca.peerBoard.loadingDetail')}
                     </div>
-                  ) : sync.detailState.errorMessage ? (
+                  ) : sync.detailState.errorCode || sync.detailState.errorMessage ? (
                     <div
                       data-testid="orca-peer-board-detail-error"
-                      className="rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] p-3 text-12 text-[var(--error-fg)]"
+                      data-error-code={sync.detailState.errorCode ?? ''}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--error-bg)] p-3 text-12 text-[var(--error-fg)]"
                     >
-                      {sync.detailState.errorMessage}
+                      <span>
+                        {sync.detailState.errorCode === 'NOT_FOUND'
+                        || sync.detailState.errorCode === 'MESSAGE_NOT_FOUND'
+                          ? t('orca.peerBoard.error.detailNotFound')
+                          : t('orca.peerBoard.error.detailFailed')}
+                      </span>
+                      {sync.detailState.messageId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          tone="quiet"
+                          data-testid="orca-peer-board-detail-retry"
+                          onClick={() => {
+                            if (sync.detailState.messageId) {
+                              void sync.loadMessageDetail(sync.detailState.messageId);
+                            }
+                          }}
+                        >
+                          {t('orca.peerBoard.retry')}
+                        </Button>
+                      )}
                     </div>
                   ) : detailMessage && sync.detailState.detail ? (
                     <>
@@ -2520,34 +2615,44 @@ export function OrcaPeerBoardView({
                         </div>
                       )}
 
-                      {loadedLocalCorrections.length > 0 && (
+                      {detailMessage.channelKind === 'peer'
+                        && sync.detailState.detail.corrections.length === 0 && (
                         <div className="space-y-1.5" data-testid="orca-peer-board-detail-loaded-corrections">
-                          <h4 className="text-12 font-semibold text-[var(--text-secondary)]">
-                            {t('orca.peerBoard.detail.loadedCorrectionsTitle')}
-                          </h4>
-                          {loadedLocalCorrections.map((corr) => (
-                            <button
-                              key={corr.id}
-                              type="button"
-                              data-testid={`orca-peer-board-loaded-correction-${corr.id}`}
-                              onClick={() => openDetailById(corr.id, true)}
-                              className="block w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover-soft)]"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-12">
-                                <span className="font-medium text-[var(--text-primary)]">
-                                  {displayNameOf(corr.senderSessionId)} → {displayNameOf(corr.recipientSessionId)}
-                                </span>
-                                <span className="font-mono text-11 text-[var(--text-tertiary)]">{corr.id}</span>
-                              </div>
-                              <p className="mt-1 line-clamp-2 text-12 text-[var(--text-secondary)]">
-                                {isInvalidatedBoardStatus(corr.deliveryStatus)
-                                  ? t('orca.peerBoard.detailInvalidated')
-                                  : corr.summary}
-                              </p>
-                            </button>
-                          ))}
-                          <p className="text-11 text-[var(--text-tertiary)]">
-                            {t('orca.peerBoard.detail.loadedCorrectionsScopeNote')}
+                          {loadedLocalCorrections.length > 0 && (
+                            <>
+                              <h4 className="text-12 font-semibold text-[var(--text-secondary)]">
+                                {t('orca.peerBoard.detail.loadedCorrectionsTitle')}
+                              </h4>
+                              {loadedLocalCorrections.map((corr) => (
+                                <button
+                                  key={corr.id}
+                                  type="button"
+                                  data-testid={`orca-peer-board-loaded-correction-${corr.id}`}
+                                  onClick={() => openDetailById(corr.id, true)}
+                                  className="block w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-left hover:bg-[var(--surface-hover-soft)]"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-12">
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {displayNameOf(corr.senderSessionId)} → {displayNameOf(corr.recipientSessionId)}
+                                    </span>
+                                    <span className="font-mono text-11 text-[var(--text-tertiary)]">{corr.id}</span>
+                                  </div>
+                                  <p className="mt-1 line-clamp-2 text-12 text-[var(--text-secondary)]">
+                                    {isInvalidatedBoardStatus(corr.deliveryStatus)
+                                      ? t('orca.peerBoard.detailInvalidated')
+                                      : corr.summary}
+                                  </p>
+                                </button>
+                              ))}
+                            </>
+                          )}
+                          <p
+                            data-testid="orca-peer-board-detail-loaded-corrections-scope-note"
+                            className="text-11 text-[var(--text-tertiary)]"
+                          >
+                            {loadedLocalCorrections.length > 0
+                              ? t('orca.peerBoard.detail.loadedCorrectionsScopeNote')
+                              : t('orca.peerBoard.detail.loadedCorrectionsEmptyScopeNote')}
                           </p>
                         </div>
                       )}

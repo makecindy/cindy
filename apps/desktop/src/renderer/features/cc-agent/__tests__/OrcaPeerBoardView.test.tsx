@@ -1969,7 +1969,10 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
       snap2Deferred.resolve(makeSnapshot({ messages: [corr1, rep1], afterSeq: 2, totalAuthorizedCount: 2 }));
     });
     await screen.findByText('Report 1');
-    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('CURRENT_VALID_REVIEWS_ERROR');
+    const reviewsErrBar = screen.getByTestId('orca-peer-board-error-bar');
+    expect(reviewsErrBar.getAttribute('data-error-source')).toBe('reviews');
+    expect(reviewsErrBar.getAttribute('data-error-code')).toBe('STORAGE_UNAVAILABLE');
+    expect(reviewsErrBar.textContent).not.toContain('CURRENT_VALID_REVIEWS_ERROR');
     expect(screen.getByTestId('orca-peer-board-reviews-error-badge')).toBeTruthy();
 
     api.syncBoardDelta
@@ -2011,7 +2014,10 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
         { dataOwnerId: 'owner-1', ownerGeneration: 1 },
       );
     });
-    await waitFor(() => expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('DELTA_TRANSIENT_LOCK'));
+    await waitFor(() =>
+      expect(screen.getByTestId('orca-peer-board-error-bar').getAttribute('data-error-source')).toBe('board'),
+    );
+    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).not.toContain('DELTA_TRANSIENT_LOCK');
 
     act(() => {
       api.emitBoardChanged(
@@ -2020,7 +2026,8 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
       );
     });
     await screen.findByText('Message after recovery');
-    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).toContain('CURRENT_VALID_REVIEWS_ERROR');
+    expect(screen.getByTestId('orca-peer-board-error-bar').getAttribute('data-error-source')).toBe('reviews');
+    expect(screen.getByTestId('orca-peer-board-error-bar').textContent).not.toContain('CURRENT_VALID_REVIEWS_ERROR');
 
     act(() => {
       api.emitBoardChanged(
@@ -2323,5 +2330,507 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
       );
     });
     await screen.findByTestId('worker-team-peer-board-button');
+  });
+
+  it('V2a/V2b, V4, V5, V7a/V7b/V7c & T8a retry: preserves monotonic invalidation before delta, refreshes open report on new correction or same-count swap, masks cross-channel child on delta/failure/reopen/late response, displays zero-hit scope note, and recovers cleanly from DELTA_STALLED via Retry', async () => {
+    const api = installMockBoardApi();
+    const basePeer = makeMessage({
+      id: 'm-base',
+      summary: 'Base evidence',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const zeroPeer = makeMessage({
+      id: 'm-zero',
+      summary: 'Zero corrections target',
+      createdAt: 1100,
+      changeSeq: 2,
+    });
+    const qRace = makeMessage({
+      id: 'm-race',
+      deliveryStatus: 'queued',
+      summary: 'RACE_SECRET_BEFORE_DELTA',
+      createdAt: 1200,
+      changeSeq: 3,
+    });
+    const qCross = makeMessage({
+      id: 'm-cross',
+      deliveryStatus: 'queued',
+      summary: 'CROSS_SECRET_ADOPTED',
+      createdAt: 1300,
+      changeSeq: 4,
+    });
+    const rep1 = makeMessage({
+      id: 'rep-1',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      deliveryStatus: 'recorded',
+      adoptedMessageIds: ['m-base', 'm-race', 'm-cross'],
+      summary: 'Report one',
+      createdAt: 1400,
+      changeSeq: 5,
+    });
+    const corr1 = makeMessage({
+      id: 'corr-1',
+      messageKind: 'correction',
+      correctsMessageId: 'm-base',
+      summary: 'Correction one',
+      createdAt: 1500,
+      changeSeq: 6,
+    });
+    const corr2 = makeMessage({
+      id: 'corr-2',
+      messageKind: 'correction',
+      correctsMessageId: 'm-base',
+      summary: 'Correction two live',
+      createdAt: 1600,
+      changeSeq: 7,
+    });
+    const corrSwap = makeMessage({
+      id: 'corr-swap',
+      messageKind: 'correction',
+      correctsMessageId: 'm-base',
+      summary: 'Correction swapped same count',
+      createdAt: 1650,
+      changeSeq: 8,
+    });
+    const corrForZero = makeMessage({
+      id: 'corr-zero',
+      messageKind: 'correction',
+      correctsMessageId: 'm-zero',
+      summary: 'Late correction for zero',
+      createdAt: 1700,
+      changeSeq: 9,
+    });
+
+    let repCorrections: OrcaBoardMessageSummary[] = [corr1];
+    let qRaceCancelled = true;
+    let qCrossCancelled = false;
+    let failCrossDetailOnce = false;
+    let holdFirstCrossDetail: ReturnType<typeof makeDeferred<OrcaBoardMessageDetailResponse>> | null = null;
+    let currentChannel: 'lead_report' | null = null;
+    let detailRpcById: Record<string, number> = {};
+
+    api.getBoardSnapshot.mockImplementation(async (req) => {
+      currentChannel = req.channelKind === 'lead_report' ? 'lead_report' : null;
+      if (currentChannel === 'lead_report') {
+        return makeSnapshot({
+          channelKind: 'lead_report',
+          messages: [rep1],
+          afterSeq: 10,
+          totalAuthorizedCount: 1,
+        });
+      }
+      return makeSnapshot({
+        channelKind: null,
+        messages: [corr1, rep1, qCross, qRace, zeroPeer, basePeer],
+        afterSeq: 6,
+        totalAuthorizedCount: 6,
+      });
+    });
+
+    api.listPendingReviews.mockResolvedValue({
+      ok: true,
+      reviews: [
+        {
+          report: rep1,
+          resolvedByReportId: null,
+          pendingCorrections: [corr1],
+          receiptsByCorrectionId: {},
+        },
+      ],
+    });
+
+    api.getMessageDetail.mockImplementation(async (req) => {
+      detailRpcById[req.messageId] = (detailRpcById[req.messageId] ?? 0) + 1;
+      if (req.messageId === 'm-race') {
+        return {
+          ok: true,
+          message: {
+            ...qRace,
+            deliveryStatus: qRaceCancelled ? 'cancelled' : 'queued',
+            changeSeq: qRaceCancelled ? 7 : 3,
+            summary: qRaceCancelled ? '' : qRace.summary,
+            body: qRaceCancelled ? '' : 'RACE_SECRET_BODY',
+          },
+          adoptedMessages: [],
+          corrections: [],
+        };
+      }
+      if (req.messageId === 'm-zero') {
+        return {
+          ok: true,
+          message: { ...zeroPeer, body: 'M_ZERO_BODY' },
+          adoptedMessages: [],
+          corrections: [],
+        };
+      }
+      if (req.messageId === 'rep-1') {
+        if (holdFirstCrossDetail) {
+          const d = holdFirstCrossDetail;
+          holdFirstCrossDetail = null;
+          return d.promise;
+        }
+        if (failCrossDetailOnce) {
+          failCrossDetailOnce = false;
+          return { ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: 'CROSS_REVERIFY_FAIL' };
+        }
+        return {
+          ok: true,
+          message: { ...rep1, body: 'REP1_BODY' },
+          adoptedMessages: [
+            basePeer,
+            qRaceCancelled
+              ? { ...qRace, deliveryStatus: 'cancelled', changeSeq: 7, summary: '' }
+              : qRace,
+            qCrossCancelled
+              ? { ...qCross, deliveryStatus: 'cancelled', changeSeq: 11, summary: '' }
+              : qCross,
+          ],
+          corrections: repCorrections,
+        };
+      }
+      return {
+        ok: true,
+        message: { ...basePeer, body: 'BASE_BODY' },
+        adoptedMessages: [],
+        corrections: [],
+      };
+    });
+
+    renderBoard();
+    await screen.findByText('Report one');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-race'));
+    await screen.findByTestId('orca-peer-board-detail-invalidated');
+    expect(screen.queryByTestId('orca-peer-board-detail-body')).toBeNull();
+    expect(detailRpcById['m-race']).toBe(1);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-race'));
+    await screen.findByTestId('orca-peer-board-detail-invalidated');
+    expect(detailRpcById['m-race']).toBe(2);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-1'));
+    await screen.findByTestId('orca-peer-board-adopted-item-m-race');
+    const raceChildText = screen.getByTestId('orca-peer-board-adopted-item-m-race').textContent ?? '';
+    expect(raceChildText).not.toContain('RACE_SECRET_BEFORE_DELTA');
+    expect(raceChildText).toContain('original body is hidden');
+
+    repCorrections = [corr1, corr2];
+    api.listPendingReviews.mockResolvedValueOnce({
+      ok: true,
+      reviews: [
+        {
+          report: rep1,
+          resolvedByReportId: null,
+          pendingCorrections: [corr1, corr2],
+          receiptsByCorrectionId: {},
+        },
+      ],
+    });
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ messages: [], afterSeq: 7 }).cursor,
+      changes: [corr2],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 7,
+    });
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 7, emittedAt: 100 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByTestId('orca-peer-board-correction-item-corr-2');
+    expect(screen.getByTestId('orca-peer-board-correction-item-corr-1')).toBeTruthy();
+
+    const rep1CallsBeforeEmptyDelta = detailRpcById['rep-1'] ?? 0;
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ messages: [], afterSeq: 7 }).cursor,
+      changes: [],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 7,
+    });
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 8, emittedAt: 110 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(api.syncBoardDelta).toHaveBeenCalledTimes(2));
+    expect(detailRpcById['rep-1']).toBe(rep1CallsBeforeEmptyDelta);
+
+    repCorrections = [corr1, corrSwap];
+    api.listPendingReviews.mockResolvedValueOnce({
+      ok: true,
+      reviews: [
+        {
+          report: rep1,
+          resolvedByReportId: null,
+          pendingCorrections: [corr1, corrSwap],
+          receiptsByCorrectionId: {},
+        },
+      ],
+    });
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'queue_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', emittedAt: 120 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByTestId('orca-peer-board-correction-item-corr-swap');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-zero'));
+    await screen.findByTestId('orca-peer-board-detail-loaded-corrections-scope-note');
+    expect(detailRpcById['m-zero']).toBe(1);
+    fireEvent.click(screen.getByTestId('orca-peer-board-trace-back'));
+
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ messages: [], afterSeq: 9 }).cursor,
+      changes: [corrForZero],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 8,
+    });
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 9, emittedAt: 130 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await waitFor(() => expect(screen.getByTestId('orca-peer-board-view').getAttribute('data-after-seq')).toBe('9'));
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-m-zero'));
+    await waitFor(() => expect(detailRpcById['m-zero']).toBe(2));
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-channel-lead_report'));
+    await waitFor(() =>
+      expect(screen.getByTestId('orca-peer-board-view').getAttribute('data-channel-kind')).toBe('lead_report'),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('orca-peer-board-view').getAttribute('data-snapshot-loading')).toBe('false'),
+    );
+
+    const latePreCancel = makeDeferred<OrcaBoardMessageDetailResponse>();
+    holdFirstCrossDetail = latePreCancel;
+    fireEvent.click(screen.getByTestId('orca-peer-board-open-detail-rep-1'));
+    await waitFor(() => expect(holdFirstCrossDetail).toBeNull());
+
+    qCrossCancelled = true;
+    failCrossDetailOnce = true;
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ channelKind: 'lead_report', messages: [], afterSeq: 11 }).cursor,
+      changes: [],
+      links: null,
+      hasMore: false,
+      totalAuthorizedCount: 1,
+    });
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 11, emittedAt: 140 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    await screen.findByTestId('orca-peer-board-detail-error');
+    expect(screen.getByTestId('orca-peer-board-detail-error').textContent).not.toContain('CROSS_REVERIFY_FAIL');
+    expect(screen.queryByText('CROSS_SECRET_ADOPTED')).toBeNull();
+
+    act(() => {
+      latePreCancel.resolve({
+        ok: true,
+        message: { ...rep1, body: 'REP1_BODY' },
+        adoptedMessages: [basePeer, qCross],
+        corrections: [corr1],
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('CROSS_SECRET_ADOPTED')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-detail-retry'));
+    await screen.findByTestId('orca-peer-board-adopted-item-m-cross');
+    const crossText = screen.getByTestId('orca-peer-board-adopted-item-m-cross').textContent ?? '';
+    expect(crossText).not.toContain('CROSS_SECRET_ADOPTED');
+    expect(crossText).toContain('original body is hidden');
+
+    api.syncBoardDelta.mockResolvedValueOnce({
+      ok: true,
+      teamStatus: 'active',
+      resetRequired: false,
+      cursor: makeSnapshot({ channelKind: 'lead_report', messages: [], afterSeq: 11 }).cursor,
+      changes: [],
+      links: null,
+      hasMore: true,
+      totalAuthorizedCount: 1,
+    });
+    const deltaCallsBeforeStall = api.syncBoardDelta.mock.calls.length;
+    act(() => {
+      api.emitBoardChanged(
+        { kind: 'message_changed', hostInstanceId: 'host-1', syncEpoch: 1, teamId: 'team-1', boardEpoch: 1, latestSeq: 12, emittedAt: 150 },
+        { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      );
+    });
+    const stallBar = await screen.findByTestId('orca-peer-board-error-bar');
+    expect(stallBar.getAttribute('data-error-code')).toBe('DELTA_STALLED');
+    expect(stallBar.textContent).not.toContain('Delta sync stalled');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(api.syncBoardDelta.mock.calls.length).toBe(deltaCallsBeforeStall + 1);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-error-retry'));
+    await waitFor(() => expect(screen.queryByTestId('orca-peer-board-error-bar')).toBeNull());
+  });
+
+  it('N4/N5/N8/N10: renders status-first non-otm_ bells in both views, preserves Map undelivered pill near ambient bell, avoids peerLinked hub wording after disconnect, and suppresses restoring label on idle members', async () => {
+    const api = installMockBoardApi();
+    const rep1 = makeMessage({
+      id: 'otm_report_long_identifier_001',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      deliveryStatus: 'recorded',
+      summary: 'Weekly summary',
+      createdAt: 1000,
+      changeSeq: 1,
+    });
+    const corr1 = makeMessage({
+      id: 'otm_corr_long_identifier_001',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'ev-1',
+      summary: 'Backend fix 47/50',
+      createdAt: 1100,
+      changeSeq: 2,
+    });
+    const corr2 = makeMessage({
+      id: 'otm_corr_long_identifier_002',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'ev-2',
+      summary: 'QA fix 18/20',
+      createdAt: 1200,
+      changeSeq: 3,
+    });
+    const cancelledToReporter = makeMessage({
+      id: 'otm_cancel_peer_001',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      deliveryStatus: 'cancelled',
+      summary: '',
+      createdAt: 1300,
+      changeSeq: 4,
+    });
+    const deliveredAfterCut = makeMessage({
+      id: 'otm_delivered_peer_001',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'worker-b',
+      deliveryStatus: 'accepted',
+      summary: 'Delivered before disconnect',
+      createdAt: 1400,
+      changeSeq: 5,
+    });
+
+    api.getBoardSnapshot.mockResolvedValueOnce({
+      ...makeSnapshot({
+        messages: [deliveredAfterCut, cancelledToReporter, corr2, corr1, rep1],
+        liveQueue: {
+          accountScopeId: 'acct-1',
+          hostInstanceId: 'host-1',
+          syncEpoch: 1,
+          teamId: 'team-1',
+          liveQueueSeq: 1,
+          updatedAt: 1500,
+          recipientBusyBySession: {},
+          queuePausedBySession: {},
+          queueRestoredBySession: { 'lead-1': false, 'worker-a': false, 'worker-b': false },
+          queuedByMessageId: {},
+          queuedReviewNoticesByClientId: {},
+        },
+        afterSeq: 5,
+        totalAuthorizedCount: 5,
+      }),
+      links: [
+        {
+          id: 'link-a-b',
+          teamId: 'team-1',
+          memberASessionId: 'worker-a',
+          memberBSessionId: 'worker-b',
+          status: 'disconnected',
+          decisionSource: 'user',
+          linkEpoch: 2,
+          createdAt: 900,
+          updatedAt: 1450,
+        },
+      ],
+    });
+
+    api.listPendingReviews.mockResolvedValueOnce({
+      ok: true,
+      reviews: [
+        {
+          report: rep1,
+          resolvedByReportId: null,
+          pendingCorrections: [corr1, corr2],
+          receiptsByCorrectionId: {
+            [corr1.id]: {
+              lead: { clientId: 'c1-l', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 1500 },
+              reporter: { clientId: 'c1-r', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 1500 },
+            },
+            [corr2.id]: {
+              lead: { clientId: 'c2-l', targetSessionId: 'lead-1', state: 'accepted', errorCode: null, updatedAt: 1500 },
+              reporter: { clientId: 'c2-r', targetSessionId: 'worker-a', state: 'accepted', errorCode: null, updatedAt: 1500 },
+            },
+          },
+        },
+      ],
+    });
+
+    renderBoard();
+    await screen.findByText('Delivered before disconnect');
+
+    expect(screen.getByTestId('orca-peer-board-node-worker-b').textContent).not.toContain('Queue restoring');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-center'));
+    expect(screen.getByTestId('orca-peer-board-hub-caption').textContent).toBe('Peer message');
+    expect(screen.getByTestId('orca-peer-board-hub-caption').textContent).not.toContain('Peers linked');
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-map'));
+    fireEvent.click(screen.getByTestId(`orca-peer-board-row-${rep1.id}`).querySelector('button')!);
+    const mapBells = Array.from(document.querySelectorAll('[data-bell-role]')).map((el) => el.textContent?.trim() ?? '');
+    expect(mapBells).toHaveLength(4);
+    expect(mapBells.every((txt) => !txt.includes('otm_'))).toBe(true);
+    expect(mapBells[0]).toMatch(/^Removed · /);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-center'));
+    const flowBells = Array.from(document.querySelectorAll('[data-bell-role]')).map((el) => el.textContent?.trim() ?? '');
+    expect(flowBells).toHaveLength(4);
+    expect(flowBells.every((txt) => !txt.includes('otm_'))).toBe(true);
+    expect(flowBells[0]).toMatch(/^Removed · /);
+
+    fireEvent.click(screen.getByTestId('orca-peer-board-view-map'));
+    fireEvent.click(screen.getByTestId(`orca-peer-board-row-${cancelledToReporter.id}`).querySelector('button')!);
+    expect(screen.getByTestId('orca-peer-board-map-undelivered-pill').textContent).toContain('Cancelled');
   });
 });

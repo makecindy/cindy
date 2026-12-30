@@ -9,6 +9,7 @@ import type {
 import {
   buildPeerBoardMembers,
   buildPeerBoardTimelineItems,
+  buildReviewBellHints,
   classifyCorrectionBoardStatus,
   computePeerBoardFlowLayout,
   computePeerBoardMapLayout,
@@ -853,5 +854,209 @@ describe('orcaPeerBoardModel', () => {
     const peerOnlyState = { ...st, channelKind: 'peer' as const };
     const peerOnlyItems = buildPeerBoardTimelineItems({ state: peerOnlyState, pendingReviews: reviews, leadSessionId: 'lead-1', filter: 'all' });
     expect(peerOnlyItems.some((it) => it.kind === 'review_notice')).toBe(false);
+  });
+
+  it('N2/N3/N4/N9: stabilizes notice order on receipt updates, retains both resolved notices, excludes normal queued from alerts, disambiguates same-prefix bells without otm_ IDs, and marks superseded corrections', () => {
+    const rep1 = makeMessage({
+      id: 'otm_report_alpha_001',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      createdAt: 1000,
+      summary: 'Weekly payment service summary: region A',
+      deliveryStatus: 'recorded',
+      reviewNotices: {
+        otm_corr_001: {
+          lead: { clientId: 'c1-lead', targetSessionId: 'lead-1', state: 'accepted', errorCode: null, updatedAt: 9000 },
+          reporter: { clientId: 'c1-rep', targetSessionId: 'worker-a', state: 'queued', errorCode: null, updatedAt: 2000 },
+        },
+        otm_corr_002: {
+          lead: { clientId: 'c2-lead', targetSessionId: 'lead-1', state: 'rejected', errorCode: 'DELIVERY_REMOVED', updatedAt: 2500 },
+          reporter: { clientId: 'c2-rep', targetSessionId: 'worker-a', state: 'queued', errorCode: null, updatedAt: 2500 },
+        },
+      },
+    });
+    const corr1 = makeMessage({
+      id: 'otm_corr_001',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'ev-1',
+      createdAt: 1500,
+      summary: 'Payment incident threshold update: revision one 47/50',
+    });
+    const corr1b = makeMessage({
+      id: 'otm_corr_001b',
+      messageKind: 'correction',
+      senderSessionId: 'worker-b',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'otm_corr_001',
+      createdAt: 1800,
+      summary: 'Payment incident threshold update: revision two 46/50',
+    });
+    const corr2Cancelled = makeMessage({
+      id: 'otm_corr_002',
+      messageKind: 'correction',
+      senderSessionId: 'worker-c',
+      recipientSessionId: 'worker-a',
+      correctsMessageId: 'ev-2',
+      createdAt: 1600,
+      deliveryStatus: 'cancelled',
+      summary: 'LEAKED_CANCELLED_CORR_SECRET',
+    });
+    const newerMsg = makeMessage({
+      id: 'm-newer',
+      senderSessionId: 'worker-c',
+      recipientSessionId: 'worker-d',
+      createdAt: 5000,
+      summary: 'Truly newest message',
+    });
+    const rep2 = makeMessage({
+      id: 'otm_report_alpha_002',
+      channelKind: 'lead_report',
+      messageKind: 'report',
+      senderSessionId: 'worker-a',
+      recipientSessionId: 'lead-1',
+      createdAt: 6000,
+      adoptedMessageIds: ['otm_corr_001b'],
+      summary: 'Weekly payment service summary: region B',
+      deliveryStatus: 'recorded',
+    });
+
+    const liveQueue: OrcaBoardLiveQueueOverlay = {
+      accountScopeId: 'acct-1',
+      hostInstanceId: 'host-1',
+      syncEpoch: 1,
+      teamId: 'team-1',
+      liveQueueSeq: 1,
+      updatedAt: 9100,
+      recipientBusyBySession: { 'worker-a': true },
+      queuePausedBySession: {},
+      queueRestoredBySession: { 'lead-1': true, 'worker-a': true },
+      queuedByMessageId: {},
+      queuedReviewNoticesByClientId: {
+        'c1-rep': {
+          clientId: 'c1-rep',
+          reportMessageId: rep1.id,
+          correctionId: corr1.id,
+          targetSessionId: 'worker-a',
+          recipientRole: 'reporter',
+          position: 0,
+          deliveryMode: 'queue',
+          held: false,
+          consuming: false,
+        },
+        'c2-rep': {
+          clientId: 'c2-rep',
+          reportMessageId: rep1.id,
+          correctionId: corr2Cancelled.id,
+          targetSessionId: 'worker-a',
+          recipientRole: 'reporter',
+          position: 1,
+          deliveryMode: 'queue',
+          held: false,
+          consuming: false,
+        },
+      },
+    };
+
+    const preResolveState = makeState({ messages: [newerMsg, corr1b, corr2Cancelled, corr1, rep1], liveQueue });
+    const preResolveReviews: OrcaBoardPendingReviewItem[] = [
+      {
+        report: rep1,
+        resolvedByReportId: null,
+        pendingCorrections: [corr1, corr2Cancelled],
+        receiptsByCorrectionId: rep1.reviewNotices!,
+      },
+    ];
+    const preTimeline = buildPeerBoardTimelineItems({
+      state: preResolveState,
+      pendingReviews: preResolveReviews,
+      leadSessionId: 'lead-1',
+      filter: 'all',
+    });
+    expect(preTimeline[0]?.id).toBe('m-newer');
+    const c1LeadIdx = preTimeline.findIndex((it) => it.id === `notice:${rep1.id}:${corr1.id}:lead`);
+    const c1RepIdx = preTimeline.findIndex((it) => it.id === `notice:${rep1.id}:${corr1.id}:reporter`);
+    expect(c1LeadIdx).toBeGreaterThan(0);
+    expect(c1LeadIdx).toBeLessThan(c1RepIdx);
+
+    const resolvedState = makeState({ messages: [rep2, newerMsg, corr1b, corr2Cancelled, corr1, rep1], liveQueue });
+    const resolvedReviews: OrcaBoardPendingReviewItem[] = [
+      { report: rep1, resolvedByReportId: rep2.id, pendingCorrections: [], receiptsByCorrectionId: {} },
+      { report: rep2, resolvedByReportId: null, pendingCorrections: [], receiptsByCorrectionId: {} },
+    ];
+    const resolvedAll = buildPeerBoardTimelineItems({
+      state: resolvedState,
+      pendingReviews: resolvedReviews,
+      leadSessionId: 'lead-1',
+      filter: 'all',
+    });
+    const c1LeadResolved = resolvedAll.find((it) => it.id === `notice:${rep1.id}:${corr1.id}:lead`);
+    const c1RepResolved = resolvedAll.find((it) => it.id === `notice:${rep1.id}:${corr1.id}:reporter`);
+    expect(c1LeadResolved?.kind).toBe('review_notice');
+    expect(c1RepResolved?.kind).toBe('review_notice');
+    if (c1LeadResolved?.kind === 'review_notice' && c1RepResolved?.kind === 'review_notice') {
+      expect(c1LeadResolved.reportStatus).toBe('resolved');
+      expect(c1LeadResolved.receipt.tone).toBe('accepted');
+      expect(c1RepResolved.reportStatus).toBe('resolved');
+      expect(c1RepResolved.receipt.tone).toBe('queued');
+    }
+    const resolvedAlerts = buildPeerBoardTimelineItems({
+      state: resolvedState,
+      pendingReviews: resolvedReviews,
+      leadSessionId: 'lead-1',
+      filter: 'alerts',
+    });
+    expect(resolvedAlerts.some((it) => it.id === `notice:${rep1.id}:${corr1.id}:reporter`)).toBe(false);
+    expect(resolvedAlerts.some((it) => it.id === `notice:${rep1.id}:${corr1.id}:lead`)).toBe(false);
+    expect(resolvedAlerts.some((it) => it.id === `notice:${rep1.id}:${corr2Cancelled.id}:lead`)).toBe(true);
+
+    const missingReviewDataTimeline = buildPeerBoardTimelineItems({
+      state: preResolveState,
+      pendingReviews: [],
+      leadSessionId: 'lead-1',
+      filter: 'all',
+    });
+    const fallbackNotice = missingReviewDataTimeline.find((it) => it.id === `notice:${rep1.id}:${corr1.id}:lead`);
+    expect(fallbackNotice?.kind === 'review_notice' && fallbackNotice.reportStatus).toBe('pending_review');
+
+    expect(classifyCorrectionBoardStatus({ correctionId: corr1.id, state: resolvedState, pendingReviews: resolvedReviews }).status).toBe('superseded');
+    expect(classifyCorrectionBoardStatus({ correctionId: corr1b.id, state: resolvedState, pendingReviews: resolvedReviews }).status).toBe('adopted');
+
+    const rep1Pairs = resolveReviewPairsForItem({
+      focusedItem: preTimeline.find((it) => it.id === rep1.id)!,
+      state: preResolveState,
+      pendingReviews: preResolveReviews,
+      leadSessionId: 'lead-1',
+    });
+    const hints = buildReviewBellHints({
+      pairs: rep1Pairs,
+      displayNameOf: (sid) => (sid === 'worker-b' ? 'Backend' : sid === 'worker-c' ? 'QA' : sid),
+    });
+    expect(Object.values(hints).every((h) => !h.includes('otm_') && !h.includes('LEAKED_CANCELLED_CORR_SECRET'))).toBe(true);
+    expect(new Set(Object.values(hints)).size).toBe(2);
+
+    const samePrefixReviews: OrcaBoardPendingReviewItem[] = [
+      {
+        report: rep1,
+        resolvedByReportId: null,
+        pendingCorrections: [corr1, corr1b],
+        receiptsByCorrectionId: {},
+      },
+    ];
+    const samePrefixPairs = resolveReviewPairsForItem({
+      focusedItem: preTimeline.find((it) => it.id === rep1.id)!,
+      state: preResolveState,
+      pendingReviews: samePrefixReviews,
+      leadSessionId: 'lead-1',
+    });
+    const samePrefixHints = buildReviewBellHints({
+      pairs: samePrefixPairs,
+      displayNameOf: (sid) => sid,
+    });
+    expect(samePrefixHints[`${rep1.id}::${corr1.id}`]).not.toBe(samePrefixHints[`${rep1.id}::${corr1b.id}`]);
+    expect(Object.values(samePrefixHints).every((h) => !h.includes('otm_'))).toBe(true);
   });
 });

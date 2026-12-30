@@ -227,6 +227,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 224px;
   height: 23px;
   padding: 0 9px;
   border-radius: 9999px;

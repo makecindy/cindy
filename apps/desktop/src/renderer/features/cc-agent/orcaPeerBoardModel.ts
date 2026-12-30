@@ -53,6 +53,7 @@ export type PeerBoardCorrectionStatus =
   | 'pending_review'
   | 'partially_adopted'
   | 'adopted'
+  | 'superseded'
   | 'unreferenced';
 
 export interface PeerBoardReviewPair {
@@ -607,6 +608,23 @@ export function classifyCorrectionBoardStatus(params: {
   if (adoptedReportIds.length > 0) {
     return { status: 'adopted', pendingReports, adoptedReportIds };
   }
+  const supersededByCorrection = Object.values(state.messagesById).some(
+    (msg) =>
+      msg.correctsMessageId === correctionId
+      && !isInvalidatedBoardStatus(msg.deliveryStatus),
+  );
+  const resolvedInPriorReport = pendingReviews.some((r) => {
+    if (!r.resolvedByReportId) return false;
+    const stateReport = state.messagesById[r.report.id];
+    return Boolean(
+      r.report.reviewNotices?.[correctionId]
+      || stateReport?.reviewNotices?.[correctionId]
+      || r.receiptsByCorrectionId[correctionId],
+    );
+  });
+  if (supersededByCorrection || resolvedInPriorReport) {
+    return { status: 'superseded', pendingReports, adoptedReportIds };
+  }
   return { status: 'unreferenced', pendingReports, adoptedReportIds };
 }
 
@@ -827,12 +845,13 @@ export function buildPeerBoardTimelineItems(params: {
       fallbackReceipt: fallbackPair?.reporter ?? null,
       state,
     });
+    const triggerCreatedAt = Math.max(correctionMsg?.createdAt ?? 0, reportMsg.createdAt);
     const baseTime = Math.max(
-      correctionMsg?.createdAt ?? 0,
-      reportMsg.createdAt,
+      triggerCreatedAt,
       leadStatus.updatedAt ?? 0,
       reporterStatus.updatedAt ?? 0,
     );
+    const stableCreatedAt = triggerCreatedAt > 0 ? triggerCreatedAt : baseTime;
     const summaryText =
       correctionMsg && !isInvalidatedBoardStatus(correctionMsg.deliveryStatus)
         ? correctionMsg.summary
@@ -857,7 +876,7 @@ export function buildPeerBoardTimelineItems(params: {
         recipientRole: self.recipientRole,
         otherRecipientSessionId: other.targetSessionId,
         otherRecipientRole: other.recipientRole,
-        createdAt: self.updatedAt ?? baseTime,
+        createdAt: stableCreatedAt,
         updatedAt: self.updatedAt ?? baseTime,
         summaryText,
         receipt: self.receipt,
@@ -879,6 +898,10 @@ export function buildPeerBoardTimelineItems(params: {
   if (state.channelKind !== 'peer') {
     for (const pending of pendingReviews) {
       const reportMsg = state.messagesById[pending.report.id] ?? pending.report;
+      const fallbackNotices = {
+        ...(pending.report.reviewNotices ?? {}),
+        ...(reportMsg.reviewNotices ?? {}),
+      };
       const correctionById = new Map<string, OrcaBoardMessageSummary>();
       for (const corr of pending.pendingCorrections) {
         correctionById.set(corr.id, state.messagesById[corr.id] ?? corr);
@@ -886,16 +909,31 @@ export function buildPeerBoardTimelineItems(params: {
       const corrIds = new Set<string>([
         ...pending.pendingCorrections.map((c) => c.id),
         ...Object.keys(pending.receiptsByCorrectionId),
+        ...Object.keys(fallbackNotices),
       ]);
       for (const corrId of corrIds) {
         const isStillPending = pending.pendingCorrections.some((c) => c.id === corrId);
+        const adoptingReportId = !isStillPending && !pending.resolvedByReportId
+          ? (
+              Object.values(state.messagesById).find(
+                (msg) =>
+                  msg.channelKind === 'lead_report'
+                  && msg.id !== reportMsg.id
+                  && msg.createdAt >= reportMsg.createdAt
+                  && msg.adoptedMessageIds.includes(corrId),
+              )?.id ?? null
+            )
+          : null;
+        const resolvedId = isStillPending
+          ? null
+          : (pending.resolvedByReportId ?? adoptingReportId);
         pushPairNotices(
           reportMsg,
           corrId,
           correctionById.get(corrId) ?? state.messagesById[corrId] ?? null,
           pending.receiptsByCorrectionId[corrId] ?? null,
-          reportMsg.reviewNotices?.[corrId] ?? null,
-          isStillPending ? null : (pending.resolvedByReportId ?? 'resolved'),
+          fallbackNotices[corrId] ?? null,
+          resolvedId,
         );
       }
     }
@@ -920,6 +958,9 @@ export function buildPeerBoardTimelineItems(params: {
   combined.sort((a, b) => {
     if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
     if (a.kind !== b.kind) return a.kind === 'review_notice' ? -1 : 1;
+    if (a.kind === 'review_notice' && b.kind === 'review_notice' && a.recipientRole !== b.recipientRole) {
+      return a.recipientRole === 'lead' ? -1 : 1;
+    }
     return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
   });
 
@@ -934,7 +975,6 @@ export function buildPeerBoardTimelineItems(params: {
           item.reportStatus === 'pending_review'
           || isUndeliveredTone(item.receipt.tone)
           || item.receipt.tone === 'unknown'
-          || item.receipt.tone === 'queued'
         );
       }
       return (
@@ -946,6 +986,142 @@ export function buildPeerBoardTimelineItems(params: {
     });
   }
   return combined;
+}
+
+function safeBellSummary(msg: OrcaBoardMessageSummary | null): string {
+  if (!msg || isInvalidatedBoardStatus(msg.deliveryStatus)) {
+    return '';
+  }
+  return msg.summary.trim().replace(/\s+/g, ' ');
+}
+
+function compressDistinguishableSnippets(
+  entries: ReadonlyArray<{ key: string; text: string }>,
+  maxChars: number,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const nonEmpty = entries
+    .map((entry) => ({ key: entry.key, chars: [...entry.text] }))
+    .filter((entry) => entry.chars.length > 0);
+  if (nonEmpty.length === 0) {
+    return result;
+  }
+
+  let lcpLen = 0;
+  const distinctTexts = new Set(nonEmpty.map((entry) => entry.chars.join('')));
+  if (distinctTexts.size >= 2) {
+    const first = nonEmpty[0]!.chars;
+    const minLen = nonEmpty.reduce((acc, entry) => Math.min(acc, entry.chars.length), first.length);
+    while (lcpLen < minLen && nonEmpty.every((entry) => entry.chars[lcpLen] === first[lcpLen])) {
+      lcpLen += 1;
+    }
+  }
+
+  const trimCommonPrefix = lcpLen >= 6;
+  for (const entry of nonEmpty) {
+    if (trimCommonPrefix) {
+      let start = lcpLen;
+      while (start < entry.chars.length && entry.chars[start] === ' ') {
+        start += 1;
+      }
+      const tail = entry.chars.slice(start);
+      if (tail.length === 0) {
+        const prefixSlice = entry.chars.slice(-Math.max(1, maxChars - 1));
+        result[entry.key] = `…${prefixSlice.join('')}`;
+      } else if (tail.length > maxChars - 1) {
+        result[entry.key] = `…${tail.slice(0, maxChars - 1).join('')}…`;
+      } else {
+        result[entry.key] = `…${tail.join('')}`;
+      }
+    } else if (entry.chars.length > maxChars) {
+      result[entry.key] = `${entry.chars.slice(0, maxChars).join('')}…`;
+    } else {
+      result[entry.key] = entry.chars.join('');
+    }
+  }
+  return result;
+}
+
+export function buildReviewBellHints(params: {
+  pairs: readonly PeerBoardReviewPair[];
+  displayNameOf: (sessionId: string) => string;
+}): Record<string, string> {
+  const { pairs, displayNameOf } = params;
+  if (pairs.length === 0) return {};
+
+  const manyReports = new Set(pairs.map((p) => p.reportMessageId)).size > 1;
+  const manyCorrections = new Set(pairs.map((p) => p.correctionMessageId)).size > 1;
+  const maxPartChars = manyReports && manyCorrections ? 7 : 10;
+
+  const correctionSnippets = manyCorrections
+    ? compressDistinguishableSnippets(
+        pairs.map((pair) => ({
+          key: pair.key,
+          text: safeBellSummary(pair.correctionMessage),
+        })),
+        maxPartChars,
+      )
+    : {};
+
+  const reportSnippets = manyReports
+    ? compressDistinguishableSnippets(
+        pairs.map((pair) => ({
+          key: pair.key,
+          text: safeBellSummary(pair.reportMessage),
+        })),
+        maxPartChars,
+      )
+    : {};
+
+  const rawHints = new Map<string, string>();
+  for (const pair of pairs) {
+    const parts: string[] = [];
+    if (manyCorrections) {
+      const snippet = correctionSnippets[pair.key] ?? '';
+      if (snippet) {
+        parts.push(snippet);
+      } else if (pair.correctionMessage) {
+        parts.push(displayNameOf(pair.correctionMessage.senderSessionId));
+      }
+    }
+    if (manyReports) {
+      const snippet = reportSnippets[pair.key] ?? '';
+      if (snippet) {
+        parts.push(snippet);
+      } else {
+        parts.push(displayNameOf(pair.reportMessage.senderSessionId));
+      }
+    }
+    rawHints.set(pair.key, parts.filter(Boolean).join(' → '));
+  }
+
+  const orderedPairs = [...pairs].sort((a, b) => {
+    const aTime = Math.max(a.correctionMessage?.createdAt ?? 0, a.reportMessage.createdAt);
+    const bTime = Math.max(b.correctionMessage?.createdAt ?? 0, b.reportMessage.createdAt);
+    if (aTime !== bTime) return aTime - bTime;
+    return a.key.localeCompare(b.key);
+  });
+
+  const groupsByHint = new Map<string, PeerBoardReviewPair[]>();
+  for (const pair of orderedPairs) {
+    const base = rawHints.get(pair.key) ?? '';
+    const list = groupsByHint.get(base) ?? [];
+    list.push(pair);
+    groupsByHint.set(base, list);
+  }
+
+  const finalHints: Record<string, string> = {};
+  for (const [base, group] of groupsByHint.entries()) {
+    if (base && group.length === 1) {
+      finalHints[group[0]!.key] = base;
+      continue;
+    }
+    group.forEach((pair, index) => {
+      const ordinal = `#${index + 1}`;
+      finalHints[pair.key] = base ? `${base} ${ordinal}` : ordinal;
+    });
+  }
+  return finalHints;
 }
 
 export function computePeerBoardRecipientQueue(params: {
