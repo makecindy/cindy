@@ -2190,6 +2190,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
       getPersonalDiscordIm: check => telegram?.personalDiscordIm?.(check) ?? null,
     },
+    imOutbound: {
+      officialConnection: () => telegram?.officialFeishuSettings() ?? null,
+      slackBridge: () => null,
+      peerInbox: () => hostPeerInbox?.inbox() ?? null,
+      outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
+    },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await pluginChromium.probe();
