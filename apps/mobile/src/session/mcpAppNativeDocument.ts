@@ -172,6 +172,17 @@ export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
 })();
 </script>`;
 
+export const MCP_APP_MOBILE_INTERACTION_SCRIPT = `<script data-cindy-mobile-interaction>
+(()=>{
+ const report=event=>{
+  if(event.isTrusted&&!event.repeat)parent.postMessage({type:'cindy:resource-interaction'},'*');
+ };
+ addEventListener('pointerup',report,true);
+ addEventListener('touchend',report,true);
+ addEventListener('keydown',report,true);
+})();
+</script>`;
+
 export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><script>
 (async()=>{
   localStorage.clear();
@@ -293,7 +304,7 @@ export async function prepareMcpAppNativeDocument(
     const html = (await import("@cindy/maker-shared/mcp-app-sdk")).withHostAppSdk(
       viewPackage?.html ?? document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
       addon ? { coreUrl: new URL(CINDY_VIEW_STATE_SDK_PATH, resourceUrl).href, reactUrl: new URL(CINDY_VIEW_STATE_REACT_SDK_PATH, resourceUrl).href } : undefined,
-      MCP_APP_FOCUS_SCRIPT + (isPageSession
+      MCP_APP_FOCUS_SCRIPT + MCP_APP_MOBILE_INTERACTION_SCRIPT + (isPageSession
         ? (document.readyWhen === 'document-load' ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : "")
         : Platform.OS === "ios" ? IOS_INLINE_SCROLL : ""),
     );

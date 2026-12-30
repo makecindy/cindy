@@ -364,6 +364,9 @@ window.addEventListener('message',event=>{
   if(message?.type==='cindy:resource-presented'){
    post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
   }
+  if(message?.type==='cindy:resource-interaction'){
+   post({jsonrpc:'2.0',method:'ui/notifications/sandbox-interaction'});return;
+  }
   if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
   post(message);return;
  }

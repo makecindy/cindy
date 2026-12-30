@@ -27,6 +27,15 @@ let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId;
+let explicitInteraction=false,messageGrantQuota=0,messageGrantUntil=0;
+const clearMessageGrant=(resetExplicit=false)=>{if(resetExplicit)explicitInteraction=false;messageGrantQuota=0;messageGrantUntil=0;};
+const noteActivation=(explicit=false)=>{
+ const active=Boolean(!windowPaused&&navigator.userActivation?.isActive);
+ if(!active)return false;
+ if(explicit){explicitInteraction=true;messageGrantQuota=1;messageGrantUntil=performance.now()+10000;return true;}
+ if(!explicitInteraction&&messageGrantQuota<=0){messageGrantQuota=1;messageGrantUntil=performance.now()+10000;}
+ return true;
+};
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -92,6 +101,7 @@ window.addEventListener('message',event=>{
   }
   if(!closingRetained&&message?.type==='${mcpAppSandboxCommand.windowPaused}' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
+   if(windowPaused)clearMessageGrant();
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
@@ -120,7 +130,7 @@ window.addEventListener('message',event=>{
   return;
  }
  if(message?.type==='cindy:resource-interaction'){
-  if(!windowPaused&&navigator.userActivation.isActive)
+  if(noteActivation(true))
    localNotice('${mcpAppSandboxNotice.interaction}');
   return;
  }
@@ -144,11 +154,22 @@ window.addEventListener('message',event=>{
   }
   return;
  }
+ noteActivation(false);
+ if(message.method==='ui/initialize'){
+  clearMessageGrant(true);
+ }
  if(message.method==='ui/initialize'&&initialized){
   generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
+ }
+ if(message.method==='ui/message'){
+  if(messageGrantQuota<=0||performance.now()>messageGrantUntil){
+   if('id' in message)frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin);
+   return;
+  }
+  messageGrantQuota=0;
  }
  if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
  if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}

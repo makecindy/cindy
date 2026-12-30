@@ -56,6 +56,8 @@ export class McpAppView {
   private readonly owner = getMobileAuthOwner();
   private files?: McpAppRemoteFiles;
   private delivery = Promise.resolve();
+  private messageGrantQuota = 0;
+  private messageGrantUntil = 0;
 
   constructor(
     private readonly invoke: Invoke, private readonly deviceId: string, sessionId: string, clientId: string,
@@ -323,6 +325,15 @@ export class McpAppView {
       this.changed();
     } catch (error) { if (!this.closing) this.fail(error); }
   }
+  noteUserInteraction(now = Date.now()): void {
+    if (this.disposed || this.closing) return;
+    this.messageGrantQuota = 1;
+    this.messageGrantUntil = now + 10_000;
+  }
+  private clearMessageGrant(): void {
+    this.messageGrantQuota = 0;
+    this.messageGrantUntil = 0;
+  }
   receive(data: string): void {
     if (this.disposed) return;
     try {
@@ -330,6 +341,10 @@ export class McpAppView {
       if (envelope.key !== this.bridgeKey) return;
       if (envelope.message.method === 'ui/notifications/sandbox-webview-update-required') {
         this.fail(new Error('MCP_APP_WEBVIEW_UPDATE_REQUIRED'));
+        return;
+      }
+      if (envelope.message.method === 'ui/notifications/sandbox-interaction') {
+        this.noteUserInteraction();
         return;
       }
       if (envelope.message.method === 'ui/notifications/cindy-mobile-focus') {
@@ -341,6 +356,20 @@ export class McpAppView {
           && rect.top >= 0 && rect.bottom > rect.top && rect.bottom <= this.state.height + 1)
           this.update({ focus: { top: rect.top, bottom: rect.bottom } });
         return;
+      }
+      if (envelope.message.method === 'ui/initialize') this.clearMessageGrant();
+      if (envelope.message.method === 'ui/message') {
+        if (this.closing || this.messageGrantQuota <= 0 || Date.now() > this.messageGrantUntil) {
+          if (envelope.message.id !== undefined) {
+            this.deliver({
+              jsonrpc: '2.0',
+              id: envelope.message.id,
+              error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+            });
+          }
+          return;
+        }
+        this.messageGrantQuota = 0;
       }
       if (envelope.message.method === 'ui/notifications/sandbox-proxy-ready')
         this.controller.sandboxReady(this.nativeDocument?.resourceUrl);
@@ -369,6 +398,7 @@ export class McpAppView {
   }
   private async closeView(): Promise<void> {
     this.closing = true;
+    this.clearMessageGrant();
     this.packageAbort.abort();
     this.packageLink?.dispose();
     clearTimeout(this.fallbackTimer);

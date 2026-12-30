@@ -1098,6 +1098,56 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
   }
 });
 
+it('requires fresh user interaction on mobile for each ui/message and clears the grant on reload or timeout', async () => {
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card-msg" title="App" />));
+  const evalInjected = (script: string) => {
+    const dispatchEvent = vi.fn();
+    new Script(script).runInNewContext({
+      window: { dispatchEvent },
+      MessageEvent: class { data: unknown; constructor(_type: string, init: any) { this.data = init.data; } },
+    });
+    return dispatchEvent.mock.calls.map(([event]) => event.data);
+  };
+  const forwarded = () => state.invoke.mock.calls
+    .map(([, , [, input]]) => input)
+    .filter((input) => input.op === 'message')
+    .map((input) => input.message);
+
+  await act(async () => pageMessage('ui/notifications/sandbox-proxy-ready'));
+  state.inject.mockClear();
+
+  await act(async () => pageMessage('ui/message', { role: 'user', content: [{ type: 'text', text: 'auto' }] }, 1));
+  expect(forwarded()).toEqual([]);
+  expect(evalInjected(state.inject.mock.calls.at(-1)![0])).toContainEqual({
+    jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  });
+
+  await act(async () => pageMessage('ui/notifications/sandbox-interaction'));
+  await act(async () => pageMessage('ui/update-model-context', { content: [] }, 2));
+  await act(async () => pageMessage('ui/message', { role: 'user', content: [{ type: 'text', text: 'clicked' }] }, 3));
+  await act(async () => pageMessage('ui/message', { role: 'user', content: [{ type: 'text', text: 'second' }] }, 4));
+  expect(forwarded().map((m) => m.id)).toEqual([2, 3]);
+  expect(evalInjected(state.inject.mock.calls.at(-1)![0])).toContainEqual({
+    jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  });
+
+  await act(async () => pageMessage('ui/notifications/sandbox-interaction'));
+  await act(() => vi.advanceTimersByTimeAsync(10_001));
+  await act(async () => pageMessage('ui/message', { role: 'user', content: [{ type: 'text', text: 'expired' }] }, 5));
+  expect(forwarded().map((m) => m.id)).toEqual([2, 3]);
+  expect(evalInjected(state.inject.mock.calls.at(-1)![0])).toContainEqual({
+    jsonrpc: '2.0', id: 5, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  });
+
+  await act(async () => pageMessage('ui/notifications/sandbox-interaction'));
+  await act(async () => pageMessage('ui/initialize', {}, 6));
+  await act(async () => pageMessage('ui/message', { role: 'user', content: [{ type: 'text', text: 'after-init' }] }, 7));
+  expect(forwarded().map((m) => m.id)).toEqual([2, 3, 6]);
+  expect(evalInjected(state.inject.mock.calls.at(-1)![0])).toContainEqual({
+    jsonrpc: '2.0', id: 7, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  });
+});
+
 it.each(['success', 'background', 'permanent', 'unresponsive'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'

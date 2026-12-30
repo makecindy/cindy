@@ -97,7 +97,7 @@ it("serves complete App HTML and its exact CSP on a different origin from the tr
   expect(resource[1]).toBe('initialize.html');
   expect(resource[4]).toEqual([["initialize.html", "2", "text/html"], ["resource.html", "0", "text/html"]]);
   expect(
-    state.files.get("file:///cache/mcp-apps/" + "01".repeat(24) + "/0")?.replace(/<script data-cindy-runtime>[\s\S]*?<\/script>/, "").replace(/<script data-cindy-mobile-focus>[\s\S]*?<\/script>/, "").replace(/<script type="importmap">[\s\S]*?<\/script>/, ""),
+    state.files.get("file:///cache/mcp-apps/" + "01".repeat(24) + "/0")?.replace(/<script data-cindy-runtime>[\s\S]*?<\/script>/, "").replace(/<script data-cindy-mobile-focus>[\s\S]*?<\/script>/, "").replace(/<script data-cindy-mobile-interaction>[\s\S]*?<\/script>/, "").replace(/<script type="importmap">[\s\S]*?<\/script>/, ""),
   ).toBe(document.html);
   expect(state.files.get("file:///cache/mcp-apps/" + "01".repeat(24) + "/0")).toContain(new URL('/__cindy/sdk/ext-apps/app.js', view.resourceUrl).href);
   expect(state.files.has("file:///cache/mcp-apps/" + "01".repeat(24) + "/3")).toBe(false);
@@ -259,7 +259,7 @@ it('routes both optional Cindy state modules through the existing native asset l
 it('ignores malformed optional SDK metadata on the phone', async () => {
   const view = await prepareMcpAppNativeDocument({ ...document, sdk: { source: 7 } } as never, 'native-key');
   expect(state.start.mock.calls[0][4]).toEqual([['initialize.html', '2', 'text/html'], ['resource.html', '0', 'text/html']]);
-  expect(state.files.get('file:///cache/mcp-apps/' + '01'.repeat(24) + '/0')?.replace(/<script data-cindy-runtime>[\s\S]*?<\/script>/, '').replace(/<script data-cindy-mobile-focus>[\s\S]*?<\/script>/, "").replace(/<script type="importmap">[\s\S]*?<\/script>/, '')).toBe(document.html);
+  expect(state.files.get('file:///cache/mcp-apps/' + '01'.repeat(24) + '/0')?.replace(/<script data-cindy-runtime>[\s\S]*?<\/script>/, '').replace(/<script data-cindy-mobile-focus>[\s\S]*?<\/script>/, "").replace(/<script data-cindy-mobile-interaction>[\s\S]*?<\/script>/, "").replace(/<script type="importmap">[\s\S]*?<\/script>/, '')).toBe(document.html);
   await view.close();
 });
 
