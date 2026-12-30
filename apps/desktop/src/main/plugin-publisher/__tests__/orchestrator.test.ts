@@ -128,7 +128,7 @@ describe('PluginPublisherOrchestrator', () => {
       fs.open(candidate, flags),
     );
     const orch = createPluginPublisherOrchestrator({
-      api: { prepare: vi.fn(), commit: vi.fn(), status: vi.fn() } as unknown as PluginPublisherApi,
+      api: { prepare: async () => prepared, commit: async () => ({ uploadId: 'upload-1', status: 'expired' }), status: vi.fn() } as unknown as PluginPublisherApi,
       inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
       confirm: () => {
         const confirmation = deferredBoolean();
@@ -137,6 +137,7 @@ describe('PluginPublisherOrchestrator', () => {
       },
       identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
       openFile: openFile as typeof fs.open,
+      putFile: async () => ({ bytesSent: 24 }),
       onProgress: (progress) => snapshots.push({ ...progress }),
     });
 
@@ -153,7 +154,17 @@ describe('PluginPublisherOrchestrator', () => {
     expect(openFile).toHaveBeenCalledTimes(2);
     expect(confirmations).toHaveLength(2);
 
+    const direct = orch.start(filePath, { sourceBinding: {
+      manifestId: 'demo', packageSha256: await fileSha256(filePath), preparedAudience: {
+        explicit: true, expectedVisibilityRevision: 'new',
+        context: { kind: 'editable', current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [], isNew: true },
+      },
+    } });
+    const terminal = await waitFor(snapshots, p => p.transferId === direct.transferId && ['failed', 'expired'].includes(p.stage));
     orch.abortAll();
+    expect(terminal).toMatchObject({ stage: 'failed', errorCode: 'SERVER_BUSY' });
+    expect(openFile).toHaveBeenCalledTimes(2);
+    expect(confirmations).toHaveLength(2);
   });
 
   it('keeps the pending-confirmation quota isolated by active-session owner', async () => {
@@ -319,6 +330,54 @@ describe('PluginPublisherOrchestrator', () => {
     const done = await waitFor(snapshots, (progress) => progress.stage === 'succeeded');
     expect(done.uploadId).toBe('upload-1');
     expect(statusCalls).toBeGreaterThanOrEqual(3);
+  });
+
+  it('requires a real choice for a prefilled publication, honors edits and protects explicit unchanged lists', async () => {
+    const initial = { type: 'matchAny' as const, emails: Array.from({ length: 5000 }, (_, i) => 'u' + i + '@example.test').sort() };
+    const edited = { type: 'matchAny' as const, emails: ['new@example.test'] };
+    for (const choice of ['cancel', 'missing', 'edited', 'same', 'current', 'first'] as const) {
+      const first = choice === 'first';
+      const current = first ? { type: 'all' as const } : initial;
+      const context = { kind: 'editable' as const, initial: current, current, isNew: first, members: [], unresolved: [] };
+      const preparedAudience = { context, expectedVisibilityRevision: first ? 'new' : 'a'.repeat(64), explicit: choice !== 'current' };
+      const filePath = await packagePath();
+      const snapshots: PluginPublisherProgress[] = [];
+      const prepare = vi.fn(async () => prepared);
+      const selected = choice === 'edited' ? edited : current;
+      const confirm = vi.fn(async () => choice === 'cancel'
+        ? { confirmed: false, cancelled: true }
+        : { confirmed: true, visibilityAudience: choice === 'missing' ? undefined : selected });
+      const audienceContext = vi.fn();
+      const orch = createPluginPublisherOrchestrator({
+        api: {
+          prepare,
+          commit: async () => ({ uploadId: 'upload-1', status: 'validating' }),
+          status: async () => ({
+            uploadId: 'upload-1', status: 'succeeded', pluginId: 'c' + 'a'.repeat(24), releaseId: 'rel-1',
+            ghostId: 'demo', version: '1.0.0', reviewStatus: 'pending', failure: null,
+          }),
+        } as unknown as PluginPublisherApi,
+        sleep: async () => {},
+        inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+        identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+        audienceContext, confirm,
+        putFile: async () => ({ bytesSent: 24 }),
+        onProgress: progress => snapshots.push({ ...progress }),
+      });
+      orch.start(filePath, { sourceBinding: { manifestId: 'demo', packageSha256: await fileSha256(filePath), preparedAudience } });
+      const done = await waitFor(snapshots, p => ['succeeded', 'cancelled', 'failed'].includes(p.stage));
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), context);
+      expect(snapshots.map(item => item.stage)).toContain('confirming');
+      expect(audienceContext).not.toHaveBeenCalled();
+      if (choice === 'cancel' || choice === 'missing') {
+        expect(prepare).not.toHaveBeenCalled();
+        expect(done.stage).toBe(choice === 'cancel' ? 'cancelled' : 'failed');
+        continue;
+      }
+      expect(done).toMatchObject({ stage: 'succeeded', ghostId: 'demo', reviewStatus: 'pending' });
+      expect(prepare).toHaveBeenCalledWith({ sizeBytes: 24, sha256: expect.any(String),
+        ...(choice === 'current' ? {} : { visibilityAudience: selected, expectedVisibilityRevision: preparedAudience.expectedVisibilityRevision }) });
+    }
   });
 
   it('sends the chosen audience only when it changes and never retries a rejected one without it', async () => {

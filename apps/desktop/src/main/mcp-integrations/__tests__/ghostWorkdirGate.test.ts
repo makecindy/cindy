@@ -292,11 +292,21 @@ vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionFsSnapshot: sessionSnapshotMock,
 }));
+const audienceApi = vi.hoisted(() => ({
+  publishContext: vi.fn<() => Promise<unknown>>(async () => ({ exists: false })),
+  visibilitySummary: vi.fn(),
+  updateVisibility: vi.fn(),
+}));
+vi.mock('../../plugin-author/host.js', () => ({
+  pluginAuthorOrganizationScope: () => ({ id: 'acme', lease: 'acme-member-1' }),
+  createPluginAuthorApi: () => audienceApi,
+}));
 vi.mock('../../plugin-publisher/host.js', () => ({
   currentPublisherIdentity: currentPublisherIdentityMock,
   currentPublishTargets: currentPublishTargetsMock,
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
+  confirmVisibilityChange: vi.fn(async (_id, audience) => ({ confirmed: true, visibilityAudience: audience.initial })),
 }));
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ mimeForExt: (ext: string) => (['.csv', ''].includes(ext) ? null : 'image/png') }));
 vi.mock('../../cindy-media/ledger.js', () => ({
@@ -945,6 +955,101 @@ describe('Forge session workdir gate', () => {
       intent: 'publish',
     });
     expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
+  });
+
+  it('uses the task file authorization for a CSV sent outside the workspace and opens no file picker', async () => {
+    const attachment = path.join(tmpUserData, 'audience-attachment.csv');
+    fs.writeFileSync(attachment, 'email\nchat@example.test');
+    const workdir = fs.realpathSync.native(outsideDir);
+    sessionSnapshotMock.mockResolvedValue({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null, reviewAction,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+      const result = await makeDeps().forgeAudience!({ action: 'preview', ghost_id: 'demo', mode: 'replace', email_file: attachment });
+      expect(result).toMatchObject({ ok: true, after: { emails: 1 } });
+      expect(JSON.stringify(result)).not.toContain('chat@example.test');
+    });
+    expect(reviewAction).toHaveBeenCalledOnce();
+    expect(audienceApi.updateVisibility).not.toHaveBeenCalled();
+  });
+
+  it('discovers, previews, applies and checks a bulk audience through the MCP client without publishing', async () => {
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const rows = Array.from({ length: 5000 }, (_, i) => 'person' + i + '@example.test');
+    fs.writeFileSync(path.join(workdir, '名单.csv'), ['邮箱', ...rows].join('\n'));
+    let saved = { type: 'matchAny', emails: [rows[0]], departmentIds: ['d1'] };
+    const read = async () => ({ exists: true, canEdit: true, pluginId: 'p1', status: 'active', visibilityAudience: saved,
+      visibilityAudienceMembers: [], visibilityAuthority: 'admin', visibilityRevision: 'b'.repeat(64) });
+    audienceApi.publishContext.mockImplementationOnce(read);
+    audienceApi.visibilitySummary.mockImplementationOnce(async () => ({
+      exists: true, current: { type: saved.type, emails: saved.emails.length, departments: saved.departmentIds.length, members: 0, roles: 0 },
+    }));
+    audienceApi.updateVisibility.mockImplementationOnce(async (_id, _authority, body) => {
+      saved = body.visibilityAudience;
+      return saved;
+    });
+    sessionSnapshotMock.mockResolvedValue({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'audience-management', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const name = 'ghost_forge_audience';
+      expect((await client.listTools()).tools.map(t => t.name)).toContain(name);
+      const call = async (action: string, fields = {}) => {
+        const result = await client.callTool({ name, arguments: { action, ghost_id: 'demo', ...fields } });
+        const receipt = (result.content as Array<{ text: string }>)[0].text;
+        expect(receipt).not.toContain('@example.test');
+        return JSON.parse(receipt);
+      };
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        const preview = await call('preview', { mode: 'append', email_file: '名单.csv' });
+        expect(preview).toMatchObject({ ok: true, added: 4999, duplicates: 1, after: { emails: 5000, departments: 1 } });
+        expect(await call('apply', { preview_token: preview.previewToken })).toMatchObject({ verified: true, changed: true });
+        expect(await call('inspect')).toMatchObject({ current: { emails: 5000, departments: 1 } });
+      });
+      expect(audienceApi.updateVisibility).toHaveBeenCalledWith('p1', 'admin',
+        expect.objectContaining({ expectedVisibilityRevision: 'b'.repeat(64) }), expect.anything());
+      expect(startPluginPublishMock).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('rejects account actions from guests and stale or read-only sessions', async () => {
+    const request = { ghost_id: 'demo', action: 'preview' as const, mode: 'all' as const };
+    const allowed = { permissionMode: 'auto', isCurrent: () => true, contributionAccountAllowed: async () => true };
+    for (const state of [null, { ...allowed, isCurrent: () => false }, { ...allowed, permissionMode: 'plan' },
+      { ...allowed, remoteHostId: 'other' }, { ...allowed, contributionAccountAllowed: async () => false }]) {
+      liveGrantStateMock.mockReturnValue(state);
+      expect(await makeDeps().forgeAudience!(request)).toMatchObject({ ok: false });
+    }
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
+  });
+
+  it('opens the publish confirmation with the exact preview from the same task', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    const deps = makeDeps();
+    const preview = await deps.forgeAudience!({
+      ghost_id: 'demo', action: 'preview', mode: 'replace', emails: ['a@example.test'],
+    });
+    expect(preview).toMatchObject({ ok: true, after: { emails: 1 } });
+    if (!preview.ok) throw new Error('preview failed');
+    const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceToken: preview.previewToken });
+    expect(result).toMatchObject({ ok: true, transferId: 'transfer-1' });
+    expect(startPluginPublishMock).toHaveBeenCalledWith(expect.anything(), null, expect.objectContaining({
+      preparedAudience: expect.objectContaining({ expectedVisibilityRevision: 'new', context: expect.objectContaining({ initial: { type: 'matchAny', emails: ['a@example.test'] } }) }),
+      assertCurrent: expect.any(Function),
+    }), undefined, expect.anything());
+    expect(JSON.stringify(result)).toContain('确认');
   });
 
   it('binds the consumed publish ticket and confirmation to the originating task instance', async () => {

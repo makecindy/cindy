@@ -2246,6 +2246,29 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
 });
 
 
+it('pages 5,000 emails and confirms the complete publish scope after removal', async () => {
+  const emails = Array.from({ length: 5000 }, (_, index) => 'member' + index + '@example.test');
+  publishDirectory.mockResolvedValue({ departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const buttons = () => Array.from(host.querySelectorAll('button'));
+  const remove = () => buttons().filter(button => button.textContent === 'interaction.pluginPublish.remove');
+  expect(remove()).toHaveLength(50);
+  await act(async () => buttons().find(button => button.textContent === 'interaction.pluginPublish.nextPage')!.click());
+  await act(async () => remove()[0]!.click());
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true,
+    visibilityAudience: { type: 'matchAny', emails: emails.filter((_, index) => index !== 50) },
+  });
+});
+
 it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
   publishDirectory.mockResolvedValue({ departments: [
     { id: 'art', name: 'Art', parentId: null }, { id: 'design', name: 'Design', parentId: 'art' },
