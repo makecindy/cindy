@@ -222,10 +222,13 @@ export function createOfficialPrefsSync(ports: OfficialPrefsSyncPorts) {
           check();
         }
         const before = listWorkspacePrefs(channel);
-        applyIncomingServerWorkspacePrefs(channel, server);
+        const view = ports.manager().snapshot();
+        const here = (row: HookWorkspacePrefs) => prefsTeamIsCurrent(view, channel, row.teamId ?? null);
+        const current = [...server.filter(here), ...before.filter(row => !here(row))];
+        applyIncomingServerWorkspacePrefs(channel, current);
         const after = listWorkspacePrefs(channel);
         markWorkspacePrefsMigrated(channel);
-        return runSettle(channel, check, { before, after, server });
+        return runSettle(channel, check, { before, after, server: current });
       });
     },
     async syncShared(assertRequest?: () => void) {

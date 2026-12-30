@@ -78,6 +78,25 @@ test('a project model changed from one Slack team becomes the shared choice and 
   assert.equal(h.warnings(), 0);
 });
 
+test('a preference pushed for a team that moved to another device changes nothing here, while a connected team in the same push still counts', async t => {
+  const row = (channel: string, teamId: string | null) => makePref(channel, 'alpha', 'old-model', { teamId, dirty: false });
+  const h = await openSync(t, [row('shared', null), row('slack', 'T1'), row('slack', 'T2'), row('slack', 'T3'), row('x', null)]);
+  const pushed = (teamId: string, model: string): HookWorkspacePrefs =>
+    ({ workspace: 'alpha', model, effort: null, agentKind: null, permissionMode: null, teamId });
+  const before = h.saved();
+  h.sync.received('slack', [pushed('T1', 'old-model'), pushed('T2', 'old-model'), pushed('T3', 'elsewhere')]);
+  await Promise.all(h.sync.pending());
+  assert.deepEqual(h.saved(), before);
+  assert.deepEqual(h.sent, []);
+
+  h.remote.slack = [pushed('T1', 'from-slack'), pushed('T2', 'old-model'), pushed('T3', 'elsewhere')];
+  h.sync.received('slack', h.remote.slack);
+  await until(() => h.sent.length >= 2);
+  assert.deepEqual(h.delivered(), ['slack:T2:from-slack', 'x:-:from-slack']);
+  assert.deepEqual(h.saved(), ['shared:-:from-slack', 'slack:T1:from-slack', 'slack:T2:from-slack', 'slack:T3:old-model', 'x:-:from-slack']);
+  assert.equal(h.warnings(), 0);
+});
+
 test('a Slack connection that is still reconnecting is left alone while X is updated, and catches up once it is back', async t => {
   const h = await openSync(t, []);
   h.live.slack = false;
