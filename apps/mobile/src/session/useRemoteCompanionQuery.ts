@@ -575,8 +575,14 @@ export function useRemoteCompanionQuery<T>(
           sessionId?: string;
           patch?: { clearedAt?: unknown } | null;
         };
-        if (options.clearedWith !== undefined && changedChannel === 'local-db:sessions:patched'
-          && row.sessionId === options.clearedWith && row.patch?.clearedAt !== undefined) {
+        if (options.clearedWith !== undefined && changedChannel === 'local-db:sessions:patched') {
+          const cleared = row.sessionId === options.clearedWith && row.patch?.clearedAt !== undefined;
+          if (!cleared) {
+            const pushed = pushedTaskPatch(changedChannel, payload);
+            if (channel !== 'local-db:bots:get' || !pushed?.patch.pinnedAt) return;
+            const profile = readSwrQuery<{ sessions?: { id: string }[] }>(swrKey);
+            if (profile.hit && profile.value?.sessions?.some(session => session.id === pushed.taskId)) return;
+          }
           generation += 1;
           reload();
           return;

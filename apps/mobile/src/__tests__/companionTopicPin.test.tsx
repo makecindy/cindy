@@ -533,10 +533,36 @@ describe('many topics and partial failures', () => {
   });
 });
 
-describe('the main chat cleared on the owning computer', () => {
+describe('main chat topic roster changes on the owning computer', () => {
   const profileReads = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get').length;
   const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+
+  it('discovers an empty topic pinned remotely without opening the list or changing the chat summary', async () => {
+    await show();
+    const before = profileReads();
+    topic('new', 0, 0, day(3));
+    profile[0]!.lastMessagePreview = null;
+    await push('new', { pinnedAt: day(3) }, 'other-mac');
+    await push('new', { title: 'Topic new' });
+    await push('other', { pinnedAt: null });
+    await wait();
+    expect(profileReads()).toBe(before);
+    expect(pills()).toEqual([]);
+    await push('new', { pinnedAt: day(3) });
+    await push('new', { pinnedAt: day(3) });
+    await wait();
+    expect(profileReads()).toBe(before + 1);
+    expect(taskReads()).toEqual([['new']]);
+    expect(pills()).toEqual(['new']);
+    await push('new', { pinnedAt: day(4) });
+    await wait();
+    expect(profileReads()).toBe(before + 1);
+    await press('companion.pinnedTopic.new');
+    expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
+      sessionId: 'new', resourceThreadRootClientId: 'root-new',
+    }) }));
+  });
 
   it('lets go of its topics, brings them back once restored and ignores other chats and computers', async () => {
     topic('a', 1, 0, day(1));
