@@ -396,7 +396,7 @@ it("accepts a cold-host answer after readiness, Windows probe, sources and offer
   expect(vi.getTimerCount()).toBe(0);
 });
 
-function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "host" | "answer-timeout", delaySecondConfig = false) {
+function routedViewer(preference: "auto" | "preferDirect" | "direct", firstFailure?: "host" | "answer-timeout", delaySecondConfig = false) {
   const route = new MobileVideoRoute();
   const offers: string[] = [];
   const caps = {
@@ -433,7 +433,7 @@ function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "hos
       lease: { lease: "lease", controlling: true, display: { id: "screen", name: "Screen", width: 800, height: 600 } },
       caps,
       settings: { fps: 30, quality: "auto", audio: false },
-      route: route.route(preference, () => false, caps),
+      route: route.route(preference, () => preference === "auto", caps),
     }),
     preferUdpRelay: () => route.preferUdpRelay,
     loadIce: async () => ({
@@ -529,6 +529,80 @@ it("does not mark a working automatic direct route as failed on a missing first 
   expect(choose()).toBe("direct");
   expect(route.attemptEnded("first-frame-timeout")).toBe(false);
   expect(choose()).toBe("direct");
+});
+
+it.each(["auto", "preferDirect"] as const)("moves %s to the relay after two direct connections in a row show no picture", async (preference) => {
+  const h = routedViewer(preference);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  for (const delay of net.retryMs.slice(0, 2)) {
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.offers).toEqual(["direct", "direct", "relay-east"]);
+  expect(h.peers[2].configuration.iceTransportPolicy).toBe("relay");
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs);
+  expect(h.peers[2].close).not.toHaveBeenCalled();
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps a direct-only choice direct when no picture arrives", async () => {
+  const h = routedViewer("direct");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  for (const delay of net.retryMs) {
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.offers).toEqual(["direct", "direct", "direct", "direct"]);
+  h.api.stop();
+});
+
+it.each([
+  ["reconnecting", (route: MobileVideoRoute): void => { route.rebuild(); }],
+  ["another failure", (route: MobileVideoRoute): void => { route.attemptEnded("capture-pending"); }],
+  ["a manual retry", (route: MobileVideoRoute): void => { route.restart(); }],
+] as const)("starts counting missing pictures again after %s", (_name, interrupt) => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  const missing = () => route.attemptEnded("first-frame-timeout");
+  choose();
+  expect(missing()).toBe(false);
+  choose();
+  interrupt(route);
+  choose();
+  expect(missing()).toBe(false);
+  expect(choose()).toBe("direct");
+  expect(missing()).toBe(true);
+  expect(choose()).toBe("relay");
+});
+
+it("stays on the relay across reconnects until the user retries", () => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  for (let i = 0; i < 2; i++) {
+    choose();
+    route.attemptEnded("first-frame-timeout");
+  }
+  expect(choose()).toBe("relay");
+  route.attemptEnded("connect-timeout");
+  expect(choose()).toBe("relay");
+  route.rebuild();
+  expect(choose()).toBe("relay");
+  route.restart();
+  expect(choose()).toBe("direct");
+});
+
+it("leaves the automatic route alone when no direct route was chosen", () => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => false, { iceTransportPolicy: true });
+  for (let i = 0; i < 3; i++) {
+    expect(choose()).toBe("auto");
+    expect(route.attemptEnded("first-frame-timeout")).toBe(false);
+  }
 });
 
 it("bounds Android retries when every peer connects but no video is displayed", async () => {

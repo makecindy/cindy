@@ -79,6 +79,11 @@
 
 `RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 限时内没有完成应答处理（电脑没有应答，或手机收到后没能及时处理完）、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪（只有网页查看器会报；iOS 原生查看器把它作为 `host` 返回，不记录）。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。
 
+`first-frame-timeout` 另带两个固定值，取自手机每秒一次的连接统计，其他原因不带：
+
+- `channel` 是超时前实际走的路：`direct` 直连、`relay` 中转、`unknown` 没来得及确认。
+- `phase` 是超时前画面数据到过的最远一步：`not-growing` 连续两次统计之间没有新的画面数据，`receiving` 有新数据但没看到解码，`decoding` 已解出画面但没有显示，`unknown` 没有可比较的两次统计。`not-growing` 不能区分电脑没发、路上全丢，也可能是数据在第一次统计前就已收完。
+
 #### 订阅确认在等什么
 
 `MOBILE_RECOVERY_SLOW` 的 `action=subscribe` 时，`phase` 是达到 10 秒那一刻，页面仍未确认的订阅走到了哪一步。它只取下表的固定值，不记主题、任务或设备。那一刻若已全部确认，两个字段都不带。

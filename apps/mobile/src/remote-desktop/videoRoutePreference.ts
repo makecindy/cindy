@@ -7,12 +7,14 @@ import {
 export type MobileVideoPreference = RemoteDesktopConnectionRoute | "preferDirect";
 
 export const DIRECT_VIDEO_CONNECT_MS = 4_000;
+const MAX_DIRECT_WITHOUT_PICTURE = 2;
 
 export class MobileVideoRoute {
   private readonly automatic = new RemoteDesktopAutoVideoRoute();
   private recovery: "none" | "udp" | "all" = "none";
   private chosen: RemoteDesktopConnectionRoute | null = null;
   private directAttempted = false;
+  private directWithoutPicture = 0;
   private preference: MobileVideoPreference = "auto";
 
   get current() {
@@ -21,6 +23,10 @@ export class MobileVideoRoute {
 
   get preferUdpRelay() {
     return this.chosen === "relay" && this.recovery === "udp";
+  }
+
+  private get directShowsNothing() {
+    return this.directWithoutPicture >= MAX_DIRECT_WITHOUT_PICTURE;
   }
 
   receiverMessage(message: object) {
@@ -50,6 +56,8 @@ export class MobileVideoRoute {
       this.chosen = !caps.iceTransportPolicy
         ? "auto"
         : this.recovery === "none" ? "direct" : "relay";
+    } else if (preference === "auto" && this.directShowsNothing && caps.iceTransportPolicy) {
+      this.chosen = "relay";
     } else {
       this.chosen = this.automatic.route(
         preference,
@@ -61,13 +69,18 @@ export class MobileVideoRoute {
   }
 
   attemptEnded(reason: unknown) {
-    if (reason === "first-frame-timeout") {
-      this.rebuild();
-      return false;
-    }
+    const noPicture = reason === "first-frame-timeout";
+    if (noPicture) {
+      if (this.chosen === "direct" && this.preference !== "direct") this.directWithoutPicture++;
+      if (this.chosen !== "direct" || !this.directShowsNothing) {
+        this.chosen = null;
+        this.automatic.rebuild();
+        return false;
+      }
+    } else this.forgetMissingPicture();
     if (this.chosen === "direct") this.directAttempted = true;
     const failedDirect = this.chosen === "direct" &&
-      (reason === "connect-timeout" || reason === "transport" ||
+      (noPicture || reason === "connect-timeout" || reason === "transport" ||
         reason === "failed" || reason === "disconnected" || reason === "candidates");
     if (failedDirect) this.recovery = "udp";
     else if (this.preferUdpRelay && reason !== "capture-pending") this.recovery = "all";
@@ -76,8 +89,17 @@ export class MobileVideoRoute {
     return failedDirect;
   }
 
+  pictureShown() {
+    this.forgetMissingPicture();
+  }
+
+  private forgetMissingPicture() {
+    if (!this.directShowsNothing) this.directWithoutPicture = 0;
+  }
+
   rebuild() {
     this.chosen = null;
+    this.forgetMissingPicture();
     this.automatic.rebuild();
   }
 
@@ -85,6 +107,7 @@ export class MobileVideoRoute {
     this.chosen = null;
     this.recovery = "none";
     this.directAttempted = false;
+    this.directWithoutPicture = 0;
     this.automatic.restart();
   }
 }

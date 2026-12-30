@@ -174,6 +174,7 @@ import {
   MobileVideoRoute,
   type MobileVideoPreference,
 } from "./videoRoutePreference";
+import { createFirstFrameWatch } from "./firstFrameEvidence";
 import { usePictureInPicturePreference } from "./usePictureInPicturePreference";
 import { LiveScreenSettings } from "./LiveScreenSettings";
 import { PermissionGuide } from "./PermissionGuide";
@@ -469,6 +470,7 @@ export function RemoteDesktopSession({
   const streaming = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
   const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
+  const firstFrameWatch = useRef(createFirstFrameWatch());
   const receiveWindow = useRef({
     since: Date.now(),
     bytes: 0,
@@ -2771,6 +2773,7 @@ export function RemoteDesktopSession({
         const waiting = viewerMedia.waitingForDisplay;
         if (message.type === "streaming") {
           if (!viewerMedia.streaming(message.attemptId)) return;
+          videoRoute.pictureShown();
           if (NativeRemoteDesktopView)
             send({ type: "nativeVideo", epoch: current.lease, active: true });
           timing.current?.("video-presented");
@@ -2804,7 +2807,10 @@ export function RemoteDesktopSession({
         if (directFailed && connectionRouteRef.current === "direct" &&
           !pendingRouteChange.current && !screenPlugin)
           setDirectFailure(true);
-        recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
+        recordRemoteDesktopMediaFallbackDiagnostic(
+          message.reason,
+          firstFrameWatch.current.read(message.attemptId),
+        );
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: getSceneAppState(),
@@ -2838,6 +2844,8 @@ export function RemoteDesktopSession({
       }
       case "network": {
         const transport = message.transport;
+        if (!streaming.current && viewerMedia.matches(message.attemptId))
+          firstFrameWatch.current.observe(message);
         if (
           !streaming.current || status === "reconnecting" || getSceneAppState() !== "active" ||
           (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
