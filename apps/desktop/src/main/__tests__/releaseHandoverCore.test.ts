@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checksumPin,
   verifyHostRelease,
@@ -70,6 +70,7 @@ function createReleaseFixture(options: {
   arch?: 'arm64' | 'x64';
   extraSmallFiles?: number;
   includeLargeFiles?: boolean;
+  hugeFileMiB?: number;
   includeAllowedSymlink?: boolean;
   observerSize?: number;
   includeAsarFile?: boolean;
@@ -117,6 +118,10 @@ function createReleaseFixture(options: {
     chunked[600 * 1024] = 0x40;
     chunked[chunked.length - 1] = 0x50;
     writeRel('resources/harnesses/chunked-768k.bin', chunked);
+  }
+
+  if (options.hugeFileMiB) {
+    writeRel('resources/harnesses/huge.bin', Buffer.alloc(options.hugeFileMiB * 1024 * 1024, 0x61));
   }
 
   const extraCount = options.extraSmallFiles ?? 0;
@@ -194,6 +199,34 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const lastFile = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
     fs.appendFileSync(lastFile, 'x');
     await expect(verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin)).rejects.toThrow(/Invalid managed Host release/);
+  });
+
+  it('yields to the event loop while reading a single file larger than the yield byte budget', async () => {
+    const fixture = createReleaseFixture({ hugeFileMiB: 40 });
+    let ticks = 0;
+    let pumping = true;
+    const pump = () => {
+      if (!pumping) return;
+      ticks += 1;
+      setImmediate(pump);
+    };
+    const chunkBytes = 512 * 1024;
+    const tickAtChunkRead: number[] = [];
+    const realReadSync = fs.readSync;
+    const spy = vi.spyOn(fs, 'readSync').mockImplementation(((...args: unknown[]) => {
+      if (args[3] === chunkBytes) tickAtChunkRead.push(ticks);
+      return (realReadSync as (...a: unknown[]) => number)(...args);
+    }) as typeof fs.readSync);
+    setImmediate(pump);
+    try {
+      const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+      expect(() => check()).not.toThrow();
+    } finally {
+      pumping = false;
+      spy.mockRestore();
+    }
+    expect(tickAtChunkRead.length).toBeGreaterThanOrEqual(80);
+    expect(tickAtChunkRead[tickAtChunkRead.length - 1]).toBeGreaterThan(tickAtChunkRead[0]!);
   });
 
   it('rejects 1-byte tamper in small, boundary-512KiB, and chunked >512KiB files even when mtime is restored', async () => {

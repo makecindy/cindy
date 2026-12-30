@@ -209,12 +209,13 @@ function finalizeRegularFileVerification(
   return { id: statIdentity(finalStat), header, size: finalStat.size };
 }
 
-export function verifyRegularReleaseFile(
+export async function verifyRegularReleaseFile(
   io: Files,
   item: RegularReleaseFileInput,
   policy: RegularReleaseFilePolicy,
   buffers: RegularReleaseFileBuffers,
-): VerifiedFileRecord {
+  afterChunk?: (bytesRead: number) => Promise<void>,
+): Promise<VerifiedFileRecord> {
   const hasFdOps = policy.useRealFsPath
     && typeof io.openSync === 'function'
     && typeof io.fstatSync === 'function'
@@ -272,6 +273,7 @@ export function verifyRegularReleaseFile(
           }
           hash.update(buffers.reusable.subarray(0, bytesRead));
           total += BigInt(bytesRead);
+          if (afterChunk) await afterChunk(bytesRead);
         }
         requireRelease(total === readStat.size);
       }
@@ -369,6 +371,11 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
     bytesSinceYield = 0n;
   }
 
+  async function noteChunkBytes(bytesRead: number) {
+    bytesSinceYield += BigInt(bytesRead);
+    if (bytesSinceYield >= BigInt(YIELD_EVERY_BYTES)) await yieldToMainThread();
+  }
+
   async function visit(dir: string, relPrefix: string) {
     const items = realFsKind
       ? io.readdirSync(dir, { withFileTypes: true })
@@ -403,16 +410,17 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
       requireRelease(typeof expected === 'string');
       remaining.delete(name);
       const observer = observes && name === TREE_OBSERVER;
-      const { id, header, size } = verifyRegularReleaseFile(
+      const { id, header, size } = await verifyRegularReleaseFile(
         io,
         { file, name, expected, isObserver: observer },
         verifyPolicy,
         verifyBuffers,
+        noteChunkBytes,
       );
       files.rememberId(file, id);
       if (observer) verifyObserverPostRead(file, header);
       filesSinceYield += 1;
-      bytesSinceYield += size;
+      if (size <= BigInt(SMALL_FILE_BYTES)) bytesSinceYield += size;
       if (filesSinceYield >= YIELD_EVERY_FILES || bytesSinceYield >= BigInt(YIELD_EVERY_BYTES)) {
         await yieldToMainThread();
       }
