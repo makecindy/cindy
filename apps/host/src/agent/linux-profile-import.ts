@@ -9,11 +9,12 @@ import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb
 import {
   AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
+import { readManagedSkillLinks, type ManagedSkillLinks } from './managedSkillLinksCore.js';
 
 const run = promisify(execFile);
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
   'DevToolsActivePort', 'host-endpoint.json', WRITER_ADMISSION_LEDGER_FILE, 'handover-reboot.sqlite',
-  'cindy-host-service.lock.db', 'dev-single-instance-lock']);
+  'cindy-host-service.lock.db', 'dev-single-instance-lock', 'cindy-versions']);
 const marker = '.host-profile-import';
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
@@ -85,7 +86,67 @@ async function verifySourceLogPointer(directory: string) {
   if (before.key !== after.key || before.revision !== after.revision) return refuse();
 }
 
-async function snapshotEntry(source: string, destination: string | undefined, check: () => void, sourceLogRoot = false): Promise<string> {
+async function verifyAnchoredDirectory(source: string, check: () => void, walk: (anchored: string) => Promise<void>): Promise<void> {
+  const before = await identity(source);
+  if (!before.stat.isDirectory()) return refuse();
+  check();
+  const handle = await open(source, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+  try {
+    const pinned = await handle.stat({ bigint: true });
+    if (pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
+    await walk('/proc/self/fd/' + handle.fd);
+  } finally {
+    await handle.close();
+  }
+  const after = await identity(source);
+  if (after.key !== before.key || after.revision !== before.revision) return refuse();
+}
+
+async function verifySourceCustomVersionsDirectory(source: string, check: () => void): Promise<void> {
+  await verifyAnchoredDirectory(source, check, async anchoredRoot => {
+    for (const name of (await readdir(anchoredRoot)).sort()) {
+      const childPath = join(anchoredRoot, name);
+      if (name !== 'versions') {
+        await snapshotEntry(childPath, undefined, check);
+        continue;
+      }
+      await verifyAnchoredDirectory(childPath, check, async anchoredVersions => {
+        for (const versionName of (await readdir(anchoredVersions)).sort()) {
+          const versionPath = join(anchoredVersions, versionName);
+          const versionStat = await lstat(versionPath, { bigint: true });
+          if (versionStat.isFile()) {
+            await snapshotEntry(versionPath, undefined, check);
+            continue;
+          }
+          if (!versionStat.isDirectory()) return refuse();
+          await verifyAnchoredDirectory(versionPath, check, async anchoredVersion => {
+            for (const entryName of (await readdir(anchoredVersion)).sort()) {
+              const entryPath = join(anchoredVersion, entryName);
+              if (entryName === 'runtime') {
+                await verifyAnchoredDirectory(entryPath, check, async () => {});
+                continue;
+              }
+              await snapshotEntry(entryPath, undefined, check);
+            }
+          });
+        }
+      });
+    }
+  });
+}
+
+export async function snapshotLinuxImportEntry(
+  source: string,
+  destination: string | undefined,
+  check: () => void,
+  options?: {
+    sourceLogRoot?: boolean;
+    managedLinks?: ManagedSkillLinks;
+    anchorDirectory?: (fd: number, directory: string) => string;
+  },
+): Promise<string | null> {
+  const sourceLogRoot = options?.sourceLogRoot ?? false;
+  const managedLinks = sourceLogRoot ? undefined : options?.managedLinks;
   const before = await identity(source);
   const hash = createHash('sha256');
   if (sourceLogRoot && !before.stat.isDirectory()) return refuse();
@@ -97,13 +158,23 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
       const pinned = await handle.stat({ bigint: true });
       if (pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
       if (destination) await mkdir(destination, { mode: 0o700 });
-      const anchored = '/proc/self/fd/' + handle.fd;
+      const anchored = process.platform === 'linux' || !options?.anchorDirectory
+        ? '/proc/self/fd/' + handle.fd
+        : options.anchorDirectory(handle.fd, source);
       for (const name of (await readdir(anchored)).sort()) {
         if (sourceLogRoot && name === 'current.log') {
           await verifySourceLogPointer(anchored);
           continue;
         }
-        const digest = await snapshotEntry(join(anchored, name), destination && join(destination, name), check);
+        const digest = await snapshotLinuxImportEntry(
+          join(anchored, name),
+          destination && join(destination, name),
+          check,
+          managedLinks || options?.anchorDirectory
+            ? { managedLinks, anchorDirectory: options?.anchorDirectory }
+            : undefined,
+        );
+        if (digest === null) continue;
         hash.update(JSON.stringify([name, digest]));
       }
       if (destination) await syncDirectory(destination);
@@ -136,10 +207,27 @@ async function snapshotEntry(source: string, destination: string | undefined, ch
         }
       } finally { await output?.close(); }
     } finally { await input.close(); }
+  } else if (managedLinks && before.stat.isSymbolicLink()) {
+    if (await managedLinks.verify(source, before.stat) === null) return refuse();
+    const after = await identity(source);
+    if (after.key !== before.key || after.revision !== before.revision) return refuse();
+    return null;
   } else return refuse();
   const after = await identity(source);
   if (after.key !== before.key || after.revision !== before.revision) return refuse();
   return hash.digest('hex');
+}
+
+async function snapshotEntry(
+  source: string,
+  destination: string | undefined,
+  check: () => void,
+  sourceLogRoot = false,
+  managedLinks?: ManagedSkillLinks,
+): Promise<string> {
+  const digest = await snapshotLinuxImportEntry(source, destination, check, { sourceLogRoot, managedLinks });
+  if (digest === null) return refuse();
+  return digest;
 }
 
 function validName(name: unknown): name is string {
@@ -259,13 +347,15 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     let recorded = false;
     try {
       await chmod(stage, 0o700);
+      const managedLinks = await readManagedSkillLinks(source);
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
         if (isSourceTransient(name) || name === 'host-api-token') {
           const transientPath = join(source, name);
           const stat = await lstat(transientPath, { bigint: true });
-          if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
+          if (name === 'cindy-versions' && stat.isDirectory()) await verifySourceCustomVersionsDirectory(transientPath, check);
+          else if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
           else if (!stat.isFile() || stat.nlink !== 1n) return refuse();
           continue;
         }
@@ -278,7 +368,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         const from = join(source, name);
         const to = join(stage, name);
         const digest = /^cindy-.+\.db$/.test(name) ? await copyAccount(from, to, check)
-          : await snapshotEntry(from, to, check, name === 'logs');
+          : await snapshotEntry(from, to, check, name === 'logs', name === 'logs' ? undefined : managedLinks);
         entries.push({ name, digest, key: (await identity(join(stage, name))).key });
       }
       if ((await identity(source)).revision !== original.revision) return refuse();
