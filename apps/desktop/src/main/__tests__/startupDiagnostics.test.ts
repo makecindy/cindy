@@ -1117,7 +1117,8 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
     expect(line).toContain('lastHeartbeatAt=2026-12-02T10:05:00.000Z');
     expect(line).toContain('alive at least 300s, heartbeat interval 30s');
     expect(line).toContain('crash dumps listed below');
-    expect(line).toContain('Windows WER (AppHang)');
+    expect(line).toContain('Windows WER (AppHang) was not queried. Check for a matching report');
+    expect(line).not.toContain('report confirms the app stopped responding');
     expect(line).toContain('Event Viewer -> Windows Logs -> System');
     expect(line).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
     expect(line).toContain('Event 2004');
@@ -1217,8 +1218,7 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
           expect(abnormalLine).not.toContain('waitpid');
         }
         if (platform === 'win32') {
-          expect(section).toContain('Windows WER (AppHang)');
-          expect(section).toContain('A matching Windows WER (AppHang) report confirms the app stopped responding');
+          expect(section).toContain('Windows WER (AppHang) was not queried. Check for a matching report');
           expect(section).toContain('align timestamps against lastHeartbeatAt');
           expect(section).toContain('rather than the restart time');
           expect(section).toContain('Event 2004');

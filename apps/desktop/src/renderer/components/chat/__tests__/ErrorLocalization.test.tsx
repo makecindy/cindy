@@ -1386,15 +1386,20 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
 });
 
-it.each(['live', 'history'] as const)('explains a Pi retry refused for unavailable context in %s', async surface => {
+it.each([
+  ['live', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['history', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['live', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+  ['history', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+] as const)('explains a refused Pi retry in %s (%s)', async (surface, code, key) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const message = 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.';
+  const message = `provider-rejected-before-dispatch: [${code}] Your message was not sent.`;
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>{surface === 'history'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
-  expect(screen.getByText(zhCN.chat.errorBanner.piRetryContextUnavailable)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
 });
 
 it.each([

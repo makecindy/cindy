@@ -21,7 +21,7 @@ import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../shared/clo
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } from '../host-window-adapters/hostCloudLoginWindowCore.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
-import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
 import { createRelayAttachLoop, createSelfHostedRelayHostRoute, type RelayHostHandoverReply } from '../device-link/selfHostedRelayHostRouteCore.js';
@@ -821,4 +821,166 @@ it('a stream reconnect ends the previous settings observation without sending it
   await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest', 'commit']));
   expect(observed().slice(2).every(item => item.operation === 'open' || item.epoch === second)).toBe(true);
   expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
+});
+
+function createConnectedLeaseProxyHarness(initialNow = 1_700_000_000_000) {
+  vi.useFakeTimers({ now: initialNow });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const owner = { dataOwnerId: 'account', ownerGeneration: 1 };
+  const boundEntry: HostIpcEntry = {
+    channel: 'maker:input:update-text',
+    contractVersion: 1,
+    access: 'write',
+    documentScope: 'connection',
+    nativeOnly: true,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'boolean' },
+  };
+  let streamSeq = 0;
+  let ticketSeq = 0;
+  let reconnects = 0;
+  let forceRenew403 = false;
+  const active = new Map<string, { streamId: string; ticket: string; expiresAt: number }>();
+  const explicitlyRetired = new Set<string>();
+  const expiredOnStream = new Map<string, string>();
+  let stream!: ModelPageConnection & { abort: AbortController };
+  const connect = () => {
+    const previous = stream;
+    if (previous) {
+      for (const [docId, entry] of active) {
+        if (entry.streamId === previous.id) {
+          active.delete(docId);
+          expiredOnStream.set(docId, previous.id);
+        }
+      }
+      previous.abort.abort();
+    }
+    const abort = new AbortController();
+    const generation = ++streamSeq;
+    stream = {
+      id: `stream-${generation}`,
+      instance: 'host',
+      owner: { ...owner },
+      abort,
+      signal: abort.signal,
+    };
+  };
+  connect();
+  const proxy = createHostIpcProxy({
+    instanceId: 'host',
+    token: 'fixture',
+    baseUrl: 'http://127.0.0.1',
+    modelConnection: () => stream,
+    reconnectModelStream: () => {
+      reconnects += 1;
+      connect();
+    },
+    documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
+    readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState() {},
+    async fetch(url, init) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      if (pathname.endsWith('ipc-manifest')) {
+        return Response.json({
+          protocol: 1,
+          instanceId: 'host',
+          entries: [{ channel: boundEntry.channel, fingerprint: hostIpcFingerprint(boundEntry) }],
+        });
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
+      const deny = (message = 'Denied') =>
+        Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message } }, { status: 403 });
+      const live = active.get(documentId);
+      if (live && live.expiresAt <= Date.now()) {
+        active.delete(documentId);
+        expiredOnStream.set(documentId, live.streamId);
+      }
+      const current = active.get(documentId);
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) {
+        if (body.operation === 'retire' || body.operation === 'release') {
+          if (!current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny();
+          active.delete(documentId);
+          expiredOnStream.delete(documentId);
+          explicitlyRetired.add(documentId);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'renew') {
+          if (forceRenew403 || !current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny('Expired');
+          current.expiresAt = Math.max(current.expiresAt, Number(body.sent) + DOCUMENT_LIFETIME_MS);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'open') {
+          if (explicitlyRetired.has(documentId) || current || expiredOnStream.get(documentId) === stream.id) return deny();
+          expiredOnStream.delete(documentId);
+          const ticket = `ticket-${++ticketSeq}`;
+          active.set(documentId, { streamId: stream.id, ticket, expiresAt: Number(body.born) + DOCUMENT_LIFETIME_MS });
+          return Response.json({ ok: true, result: ticket });
+        }
+        return deny();
+      }
+      if (!current || current.streamId !== stream.id || current.ticket !== body.documentTicket) return deny();
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const newUuidV7 = () => {
+    const time = Date.now().toString(16).padStart(12, '0');
+    return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(streamSeq).padStart(12, '0')}`;
+  };
+  return {
+    owner,
+    boundEntry,
+    proxy,
+    connect,
+    newUuidV7,
+    reconnectCount: () => reconnects,
+    streamId: () => stream.id,
+    setForceRenew403(next: boolean) { forceRenew403 = next; },
+  };
+}
+
+it('reconnects and recovers a connected window lease after clock jump past DOCUMENT_LIFETIME_MS, while explicit retire stays blocked', async () => {
+  const h = createConnectedLeaseProxyHarness();
+  const doc = { id: h.newUuidV7(), signal: new AbortController().signal };
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+  const beforeStream = h.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+  expect(h.reconnectCount()).toBe(1);
+  expect(h.streamId()).not.toBe(beforeStream);
+
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+
+  h.proxy.retireDocument!(doc.id);
+  await Promise.resolve();
+  h.connect();
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it('proactively reconnects when renewal wakes up after sleep expiry or receives a 403 rejection', async () => {
+  const sleepHarness = createConnectedLeaseProxyHarness();
+  const sleepDoc = { id: sleepHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+  const firstStream = sleepHarness.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(sleepHarness.reconnectCount()).toBe(1);
+  expect(sleepHarness.streamId()).not.toBe(firstStream);
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+
+  const rejectHarness = createConnectedLeaseProxyHarness(1_700_100_000_000);
+  const rejectDoc = { id: rejectHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
+  const initialStream = rejectHarness.streamId();
+
+  rejectHarness.setForceRenew403(true);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(rejectHarness.reconnectCount()).toBe(1);
+  expect(rejectHarness.streamId()).not.toBe(initialStream);
+  rejectHarness.setForceRenew403(false);
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
 });
