@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { ChatSessionFileProvider, useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import {
   FileChangedBadge,
   FilePreviewLightboxProvider,
@@ -76,9 +76,10 @@ function Harness() {
 
 function OpenPreview({ filePath }: { filePath: string }) {
   const previewHost = useFilePreviewLightbox();
+  const file = useChatSessionFile();
   useEffect(() => {
-    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath });
-  }, [previewHost, filePath]);
+    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath, file });
+  }, [previewHost, filePath, file]);
   return null;
 }
 
