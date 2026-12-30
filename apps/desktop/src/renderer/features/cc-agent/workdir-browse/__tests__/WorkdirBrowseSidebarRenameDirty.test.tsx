@@ -10,6 +10,8 @@ import type { Session } from '@/lib/ccAgent.types';
 import { toast } from '@/lib/toast';
 import { WorkdirBrowseRoute } from '../WorkdirBrowseRoute';
 import { WorkdirBrowseSidebar } from '../WorkdirBrowseSidebar';
+import { loadSelectedFile } from '../lib/selectedFileStore';
+import { closeTabs, getTabs } from '../lib/openTabsStore';
 
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
@@ -56,8 +58,10 @@ vi.mock('@/components/sidebar/VendorIcon', () => ({
 }));
 
 const WORKDIR = '/repo-rename-dirty';
+const WORKDIR_B = '/repo-other-project';
 const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
 const disk = new Map<string, string>();
+const diskB = new Map<string, string>();
 const writeFile = vi.fn();
 const renameEntry = vi.fn();
 const deviceLinkInvoke = vi.fn();
@@ -67,18 +71,53 @@ function LocationProbe() {
   return <div data-testid="route-location">{`${loc.pathname}${loc.search}`}</div>;
 }
 
-function listDirFromDisk(relPath: string) {
+function diskFor(workdir: string | null | undefined) {
+  return workdir === WORKDIR_B ? diskB : disk;
+}
+
+function applyRename(workdir: string | null | undefined, fromRel: string, toRel: string) {
+  const map = diskFor(workdir);
+  const updates: Array<[string, string]> = [];
+  for (const [k, v] of map.entries()) {
+    if (k === fromRel) {
+      updates.push([toRel, v]);
+      map.delete(k);
+    } else if (k.startsWith(`${fromRel}/`)) {
+      updates.push([`${toRel}/${k.slice(fromRel.length + 1)}`, v]);
+      map.delete(k);
+    }
+  }
+  for (const [k, v] of updates) map.set(k, v);
+}
+
+function deferNextRename() {
+  let settle!: (result: { ok: true } | { ok: false; message: string }) => void;
+  renameEntry.mockImplementationOnce(({ workdir, fromRel, toRel }: { workdir?: string; fromRel: string; toRel: string }) =>
+    new Promise<{ ok: true } | { ok: false; message: string }>((resolve) => {
+      settle = (result) => {
+        if (result.ok) applyRename(workdir, fromRel, toRel);
+        resolve(result);
+      };
+    }),
+  );
+  return {
+    resolve: (result: { ok: true } | { ok: false; message: string }) => settle(result),
+  };
+}
+
+function listDirFromDisk(relPath: string, workdir = WORKDIR) {
+  const map = diskFor(workdir);
   const prefix = relPath ? `${relPath}/` : '';
   const dirs = new Set<string>();
   const files: Array<{ name: string; relPath: string; type: 'file' | 'directory'; size: number; mtimeMs: number }> = [];
-  for (const key of disk.keys()) {
+  for (const key of map.keys()) {
     if (!key.startsWith(prefix)) continue;
     const rest = key.slice(prefix.length);
     const slash = rest.indexOf('/');
     if (slash >= 0) {
       dirs.add(rest.slice(0, slash));
     } else {
-      files.push({ name: rest, relPath: key, type: 'file', size: (disk.get(key) ?? '').length, mtimeMs: 1 });
+      files.push({ name: rest, relPath: key, type: 'file', size: (map.get(key) ?? '').length, mtimeMs: 1 });
     }
   }
   const dirEntries = [...dirs].map((name) => ({
@@ -134,6 +173,52 @@ function WorkspaceHost({
   return strict ? <StrictMode>{tree}</StrictMode> : tree;
 }
 
+function SwitchableWorkspaceHost({ initialEntry }: { initialEntry: string }) {
+  function Inner() {
+    const navigate = useNavigate();
+    const location = useLocation();
+    const docMode = location.pathname.startsWith('/cc-agent/files/');
+    const project = location.pathname.includes('/task-2') ? 'task-2' : 'task-1';
+    const workdir = project === 'task-1' ? WORKDIR : WORKDIR_B;
+    const switchTo = (next: 'task-1' | 'task-2') => {
+      navigate(`/cc-agent/files/${next}`, { replace: true });
+    };
+    return (
+      <>
+        <LocationProbe />
+        <button type="button" data-testid="switch-project-b" onClick={() => switchTo('task-2')}>switch-project-b</button>
+        <button type="button" data-testid="switch-project-a" onClick={() => switchTo('task-1')}>switch-project-a</button>
+        <button type="button" data-testid="leave-doc-mode" onClick={() => navigate('/cc-agent', { replace: true })}>leave-doc-mode</button>
+        {docMode ? (
+          <>
+            <WorkdirBrowseSidebar
+              sessionId={project}
+              workdir={workdir}
+              displayName={project === 'task-1' ? 'Repo A' : 'Repo B'}
+              projectKey={workdir}
+              switchProjects={[]}
+            />
+            <Routes>
+              <Route path="/cc-agent/files/:sessionId" element={<WorkdirBrowseRoute />} />
+            </Routes>
+          </>
+        ) : (
+          <Routes>
+            <Route path="/cc-agent" element={<div data-testid="projects-home">Projects</div>} />
+          </Routes>
+        )}
+      </>
+    );
+  }
+  return (
+    <ConfirmDialogProvider>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Inner />
+      </MemoryRouter>
+    </ConfirmDialogProvider>
+  );
+}
+
 async function getVisibleEditor(): Promise<EditorView> {
   const node = await waitFor(() => {
     const found = document.querySelector<HTMLElement>('.cm-editor');
@@ -168,12 +253,39 @@ async function submitTreeRename(entryName: string, nextName: string) {
   fireEvent.keyDown(input, { key: 'Enter' });
 }
 
+function routeText() {
+  return screen.getByTestId('route-location').textContent ?? '';
+}
+
+function routeFile() {
+  const raw = routeText();
+  const query = raw.indexOf('?');
+  return query < 0 ? null : new URLSearchParams(raw.slice(query + 1)).get('file');
+}
+
+async function openTreeFile(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name }));
+  await waitFor(() => expect(routeFile()).toBe(name));
+}
+
+async function openTreeFileInFolder(folder: string, name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: folder }));
+  fireEvent.click(await screen.findByRole('button', { name }));
+  await waitFor(() => expect(routeFile()).toBe(`${folder}/${name}`));
+}
+
 beforeEach(async () => {
   await i18n.changeLanguage('en');
+  closeTabs(WORKDIR, getTabs(WORKDIR));
+  closeTabs(WORKDIR_B, getTabs(WORKDIR_B));
   disk.clear();
+  diskB.clear();
   disk.set('notes.txt', 'original content');
   disk.set('other.txt', 'other content');
   disk.set('docs/spec.txt', 'spec v1');
+  diskB.set('notes.txt', 'B notes');
+  diskB.set('notes-v2.txt', 'B notes v2');
+  diskB.set('readme.txt', 'B readme');
   state.sessions = [
     {
       id: 'task-1',
@@ -183,23 +295,21 @@ beforeEach(async () => {
       workspaceKind: 'project',
       updatedAt: '2026-12-31T00:00:00.000Z',
     } as Session,
+    {
+      id: 'task-2',
+      title: 'Task 2',
+      status: 'active',
+      workingDir: WORKDIR_B,
+      workspaceKind: 'project',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    } as Session,
   ];
-  writeFile.mockReset().mockImplementation(async ({ relPath, content }: { relPath: string; content: string }) => {
-    disk.set(relPath, content);
+  writeFile.mockReset().mockImplementation(async ({ workdir, relPath, content }: { workdir?: string; relPath: string; content: string }) => {
+    diskFor(workdir).set(relPath, content);
     return { ok: true, size: content.length, mtimeMs: 2 };
   });
-  renameEntry.mockReset().mockImplementation(async ({ fromRel, toRel }: { fromRel: string; toRel: string }) => {
-    const updates: Array<[string, string]> = [];
-    for (const [k, v] of disk.entries()) {
-      if (k === fromRel) {
-        updates.push([toRel, v]);
-        disk.delete(k);
-      } else if (k.startsWith(`${fromRel}/`)) {
-        updates.push([`${toRel}/${k.slice(fromRel.length + 1)}`, v]);
-        disk.delete(k);
-      }
-    }
-    for (const [k, v] of updates) disk.set(k, v);
+  renameEntry.mockReset().mockImplementation(async ({ workdir, fromRel, toRel }: { workdir?: string; fromRel: string; toRel: string }) => {
+    applyRename(workdir, fromRel, toRel);
     return { ok: true };
   });
   deviceLinkInvoke.mockReset().mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
@@ -218,22 +328,25 @@ beforeEach(async () => {
       onRemotePush: () => () => {},
     },
     fileBrowser: {
-      listDir: async ({ relPath }: { relPath: string }) => listDirFromDisk(relPath),
+      listDir: async ({ workdir, relPath }: { workdir?: string; relPath: string }) => listDirFromDisk(relPath, workdir),
       startWatch: vi.fn().mockResolvedValue(undefined),
       stopWatch: vi.fn().mockResolvedValue(undefined),
       onEvent: () => () => {},
-      stat: async ({ relPath }: { relPath: string }) => ({ mtimeMs: 1, size: (disk.get(relPath) ?? '').length }),
-      readFile: async ({ relPath }: { relPath: string }) => ({
-        ok: true,
-        data: {
-          kind: 'text',
-          relPath,
-          content: disk.get(relPath) ?? '',
-          size: (disk.get(relPath) ?? '').length,
-          mtimeMs: 1,
-          truncated: false,
-        },
-      }),
+      stat: async ({ workdir, relPath }: { workdir?: string; relPath: string }) => ({ mtimeMs: 1, size: (diskFor(workdir).get(relPath) ?? '').length }),
+      readFile: async ({ workdir, relPath }: { workdir?: string; relPath: string }) => {
+        const map = diskFor(workdir);
+        return {
+          ok: true,
+          data: {
+            kind: 'text',
+            relPath,
+            content: map.get(relPath) ?? '',
+            size: (map.get(relPath) ?? '').length,
+            mtimeMs: 1,
+            truncated: false,
+          },
+        };
+      },
       cachePut: async () => undefined,
       writeFile,
       renameEntry,
@@ -476,5 +589,153 @@ describe('WorkdirBrowseSidebar rename with unsaved edits', () => {
       toRel: 'notes-strict.txt',
     });
     expect(disk.get('notes-strict.txt')).toBe('original content + strict');
+  });
+});
+
+describe('WorkdirBrowseSidebar rename remembered path', () => {
+  it('migrates A remembered path after switching to B, without changing B record or route', async () => {
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+    await openTreeFile('notes.txt');
+    const pending = deferNextRename();
+    await submitTreeRename('notes.txt', 'notes-v2.txt');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByTestId('switch-project-b'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-2'));
+    await openTreeFile('notes-v2.txt');
+    expect(routeText()).toBe('/cc-agent/files/task-2?file=notes-v2.txt');
+    expect(loadSelectedFile(WORKDIR_B)).toBe('notes-v2.txt');
+
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt']));
+    expect(loadSelectedFile(WORKDIR)).toBe('notes-v2.txt');
+    expect(loadSelectedFile(WORKDIR_B)).toBe('notes-v2.txt');
+    expect(routeText()).toBe('/cc-agent/files/task-2?file=notes-v2.txt');
+    expect(getTabs(WORKDIR_B)).toEqual(['notes-v2.txt']);
+
+    fireEvent.click(screen.getByTestId('switch-project-a'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-1?file=notes-v2.txt'));
+    expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt']);
+    expect(getTabs(WORKDIR)).not.toContain('notes.txt');
+  });
+
+  it('updates remembered path and route when returning to A before rename resolves', async () => {
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+    await openTreeFile('notes.txt');
+    const pending = deferNextRename();
+    await submitTreeRename('notes.txt', 'notes-v2.txt');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByTestId('switch-project-b'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-2'));
+    fireEvent.click(screen.getByTestId('switch-project-a'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-1?file=notes.txt'));
+
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-1?file=notes-v2.txt'));
+    expect(loadSelectedFile(WORKDIR)).toBe('notes-v2.txt');
+    expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt']);
+  });
+
+  it('does not overwrite a different file selected in A while rename is pending', async () => {
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+    await openTreeFile('notes.txt');
+    const pending = deferNextRename();
+    await submitTreeRename('notes.txt', 'notes-v2.txt');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+
+    await openTreeFile('other.txt');
+    expect(routeText()).toBe('/cc-agent/files/task-1?file=other.txt');
+    expect(loadSelectedFile(WORKDIR)).toBe('other.txt');
+
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(getTabs(WORKDIR)).toContain('notes-v2.txt'));
+    expect(loadSelectedFile(WORKDIR)).toBe('other.txt');
+    expect(routeText()).toBe('/cc-agent/files/task-1?file=other.txt');
+    expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt', 'other.txt']);
+  });
+
+  it('migrates remembered path after leaving document mode and returning', async () => {
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+    await openTreeFile('notes.txt');
+    const pending = deferNextRename();
+    await submitTreeRename('notes.txt', 'notes-v2.txt');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByTestId('leave-doc-mode'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent'));
+    expect(screen.getByTestId('projects-home')).toBeTruthy();
+
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(loadSelectedFile(WORKDIR)).toBe('notes-v2.txt'));
+    expect(routeText()).toBe('/cc-agent');
+    expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt']);
+
+    fireEvent.click(screen.getByTestId('switch-project-a'));
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-1?file=notes-v2.txt'));
+    expect(getTabs(WORKDIR)).toEqual(['notes-v2.txt']);
+  });
+
+  it('migrates a file inside a renamed folder without touching a similar-prefix file', async () => {
+    disk.set('notes/a.txt', 'note inside');
+    disk.set('notes-old.txt', 'similar prefix');
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+
+    await openTreeFileInFolder('docs', 'spec.txt');
+    const folderPending = deferNextRename();
+    await submitTreeRename('docs', 'guides');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+    await act(async () => {
+      folderPending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(routeText()).toBe('/cc-agent/files/task-1?file=guides%2Fspec.txt'));
+    expect(loadSelectedFile(WORKDIR)).toBe('guides/spec.txt');
+    expect(getTabs(WORKDIR)).toEqual(['guides/spec.txt']);
+
+    await openTreeFile('notes-old.txt');
+    const prefixPending = deferNextRename();
+    await submitTreeRename('notes', 'notes-new');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      prefixPending.resolve({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(disk.has('notes-new/a.txt')).toBe(true));
+    expect(loadSelectedFile(WORKDIR)).toBe('notes-old.txt');
+    expect(routeText()).toBe('/cc-agent/files/task-1?file=notes-old.txt');
+    expect(getTabs(WORKDIR)).toEqual(['guides/spec.txt', 'notes-old.txt']);
+  });
+
+  it('leaves remembered path, tabs and route unchanged when rename fails', async () => {
+    const errorToast = vi.spyOn(toast, 'error').mockReturnValue('err');
+    render(<SwitchableWorkspaceHost initialEntry="/cc-agent/files/task-1" />);
+    await openTreeFile('notes.txt');
+    const pending = deferNextRename();
+    await submitTreeRename('notes.txt', 'notes-v2.txt');
+    await waitFor(() => expect(renameEntry).toHaveBeenCalledOnce());
+
+    await act(async () => {
+      pending.resolve({ ok: false, message: 'permission denied' });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(errorToast).toHaveBeenCalled());
+    expect(loadSelectedFile(WORKDIR)).toBe('notes.txt');
+    expect(getTabs(WORKDIR)).toEqual(['notes.txt']);
+    expect(routeText()).toBe('/cc-agent/files/task-1?file=notes.txt');
+    expect(disk.has('notes.txt')).toBe(true);
+    expect(disk.has('notes-v2.txt')).toBe(false);
   });
 });

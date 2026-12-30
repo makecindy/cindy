@@ -447,12 +447,9 @@ export function WorkdirBrowseSidebar({
       }
       setRenamingPath(null);
 
-      const newSelected =
-        selectedPath !== null && (selectedPath === oldRel || selectedPath.startsWith(`${oldRel}/`))
-          ? selectedPath === oldRel
-            ? newRel
-            : `${newRel}/${selectedPath.slice(oldRel.length + 1)}`
-          : null;
+      const renamePrefix = (path: string): string | null =>
+        path === oldRel ? newRel : path.startsWith(`${oldRel}/`) ? `${newRel}/${path.slice(oldRel.length + 1)}` : null;
+      const newSelected = selectedPath !== null ? renamePrefix(selectedPath) : null;
       const scopeMatches = () => {
         const cur = renameScopeRef.current;
         return cur.mounted && cur.workdir === workdir && cur.deviceId === deviceId
@@ -473,6 +470,9 @@ export function WorkdirBrowseSidebar({
       }
 
       storeRenameTabPrefix(workdir, oldRel, newRel);
+      const rememberedSelected = loadSelectedFile(workdir);
+      const migratedRemembered = rememberedSelected !== null ? renamePrefix(rememberedSelected) : null;
+      if (migratedRemembered !== null) saveSelectedFile(workdir, migratedRemembered);
 
       if (newSelected !== null && scopeMatches()) {
         saveSelectedFile(workdir, newSelected);
