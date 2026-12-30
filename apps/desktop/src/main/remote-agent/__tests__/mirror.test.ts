@@ -520,8 +520,10 @@ describe('shadowAliases', () => {
       for (const reconnect of [false, true]) {
         if (reconnect) resumed.addAliases(aliases, new Set());
         for (const historical of [saved, path.posix.join(previous, name)]) {
-          expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical) }, resumed, 'fs/remove'))
-            .toEqual({ path: pathToFileURL(entry).href });
+          for (const suffix of ['', '/', '///']) {
+            expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical + suffix) }, resumed, 'fs/remove'))
+              .toEqual({ path: pathToFileURL(entry).href });
+          }
         }
       }
       expect(resumed.resolve(resumed.toAgentPath(physical))).toBe(physical);
@@ -572,6 +574,13 @@ describe('shadowAliases', () => {
 
       const homeEntry = path.posix.join(mirrorRoot, 'additional', 'home-entry');
       const shortHome = path.posix.join(mirrorRoot, 'home');
+      for (const suffix of ['/', '///']) {
+        const projected = workspace.mapTextForAgent(homeLink + suffix, 'path');
+        expect(projected).toBe(homeEntry + suffix);
+        expect(workspace.mapTextForAgent(`Remove ${homeLink}${suffix}`)).toBe(`Remove ${projected}`);
+        expect(mapExecServerParams({ path: posixAgentPathToFileURL(projected) }, workspace, 'fs/remove'))
+          .toEqual({ path: pathToFileURL(homeLink).href });
+      }
       expect(workspace.toAgentPath(homeLink)).toBe(homeEntry);
       expect(workspace.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
       expect(workspace.toAgentPath(path.join(homeLink, 'project'))).toBe(path.posix.join(shortHome, 'project'));

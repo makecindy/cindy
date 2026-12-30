@@ -166,7 +166,9 @@ describe('remote provider file paths', () => {
     workspace.setVirtualRoot(mirrorRoot);
 
     const differentlyCased = 'c:/agent/MIRROR/fs/additional/home-entry';
-    expect(workspace.resolve(differentlyCased)).toBe(homeLink);
+    for (const suffix of ['', '/', '\\', '//', '\\/']) {
+      expect(workspace.resolve(differentlyCased + suffix)).toBe(homeLink);
+    }
     expect(mapExecServerParams({ path: 'file:///c:/agent/MIRROR/fs/additional/home-entry' }, workspace, 'fs/remove'))
       .toEqual({ path: pathToFileURL(homeLink).href });
   });

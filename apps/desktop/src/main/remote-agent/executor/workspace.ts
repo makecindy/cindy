@@ -170,15 +170,15 @@ function compareAliasSources(a: ExecutorPathAlias, b: ExecutorPathAlias): number
   return b.from.length - a.from.length || Number(b.exact === true) - Number(a.exact === true);
 }
 
+function afterRootSeparators(value: string, start: number): number {
+  while (value[start] === '/' || value[start] === '\\') start += 1;
+  return start;
+}
+
 function aliasRemainder(input: string, alias: ExecutorPathAlias): string | null {
   const rest = stripAliasPrefix(input, alias.from);
-  const normalizedInput = input.replace(/\\/g, '/');
-  const normalizedFrom = alias.from.replace(/\\/g, '/');
-  const exactMatch = WINDOWS_PATH.test(alias.from)
-    ? normalizedInput.toLowerCase() === normalizedFrom.toLowerCase()
-    : normalizedInput === normalizedFrom;
-  if (rest === null || (alias.exact && !exactMatch)) return null;
-  return rest;
+  if (rest === null || !alias.exact) return rest;
+  return afterRootSeparators(rest, 0) === rest.length ? '' : null;
 }
 
 function canonicalPathUnit(unit: string): string {
@@ -642,7 +642,10 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
         if (!WINDOWS_PATH.test(alias.from) && followsDriveLetter(text, index)) continue;
         const end = matchEnd(text, index);
         if (end < 0) continue;
-        if (alias.exact && (text[end] === '/' || text[end] === '\\')) continue;
+        if (alias.exact) {
+          const next = afterRootSeparators(text, end);
+          if (next > end && next < text.length && !/[\s"'`|&;<>)}\]]/.test(text[next])) continue;
+        }
         const kind = boundary(text, end, index, alias);
         if (!kind || (kind === 'punctuation' && continuesName?.(alias, text.slice(end, end + 1024)))) continue;
         return { index, end, alias };
