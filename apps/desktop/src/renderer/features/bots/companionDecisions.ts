@@ -305,17 +305,19 @@ function explainsFallback(place: DecisionPlace, source: DecisionSource): boolean
 export function projectCompanionDecisions(
   sources: readonly DecisionSource[],
   contentOf: (source: DecisionSource) => DecisionContentState | null | undefined,
-  isSettling: (sourceKey: string) => boolean,
+  isSettling: (sourceKey: string, hasContent?: boolean) => boolean,
   problemSources: readonly DecisionSource[] = [],
 ): CompanionDecisionState {
   const decisions = new Map<string, CompanionDecision>();
   const settling: DecisionSource[] = [];
   for (const source of sources) {
-    if (source.fallback && !hasDecisionContent(contentOf(source))
+    const content = contentOf(source);
+    const hasContent = hasDecisionContent(content);
+    if (source.fallback && !hasContent
       && [...decisions.values(), ...settling].some((place) => explainsFallback(place, source))) continue;
-    const sourceSettling = source.waiting && isSettling(decisionSourceKey(source));
+    const sourceSettling = source.waiting && isSettling(decisionSourceKey(source), hasContent);
     if (sourceSettling) settling.push(source);
-    for (const decision of decisionsForSource(source, contentOf(source), sourceSettling)) {
+    for (const decision of decisionsForSource(source, content, sourceSettling)) {
       if (!decisions.has(decision.key)) decisions.set(decision.key, decision);
     }
   }
@@ -346,7 +348,8 @@ export interface DecisionPanelItem {
 export type DecisionPanelGrowth = 'start' | 'end';
 
 function settledState(submission: DecisionSubmission | undefined): DecisionPanelItemState {
-  if (submission?.status === 'accepted' || submission?.status === 'submitting') return 'answered';
+  if (submission?.status === 'submitting') return 'waiting';
+  if (submission?.status === 'accepted') return 'answered';
   return submission && submission.status !== 'retry' ? 'ended' : 'elsewhere';
 }
 
@@ -380,7 +383,10 @@ export function reconcileDecisionPanel(
     changed = true;
     return { ...item, state };
   });
-  const added = [...remaining.values()].map((decision): DecisionPanelItem => ({ id: decision.key, decision, state: 'waiting' }));
+  const added = [...remaining.values()]
+    .filter((decision) => decision.requestId !== null
+      || !next.some((item) => item.state === 'waiting' && decisionSourceKey(item.decision) === decisionSourceKey(decision)))
+    .map((decision): DecisionPanelItem => ({ id: decision.key, decision, state: 'waiting' }));
   if (!changed && added.length === 0) return previous;
   return growth === 'start' ? [...added, ...next] : [...next, ...added];
 }

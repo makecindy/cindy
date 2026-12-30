@@ -19011,6 +19011,7 @@ function answerUserQuestion(
             : s
         ));
         syncAskUserDraftAttachmentUrls();
+        options.onOutcome?.('ended');
         return;
       }
     } else {
@@ -19021,7 +19022,13 @@ function answerUserQuestion(
         imageFiles.length ? imageFiles : undefined,
         skippedKeys,
         Boolean(options.onOutcome),
-      ).then((outcome) => options.onOutcome?.(outcome));
+      ).then(
+        (outcome) => options.onOutcome?.(outcome),
+        () => {
+          log.warn('Async question supplement was not confirmed', { stage: 'prepare', code: 'SUPPLEMENT_REJECTED' });
+          options.onOutcome?.('unconfirmed');
+        },
+      );
       return;
     }
   }
@@ -19228,7 +19235,6 @@ async function sendProtectedQuestionSupplement(
   };
   const key = questionDecisionInFlightKey(sessionId, requestId);
   if (questionDecisionsInFlight.has(key)) return 'unconfirmed';
-  questionDecisionsInFlight.add(key);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const origin = getStickySessionDeviceId(sessionId);
@@ -19237,6 +19243,7 @@ async function sendProtectedQuestionSupplement(
     getStickySessionDeviceId(sessionId) === origin &&
     sessions.get(sessionId)?.protectedAskUser?.pending.requestId === requestId;
   const unconfirmedOutcome = () => hasPendingAskQuestion(sessions.get(sessionId), requestId) ? 'unconfirmed' : 'ended';
+  questionDecisionsInFlight.add(key);
   try {
     const materializedAttachments = hasAttachments
       ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
@@ -19364,18 +19371,20 @@ async function sendProtectedQuestionSupplement(
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
-    if (!current()) return unconfirmedOutcome();
+    if (!current()) return 'accepted';
     if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
         && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
       projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
-    if (!current()) return unconfirmedOutcome();
+    if (!current()) return 'accepted';
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
     return 'accepted';
   } catch (error) {
     if (current()) {
-      log.warn('Async question supplement was not confirmed', error);
+      log.warn('Async question supplement was not confirmed', {
+        stage: 'submit', code: extractIpcError(error)?.code ?? 'SUPPLEMENT_UNCONFIRMED',
+      });
       if (silent) return 'unconfirmed';
       if (isModelImageInputUnsupportedError(error)) {
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
