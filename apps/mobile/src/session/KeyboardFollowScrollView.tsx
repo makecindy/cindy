@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, type Ref } from 'react';
 import { StyleSheet, type ScrollViewInstance, type ScrollViewProps, type ViewInstance } from 'react-native';
 import Reanimated, {
-  measure, runOnJS, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset,
+  measure, runOnJS, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useEvent, useScrollOffset,
   useSharedValue,
 } from 'react-native-reanimated';
 import type { ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
@@ -9,6 +9,14 @@ import { ComposerPullThroughScrollView, type ComposerPullThroughBridge } from '@
 import { keyboardListLift, liftAfterKeyboardLeaves } from '@/session/keyboardListPosition';
 
 const SCROLL_FRAMES = 4;
+const LANDING_FRAMES = 2;
+const LAYOUT_FRAMES = 30;
+const DRAG_BEGIN = 'onScrollBeginDrag';
+const DRAG_REST = 'onMomentumScrollEnd';
+
+interface ScrollEventRegistration {
+  workletEventHandler: { registerForEvents(tag: number): void; unregisterFromEvents(tag: number): void };
+}
 
 export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...props }: ScrollViewProps & {
   keyboard: ChatKeyboardFollow;
@@ -23,6 +31,7 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
   const liftLimit = useSharedValue(0);
   const covered = useSharedValue(0);
   const takeOverAt = useSharedValue<number | null>(null);
+  const dragging = useSharedValue(false);
   const mounted = useSharedValue(true);
   const contentPadding = Number(StyleSheet.flatten(props.contentContainerStyle)?.paddingTop ?? 0);
   const paddingTop = useSharedValue(contentPadding);
@@ -49,28 +58,64 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
     };
   }, [bottomAligned, contentRef, contentTop, paddingTop, scrollRef]);
 
+  const { workletEventHandler: dragEvents } = useEvent((event) => {
+    'worklet';
+    dragging.value = event.eventName.endsWith(DRAG_BEGIN);
+  }, [DRAG_BEGIN, DRAG_REST]) as unknown as ScrollEventRegistration;
+  useEffect(() => scrollRef.observe((tag) => {
+    if (!tag) return;
+    dragEvents.registerForEvents(tag);
+    return () => dragEvents.unregisterFromEvents(tag);
+  }), [dragEvents, scrollRef]);
+
+  const releaseList = useCallback(() => {
+    'worklet';
+    takeOverAt.value = null;
+    covered.value = 0;
+    runOnJS(reportCovered)(0);
+  }, [covered, reportCovered, takeOverAt]);
+
   const shrinkList = useCallback(() => {
     'worklet';
     const target = height.value;
-    const scrollIntoPlace = (viewport: number, position: number, frame: number) => {
-      requestAnimationFrame(() => {
-        if (!mounted.value || takeOverAt.value !== position) return;
+    const scrollIntoPlace = (full: number, position: number) => {
+      let waited = 0;
+      let asked = 0;
+      let landing = 0;
+      const next = () => {
+        if (!mounted.value || takeOverAt.value === null) return;
         const list = measureList();
-        const resized = list !== null && list.viewport <= viewport + 1;
-        if (resized) scrollTo(scrollRef, 0, position, false);
-        if (!resized || frame < SCROLL_FRAMES) {
-          scrollIntoPlace(viewport, position, resized ? frame + 1 : frame);
+        waited += 1;
+        if (dragging.value ? landing === 0 : !list && waited > LAYOUT_FRAMES) {
+          releaseList();
+          lift.value = keyboardListLift(height.value, liftLimit.value, emptyBelow.value);
           return;
         }
-        takeOverAt.value = null;
-        lift.value = 0;
-      });
+        if (dragging.value) {
+          landing -= 1;
+        } else if (list && (list.viewport < full - 1 || waited > LAYOUT_FRAMES)) {
+          const reachable = Math.min(position, Math.max(0, list.content - list.viewport));
+          const left = reachable - offset.value;
+          if (left <= 1 || asked === SCROLL_FRAMES) {
+            takeOverAt.value = null;
+            lift.value = 0;
+            return;
+          }
+          takeOverAt.value = reachable;
+          lift.value = left;
+          scrollTo(scrollRef, 0, reachable, false);
+          asked += 1;
+          landing = LANDING_FRAMES;
+        }
+        requestAnimationFrame(next);
+      };
+      requestAnimationFrame(next);
     };
-    const waitForList = () => {
-      if (!mounted.value || covered.value > 0 || !settled.value || height.value !== target) return;
+    const waitForList = (waited: number) => {
+      if (!mounted.value || covered.value > 0 || !settled.value || dragging.value || height.value !== target) return;
       const list = measureList();
       if (!list) {
-        requestAnimationFrame(waitForList);
+        if (waited < LAYOUT_FRAMES) requestAnimationFrame(() => waitForList(waited + 1));
         return;
       }
       const viewport = list.viewport - target;
@@ -84,10 +129,11 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
         return;
       }
       takeOverAt.value = position;
-      scrollIntoPlace(viewport, position, 1);
+      scrollIntoPlace(list.viewport, position);
     };
-    requestAnimationFrame(waitForList);
-  }, [bottomAligned, covered, height, lift, measureList, mounted, offset, reportCovered, scrollRef, settled, takeOverAt]);
+    requestAnimationFrame(() => waitForList(1));
+  }, [bottomAligned, covered, dragging, emptyBelow, height, lift, liftLimit, measureList, mounted, offset, releaseList,
+    reportCovered, scrollRef, settled, takeOverAt]);
 
   const restoreList = useCallback(() => {
     'worklet';
@@ -99,17 +145,16 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
       });
       liftLimit.value = next >= covered.value - emptyBelow.value - 1 ? Infinity : next;
     }
-    takeOverAt.value = null;
-    covered.value = 0;
-    runOnJS(reportCovered)(0);
-  }, [bottomAligned, covered, emptyBelow, lift, liftLimit, measureList, offset, reportCovered, takeOverAt]);
+    releaseList();
+  }, [bottomAligned, covered, emptyBelow, lift, liftLimit, measureList, offset, releaseList]);
 
   useAnimatedReaction(
-    () => ({ height: height.value, settled: settled.value }),
+    () => ({ height: height.value, settled: settled.value && !dragging.value }),
     (now, before) => {
       if (covered.value > 0) {
         if (now.height === covered.value) return;
-        restoreList();
+        if (takeOverAt.value === null) restoreList();
+        else releaseList();
       } else if ((before?.height ?? 0) <= 0 && now.height > 0) {
         const list = measureList();
         liftLimit.value = followsLatest.value || (list !== null && list.content <= list.viewport + 1) ? Infinity : 0;
@@ -117,7 +162,7 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
       lift.value = keyboardListLift(now.height, liftLimit.value, emptyBelow.value);
       if (now.settled) shrinkList();
     },
-    [measureList, restoreList, shrinkList],
+    [measureList, releaseList, restoreList, shrinkList],
   );
 
   useAnimatedReaction(
@@ -125,8 +170,12 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
     (reached) => {
       if (takeOverAt.value === null) return;
       const left = takeOverAt.value - reached;
-      lift.value = left > 1 ? left : 0;
-      if (left <= 1) takeOverAt.value = null;
+      if (left <= 1) {
+        takeOverAt.value = null;
+        lift.value = 0;
+      } else if (!dragging.value) {
+        lift.value = left;
+      }
     },
   );
 
@@ -140,9 +189,9 @@ export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...prop
 
   return (
     <Reanimated.View collapsable={false} style={[styles.fill, shortened, raised]}>
-      <ComposerPullThroughScrollView {...props} bridge={bridge} innerViewRef={contentRef} ref={setRef} style={[style, styles.unclipped]} />
+      <ComposerPullThroughScrollView {...props} bridge={bridge} innerViewRef={contentRef} ref={setRef} style={style} />
     </Reanimated.View>
   );
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 }, unclipped: { overflow: 'visible' } });
+const styles = StyleSheet.create({ fill: { flex: 1 } });

@@ -3186,8 +3186,8 @@ export function MessageRenderer(incomingProps: {
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
     const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
-    const viewportHeight = scrollMetricsRef.current.viewportHeight
-      + (typeof keyboardCoverRef !== 'undefined' ? keyboardCoverRef.current : 0);
+    const keyboardCover = typeof keyboardCoverRef !== 'undefined' ? keyboardCoverRef.current : 0;
+    const viewportHeight = scrollMetricsRef.current.viewportHeight + keyboardCover;
     const unobscuredViewportHeight = Math.max(
       0,
       viewportHeight - topOverlayInset - bottomOverlayInset,
@@ -3206,14 +3206,19 @@ export function MessageRenderer(incomingProps: {
           ? (idx) => listState.positionAtIndex(idx)
           : undefined,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
+    const questionFits = (readableViewportHeightPx: number) => questionLead !== null
+      && shouldAnchorTurnToQuestion({ leadHeightPx: questionLead.leadHeightPx, readableViewportHeightPx });
+    const questionFitsScreen = questionFits(unobscuredViewportHeight);
     const useQuestionAnchor =
       questionLead !== null
-      && shouldAnchorTurnToQuestion({
-        leadHeightPx: questionLead.leadHeightPx,
-        readableViewportHeightPx: unobscuredViewportHeight,
-      });
+      && (questionFits(unobscuredViewportHeight - keyboardCover)
+        || (questionFitsScreen && currentAnchoredTargetIndex === questionLead.questionIndex));
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
-    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const anchorLeadHeightPx = questionLead !== null && questionFitsScreen ? questionLead.leadHeightPx : 0;
     const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
@@ -3227,10 +3232,6 @@ export function MessageRenderer(incomingProps: {
       measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
-    const currentAnchoredTargetIndex =
-      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
-        ? anchoredTurnTopTargetIndexRef.current
-        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,

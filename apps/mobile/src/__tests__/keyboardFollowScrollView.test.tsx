@@ -19,6 +19,7 @@ const native = vi.hoisted(() => ({
   props: null as ScrollViewProps | null,
   frames: [] as Array<() => void>,
   command: null as number | null,
+  touch: null as ((event: { eventName: string }) => void) | null,
 }));
 const viewport = () => native.window - native.margin;
 const content = () => Math.max(viewport(), native.rows);
@@ -29,7 +30,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
-  type Mock = ((node: unknown) => void) & { current: unknown };
+  type Mock = ((node: unknown) => void) & { current: unknown; observe: (run: (tag: number) => () => void) => () => void };
   return {
     default: { View: ({ children }: { children: ReactNode }) => children },
     runOnJS: <T extends unknown[]>(run: (...args: T) => void) => (...args: T) => run(...args),
@@ -38,6 +39,7 @@ vi.mock('react-native-reanimated', async () => {
       const ref = useRef<Mock | null>(null);
       if (!ref.current) {
         const next = ((node: unknown) => { next.current = node; }) as Mock;
+        next.observe = run => run(1);
         ref.current = next;
       }
       return ref.current;
@@ -63,6 +65,10 @@ vi.mock('react-native-reanimated', async () => {
       if (kind === 'marker') return at(-native.offset + 60 + content() - native.rows);
       return at(0, viewport());
     },
+    useEvent: (react: (event: { eventName: string }) => void) => ({ workletEventHandler: {
+      registerForEvents: () => { native.touch = react; },
+      unregisterFromEvents: () => { native.touch = null; },
+    } }),
     scrollTo: (_ref: unknown, _x: number, y: number) => { native.command = y; },
     useScrollOffset: () => ({ get value() { return native.offset; } }),
   };
@@ -112,6 +118,12 @@ function setKeyboard(value: number, done = false) {
   native.reactions[0]!.run();
   draw();
 }
+function touch(event: 'BeginDrag' | 'MomentumEnd') {
+  const { now, run } = native.reactions[0]!;
+  const before = JSON.stringify(now());
+  native.touch!({ eventName: event === 'BeginDrag' ? '1onScrollBeginDrag' : '1onMomentumScrollEnd' });
+  if (JSON.stringify(now()) !== before) run();
+}
 function takeOver() {
   for (let count = 0; count < 4; count += 1) frame();
 }
@@ -123,7 +135,7 @@ const readableRow = () => content() - native.rows - native.offset - native.lift;
 const lastRow = () => readableRow() + native.rows;
 
 beforeEach(() => {
-  Object.assign(native, { window: 800, width: 400, rows: 2000, offset: 0, margin: 0, lift: 0, measured: true, command: null,
+  Object.assign(native, { window: 800, width: 400, rows: 2000, offset: 0, margin: 0, lift: 0, measured: true, command: null, touch: null,
     reactions: [], styles: [], frames: [] });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('requestAnimationFrame', (run: () => void) => { native.frames.push(run); return 0; });
@@ -208,17 +220,87 @@ it.each([['short', 400], ['medium', 700]])('keeps the last message of a %s conve
 it('uses the real size after the window changes behind an open keyboard', () => {
   native.offset = 1200;
   openKeyboard();
+  const rest = readableRow();
   native.window = 700;
   native.width = 260;
-  native.offset = 1600;
-  const rest = lastRow();
+  draw();
   setKeyboard(300, true);
   takeOver();
-  expect([native.margin, lastRow()]).toEqual([300, rest]);
+  expect([native.margin, native.offset, native.lift, readableRow()]).toEqual([300, 1500, 0, rest]);
   setKeyboard(299);
-  expect([native.margin, native.offset, native.lift]).toEqual([0, 1300, 299]);
+  expect([native.margin, native.offset, readableRow()]).toEqual([0, 1300, rest]);
   setKeyboard(0);
-  expect(lastRow()).toBe(700);
+  expect([native.offset, native.lift, lastRow()]).toEqual([1300, 0, 700]);
+});
+
+it.each([850, 1200])('lands on the last message when the window grows to %s while the list takes over', (window) => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  frame();
+  native.window = window;
+  const rows = new Set<number>();
+  for (let count = 0; count < 40; count += 1) {
+    frame();
+    rows.add(lastRow());
+  }
+  expect([...rows]).toEqual([window - 300]);
+  expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, window - 300]);
+  expect(native.frames).toEqual([]);
+});
+
+it('lets a finger that starts dragging keep the list, and takes over once it rests', () => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  frame();
+  touch('BeginDrag');
+  for (const moved of [20, 50, 90]) {
+    scrollNative(1200 - moved);
+    frame();
+    expect([native.offset, native.lift, lastRow(), native.command]).toEqual([1200 - moved, 300, 500 + moved, null]);
+  }
+  expect([native.margin, keyboard.coveredHeight.current, native.frames]).toEqual([0, 0, []]);
+  touch('MomentumEnd');
+  expect(lastRow()).toBe(590);
+  takeOver();
+  expect([native.margin, native.offset, native.lift, lastRow()]).toEqual([300, 1410, 0, 590]);
+});
+
+it.each([['arrives', 500], ['is lost', 550]])('follows a finger that starts dragging just before a scroll request %s', (outcome, last) => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  frame();
+  native.frames.splice(0).forEach(run => run());
+  expect(native.command).toBe(1500);
+  native.command = null;
+  touch('BeginDrag');
+  scrollNative(1150);
+  frame();
+  expect(lastRow()).toBe(550);
+  if (outcome === 'arrives') native.command = 1500;
+  draw();
+  expect(lastRow()).toBe(last);
+  for (let count = 0; count < 6; count += 1) {
+    frame();
+    expect([lastRow(), native.command]).toEqual([last, null]);
+  }
+  expect(native.frames).toEqual([]);
+  touch('MomentumEnd');
+  takeOver();
+  expect([native.margin, native.lift, lastRow()]).toEqual([300, 0, last]);
+});
+
+it('waits for a list that is still moving when the keyboard stops', () => {
+  native.offset = 1200;
+  setKeyboard(200);
+  touch('BeginDrag');
+  setKeyboard(300, true);
+  takeOver();
+  scrollNative(1000);
+  expect([native.margin, native.offset, native.lift, native.command]).toEqual([0, 1000, 300, null]);
+  expect(layouts).not.toHaveBeenCalled();
+  touch('MomentumEnd');
+  takeOver();
+  expect([native.margin, native.offset, native.lift]).toEqual([300, 1300, 0]);
 });
 
 it('moves with a keyboard that changes height while open', () => {
@@ -292,6 +374,16 @@ it('tries again when the list cannot be measured yet', () => {
   native.measured = true;
   takeOver();
   expect([native.margin, native.offset, native.lift, lastRow()]).toEqual([300, 1500, 0, 500]);
+});
+
+it.each([['before', 0], ['while', 1]])('stops looking for a list that cannot be measured %s it takes over', (_name, frames) => {
+  native.offset = 1200;
+  setKeyboard(300, true);
+  for (let count = 0; count < frames; count += 1) frame();
+  native.measured = false;
+  for (let count = 0; count < 40; count += 1) frame();
+  expect([native.margin, native.offset, native.lift, native.frames]).toEqual([0, 1200, 300, []]);
+  expect(keyboard.coveredHeight.current).toBe(0);
 });
 
 it('stops after the page is gone', () => {

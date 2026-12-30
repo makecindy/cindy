@@ -1119,6 +1119,33 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
     });
 
+    it('stops at the reply when the open keyboard leaves no room below the question', () => {
+      const sizes = new Map([['u1', 320], ['a1', 100]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1200);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      expect(h.mockListRef.current.scrollToIndex).not.toHaveBeenCalled();
+      sizes.set('a1', 300);
+      h.callbacks.handleContentSize(400, 1400);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 1, viewPosition: 0 }));
+    });
+
+    it('stays at the question when the keyboard opens over a reply that already stopped there', () => {
+      const sizes = new Map([['u1', 320], ['a1', 300]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1400);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      sizes.set('a1', 340);
+      h.callbacks.handleContentSize(400, 1440);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
+    });
+
     describe('when the native list starts moving long after the task opened', () => {
       afterEach(() => vi.useRealTimers());
       const openTask = () => {
