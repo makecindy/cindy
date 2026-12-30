@@ -13,5 +13,5 @@
 - 插件预览在 `authorize` 中带 `pluginPreview: true`，新被控端返回 `linkedOrigins`（无附加地址时返回空数组）。预览和任务链接对同一地址各自授权，续期保留原来的授权类型。旧控制端省略该字段，继续按任务消息授权。旧被控端忽略请求字段且不返回 `linkedOrigins`，控制端因此拒绝按此方式打开预览，旧式插件卡片仍可使用其原有预览入口。控制端逐个授权附加地址并各开一个入口，组成一组，同时建立和结束，一律使用随机 `*.localhost` 主机名。
 - 组内主页面的校验不变。其余入口供页面内嵌，沙盒 iframe 的源是 `null`，带不上 `SameSite=Strict` Cookie，因此改为核对不可猜的 `Host`，且 `Origin` 只能缺省、为 `null` 或属于本组。
 - 组内每个上游请求带 `X-Cindy-Linked-Origins`，值为 JSON `{"<被控端源>": "<控制端源>"}`，含主页面自身；浏览器自带的同名请求头会被去掉。网站据此生成页面链接、CSP 与 `frame-ancestors`。入口只改写 `Origin`、`Referer`、`Location` 与 `Access-Control-Allow-Origin`，不改写响应正文。组内代理响应统一设置 `Referrer-Policy: no-referrer`，覆盖上游的同名策略。
-- 组内入口在断链后保留，恢复后遇到 `WEB_TUNNEL_CLOSED` 时重新 `authorize`；断链期间的 `text/event-stream` 请求直接断开，让页面自行重连。重新授权被拒时整组结束。单个地址的页面仍随断链结束。
+- 插件预览入口在断链后保留，单源与多源预览恢复后遇到 `WEB_TUNNEL_CLOSED` 时都重新 `authorize`。断链期间的 `text/event-stream` 请求直接断开，让页面自行重连。重新授权被拒时关闭预览及其关联入口。普通任务链接仍随断链结束。
 - 不新增 relay 帧、Agent-Net 流类型或数据库迁移，自建中转按原通道透传。

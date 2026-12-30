@@ -100,8 +100,8 @@ function request(url: string, options: { method?: string; headers?: http.Outgoin
   });
 }
 
-async function openPage(path = '/', sessionId = TASK) {
-  const { url } = await gateways.open({ deviceId: DEVICE, sessionId, url: siteUrl + path });
+async function openPage(path = '/', sessionId = TASK, pluginPreview?: true) {
+  const { url } = await gateways.open({ deviceId: DEVICE, sessionId, url: siteUrl + path, pluginPreview });
   const entry = await request(url);
   const cookie = entry.headers['set-cookie']![0]!.split(';')[0]!;
   return { url, entry, cookie, origin: new URL(url).origin, landing: entry.headers.location! };
@@ -377,7 +377,7 @@ it('tells an older computer, a wrong address and a refused task apart', async ()
   expect(gateways.openCount()).toBe(0);
 });
 
-describe('a plugin preview that spans several local addresses', () => {
+describe('a plugin preview', () => {
   const sites: http.Server[] = [];
   let enabled: boolean;
 
@@ -485,12 +485,16 @@ describe('a plugin preview that spans several local addresses', () => {
     await expect(request(location!)).resolves.toMatchObject({ status: 200, body: 'feed' });
   });
 
-  it('keeps an open page working after the connection to the other computer drops and returns', async () => {
+  it.each([
+    ['a single origin', false],
+    ['linked origins', true],
+  ] as const)('recovers a preview with %s after the connection drops and returns', async (_label, linked) => {
     handler = (_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('event: reload\n\n');
     };
-    const page = await openLinked();
+    if (!linked) previews.note({ sessionId: TASK, url: siteUrl, linkedOrigins: [], isCurrent: () => enabled });
+    const page = linked ? await openLinked() : await openPage('/', TASK, true);
     const listen = () => new Promise<{ first: string; closed: Promise<unknown> }>((resolve, reject) => {
       const { port, host } = new URL(page.origin);
       const req = http.get({ host: '127.0.0.1', port, path: '/events', agent: false, headers: { Host: host, Cookie: page.cookie, Accept: 'text/event-stream' } }, (res) => {
@@ -508,9 +512,13 @@ describe('a plugin preview that spans several local addresses', () => {
     targetAnswers = false;
     await expect(listen()).rejects.toThrow();
     await expect(visit(page.origin, page.cookie, '/')).resolves.toMatchObject({ status: 502 });
+    requests = [];
     targetAnswers = true;
     expect((await listen()).first).toBe('event: reload\n\n');
-    expect(gateways.openCount()).toBe(2);
+    expect(requests.filter(({ action }) => action === 'authorize')).toEqual([
+      { action: 'authorize', sessionId: TASK, host: 'localhost', port: Number(new URL(siteUrl).port), pluginPreview: true },
+    ]);
+    expect(gateways.openCount()).toBe(linked ? 2 : 1);
   });
 
   it('keeps the same addresses when reopened, so an open page is not reloaded', async () => {

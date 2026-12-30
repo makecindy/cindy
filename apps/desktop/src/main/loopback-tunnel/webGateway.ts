@@ -192,7 +192,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
       try {
         return await call(deviceId, request);
       } catch (error) {
-        if (!linked || request.action !== 'open' || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_CLOSED') throw error;
+        if (!pluginPreview || request.action !== 'open' || !(error instanceof WebGatewayError) || error.code !== 'WEB_TUNNEL_CLOSED') throw error;
         return call(deviceId, { ...request, grantId: await renewGrant(request.grantId) });
       }
     };
@@ -224,7 +224,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
     }), {
       failed: (_error, req, res) => {
         if (ended) show('expired', 410, req, res);
-        else if (linked && req.headers.accept?.includes('text/event-stream')) res.destroy();
+        else if (pluginPreview && req.headers.accept?.includes('text/event-stream')) res.destroy();
         else show('unreachable', 502, req, res);
       },
       movedAway: (req, res) => show('moved', 502, req, res),
@@ -329,7 +329,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
     server.unref();
     gateway.origin = `http://${isolatedCookies ? name : '127.0.0.1'}:${(server.address() as AddressInfo).port}`;
     const dropTunnels = () => { for (const tunnel of [...tunnels]) tunnel.destroy(); };
-    offLinkClosed = ports.onLinkClosed(deviceId, linked ? dropTunnels : () => void gateway.end('link-closed', false));
+    offLinkClosed = ports.onLinkClosed(deviceId, pluginPreview ? dropTunnels : () => void gateway.end('link-closed', false));
     sweep = setInterval(() => {
       if (linked && tunnels.size) for (const member of linked.pages.members) member.lastUsed = now();
       if (current() && now() - gateway.lastUsed > WEB_TUNNEL_IDLE_MS) void gateway.end('idle');
