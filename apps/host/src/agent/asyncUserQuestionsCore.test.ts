@@ -13,6 +13,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { beginChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
@@ -127,7 +129,6 @@ async function setupFixture(context: test.TestContext) {
     current: true,
     boundary: false,
     held: false,
-    callerBlocked: false,
     paused: false,
     queuePaused: false,
     turnRunning: false,
@@ -216,7 +217,6 @@ async function setupFixture(context: test.TestContext) {
     isCurrent: () => state.current,
     isBoundaryPending: () => state.boundary,
     isProfileHeld: () => state.held,
-    isCallerBlocked: () => state.callerBlocked,
     getSession: id => (id === SESSION_ID ? session : undefined),
     isExecutionPaused: () => state.paused,
     isPausedForUncertainDelivery: () => false,
@@ -474,7 +474,7 @@ test('manage_user_questions withdraws live questions and reconciles stale not_pe
   assert.equal(JSON.parse(staleAfter.content).status, 'cancelled');
 });
 
-test('enforces guest, profileHold, account-switch, and attachment trust boundaries', async context => {
+test('enforces profileHold, account-switch, and attachment trust boundaries', async context => {
   const f = await setupFixture(context);
 
   f.state.held = true;
@@ -487,15 +487,15 @@ test('enforces guest, profileHold, account-switch, and attachment trust boundari
   assert.equal(heldAsk.ok, false);
   f.state.held = false;
 
-  f.state.callerBlocked = true;
-  const blockedAsk = await f.callTool('ask_user_question_async', {
+  f.state.boundary = true;
+  const boundaryAsk = await f.callTool('ask_user_question_async', {
     questions: [{
-      question: '访客提问？',
+      question: '切号期间？',
       options: [{ label: 'A' }, { label: 'B' }],
     }],
   });
-  assert.equal(blockedAsk.ok, false);
-  f.state.callerBlocked = false;
+  assert.equal(boundaryAsk.ok, false);
+  f.state.boundary = false;
 
   const asked = await f.callTool('ask_user_question_async', {
     questions: [{
@@ -629,11 +629,51 @@ test('channel and guest question origins do not steer unrelated turns, preserve 
   const ownerTgOrigin = telegramQuestionOrigin(() => {});
 
   f.state.currentOrigin = guestOrigin;
-  const guestAsked = await f.callTool('ask_user_question_async', {
-    questions: [{ question: '访客渠道问题？', options: [{ label: '继续' }, { label: '取消' }] }],
+  const endGuestScope = beginChannelToolScope({
+    sessionId: SESSION_ID,
+    sessionInstanceId: INSTANCE_ID,
+    scope: {
+      channel: 'discord',
+      botId: 'bot-guest',
+      laneUserId: 'guest-user-1',
+      chatId: 'group-chat-1',
+      chatKind: 'group',
+      requesterIsOwner: false,
+      companion: false,
+    },
   });
+  let guestAsked: Record<string, unknown>;
+  let guestListed: Record<string, unknown>;
+  try {
+    guestAsked = await f.callTool('ask_user_question_async', {
+      questions: [{ question: '访客渠道问题？', options: [{ label: '继续' }, { label: '取消' }] }],
+    });
+    guestListed = await f.callTool('manage_user_questions', { action: 'list' });
+  } finally {
+    endGuestScope();
+  }
   assert.equal(guestAsked.ok, true);
-  const guestReqId = guestAsked.questions[0].request_id as string;
+  assert.equal(guestListed.ok, true);
+  assert.equal((guestListed.questions as Array<unknown>).length, 1);
+  const guestReqId = (guestAsked.questions as Array<{ request_id: string }>)[0].request_id;
+
+  const deniedSharedRes = await runDeviceLinkInvokeContext({
+    controllerDeviceId: 'peer-shared-guest',
+    channel: 'maker:interaction:respond',
+    sharedTask: {
+      isCurrent: () => true,
+      authorize: () => false,
+    } as never,
+  }, () => f.controller.respondIfAsyncQuestion({
+    sessionId: SESSION_ID,
+    requestId: guestReqId,
+    decision: { kind: 'ask_user_question', answers: { '访客渠道问题？': '继续' } },
+    trustedLocalRenderer: false,
+    remote: true,
+  }));
+  assert.deepEqual(deniedSharedRes, { accepted: false });
+  assert.equal(f.enqueued.length, 0);
+  assert.equal(f.broker.pending(SESSION_ID).length, 1);
 
   f.state.turnRunning = true;
   f.state.currentTurnOrigin = unrelatedOrigin;

@@ -3,7 +3,6 @@ import type { AskUserQuestionImageAttachment, InteractionDecision, InteractionRe
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import {
   persistAskUserQuestionAttachments,
   validateAskUserQuestionAttachments,
@@ -40,7 +39,6 @@ export interface HostAsyncQuestionPorts {
   isCurrent(): boolean;
   isBoundaryPending(): boolean;
   isProfileHeld(): boolean;
-  isCallerBlocked?(sessionId: string): boolean;
   getSession(sessionId: string): Session | undefined;
   isExecutionPaused(sessionId: string): boolean;
   isPausedForUncertainDelivery?(sessionId: string): boolean;
@@ -266,8 +264,6 @@ export function createHostAsyncQuestionController(ports: HostAsyncQuestionPorts)
       || !ports.isCurrent()
       || ports.isBoundaryPending()
       || ports.isProfileHeld()
-      || ports.isCallerBlocked?.(context.sessionId)
-      || readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId })?.requesterIsOwner === false
     ) {
       throw new Error('Question caller is no longer active');
     }

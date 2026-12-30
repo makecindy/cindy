@@ -3180,7 +3180,6 @@ const asyncQuestions = createHostAsyncQuestionController({
   isCurrent: () => runtime.state === 'ready' && !isAppSessionBoundaryPending(),
   isBoundaryPending: isAppSessionBoundaryPending,
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
-  isCallerBlocked: id => isSharedGuestTurnActive(id) || isSessionSharedTaskActive(id) || inputQueue.isActiveInputGuestScoped(id),
   getSession: id => agentGraph?.maker.getSession(id),
   isExecutionPaused: id => inputQueue.isExecutionPaused(id),
   isPausedForUncertainDelivery: id => inputQueue.isPausedForUncertainDelivery(id),
