@@ -886,10 +886,16 @@ function main() {
 
   function launchTask(task) {
     return new Promise(function (resolve) {
-      if (state.stopRequested || task.stopRequested || state.timedOut) {
-        task.status = state.timedOut ? 'failed' : 'stopped';
-        task.error = state.timedOut ? 'Timed out before launch.' : 'Stopped before launch.';
-        task.endedAt = Date.now();
+      if (state.terminal || state.stopRequested || task.stopRequested || state.timedOut) {
+        task.status = state.timedOut || (state.terminal && !state.stopRequested && !task.stopRequested)
+          ? 'failed'
+          : 'stopped';
+        task.error = task.error || (state.timedOut
+          ? 'Timed out before launch.'
+          : state.stopRequested || task.stopRequested
+            ? 'Stopped before launch.'
+            : 'Runner terminated before launch.');
+        task.endedAt = task.endedAt || Date.now();
         resolve();
         return;
       }
@@ -1246,6 +1252,7 @@ function main() {
   async function runAll() {
     const byStepId = new Map(tasks.map(function (task) { return [task.stepId, task]; }));
     const takeReady = function () {
+      if (state.terminal) return undefined;
       for (const task of tasks) {
         if (task.status !== 'queued' || task.scheduled) continue;
         const dependencies = task.dependsOn.map(function (id) { return byStepId.get(id); }).filter(Boolean);
@@ -1481,7 +1488,6 @@ function main() {
   // A no-op on the normal path (settle() already dropped each handle); the
   // partial-failure paths are the ones that would otherwise leave a detached
   // child writing the workspace after the run reads as finished.
-  // In container/init environments where Node may run as PID 1, let libuv reap direct children before exiting.
   const pendingReaps = [];
   function finishAfterReaping(done) {
     if (!pendingReaps.length) return done();
@@ -1569,10 +1575,11 @@ function main() {
     if (signalShutdownStarted) return;
     signalShutdownStarted = true;
     state.stopRequested = true;
+    const shouldPublish = !state.terminal;
+    state.terminal = true;
     terminateOwnedChildren('Runner stopped by ' + signalName + ' before this child finished.');
     clearRunnerTimers();
-    if (!state.terminal) {
-      state.terminal = true;
+    if (shouldPublish) {
       state.state = 'stopped';
       writeResultArtifact(terminalResultPayload('stopped', {
         error: 'Runner stopped by ' + signalName + '.',
@@ -1588,9 +1595,9 @@ function main() {
   flushStatusNow();
   runAll().then(function () {
     if (signalShutdownStarted) return;
+    state.terminal = true;
     terminateOwnedChildren('Runner stopped this child before publishing its terminal status.');
     clearRunnerTimers();
-    state.terminal = true;
     state.state = state.stopRequested
       ? 'stopped'
       : tasks.some(function (task) { return task.status === 'failed'; })
@@ -1602,6 +1609,7 @@ function main() {
     flushTerminalStatus();
   }).catch(function (error) {
     if (signalShutdownStarted) return;
+    state.terminal = true;
     // A parallel lane can reject (session dir staging, spawn) after sibling
     // lanes already launched. Publishing failed first would tell the Host the
     // run is over — stop controls ignored, proxy lease released — while those
@@ -1609,7 +1617,6 @@ function main() {
     // before the handover, and report the killed children in the same status.
     terminateOwnedChildren('Runner failed before this child finished: ' + String(error));
     clearRunnerTimers();
-    state.terminal = true;
     state.state = 'failed';
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
