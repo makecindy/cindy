@@ -1974,6 +1974,106 @@ describe('logical field plans', () => {
       },
     );
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'skips foreign web areas during inline-send lookahead and keeps main-page runs across input-bearing CJK frames (%s)',
+      (iframeUrl) => {
+        const inlineSendAcrossButtonFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 120, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: '确认', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.4', 'AXTextField', { title: '验证码', frame: [100, 2000, 300, 30] }),
+          node('0.5', 'AXButton', { title: '登录', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(inlineSendAcrossButtonFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码']);
+        expect(inlineSendAcrossButtonFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const inlineSendAcrossCaptchaFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 120, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 100] }),
+          node('0.3.1', 'AXTextField', { title: '图形验证码', depth: 3, frame: [100, 170, 200, 30] }),
+          node('0.3.2', 'AXButton', { title: '确认', depth: 3, frame: [100, 210, 140, 36] }),
+          node('0.4', 'AXTextField', { title: '验证码', frame: [100, 2000, 300, 30] }),
+          node('0.5', 'AXButton', { title: '登录', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(inlineSendAcrossCaptchaFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '图形验证码', '验证码']);
+        expect(inlineSendAcrossCaptchaFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const enSendAcrossConfirmFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: 'Send', frame: [420, 100, 120, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: 'Confirm', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.4', 'AXTextField', { title: 'Verification code', frame: [100, 2000, 300, 30] }),
+          node('0.5', 'AXButton', { title: 'Sign in', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(enSendAcrossConfirmFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['Phone']);
+        expect(enSendAcrossConfirmFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
+
+        const resetAcrossCaptchaFrame = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/reset', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 100] }),
+          node('0.3.1', 'AXTextField', { title: '图形验证码', depth: 3, frame: [100, 210, 200, 30] }),
+          node('0.3.2', 'AXButton', { title: '确认', depth: 3, frame: [100, 250, 140, 36] }),
+          node('0.4', 'AXTextField', { title: '新密码', secure: true, frame: [100, 2000, 300, 30] }),
+          node('0.5', 'AXButton', { title: '登录', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(resetAcrossCaptchaFrame.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码', '图形验证码', '新密码']);
+        expect(resetAcrossCaptchaFrame.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const frameOwnedLoginBeforeOffscreenNewsletter = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 100, 600, 160] }),
+          node('0.1.1', 'AXTextField', { title: '手机号', depth: 3, frame: [100, 110, 300, 30] }),
+          node('0.1.2', 'AXTextField', { title: '密码', secure: true, depth: 3, frame: [100, 150, 300, 30] }),
+          node('0.1.3', 'AXButton', { title: '登录', depth: 3, frame: [100, 190, 140, 36] }),
+          node('0.2', 'AXTextField', { title: '订阅邮箱', frame: [100, 2000, 300, 30] }),
+          node('0.3', 'AXButton', { title: '提交', frame: [100, 2060, 140, 36] }),
+        ]));
+        expect(frameOwnedLoginBeforeOffscreenNewsletter.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '密码']);
+        expect(frameOwnedLoginBeforeOffscreenNewsletter.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const phoneSendFrameOtpLogin = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 120, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 100] }),
+          node('0.3.1', 'AXTextField', { title: '验证码', depth: 3, frame: [100, 170, 200, 30] }),
+          node('0.3.2', 'AXButton', { title: '登录', depth: 3, frame: [100, 210, 140, 36] }),
+        ]));
+        expect(phoneSendFrameOtpLogin.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码']);
+        expect(phoneSendFrameOtpLogin.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+        const visibleCaptchaWidgetBeforeEnSubmit = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Email', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: 'Password', secure: true, frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 100] }),
+          node('0.3.1', 'AXTextField', { title: '图形验证码', depth: 3, frame: [100, 210, 200, 30] }),
+          node('0.3.2', 'AXButton', { title: '确认', depth: 3, frame: [100, 250, 140, 36] }),
+          node('0.4', 'AXButton', { title: 'Sign in to Example', frame: [100, 340, 220, 36] }),
+        ]));
+        expect(visibleCaptchaWidgetBeforeEnSubmit.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in to Example']);
+
+        const visibleCaptchaWidgetBeforeZhSubmit = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 200, 600, 100] }),
+          node('0.3.1', 'AXTextField', { title: '图形验证码', depth: 3, frame: [100, 210, 200, 30] }),
+          node('0.3.2', 'AXButton', { title: '确认', depth: 3, frame: [100, 250, 140, 36] }),
+          node('0.4', 'AXButton', { title: '登录', frame: [100, 340, 140, 36] }),
+        ]));
+        expect(visibleCaptchaWidgetBeforeZhSubmit.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

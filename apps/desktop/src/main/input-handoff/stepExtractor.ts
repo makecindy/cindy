@@ -558,8 +558,8 @@ function isInlineOtpSend(
   }
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
+    if (!sameWebArea(candidate, button, controlAreas)) continue;
     if (isOwnerField(candidate)) {
-      if (!sameWebArea(candidate, button, controlAreas)) return false;
       if (hasOtp) return candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact, otpFieldIds);
       if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
       if (candidate.contentType === 'password') continue;
@@ -570,14 +570,14 @@ function isInlineOtpSend(
   return false;
 }
 
-function isDetachedCjkButton(
+function isForeignNestedCjkButton(
   control: ScreenControl,
-  fieldAreas: ReadonlySet<string>,
+  fields: readonly ScreenControl[],
   controlAreas?: ReadonlyMap<string, string>,
 ): boolean {
-  const area = areaOf(control, controlAreas);
-  return control.kind === 'button' && !!area && fieldAreas.size > 0 && !fieldAreas.has(area) &&
-    /[\u4e00-\u9fff]/.test(control.label);
+  return control.kind === 'button' && !!areaOf(control, controlAreas) &&
+    /[\u4e00-\u9fff]/.test(control.label) &&
+    fields.some((field) => !sameWebArea(field, control, controlAreas));
 }
 
 function primaryActionIndex(
@@ -628,9 +628,7 @@ function primaryActionIndex(
   const hasCodeFor = (control: ScreenControl) => lastAreaHasCode || areaHasCode(control);
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  const fieldAreas = new Set(controls
-    .filter((control) => isOwnerField(control) && !away.has(control.id))
-    .map((control) => areaOf(control, controlAreas)));
+  const activeFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id));
   const choose = (allowed: (control: ScreenControl) => boolean): number => {
     const find = (from: number, match: (control: ScreenControl) => boolean) =>
       controls.findIndex((control, i) => i > from && i < end && allowed(control) && match(control));
@@ -652,7 +650,7 @@ function primaryActionIndex(
     return find(lastField, (control) =>
       hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
   };
-  const attached = choose((control) => !isDetachedCjkButton(control, fieldAreas, controlAreas));
+  const attached = choose((control) => !isForeignNestedCjkButton(control, activeFields, controlAreas));
   return attached >= 0 ? attached : choose(() => true);
 }
 
@@ -663,7 +661,6 @@ function fieldsOutOfView(
 ): Set<string> {
   const fields = controls.filter(isOwnerField);
   if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
-  const fieldAreas = new Set(fields.map((field) => areaOf(field, controlAreas)));
   const away = new Set<string>();
   let run: typeof fields = [];
   const finish = () => {
@@ -675,7 +672,7 @@ function fieldsOutOfView(
     if (isOwnerField(control)) run.push(control);
     else if (
       isFormEndAction(control) &&
-      !isDetachedCjkButton(control, fieldAreas, controlAreas) &&
+      !isForeignNestedCjkButton(control, run, controlAreas) &&
       !isInlineOtpSend(controls, i, run, undefined, controlAreas)
     ) finish();
   }
