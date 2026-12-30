@@ -305,7 +305,7 @@ async function describeQueuedSessionMessage(
     const allowed = await deps.canInspectQueue(targetSessionId).catch(() => false);
     if (!allowed) return {};
   }
-  const status = await (isRemote && callerSessionId
+  const status = await (callerSessionId
     ? deps.listSessionQueue(targetSessionId, callerSessionId)
     : deps.listSessionQueue(targetSessionId)
   ).catch(() => null);

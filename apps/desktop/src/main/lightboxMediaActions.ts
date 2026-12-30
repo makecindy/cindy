@@ -171,6 +171,25 @@ export async function collectStreamWithLimit(
   return Buffer.concat(chunks, total);
 }
 
+export interface LightboxLocalSourceStat {
+  dev: bigint;
+  ino: bigint;
+  isFile(): boolean;
+}
+
+export interface LightboxOpenedLocalSource {
+  readStat(): Promise<LightboxLocalSourceStat>;
+  copyTo(targetPath: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+function isSameLocalSource(
+  expected: LightboxLocalSourceStat,
+  actual: LightboxLocalSourceStat,
+): boolean {
+  return expected.ino !== 0n && expected.dev === actual.dev && expected.ino === actual.ino;
+}
+
 export interface LightboxMediaDeps {
   isPathAllowed(absPath: string): boolean;
   realpath(absPath: string): Promise<string>;
@@ -198,6 +217,8 @@ export interface LightboxMediaDeps {
   getTempDir(): string;
   fileExists(absPath: string): boolean;
   statSize(absPath: string): Promise<number>;
+  statSource?(absPath: string): Promise<LightboxLocalSourceStat>;
+  openSource?(absPath: string): Promise<LightboxOpenedLocalSource>;
   copyFile(src: string, dest: string): Promise<void>;
   writeFile(dest: string, data: Buffer): Promise<void>;
   getDownloadsDir(): string;
@@ -214,7 +235,7 @@ export interface CacheForSessionResult {
 
 export interface LightboxMediaHandlers {
   openWithDefaultApp(params: { url: string }): Promise<void>;
-  saveAs(params: { url: string }): Promise<{ canceled: boolean; savedPath?: string }>;
+  saveAs(params: { url: string; exactPath?: boolean }): Promise<{ canceled: boolean; savedPath?: string }>;
   cacheForSession(params: {
     url: string;
     sessionId: string }): Promise<CacheForSessionResult>;
@@ -236,6 +257,7 @@ function resolveLocalSourceOrThrow(
   source: LightboxMediaSource,
   deps: LightboxMediaDeps,
   forSave = false,
+  allowPercentFallback = true,
 ): string {
   let absPath: string;
   if (source.kind === 'image-cache') {
@@ -250,7 +272,7 @@ function resolveLocalSourceOrThrow(
     throwIpcError('INVALID_PARAMS', 'not a local media source');
   }
   const resolved = resolveExistingLocalPathWithPercentFallback(absPath, {
-    allowFallback: source.kind === 'local-file',
+    allowFallback: allowPercentFallback && source.kind === 'local-file',
     isAllowed: deps.isPathAllowed,
     exists: deps.fileExists,
     validateFallback: (candidate) =>
@@ -377,12 +399,19 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
       }
 
       let localAbsPath: string | null = null;
+      let validatedLocalStat: LightboxLocalSourceStat | null = null;
       if (source.kind === 'image-cache' || source.kind === 'local-file') {
-        localAbsPath = resolveLocalSourceOrThrow(source, deps, true);
+        localAbsPath = resolveLocalSourceOrThrow(source, deps, true, params?.exactPath !== true);
         try {
           localAbsPath = await deps.realpath(localAbsPath);
           if (!deps.isPathAllowed(localAbsPath) || isDangerousAttachmentName(localAbsPath))
             throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
+          if (deps.statSource) {
+            validatedLocalStat = await deps.statSource(localAbsPath);
+            if (!validatedLocalStat.isFile()) {
+              throwIpcError('NOT_FOUND', '文件不存在');
+            }
+          }
         } catch (err) {
           rethrowIfIpcError(err);
           throwIpcError('NOT_FOUND', '文件不存在');
@@ -416,9 +445,37 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
       });
       if (canceled || !filePath) return { canceled: true };
 
+      let openedSource: LightboxOpenedLocalSource | null = null;
       try {
         if (localAbsPath) {
-          await deps.copyFile(localAbsPath, filePath);
+          if (deps.openSource && validatedLocalStat) {
+            openedSource = await deps.openSource(localAbsPath);
+            const openedStat = await openedSource.readStat();
+            if (!openedStat.isFile()) {
+              throwIpcError('NOT_FOUND', '文件不存在');
+            }
+            if (!isSameLocalSource(validatedLocalStat, openedStat)) {
+              throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
+            }
+            let sameAsSource = false;
+            if (deps.statSource) {
+              const targetStat = await deps.statSource(filePath).catch(() => null);
+              if (targetStat && isSameLocalSource(openedStat, targetStat)) {
+                sameAsSource = true;
+              }
+            }
+            if (!sameAsSource) {
+              const resolvedTarget = await deps.realpath(filePath).catch(() => null);
+              if (resolvedTarget && resolvedTarget === localAbsPath) {
+                sameAsSource = true;
+              }
+            }
+            if (!sameAsSource) {
+              await openedSource.copyTo(filePath);
+            }
+          } else {
+            await deps.copyFile(localAbsPath, filePath);
+          }
         } else if (source.kind === 'http' || source.kind === 'remote-media') {
           await deps.saveRemoteMedia(source, filePath);
         } else if (source.kind === 'data') {
@@ -426,7 +483,12 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
         }
       } catch (err) {
         rethrowIfIpcError(err);
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') throwIpcError('NOT_FOUND', '文件不存在');
+        if (code === 'ELOOP') throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
         throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+      } finally {
+        if (openedSource) await openedSource.close().catch(() => undefined);
       }
       return { canceled: false, savedPath: filePath };
     },

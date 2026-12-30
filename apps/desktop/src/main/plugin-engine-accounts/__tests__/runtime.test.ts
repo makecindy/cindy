@@ -28,7 +28,7 @@ const h = vi.hoisted(() => ({
   lifetime: 0,
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string; name?: string; detail?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -172,6 +172,129 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it.each([
+    { device: 'mobile', args: [] },
+    { device: 'computer group', args: [{ includeIcons: false }] },
+    { device: 'desktop', args: [{ includeIcons: false, staleWhileRevalidate: true }] },
+  ])('keeps Antigravity models available without starting an account check on every list read from $device', async ({ args }) => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' }, models: ['gemini-test'] });
+    const lease = await acquirePluginEngineAccount(providerId, undefined, []);
+    expect(lease).not.toBeNull();
+    lease!.observeModels([{ id: 'gemini-test', displayName: 'Gemini Test' }]);
+    lease!.release();
+
+    let list!: (...args: unknown[]) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: true }),
+        set: async () => ({ supported: true, enabled: true }),
+        onChange: () => () => {},
+      },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const offered = expect.objectContaining({ providerId, models: expect.arrayContaining([expect.objectContaining({ id: 'gemini-test' })]) });
+      await expect(Promise.resolve(list(...args))).resolves.toContainEqual(offered);
+      const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      const checksBefore = status.mock.calls.length;
+      const reads = 9;
+      const replies = [];
+      for (let read = 0; read < reads; read++) {
+        await vi.advanceTimersByTimeAsync(61_000);
+        replies.push(await list(...args));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - reads * 61_000);
+      expect(status.mock.calls.length - checksBefore).toBeLessThan(reads);
+      for (const reply of replies) expect(reply).toContainEqual(offered);
+      const checksAfter = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(status.mock.calls.length).toBe(checksAfter);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('does not recheck unrelated signed-in accounts for each mobile BYOK projection', async () => {
+    const { projectMobileBoundByokCatalog } = await import('../../maker-ipc/mobileBoundByok.js');
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'extra' }]);
+    lease!.release();
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    const before = status.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(projectMobileBoundByokCatalog(new Set(['openai'])).routes).toEqual([]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(status.mock.calls.length - before).toBeLessThan(5);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses remote pool status and returns immediately while rechecking an expired login', async () => {
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' } });
+    const read = (forceRefresh = false) => runPluginEngineAccountCommand(
+      { action: 'read', providerId, forceRefresh }, { staleWhileRevalidate: true },
+    );
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<{ state: 'signed-out' }>();
+    try {
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      const before = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      expect(status.mock.calls.length).toBe(before);
+      await vi.advanceTimersByTimeAsync(301_000);
+      status.mockImplementationOnce(() => pending.promise);
+      const displayed = vi.fn();
+      const reply = read().then(view => displayed(view.accounts[0]?.status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(displayed).toHaveBeenCalledWith('ready');
+      expect(status.mock.calls.length).toBe(before + 1);
+      pending.resolve({ state: 'signed-out' });
+      await reply;
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await read()).accounts[0]?.status).not.toBe('ready');
+      expect((await read(true)).accounts[0]?.status).toBe('ready');
+    } finally {
+      pending.resolve({ state: 'signed-out' });
+      vi.useRealTimers();
+    }
+  });
+
   it('waits for expired remote account models before admission and rejects a model disabled during refresh', async () => {
     const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { admitPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
@@ -1298,6 +1421,113 @@ describe('plugin engine account pool', () => {
     expect(read()).toEqual([]);
   });
 
+  describe('Antigravity CLI account changes', () => {
+    const engine = '_root__cindy-antigravity-acp:agy';
+    const providerId = `acp-plugin:${engine}`;
+    const methodId = 'oauth-personal';
+    const previousIdentity = 'old@example.test';
+    const currentIdentity = 'new@example.test';
+    const signInThroughAgy = (email: string) => h.status.set('default', { state: 'signed-in', identity: { email } });
+    const read = () => runPluginEngineAccountCommand({ action: 'read', providerId });
+    const expectReadyDefault = (result: Awaited<ReturnType<typeof read>>, identity: string) => {
+      expect(result.accounts).toEqual([expect.objectContaining({ id: 'default', status: 'ready', identity })]);
+    };
+
+    beforeEach(() => {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+        accounts: { methods: [{ id: methodId, label: 'Google', kind: 'browser' }] } }];
+      signInThroughAgy(previousIdentity);
+    });
+
+    it('can pick up the current CLI sign-in when signing in again from the previous default account', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        await runPluginEngineAccountCommand({ action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId });
+
+        const view = await read();
+        const account = view.accounts.find(row => row.id === 'default');
+        if (account?.authIssue === 'account-mismatch') {
+          expect(account).toMatchObject({ identity: previousIdentity, signedInIdentity: currentIdentity });
+          await runPluginEngineAccountCommand({ action: 'accept-sign-in', providerId, accountId: 'default',
+            previousIdentity, signedInIdentity: currentIdentity });
+        }
+        expectReadyDefault(await read(), currentIdentity);
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ['the current CLI identity has no email', { email: previousIdentity }, { name: 'New Google user' }],
+      ['the previous identity has no email', { name: 'Old Google user' }, { email: currentIdentity }],
+      ['the current CLI identity is not a switchable email', { email: previousIdentity }, { email: 'not-an-email' }],
+    ])('keeps the sign-in error when %s', async (_name, beforeIdentity, afterIdentity) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        h.status.set('default', { state: 'signed-in', identity: beforeIdentity });
+        await read();
+        h.status.set('default', { state: 'signed-in', identity: afterIdentity });
+        h.login.mockResolvedValue({ ok: true });
+        await expect(runPluginEngineAccountCommand({ action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }))
+          .rejects.toThrow('account_signed_in_elsewhere');
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('hands local settings login commands to the account-switch confirmation', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, true);
+        const view = await runPluginEngineAccountCommand(command);
+        expect(view.accounts[0]).toMatchObject({
+          identity: previousIdentity, signedInIdentity: currentIdentity, authIssue: 'account-mismatch',
+        });
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the sign-in error for device-link callers that cannot confirm a sign-in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, false);
+        await expect(runPluginEngineAccountCommand(command)).rejects.toThrow('account_signed_in_elsewhere');
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reports the new CLI identity on the scheduled account refresh without starting a sign-in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        vi.setSystemTime(Date.now() + 60_000);
+
+        expectReadyDefault(await read(), currentIdentity);
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('switch to a reviewed Antigravity sign-in', () => {
     const engine = '_root__cindy-antigravity-acp:agy';
     const providerId = `acp-plugin:${engine}`;
@@ -1947,6 +2177,82 @@ describe('plugin engine account pool', () => {
     expect(await read(hosted)).toEqual(h.usage.get(B));
     expect(await read(hostSessionIdFor('other', 'same-id'))).toEqual(h.usage.get('default'));
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
+  });
+
+  it('marks a failed local task quota read without dropping the cached snapshot', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 73 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:worker-failure'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 60_001);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
+  });
+
+  it('keeps a persisted snapshot when the quota worker fails after restart', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: 1000, windows: [{ label: 'Quota', remainingPercent: 51 }] };
+    await writePluginEngineBindings(ENGINE, ['task:persisted-failure'], A, PROVIDER);
+    const persistence = await import('../../usage/usageSnapshotPersistenceCore.js');
+    const canRead = vi.spyOn(persistence, 'canReadPersistedUsageSnapshots').mockReturnValue(true);
+    const readPersisted = vi.spyOn(persistence, 'readPersistedUsageSnapshot').mockResolvedValue({ data: snapshot, savedAt: Date.now() - 120_000 });
+    const writePersisted = vi.spyOn(persistence, 'writePersistedUsageSnapshot').mockResolvedValue(undefined);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'persisted-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+      expect(readPersisted).toHaveBeenCalled();
+      expect(writePersisted).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+      writePersisted.mockRestore();
+      readPersisted.mockRestore();
+      canRead.mockRestore();
+    }
+  });
+
+  it('clears a failed forced refresh inside the fresh window', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 64 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:fresh-window'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 10_000);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return snapshot;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false, forceRefresh: true }))
+        .toEqual({ ...snapshot, readFailed: true });
+      vi.setSystemTime(start + 15_000);
+      const recovered = await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false });
+      expect(recovered).toEqual(snapshot);
+      expect(recovered).not.toHaveProperty('readFailed');
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
   });
 
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {

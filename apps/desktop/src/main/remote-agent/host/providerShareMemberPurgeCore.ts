@@ -8,7 +8,7 @@ export function createProviderShareMemberPurger(options: {
   userDataDir: string;
   usage: ProviderShareUsageStore;
   current: {
-    purgeControllers(match: (peer: string) => boolean, requireComplete: boolean): Promise<void>;
+    purgeControllers(match: (peer: string) => boolean, requireComplete: boolean, guard?: () => void): Promise<void>;
     activeControllers(): readonly string[];
   };
   ownerScope: () => string;
@@ -67,7 +67,7 @@ export function createProviderShareMemberPurger(options: {
         await usage.rememberMemberCleanupScopes(member, scopes);
       }
       assertCurrent();
-      await current.purgeControllers(guarded, requireComplete);
+      await current.purgeControllers(guarded, requireComplete, assertCurrent);
       assertCurrent();
       const directoryKey = (scope: string) => createHash('sha256').update(scope).digest('hex').slice(0, 16);
       const scopes = usage.listPendingMemberCleanup(ownerScope, ownerDeviceId)
