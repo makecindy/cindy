@@ -4,6 +4,7 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import { inspectGitOperationState, isValidGitOid } from './conflictSnapshot';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { physicalWorktreeKey } from './resourceLock';
 import type { WorktreeMeta } from './types';
@@ -57,13 +58,12 @@ export async function restoreMissingLongPaths(
   const base = await physicalWorktreeKey(meta.baseRepo);
   const expected = path.join(base, MANAGED_WORKTREE_DIR_NAME, meta.name);
   if (root !== (process.platform === 'win32' ? expected.toLowerCase() : expected) || path.basename(meta.path) !== meta.name) return false;
-  const git = async (args: string[], cwd = meta.path, input?: string) => {
-    const result = await gitExec(['-c', 'core.longpaths=true', ...args], cwd, {
-      ...options, input, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true, disableAutoMaintenance: true, repairSafeDirectory: false,
-      extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
-    });
-    return result.stdout;
+  const gitOptions: GitExecOpts = {
+    ...options, input: undefined, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true,
+    disableAutoMaintenance: true, repairSafeDirectory: false, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
   };
+  const withLongPaths = (args: string[]) => ['-c', 'core.longpaths=true', ...args];
+  const git = async (args: string[], cwd = meta.path) => (await gitExec(withLongPaths(args), cwd, gitOptions)).stdout;
   const baseDir = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], meta.baseRepo)).trimEnd();
   const verify = async () => {
     const [dir, top, branch] = (await git([
@@ -103,10 +103,12 @@ export async function restoreMissingLongPaths(
     const paths = unmaterializedPaths(meta.path, missing, stats);
     if (!paths.length) return false;
     if (!recovery) await recordRecovery(head);
-    await git(['checkout-index', '--index', '--stdin', '-z'], meta.path, paths.join('\0') + '\0');
+    await gitExecSettledWrite(withLongPaths(['checkout-index', '--index', '--stdin', '-z']), meta.path, {
+      ...gitOptions, input: paths.join('\0') + '\0',
+    });
   } else if (!recovery) return false;
   const isComplete = async () => (await deleted()) === '' && await verify() === head;
   if (!(await isComplete())) return false;
-  await git(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0']);
+  await gitExecSettledWrite(withLongPaths(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0']), meta.path, gitOptions);
   return isComplete();
 }

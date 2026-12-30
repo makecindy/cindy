@@ -3,6 +3,7 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import { inspectGitOperationState, isValidGitOid } from './conflictSnapshot';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { physicalWorktreeKey } from './resourceLock';
 import { detectWorktreeGitLock } from './resourceSafety';
@@ -37,11 +38,12 @@ export async function revalidateCheckoutTimeout(meta: WorktreeMeta, options: Git
   const base = await physicalWorktreeKey(meta.baseRepo);
   const expected = path.join(base, MANAGED_WORKTREE_DIR_NAME, meta.name);
   if (root !== (process.platform === 'win32' ? expected.toLowerCase() : expected) || path.basename(meta.path) !== meta.name) return false;
-  const git = async (args: string[], cwd = meta.path) => (await gitExec(args, cwd, {
+  const gitOptions: GitExecOpts = {
     ...options, maxBuffer: GIT_LISTING_MAX_BUFFER, disableAutoMaintenance: true, disableFsMonitor: true,
     repairSafeDirectory: false, enableLongPaths: true,
     extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
-  })).stdout;
+  };
+  const git = async (args: string[], cwd = meta.path) => (await gitExec(args, cwd, gitOptions)).stdout;
   const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], meta.baseRepo)).trimEnd();
   const verify = async () => {
     if (await detectWorktreeGitLock(meta) || await inspectGitOperationState(meta.path, options) !== 'none') return null;
@@ -65,6 +67,6 @@ export async function revalidateCheckoutTimeout(meta: WorktreeMeta, options: Git
   };
   const head = await verify();
   if (!head) return false;
-  await git(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag]);
+  await gitExecSettledWrite(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag], meta.path, gitOptions);
   return await verify() === head;
 }

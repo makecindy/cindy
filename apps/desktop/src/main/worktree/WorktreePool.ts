@@ -8,6 +8,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 
 import { gitExec } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS } from './freshBase';
 import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
 import { isWorktreeDirty } from './dirty';
@@ -166,9 +167,9 @@ async function rollbackFailedReuse(meta: WorktreeMeta, newBranch: string): Promi
   const snapshot = record?.snapshot;
   if (!snapshot) return;
   if (snapshot.headRef) {
-    await gitExec(['checkout', snapshot.headRef.slice('refs/heads/'.length)], meta.path);
+    await gitExecSettledWrite(['checkout', snapshot.headRef.slice('refs/heads/'.length)], meta.path);
   } else {
-    await gitExec(['checkout', '--detach', snapshot.head], meta.path);
+    await gitExecSettledWrite(['checkout', '--detach', snapshot.head], meta.path);
   }
   const oldBranch = snapshot.headRef?.slice('refs/heads/'.length);
   if (oldBranch !== newBranch) {
@@ -206,10 +207,10 @@ async function resetWorktree(
 
   await beforeReset?.();
 
-  await gitExec(['checkout', '--no-track', '-b', newBranch, sourceBranch], worktreePath);
+  await gitExecSettledWrite(['checkout', '--no-track', '-b', newBranch, sourceBranch], worktreePath);
   onBranchCreated?.();
 
-  await gitExec(['reset', '--hard', sourceBranch], worktreePath);
+  await gitExecSettledWrite(['reset', '--hard', sourceBranch], worktreePath);
 
   await gitExec(['clean', '-fdx'], worktreePath);
 

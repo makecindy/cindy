@@ -38,6 +38,7 @@ const sessionId = 'timeout-task';
 beforeEach(async () => {
   for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_NO_LAZY_FETCH', '1');
   vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   state.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'checkout-timeout-')));
   repo = path.join(state.root, 'repo');
@@ -202,6 +203,37 @@ it.each([0, 7])('replays post-index-change on the published index and preserves 
   await awaitBackgroundCheckout(sessionId);
   await ensureBackgroundCheckoutReady(sessionId);
   expect(await notification(state.registry.get(sessionId)!.path)).toBe(native);
+});
+
+it('publishes the background checkout while the post-index-change child still holds the Git pipe', async () => {
+  const holder = path.join(state.root, 'hold-index-output.cjs');
+  const release = path.join(state.root, 'release-index-output');
+  const finished = path.join(state.root, 'index-output-finished');
+  await fs.writeFile(holder, [
+    "const fs = require('node:fs');",
+    "const { spawn } = require('node:child_process');",
+    "const [release, finished] = process.argv.slice(2);",
+    "const child = spawn(process.execPath, ['-e',",
+    "  'const fs = require(\"node:fs\"); const start = Date.now(); const timer = setInterval(() => {",
+    "    if (!fs.existsSync(process.argv[1]) && Date.now() - start < 8000) return;",
+    "    clearInterval(timer); fs.writeFileSync(process.argv[2], \"\");",
+    "  }, 25);', release, finished], { stdio: 'inherit', detached: true });",
+    "child.unref();",
+  ].join(' '));
+  const quote = (value: string) => JSON.stringify(value.replaceAll('\\', '/'));
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-index-change'),
+    '#!/bin/sh\n' + [process.execPath, holder, release, finished].map(quote).join(' ') + '\n', { mode: 0o755 });
+  try {
+    const result = await createWorktree({ sessionId, baseRepo: repo, name: 'index-holder', sourceBranch: 'main' });
+    expect(result.ok).toBe(true);
+    await awaitBackgroundCheckout(sessionId);
+    await ensureBackgroundCheckoutReady(sessionId);
+    await expect(fs.access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(state.registry.get(sessionId)!.path, 'file.txt'), 'utf8')).toBe('contents\n');
+  } finally {
+    await fs.writeFile(release, '');
+    await vi.waitFor(() => fs.access(finished), { timeout: 8000 });
+  }
 });
 
 it.runIf(process.platform === 'win32').each(['post-index-change', 'post-checkout'])('preserves native Windows long-path configuration for %s', async hook => {

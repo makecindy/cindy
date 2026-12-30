@@ -5,6 +5,7 @@ import {
   markSnapshotConsumed,
 } from './dirty';
 import { gitExec, GitExecError } from './gitExec';
+import { gitExecSettledWrite } from './gitExecSettledWrite';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
   buildMultiboxGitEnv,
@@ -135,7 +136,7 @@ async function addRestoredWorktree(
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
     assertWritable();
-    await gitExec(addArgs, baseRepo);
+    await gitExecSettledWrite(addArgs, baseRepo);
   } catch (err) {
     if (!(err instanceof GitExecError) || !/filename too long|core\.longpaths/i.test(err.stderr)) {
       throw err;
@@ -143,7 +144,7 @@ async function addRestoredWorktree(
     assertWritable();
     await gitExec(['config', '--global', 'core.longpaths', 'true']);
     assertWritable();
-    await gitExec(addArgs, baseRepo);
+    await gitExecSettledWrite(addArgs, baseRepo);
   }
   return {};
 }
