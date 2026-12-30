@@ -46,3 +46,25 @@ it('does not extend the deadline on repeated removals or bursts', () => {
   expect(history.recentlyExpired('executor', start + 3_100)).toBe(false);
   expect(history.removed('executor', start + 3_100)).toBe(false);
 });
+
+it('keeps every recently removed roster member across consecutive full grant rotations', () => {
+  const { history, grant, devices, start } = fixture();
+  const rotate = (group: string, at: number) => {
+    const ids = ['healthy', ...Array.from({ length: 31 }, (_, i) => group + i)];
+    const executors = ids.map(deviceId => ({
+      ...grant.executors[0], certificate: { ...grant.executors[0].certificate, deviceId },
+    }));
+    history.update({ ...grant, executors }, executors.map(({ certificate }) => ({ ...devices[0], certificate })), at);
+  };
+  rotate('a', start);
+  rotate('b', start + 100);
+  rotate('c', start + 200);
+  for (let i = 0; i < 31; i++) {
+    expect(history.recentlyExpired('a' + i, start + 201)).toBe(true);
+    expect(history.recentlyExpired('b' + i, start + 201)).toBe(true);
+  }
+  expect(history.recentlyExpired('healthy', start + 201)).toBe(false);
+  expect(history.removed('unknown', start + 201)).toBe(false);
+  expect(history.removed('a0', start + 3_100)).toBe(false);
+  expect(history.recentlyExpired('b0', start + 3_100)).toBe(true);
+});

@@ -1,7 +1,6 @@
 import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 
 const LATE_WINDOW_MS = 3_000;
-const HISTORY_LIMIT = 64;
 
 export class GuestDatagrams {
   private readonly deadlines = new Map<string, number>();
@@ -15,10 +14,8 @@ export class GuestDatagrams {
     for (const executor of grant?.executors ?? []) {
       const id = executor.certificate.deviceId;
       if (!active.has(id) || executor.expiresAt <= now) continue;
-      this.deadlines.delete(id);
       this.deadlines.set(id, executor.expiresAt);
     }
-    while (this.deadlines.size > HISTORY_LIMIT) this.deadlines.delete(this.deadlines.keys().next().value!);
   }
 
   recentlyExpired(target: string, now: number): boolean {
