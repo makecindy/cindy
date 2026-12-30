@@ -9,7 +9,7 @@ import {
   realpathSync,
   unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { renameSyncWithRetry, stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
@@ -18,11 +18,32 @@ const VERSION_ID = /^[a-f0-9-]{36}$/i;
 const LAUNCH_RECORD_FILE = /^[a-f0-9-]{36}\.json$/i;
 const MAX_VERSION_JSON_BYTES = 256n * 1024n;
 
+export const DISABLED_HOSTLESS_EXECUTABLE_SUFFIX = '.disabled-by-host';
+
 export type CustomVersionHandoverState = 'allow' | 'reset-selection' | 'defer' | 'refuse';
 
 export interface CustomVersionInspectionOptions {
   readonly isPidAlive?: (pid: number) => boolean;
   readonly currentPid?: number;
+  readonly syncDirectory?: (directory: string, platform: NodeJS.Platform) => void;
+  readonly onAfterSelectedWrite?: () => void;
+}
+
+export interface PreparedCustomVersionHandover {
+  readonly ready: boolean;
+  restoreIfAborted(): void;
+}
+
+export interface CustomVersionDisableOptions {
+  readonly rename?: (from: string, to: string) => void;
+  readonly onWarn?: (message: string, meta?: Record<string, unknown>) => void;
+}
+
+export interface DisabledCustomVersionReport {
+  readonly disabled: string[];
+  readonly alreadyDisabled: string[];
+  readonly keptWithHost: string[];
+  readonly failed: Array<{ id: string; reason: string }>;
 }
 
 function defaultPidAlive(pid: number): boolean {
@@ -168,6 +189,220 @@ function syncPosixDirectory(directory: string, platform: NodeJS.Platform): void 
   }
 }
 
+function atomicReplaceSelectedJson(
+  selectedPath: string,
+  canonicalVersionsRoot: string,
+  content: string,
+  platform: NodeJS.Platform,
+  syncDirectory: (directory: string, platform: NodeJS.Platform) => void,
+): { replaced: boolean; synced: boolean } {
+  const staged = stageExclusiveFileSync(selectedPath, content, 0o600);
+  let replaced = false;
+  try {
+    renameSyncWithRetry(staged, selectedPath, platform === 'win32', () => {
+      const current = presentStat(selectedPath);
+      if (
+        current &&
+        (!current.isFile() || current.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform))
+      ) {
+        throw new Error('HANDOVER_UNVERIFIED');
+      }
+    });
+    replaced = true;
+    syncDirectory(canonicalVersionsRoot, platform);
+    return { replaced: true, synced: true };
+  } catch {
+    if (!replaced) {
+      try {
+        unlinkSync(staged);
+      } catch {}
+    }
+    return { replaced, synced: false };
+  }
+}
+
+function restoreSelectedJson(
+  selectedPath: string,
+  canonicalVersionsRoot: string,
+  originalContent: string,
+  platform: NodeJS.Platform,
+  syncDirectory: (directory: string, platform: NodeJS.Platform) => void,
+): void {
+  try {
+    const current = presentStat(selectedPath);
+    if (
+      !current ||
+      !current.isFile() ||
+      current.nlink !== 1n ||
+      !verifyPhysicalEntry(selectedPath, 'file', platform) ||
+      readFileSync(selectedPath, 'utf8') !== '{"id":"original"}\n'
+    ) {
+      return;
+    }
+    atomicReplaceSelectedJson(selectedPath, canonicalVersionsRoot, originalContent, platform, syncDirectory);
+  } catch {}
+}
+
+function isContainedInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
+}
+
+function splitRuntimeRelativePath(raw: unknown): string[] | null {
+  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\0') || isAbsolute(raw)) return null;
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  if (parts.length < 2 || parts[0] !== 'runtime' || parts.some(part => part === '.' || part === '..')) {
+    return null;
+  }
+  return parts;
+}
+
+function verifyDirectoryChainInside(
+  root: string,
+  directory: string,
+  platform: NodeJS.Platform,
+): string | null {
+  if (!isContainedInside(root, directory)) return null;
+  const rel = relative(root, directory);
+  const parts = rel ? rel.split(sep).filter(Boolean) : [];
+  let current = root;
+  if (!verifyPhysicalEntry(current, 'directory', platform)) return null;
+  for (const part of parts) {
+    current = join(current, part);
+    const stat = presentStat(current);
+    if (!stat || !stat.isDirectory() || !verifyPhysicalEntry(current, 'directory', platform)) {
+      return null;
+    }
+  }
+  return current;
+}
+
+function stripDisabledSuffix(name: string): string {
+  return name.endsWith(DISABLED_HOSTLESS_EXECUTABLE_SUFFIX)
+    ? name.slice(0, -DISABLED_HOSTLESS_EXECUTABLE_SUFFIX.length)
+    : name;
+}
+
+function findFallbackRuntimeTargets(
+  runtimePath: string,
+  platform: NodeJS.Platform,
+): Array<{ executablePath: string; resourcesDir: string }> {
+  const entries = safeReaddir(runtimePath);
+  if (!entries) return [];
+  const candidates: Array<{ executablePath: string; resourcesDir: string }> = [];
+  const seen = new Set<string>();
+  const add = (executablePath: string, resourcesDir: string) => {
+    const key = `${executablePath}\0${resourcesDir}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ executablePath, resourcesDir });
+  };
+
+  for (const name of entries) {
+    const entryPath = join(runtimePath, name);
+    const stat = presentStat(entryPath);
+    if (!stat) continue;
+    if (platform === 'darwin' && stat.isDirectory() && name.endsWith('.app')) {
+      const macosDir = join(entryPath, 'Contents', 'MacOS');
+      const resourcesDir = join(entryPath, 'Contents', 'Resources');
+      const appBase = name.slice(0, -'.app'.length);
+      if (presentStat(join(macosDir, appBase)) || presentStat(join(macosDir, appBase + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX))) {
+        add(join(macosDir, appBase), resourcesDir);
+      } else {
+        const macEntries = safeReaddir(macosDir) ?? [];
+        const regularBaseNames = new Set(
+          macEntries
+            .filter(entry => presentStat(join(macosDir, entry))?.isFile())
+            .map(stripDisabledSuffix),
+        );
+        if (regularBaseNames.size === 1) {
+          add(join(macosDir, [...regularBaseNames][0]), resourcesDir);
+        }
+      }
+      continue;
+    }
+    if (platform === 'win32') {
+      if (stat.isFile()) {
+        const base = stripDisabledSuffix(name);
+        if (base.toLowerCase().endsWith('.exe')) {
+          add(join(runtimePath, base), join(runtimePath, 'resources'));
+        }
+      } else if (stat.isDirectory()) {
+        const expected = `${name}.exe`;
+        if (presentStat(join(entryPath, expected)) || presentStat(join(entryPath, expected + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX))) {
+          add(join(entryPath, expected), join(entryPath, 'resources'));
+        }
+      }
+      continue;
+    }
+    if (platform === 'linux') {
+      if (stat.isDirectory()) {
+        for (const candidateName of [name, 'Cindy', 'cindy']) {
+          if (
+            presentStat(join(entryPath, candidateName)) ||
+            presentStat(join(entryPath, candidateName + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX))
+          ) {
+            add(join(entryPath, candidateName), join(entryPath, 'resources'));
+            break;
+          }
+        }
+      } else if (stat.isFile()) {
+        const base = stripDisabledSuffix(name);
+        if ((stat.mode & 0o111n) !== 0n || name.endsWith(DISABLED_HOSTLESS_EXECUTABLE_SUFFIX)) {
+          add(join(runtimePath, base), join(runtimePath, 'resources'));
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+function resolveVersionRuntimeTargets(
+  versionPath: string,
+  runtimePath: string,
+  platform: NodeJS.Platform,
+): { targets: Array<{ executablePath: string; resourcesDir: string }>; invalidManifest: boolean } {
+  const manifestResult = readSmallRegularJson(join(versionPath, 'version.json'), platform);
+  if (manifestResult.status === 'invalid') {
+    return { targets: [], invalidManifest: true };
+  }
+  if (manifestResult.status === 'ok') {
+    const execParts = splitRuntimeRelativePath(manifestResult.value.executable);
+    const resParts = splitRuntimeRelativePath(manifestResult.value.resources);
+    if (execParts && resParts) {
+      return {
+        targets: [
+          {
+            executablePath: join(versionPath, ...execParts),
+            resourcesDir: join(versionPath, ...resParts),
+          },
+        ],
+        invalidManifest: false,
+      };
+    }
+    return { targets: [], invalidManifest: true };
+  }
+  return { targets: findFallbackRuntimeTargets(runtimePath, platform), invalidManifest: false };
+}
+
+function runtimeHasBundledHost(
+  runtimePath: string,
+  resourcesDir: string,
+  platform: NodeJS.Platform,
+): boolean {
+  const verifiedResources = verifyDirectoryChainInside(runtimePath, resourcesDir, platform);
+  if (!verifiedResources) return false;
+  const hostDir = join(verifiedResources, 'cindy-host');
+  const hostDirStat = presentStat(hostDir);
+  if (!hostDirStat || !hostDirStat.isDirectory() || !verifyPhysicalEntry(hostDir, 'directory', platform)) {
+    return false;
+  }
+  const releasePath = join(hostDir, 'release.json');
+  const releaseStat = presentStat(releasePath);
+  if (!releaseStat || !releaseStat.isFile() || releaseStat.nlink !== 1n) return false;
+  return verifyPhysicalEntry(releasePath, 'file', platform) !== null;
+}
+
 export function inspectCustomVersionHandoverState(
   source: string,
   platform: NodeJS.Platform = process.platform,
@@ -277,44 +512,80 @@ export function inspectCustomVersionHandoverState(
   return 'reset-selection';
 }
 
-const RESET_SELECTION_CONTENT = '{"id":"original"}\n';
+export function prepareCustomVersionForHandoverWithRollback(
+  source: string,
+  platform: NodeJS.Platform = process.platform,
+  options: CustomVersionInspectionOptions = {},
+): PreparedCustomVersionHandover {
+  const noop = () => {};
+  const state = inspectCustomVersionHandoverState(source, platform, options);
+  if (state === 'defer' || state === 'refuse') return { ready: false, restoreIfAborted: noop };
+  if (state === 'allow') return { ready: true, restoreIfAborted: noop };
 
-function replaceSelectedFile(
-  selectedPath: string,
-  canonicalVersionsRoot: string,
-  content: string,
-  platform: NodeJS.Platform,
-): void {
-  const staged = stageExclusiveFileSync(selectedPath, content, 0o600);
-  try {
-    renameSyncWithRetry(staged, selectedPath, platform === 'win32', () => {
-      const current = presentStat(selectedPath);
-      if (
-        current &&
-        (!current.isFile() || current.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform))
-      ) {
-        throw new Error('HANDOVER_UNVERIFIED');
-      }
-    });
-    syncPosixDirectory(canonicalVersionsRoot, platform);
-  } catch (error) {
-    try {
-      unlinkSync(staged);
-    } catch {}
-    throw error;
+  const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
+  if (!canonicalSource) return { ready: false, restoreIfAborted: noop };
+  const canonicalVersionsRoot = verifyPhysicalEntry(join(canonicalSource, 'cindy-versions'), 'directory', platform);
+  if (!canonicalVersionsRoot) return { ready: false, restoreIfAborted: noop };
+  const selectedPath = join(canonicalVersionsRoot, 'selected.json');
+  const existing = presentStat(selectedPath);
+  if (!existing) {
+    return {
+      ready: inspectCustomVersionHandoverState(source, platform, options) === 'allow',
+      restoreIfAborted: noop,
+    };
   }
-}
+  if (
+    !existing.isFile() ||
+    existing.nlink !== 1n ||
+    existing.size > MAX_VERSION_JSON_BYTES ||
+    !verifyPhysicalEntry(selectedPath, 'file', platform)
+  ) {
+    return { ready: false, restoreIfAborted: noop };
+  }
 
-function restoreSelectionIfStillReset(
-  selectedPath: string,
-  canonicalVersionsRoot: string,
-  previousSelection: string,
-  platform: NodeJS.Platform,
-): void {
+  let originalContent: string;
   try {
-    if (readFileSync(selectedPath, 'utf8') !== RESET_SELECTION_CONTENT) return;
-    replaceSelectedFile(selectedPath, canonicalVersionsRoot, previousSelection, platform);
-  } catch {}
+    originalContent = readFileSync(selectedPath, 'utf8');
+  } catch (error) {
+    if (isDisappearedError(error)) {
+      return {
+        ready: inspectCustomVersionHandoverState(source, platform, options) === 'allow',
+        restoreIfAborted: noop,
+      };
+    }
+    return { ready: false, restoreIfAborted: noop };
+  }
+
+  const syncDir = options.syncDirectory ?? syncPosixDirectory;
+  const writeOutcome = atomicReplaceSelectedJson(
+    selectedPath,
+    canonicalVersionsRoot,
+    '{"id":"original"}\n',
+    platform,
+    syncDir,
+  );
+  if (!writeOutcome.synced) {
+    if (writeOutcome.replaced) {
+      restoreSelectedJson(selectedPath, canonicalVersionsRoot, originalContent, platform, syncDir);
+    }
+    return { ready: false, restoreIfAborted: noop };
+  }
+
+  options.onAfterSelectedWrite?.();
+  if (inspectCustomVersionHandoverState(source, platform, options) !== 'allow') {
+    restoreSelectedJson(selectedPath, canonicalVersionsRoot, originalContent, platform, syncDir);
+    return { ready: false, restoreIfAborted: noop };
+  }
+
+  let restored = false;
+  return {
+    ready: true,
+    restoreIfAborted() {
+      if (restored) return;
+      restored = true;
+      restoreSelectedJson(selectedPath, canonicalVersionsRoot, originalContent, platform, syncDir);
+    },
+  };
 }
 
 export function prepareCustomVersionForHandover(
@@ -322,35 +593,171 @@ export function prepareCustomVersionForHandover(
   platform: NodeJS.Platform = process.platform,
   options: CustomVersionInspectionOptions = {},
 ): boolean {
-  const state = inspectCustomVersionHandoverState(source, platform, options);
-  if (state === 'defer' || state === 'refuse') return false;
-  if (state === 'allow') return true;
+  return prepareCustomVersionForHandoverWithRollback(source, platform, options).ready;
+}
 
+export function disableHostlessCustomVersions(
+  source: string,
+  platform: NodeJS.Platform = process.platform,
+  options: CustomVersionDisableOptions = {},
+): DisabledCustomVersionReport {
+  const report: DisabledCustomVersionReport = {
+    disabled: [],
+    alreadyDisabled: [],
+    keptWithHost: [],
+    failed: [],
+  };
+  const warn = (message: string, meta?: Record<string, unknown>) => {
+    options.onWarn?.(message, meta);
+  };
   const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
-  if (!canonicalSource) return false;
-  const canonicalVersionsRoot = verifyPhysicalEntry(join(canonicalSource, 'cindy-versions'), 'directory', platform);
-  if (!canonicalVersionsRoot) return false;
-  const selectedPath = join(canonicalVersionsRoot, 'selected.json');
-  const existing = presentStat(selectedPath);
-  if (!existing) return inspectCustomVersionHandoverState(source, platform, options) === 'allow';
-  if (!existing.isFile() || existing.nlink !== 1n || !verifyPhysicalEntry(selectedPath, 'file', platform)) {
-    return false;
+  if (!canonicalSource) return report;
+  const versionsRoot = join(canonicalSource, 'cindy-versions');
+  if (!presentStat(versionsRoot)) return report;
+  const canonicalVersionsRoot = verifyPhysicalEntry(versionsRoot, 'directory', platform);
+  if (!canonicalVersionsRoot) {
+    warn('Skipped disabling hostless custom versions because cindy-versions is not a physical directory');
+    return report;
+  }
+  const versionsDir = join(canonicalVersionsRoot, 'versions');
+  if (!presentStat(versionsDir)) return report;
+  const canonicalVersionsDir = verifyPhysicalEntry(versionsDir, 'directory', platform);
+  if (!canonicalVersionsDir) {
+    warn('Skipped disabling hostless custom versions because cindy-versions/versions is not a physical directory');
+    return report;
   }
 
-  let previousSelection: string;
-  try {
-    previousSelection = readFileSync(selectedPath, 'utf8');
-  } catch {
-    return false;
+  const renameFile = options.rename ?? ((from: string, to: string) => renameSyncWithRetry(from, to, platform === 'win32'));
+  const entries = safeReaddir(canonicalVersionsDir) ?? [];
+
+  for (const versionName of entries) {
+    const versionPath = join(canonicalVersionsDir, versionName);
+    const versionStat = presentStat(versionPath);
+    if (!versionStat || !versionStat.isDirectory()) continue;
+    const canonicalVersionPath = verifyPhysicalEntry(versionPath, 'directory', platform);
+    if (!canonicalVersionPath) {
+      report.failed.push({ id: versionName, reason: 'invalid-version-dir' });
+      warn('Refused to inspect non-physical custom version directory', { id: versionName });
+      continue;
+    }
+    const runtimePath = join(canonicalVersionPath, 'runtime');
+    const runtimeStat = presentStat(runtimePath);
+    if (!runtimeStat) continue;
+    const canonicalRuntimePath = runtimeStat.isDirectory()
+      ? verifyPhysicalEntry(runtimePath, 'directory', platform)
+      : null;
+    if (!canonicalRuntimePath) {
+      report.failed.push({ id: versionName, reason: 'invalid-runtime-dir' });
+      warn('Refused to inspect non-physical custom version runtime directory', { id: versionName });
+      continue;
+    }
+
+    const resolved = resolveVersionRuntimeTargets(canonicalVersionPath, canonicalRuntimePath, platform);
+    if (resolved.invalidManifest) {
+      report.failed.push({ id: versionName, reason: 'invalid-version-manifest' });
+      warn('Refused to disable custom version with invalid manifest', { id: versionName });
+      continue;
+    }
+
+    for (const target of resolved.targets) {
+      if (runtimeHasBundledHost(canonicalRuntimePath, target.resourcesDir, platform)) {
+        report.keptWithHost.push(versionName);
+        continue;
+      }
+      const verifiedParent = verifyDirectoryChainInside(
+        canonicalRuntimePath,
+        dirname(target.executablePath),
+        platform,
+      );
+      if (!verifiedParent) {
+        report.failed.push({ id: versionName, reason: 'invalid-executable-parent' });
+        warn('Refused to disable custom version executable outside verified runtime tree', { id: versionName });
+        continue;
+      }
+      const executablePath = join(verifiedParent, basename(target.executablePath));
+      const disabledPath = executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX;
+      const execStat = presentStat(executablePath);
+      const disabledStat = presentStat(disabledPath);
+
+      if (!execStat) {
+        if (
+          disabledStat &&
+          disabledStat.isFile() &&
+          disabledStat.nlink === 1n &&
+          verifyPhysicalEntry(disabledPath, 'file', platform)
+        ) {
+          report.alreadyDisabled.push(versionName);
+        }
+        continue;
+      }
+      if (!execStat.isFile() || execStat.nlink !== 1n || !verifyPhysicalEntry(executablePath, 'file', platform)) {
+        report.failed.push({ id: versionName, reason: 'invalid-executable-file' });
+        warn('Refused to disable symlinked or hardlinked custom version executable', { id: versionName });
+        continue;
+      }
+      if (disabledStat) {
+        report.failed.push({ id: versionName, reason: 'disabled-target-exists' });
+        warn('Refused to overwrite existing disabled custom version executable target', { id: versionName });
+        continue;
+      }
+      try {
+        renameFile(executablePath, disabledPath);
+        report.disabled.push(versionName);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        report.failed.push({ id: versionName, reason });
+        warn('Failed to disable hostless custom version executable; will retry on next startup', {
+          id: versionName,
+          reason,
+        });
+      }
+    }
   }
 
-  try {
-    replaceSelectedFile(selectedPath, canonicalVersionsRoot, RESET_SELECTION_CONTENT, platform);
-  } catch {
-    restoreSelectionIfStillReset(selectedPath, canonicalVersionsRoot, previousSelection, platform);
-    return false;
+  return report;
+}
+
+export function listDisabledCustomVersionExecutables(
+  source: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const results: string[] = [];
+  const canonicalSource = verifyPhysicalEntry(source, 'directory', platform);
+  if (!canonicalSource) return results;
+  const canonicalVersionsDir = verifyPhysicalEntry(
+    join(canonicalSource, 'cindy-versions', 'versions'),
+    'directory',
+    platform,
+  );
+  if (!canonicalVersionsDir) return results;
+
+  for (const versionName of safeReaddir(canonicalVersionsDir) ?? []) {
+    const versionPath = join(canonicalVersionsDir, versionName);
+    const canonicalVersionPath = verifyPhysicalEntry(versionPath, 'directory', platform);
+    if (!canonicalVersionPath) continue;
+    const canonicalRuntimePath = verifyPhysicalEntry(join(canonicalVersionPath, 'runtime'), 'directory', platform);
+    if (!canonicalRuntimePath) continue;
+    const resolved = resolveVersionRuntimeTargets(canonicalVersionPath, canonicalRuntimePath, platform);
+    if (resolved.invalidManifest) continue;
+    for (const target of resolved.targets) {
+      const verifiedParent = verifyDirectoryChainInside(
+        canonicalRuntimePath,
+        dirname(target.executablePath),
+        platform,
+      );
+      if (!verifiedParent) continue;
+      const executablePath = join(verifiedParent, basename(target.executablePath));
+      const disabledPath = executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX;
+      const disabledStat = presentStat(disabledPath);
+      if (
+        disabledStat &&
+        disabledStat.isFile() &&
+        disabledStat.nlink === 1n &&
+        verifyPhysicalEntry(disabledPath, 'file', platform)
+      ) {
+        results.push(executablePath);
+      }
+    }
   }
-  if (inspectCustomVersionHandoverState(source, platform, options) === 'allow') return true;
-  restoreSelectionIfStillReset(selectedPath, canonicalVersionsRoot, previousSelection, platform);
-  return false;
+  return results;
 }

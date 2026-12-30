@@ -226,10 +226,14 @@ describe('runQuitDisposers', () => {
       observeQuitSteps({ fault, completed: vi.fn() });
       const refused = new Error('Invalid managed Host release');
       const disconnectError = new Error('IM disconnect failed');
-      const proceed = vi.fn(async () => {
-        if (mode === 'launch') throw refused;
-        launch();
-      });
+      const restoreSelection = vi.fn();
+      const proceed = Object.assign(
+        vi.fn(async () => {
+          if (mode === 'launch') throw refused;
+          launch();
+        }),
+        { restoreCustomVersionSelection: restoreSelection },
+      );
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
         return ['mismatch', 'legacy', 'routines', 'custom-version'].includes(mode) ? undefined : proceed;
@@ -244,14 +248,22 @@ describe('runQuitDisposers', () => {
         await close();
         if (mode === 'retire') throw refused;
       });
+      const cliRestoreSelection = vi.fn();
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
         hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines' && mode !== 'custom-version',
-        prepareCustomVersionForHandover: () => mode !== 'custom-version',
+        prepareCustomVersionForHandoverWithRollback: () => ({
+          ready: mode !== 'custom-version',
+          restoreIfAborted: cliRestoreSelection,
+        }),
         routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
+        fs: { existsSync: () => mode === 'launch' },
+        path: { join },
+        CURRENT_CINDY_REGION: 'global',
+        linuxCutoverPaths: () => ({ receipt: join(watchdogTmpDir, 'linux-receipt') }),
       };
       new Function(...Object.keys(deps), imQuitRegistration())(...Object.values(deps));
       onQuit('after-im', after, 'post-async');
@@ -268,6 +280,8 @@ describe('runQuitDisposers', () => {
       expect(retireDesktopTransports).toHaveBeenCalledTimes(ordinary ? 0 : 1);
       expect(proceed).toHaveBeenCalledTimes(mode === 'success' || mode === 'launch' ? 1 : 0);
       expect(launch).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+      expect(restoreSelection).toHaveBeenCalledTimes(mode === 'retire' ? 1 : 0);
+      expect(cliRestoreSelection).not.toHaveBeenCalled();
       expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch'].includes(mode) ? 1 : 0);
       if (mode === 'both') expect(mocks.logger.error.mock.calls[0]?.[1].errors).toEqual([refused, disconnectError]);
       else if (mode === 'recheck') expect(mocks.logger.error.mock.calls[0]?.[1]).toBe(refused);

@@ -23,6 +23,8 @@ import {
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { linuxCutoverPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import {
+  DISABLED_HOSTLESS_EXECUTABLE_SUFFIX,
+  disableHostlessCustomVersions,
   inspectCustomVersionHandoverState,
   prepareCustomVersionForHandover,
 } from '../../../desktop/src/main/profileHandoverCustomVersion.js';
@@ -30,7 +32,7 @@ import { managedRoute } from '../../../desktop/src/main/profileHandoverLauncher.
 import { admitHostProfile } from './handover-admission.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { openRebootWitness } from './reboot-witness.js';
-import { prepareRetirementCutover } from './retirement-coordinator.js';
+import { prepareRetirementCutover, sharedProfileFingerprint } from './retirement-coordinator.js';
 
 const MACHINE = 'a'.repeat(64);
 const bootId = (platform: NodeJS.Platform) =>
@@ -58,15 +60,51 @@ function createFixture(t: test.TestContext, platform: NodeJS.Platform = process.
   return { root, appData, drizzle, paths, source: paths.source, target: paths.target, install };
 }
 
-function seedCustomVersionBundle(source: string, versionId: string) {
+function seedCustomVersionBundle(source: string, versionId: string, options: { withHost?: boolean; directRuntimeExecutable?: boolean } = {}) {
   const versionDir = join(source, 'cindy-versions', 'versions', versionId);
-  const frameworks = join(versionDir, 'runtime', 'Cindy.app', 'Contents', 'Frameworks');
-  mkdirSync(join(frameworks, 'A'), { recursive: true, mode: 0o700 });
-  writeFileSync(join(frameworks, 'A', 'ElectronFramework'), 'binary-fixture');
-  if (process.platform !== 'win32') {
-    symlinkSync('A', join(frameworks, 'Current'));
+  const runtimeDir = join(versionDir, 'runtime');
+  let executablePath: string;
+  let resourcesRel: string;
+  let executableRel: string;
+  let frameworks: string;
+  if (options.directRuntimeExecutable) {
+    mkdirSync(join(runtimeDir, 'resources'), { recursive: true, mode: 0o700 });
+    executableRel = process.platform === 'win32' ? 'runtime/Cindy.exe' : 'runtime/Cindy';
+    resourcesRel = 'runtime/resources';
+    executablePath = join(versionDir, executableRel);
+    frameworks = join(runtimeDir, 'resources');
+    writeFileSync(executablePath, 'direct-runtime-binary');
+    if (options.withHost) {
+      mkdirSync(join(runtimeDir, 'resources', 'cindy-host'), { recursive: true, mode: 0o700 });
+      writeFileSync(join(runtimeDir, 'resources', 'cindy-host', 'release.json'), '{"version":"1.0.0"}\n');
+    }
+  } else {
+    const appDir = join(runtimeDir, 'Cindy.app');
+    frameworks = join(appDir, 'Contents', 'Frameworks');
+    const resourcesDir = join(appDir, 'Contents', 'Resources');
+    mkdirSync(join(frameworks, 'A'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(appDir, 'Contents', 'MacOS'), { recursive: true, mode: 0o700 });
+    mkdirSync(resourcesDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(frameworks, 'A', 'ElectronFramework'), 'binary-fixture');
+    if (process.platform !== 'win32') {
+      symlinkSync('A', join(frameworks, 'Current'));
+    }
+    executableRel = 'runtime/Cindy.app/Contents/MacOS/Cindy';
+    resourcesRel = 'runtime/Cindy.app/Contents/Resources';
+    executablePath = join(versionDir, executableRel);
+    writeFileSync(executablePath, 'app-bundle-binary');
+    if (options.withHost) {
+      mkdirSync(join(resourcesDir, 'cindy-host'), { recursive: true, mode: 0o700 });
+      writeFileSync(join(resourcesDir, 'cindy-host', 'release.json'), '{"version":"1.0.0"}\n');
+    }
   }
-  const versionJson = JSON.stringify({ protocol: 1, id: versionId, title: 'Custom Build' }) + '\n';
+  const versionJson = JSON.stringify({
+    protocol: 1,
+    id: versionId,
+    title: 'Custom Build',
+    executable: executableRel,
+    resources: resourcesRel,
+  }) + '\n';
   writeFileSync(join(versionDir, 'version.json'), versionJson);
   const originalJson = JSON.stringify({
     protocol: 1,
@@ -76,7 +114,7 @@ function seedCustomVersionBundle(source: string, versionId: string) {
     profile: { userData: source, appName: 'Cindy', region: 'global', passive: false },
   }) + '\n';
   writeFileSync(join(source, 'cindy-versions', 'original.json'), originalJson);
-  return { versionDir, frameworks, versionJson, originalJson };
+  return { versionDir, runtimeDir, frameworks, executablePath, versionJson, originalJson };
 }
 
 const retiredBarrier = {
@@ -183,12 +221,80 @@ test('selected custom version resets selection to original, preserves bundle fil
   assert.deepEqual(JSON.parse(readFileSync(join(f.source, 'cindy-versions', 'selected.json'), 'utf8')), {
     id: 'original',
   });
+  assert.equal(existsSync(seeded.executablePath), false);
+  assert.equal(existsSync(seeded.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), true);
   assert.equal(readFileSync(join(seeded.versionDir, 'version.json'), 'utf8'), seeded.versionJson);
   assert.equal(readFileSync(join(seeded.frameworks, 'A', 'ElectronFramework'), 'utf8'), 'binary-fixture');
   if (process.platform !== 'win32') {
     assert.equal(readlinkSync(join(seeded.frameworks, 'Current')), 'A');
   }
   assert.throws(() => enterLegacyWriter(f.source), { code: 'HOST_PROFILE_ADOPTED' });
+});
+
+test('disabling an executable directly inside runtime preserves sharedProfileFingerprint and keeps Host-bundled versions intact after adoption', async t => {
+  if (process.platform === 'linux') return;
+  const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+  const f = createFixture(t, platform);
+  const directOldId = randomUUID();
+  const hostBundledId = randomUUID();
+  const directOld = seedCustomVersionBundle(f.source, directOldId, { directRuntimeExecutable: true });
+  const hostBundled = seedCustomVersionBundle(f.source, hostBundledId, { withHost: true });
+
+  const fingerprintBeforeDisable = await sharedProfileFingerprint(f.source);
+  const directDisable = disableHostlessCustomVersions(f.source, platform);
+  assert.deepEqual(directDisable.disabled, [directOldId]);
+  assert.deepEqual(directDisable.keptWithHost, [hostBundledId]);
+  assert.equal(existsSync(directOld.executablePath), false);
+  assert.equal(existsSync(directOld.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), true);
+  assert.equal(existsSync(hostBundled.executablePath), true);
+  assert.equal(await sharedProfileFingerprint(f.source), fingerprintBeforeDisable);
+
+  const f2 = createFixture(t, platform);
+  const hostlessId = randomUUID();
+  const bundledId = randomUUID();
+  const hostless = seedCustomVersionBundle(f2.source, hostlessId, { directRuntimeExecutable: true });
+  const bundled = seedCustomVersionBundle(f2.source, bundledId, { withHost: true });
+  const boot1 = bootId(platform);
+  const boot2 = bootId(platform);
+  const witness = openRebootWitness(f2.source);
+  try {
+    const preflight = await prepareRetirementCutover({
+      target: f2.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot1 }),
+    });
+    await assert.rejects(preflight.verifyRetirement(f2.source), { code: 'WRITER_RESTART_REQUIRED' });
+    assert.equal(existsSync(hostless.executablePath), true);
+    assert.equal(existsSync(hostless.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), false);
+
+    const afterReboot = await prepareRetirementCutover({
+      target: f2.source,
+      barrier: retiredBarrier,
+      witness,
+      readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+    });
+    const adopted = await admitHostProfile(f2.source, f2.drizzle, afterReboot);
+    try {
+      assert.equal(existsSync(hostless.executablePath), false);
+      assert.equal(existsSync(hostless.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), true);
+      assert.equal(existsSync(bundled.executablePath), true);
+      assert.equal(existsSync(bundled.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), false);
+      const shutdownFp = await afterReboot.rememberShutdown();
+      const reopen = await prepareRetirementCutover({
+        target: f2.source,
+        barrier: retiredBarrier,
+        witness,
+        readBoot: async () => ({ machine: MACHINE, boot: boot2 }),
+        cleanRestart: fp => fp === shutdownFp,
+      });
+      await reopen.verifyRetirement(f2.source);
+    } finally {
+      adopted.release();
+    }
+  } finally {
+    witness.close();
+  }
 });
 
 test('old versions directory without selected.json and selected missing version both cut over cleanly while preserving files', async t => {

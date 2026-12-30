@@ -10,7 +10,7 @@ import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-l
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import {
   inspectCustomVersionHandoverState,
-  prepareCustomVersionForHandover,
+  prepareCustomVersionForHandoverWithRollback,
 } from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
@@ -625,17 +625,21 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
   check();
   const checkProfile = () => requireMatch(physical(verifiedSource(profile, input.source, input.platform)) === scope);
   checkProfile();
-  if (!prepareCustomVersionForHandover(input.source, input.platform)) {
+  const prepared = prepareCustomVersionForHandoverWithRollback(input.source, input.platform);
+  if (!prepared.ready) {
     retirement = undefined;
     return;
   }
-  return async () => {
+  const launch = async () => {
     check();
     checkProfile();
     const child = hostChild(input, resources, 'coordinate', managedBinding(input));
     await once(child, 'spawn');
     child.unref();
   };
+  return Object.assign(launch, {
+    restoreCustomVersionSelection: prepared.restoreIfAborted,
+  });
 }
 
 export async function enterManagedDesktop(
