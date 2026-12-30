@@ -22267,6 +22267,10 @@
         }
       }
     },
+    "silentTurns": {
+      "title_one": "{{count}} Hintergrundaustausch erledigt",
+      "title_other": "{{count}} Hintergrundaustausche erledigt"
+    },
     "botStartedTasks": {
       "started": "Gestartete Aufgaben",
       "handedTo": "Übergebene Aufgaben",
