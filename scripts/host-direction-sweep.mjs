@@ -51,7 +51,7 @@ export function classifyCommit({ repo, commit, coverage, coverageError, gapMinLi
 }
 
 const prLabel = (record) => (record.pr ? `#${record.pr}` : record.sha.slice(0, 10));
-const cell = (text) => String(text).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const cell = (text) => String(text).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 
 export function renderSweep(records, { from, to }) {
   const touched = records.filter((record) => record.status !== 'skip');

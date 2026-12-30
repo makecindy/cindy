@@ -111,3 +111,11 @@ test('a commit whose coverage run fails is reported as unfinished instead of com
   assert.match(result.records[0].incomplete[0], /覆盖清单没生成（退出码 3）/);
   assert.match(renderSweep(result.records, { from: r.base, to: r.base }), /分析没跑完：1 个[\s\S]*#201 refactor: store \(#201\)：覆盖清单没生成/);
 });
+
+test('backslashes and pipes in commit subjects stay inside their table cell', () => {
+  const record = { sha: 'a'.repeat(40), pr: 301, subject: 'fix: path C:\\tmp\\|pipe', author: 'dev', status: 'blocked', violations: [{ text: 'x' }], incomplete: [], gaps: [], hostChanges: [] };
+  const row = renderSweep([record], { from: 'a', to: 'b' }).split('\n').find((line) => line.startsWith('| #301 '));
+  const cells = row.replace(/\\\\/g, '').split(/(?<!\\)\|/).slice(1, -1);
+  assert.equal(cells.length, 4, row);
+  assert.ok(row.includes(String.raw`C:\\tmp\\\|pipe`), row);
+});
