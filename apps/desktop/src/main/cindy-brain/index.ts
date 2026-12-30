@@ -693,6 +693,7 @@ import { handleGhostSecretsRequest } from './runtime/ghostSecretsEndpoint.js';
 import { handleGhostOauthRequest } from './runtime/ghostOauthEndpoint.js';
 import { handleGhostConnectionsRequest } from './runtime/ghostConnectionsEndpoint.js';
 import { GhostOauthAccountManager, type GhostOauthDecl } from './ghostOauthAccounts.js';
+import { duringPluginSignIn } from '../pluginSignInActivity.js';
 import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
 import { listReusableAccounts } from './listReusableAccounts.js';
@@ -6478,7 +6479,7 @@ export async function executeGhostSetupAction(args: {
     const remote = getRemoteOauthContext();
     try {
       remote?.assertCurrent();
-      const connected = await getGhostOauthAccountManager().connectAccount(
+      const connected = await duringPluginSignIn(() => getGhostOauthAccountManager().connectAccount(
         storeId,
         secretKey,
         decl,
@@ -6489,7 +6490,7 @@ export async function executeGhostSetupAction(args: {
           assertCurrent: args.assertCurrent,
           beforeCommit: args.beforeCommit,
         },
-      );
+      ));
       remote?.finish(connected.ok);
       return connected.ok
         ? { ok: true }
