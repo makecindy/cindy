@@ -4,12 +4,15 @@ import type { TFunction } from 'i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { BotStartedTasksFooter } from '@/components/chat/BotStartedTasks';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { hydrateDmThreadTabState } from '@/features/bots/botGroupSidebarSession';
 import { LocaleProvider } from '@/hooks/useLocale';
 import { WallpaperSettingsProvider } from '@/hooks/useWallpaperSettings';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 import { mergeSidebarWindowBack } from '../lib/mergeSidebarWindowBack';
@@ -165,5 +168,61 @@ it('keeps the companion thread and its editor across detach and merge with the a
       expect(ipc.invoke).toHaveBeenCalledWith('sidebar-tab-window:merge-back', { tabId: ctx.tabId, snapshot: null });
     }
     view.unmount();
+  }
+});
+
+it('shows an already-running linked task as running after syncing active turns through sidebarWindowPreload', async () => {
+  const childSessionId = 'delegated-running-task';
+  const childRecord = {
+    ...session,
+    id: childSessionId,
+    title: 'Delegated job',
+    source: 'desktop',
+  };
+  history.replaceState(null, '', detachedUrl);
+  ipc.invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'local-db:sessions:list') return [childRecord];
+    if (channel === 'maker:list-active') {
+      return [{ sessionId: childSessionId, agentKind: 'claude-code', workDir: '/tmp', capabilities: {}, isTurnRunning: true }];
+    }
+    return responses[channel] ?? null;
+  });
+  sessionsStore.reset();
+  await sessionsStore.ensureByFilter('active', { fresh: true });
+  makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
+  makerChatStore.syncActiveTurnsFromMain();
+
+  const view = render(
+    <MemoryRouter>
+      <BotStartedTasksFooter
+        tasks={[{ sessionId: childSessionId, title: 'Delegated job', created: true }]}
+        hostSessionId="thread"
+      />
+    </MemoryRouter>,
+  );
+  try {
+    await waitFor(() => {
+      const badge = view.getByTestId('bot-started-task-status');
+      expect(badge.getAttribute('data-status')).toBe('running');
+    });
+
+    const makerEventListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:event')?.[1] as
+      | ((_event: unknown, payload: unknown, ownerStamp?: unknown) => void)
+      | undefined;
+    expect(makerEventListener).toBeTypeOf('function');
+    act(() => {
+      makerEventListener?.({}, {
+        sessionId: childSessionId,
+        event: { type: 'status', data: { status: 'Idle', isRunning: false } },
+      }, { dataOwnerId: 'fixture', ownerGeneration: 1 });
+    });
+    await waitFor(() => {
+      const badge = view.getByTestId('bot-started-task-status');
+      expect(badge.getAttribute('data-status')).toBe('idle');
+    });
+  } finally {
+    view.unmount();
+    sessionsStore.reset();
+    makerChatStore.purgeSession(childSessionId);
   }
 });
