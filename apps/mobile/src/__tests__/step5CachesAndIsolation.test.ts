@@ -665,7 +665,6 @@ describe('Step 5 caches and account/relay isolation', () => {
       });
       expect(total()).toBe(3);
 
-      // Even if parent was absent when the read started, a legacy hydration omitting sideChatCount must not block it.
       const lateParent = makeSession({ id: 'legacy-late', deviceLinkDeviceId: 'dev-1' });
       const scopeBeforeLegacyHydration = captureSideChatsCacheScope('dev-1', lateParent.id);
       remoteSessionStore.setDeviceSessions('dev-1', 'Legacy Computer', [parent, lateParent]);
