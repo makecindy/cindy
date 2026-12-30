@@ -950,6 +950,28 @@ it("relaxes video receiver playout hints on high RTT or loss and restores 0ms af
   statsResult = { sample: null, transport: "direct", latencyMs: 15, packetLossPercent: 1.2 };
   await vi.advanceTimersByTimeAsync(1000);
   expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  statsResult = {
+    sample: null,
+    transport: "direct",
+    latencyMs: 25,
+    packetLossPercent: null,
+    lossPending: true,
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  statsResult = {
+    sample: null,
+    transport: "direct",
+    latencyMs: 25,
+    packetLossPercent: 0,
+    lossPending: false,
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: null, playoutDelayHint: null });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
   h.api.stop();
 });
 

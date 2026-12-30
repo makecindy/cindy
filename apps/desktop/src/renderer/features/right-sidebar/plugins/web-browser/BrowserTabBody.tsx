@@ -22,6 +22,7 @@ import {
   peekBrowserTabNavigation,
   subscribeBrowserTabNavigation,
 } from '../../lib/browserTabNavigation';
+import { browserWebviewPool } from '../../lib/browserWebviewPool';
 import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
 import { useBrowserTabAutomationFeedback } from '../../lib/browserAutomationFeedback';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
@@ -92,6 +93,10 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  const pauseOrigin = state.pluginPreview?.pauseOrigin;
+  useEffect(() => {
+    if (webviewBrowser.wrapper) browserWebviewPool.setPauseOrigin(tabId, pauseOrigin);
+  }, [pauseOrigin, tabId, webviewBrowser.wrapper]);
   const automationFeedback = useBrowserTabAutomationFeedback(tabId);
   const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
     !browser.crash && (!browser.url || browser.url === 'about:blank');
