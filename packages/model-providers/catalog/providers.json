@@ -1792,7 +1792,7 @@
         {
           "id": "Qwen/Qwen3.8-27B",
           "name": "Qwen3.8-27B",
-          "contextWindow": 1000000,
+          "contextWindow": 991808,
           "maxOutputTokens": 131072,
           "supportsImageInput": true,
           "engineOverrides": {
@@ -1810,7 +1810,7 @@
         {
           "id": "Qwen/Qwen3.8-Flash-Next",
           "name": "Qwen3.8-Flash-Next",
-          "contextWindow": 1000000,
+          "contextWindow": 991808,
           "maxOutputTokens": 131072,
           "supportsImageInput": true,
           "engineOverrides": {
@@ -1828,7 +1828,7 @@
         {
           "id": "Qwen/Qwen4-35B-A3B",
           "name": "Qwen4-35B-A3B",
-          "contextWindow": 1000000,
+          "contextWindow": 991808,
           "maxOutputTokens": 262144,
           "supportsImageInput": true,
           "engineOverrides": {
