@@ -9938,6 +9938,17 @@ describe('CodexAgent send', () => {
     await handle.close();
   });
 
+  it('distinguishes ultra automatic parallel subagent delegation from max and persistent in effort metadata and effort clamping', () => {
+    const agent = new CodexAgent(createDeps());
+    const effortsById = new Map(agent.capabilities.effortLevels.map((level) => [level.id, level]));
+    expect(effortsById.get('ultra')?.description).toMatch(/automatic parallel subagent/i);
+    expect(effortsById.get('max')?.description).toMatch(/without proactive subagent/i);
+    expect(effortsById.get('persistent')?.description).toMatch(/without proactive subagent/i);
+    expect(clampEffortForCodex('gpt-6.3-astra', 'max', { supportsPersistent: true })).toBe('max');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+  });
+
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);

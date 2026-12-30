@@ -45,6 +45,24 @@ export interface EffortQuickMenuSpeed {
 const speedKeyOf = (value: SpeedValue): SpeedKey =>
   value === 'ultrafast' ? 'ultrafast' : value ? 'fast' : 'standard';
 
+export function hasCodexSubagentEffortDistinction(
+  agent: string | null | undefined,
+  efforts: readonly string[],
+): boolean {
+  return agent === 'codex' && (efforts.includes('ultra') || efforts.includes('persistent'));
+}
+
+export function codexEffortDescription(
+  t: (key: string, options?: { defaultValue?: string }) => string,
+  agent: string | null | undefined,
+  efforts: readonly string[],
+  effort: Effort,
+): string | null {
+  if (!hasCodexSubagentEffortDistinction(agent, efforts)) return null;
+  const text = t(`effortLevelDescriptions.codex.${effort}`, { defaultValue: '' });
+  return text ? text : null;
+}
+
 export function EffortQuickMenu({
   efforts,
   effort,
@@ -53,6 +71,7 @@ export function EffortQuickMenu({
   unselectedLabel = null,
   canCommitCurrent,
   labelOf,
+  descriptionOf,
   onEffortChange,
   speed,
   hint = null,
@@ -70,6 +89,7 @@ export function EffortQuickMenu({
   unselectedLabel?: string | null;
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
+  descriptionOf?: (effort: Effort) => string | null;
   onEffortChange: (effort: Effort) => WriteResult;
   speed: EffortQuickMenuSpeed | null;
   hint?: string | null;
@@ -179,6 +199,14 @@ export function EffortQuickMenu({
               disabled={disabled}
             />
           </TrackbarRow>
+          {descriptionOf && (
+            <p
+              data-effort-quick-description
+              className="mt-2 min-h-[32px] text-11 leading-[1.45] text-[var(--text-secondary)]"
+            >
+              {labelEffort ? (descriptionOf(labelEffort) ?? '') : ''}
+            </p>
+          )}
           {resetAction && (
             <div className="mt-1 flex items-center justify-end">
               <button

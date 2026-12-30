@@ -24120,6 +24120,17 @@
     "ultra": "Ultra",
     "persistent": "Dauerhaft"
   },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Schnelle Antworten mit leichter Argumentation",
+      "medium": "Ausgewogene Geschwindigkeit und Tiefe",
+      "high": "Tiefere Argumentation für anspruchsvollere Aufgaben",
+      "xhigh": "Erweiterte Argumentation für komplexe Probleme",
+      "max": "Tiefste Einzel-Agent-Argumentation; startet keine Subagents automatisch",
+      "ultra": "Startet automatisch parallele Subagents für komplexe mehrstufige Aufgaben",
+      "persistent": "Langlaufende autonome Arbeit; startet keine Subagents automatisch"
+    }
+  },
   "scheduler": {
     "piModelSelection": {
       "smallerContextWindow": "Die Pi-Modellauswahl muss wegen ihres kleineren Kontextfensters bestätigt werden",

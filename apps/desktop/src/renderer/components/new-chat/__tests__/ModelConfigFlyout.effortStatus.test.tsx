@@ -48,8 +48,8 @@ function makeEntry(
   modelPatch: {
     id?: string;
     name?: string;
-    efforts?: readonly ('low' | 'medium' | 'high')[];
-    defaultEffort?: 'low' | 'medium' | 'high' | null;
+    efforts?: readonly ('low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent')[];
+    defaultEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent' | null;
     effortsUnknown?: boolean;
     thinkingToggle?: boolean;
     supportsFastMode?: boolean;
@@ -289,4 +289,37 @@ describe('ModelConfigFlyout non-slider effort status', () => {
       }
     },
   );
+
+  it('shows Codex effort descriptions distinguishing ultra parallel Subagents from max and persistent, and hides them for non-Codex or models without ultra', () => {
+    const codexEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+    for (const [effort, expected] of [
+      ['max', dictionary.effortLevelDescriptions.codex.max],
+      ['ultra', dictionary.effortLevelDescriptions.codex.ultra],
+      ['persistent', dictionary.effortLevelDescriptions.codex.persistent],
+    ] as const) {
+      const entry = makeEntry(
+        { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', efforts: codexEfforts, defaultEffort: effort },
+        'codex',
+      );
+      const view = renderFlyout(entry);
+      expect(view.container.querySelector('[data-effort-quick-description]')?.textContent).toBe(expected);
+      view.unmount();
+    }
+
+    const claudeEntry = makeEntry(
+      { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'max' },
+      'claude-code',
+    );
+    const claudeView = renderFlyout(claudeEntry);
+    expect(claudeView.container.querySelector('[data-effort-quick-description]')).toBeNull();
+    claudeView.unmount();
+
+    const codexNoUltraEntry = makeEntry(
+      { id: 'gpt-6-luna', name: 'GPT-6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'max' },
+      'codex',
+    );
+    const codexNoUltraView = renderFlyout(codexNoUltraEntry);
+    expect(codexNoUltraView.container.querySelector('[data-effort-quick-description]')).toBeNull();
+    codexNoUltraView.unmount();
+  });
 });
