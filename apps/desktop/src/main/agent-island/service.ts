@@ -509,6 +509,7 @@ export class AgentIslandService {
   private readonly replacementTurnDispatchingSessionIds = new Set<string>();
   private readonly stoppedProviderTurnIdBySession = new Map<string, string>();
   private readonly interactionEpochBySession = new Map<string, number>();
+  private readonly issueConfirmationTokens = new Map<string, symbol>();
   private interactionEpochSequence = 0;
   private unreadAttentionGenerationBySession = new Map<string, number>();
   private manualUnreadOpSeq = 0;
@@ -1219,6 +1220,7 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.clear();
     this.stoppedProviderTurnIdBySession.clear();
     this.interactionEpochBySession.clear();
+    this.issueConfirmationTokens.clear();
     this.sessionHadAttentionAtRunStart.clear();
     this.unreadAttentionGenerationBySession.clear();
     this.manualUnreadOpSeqBySession.clear();
@@ -1576,6 +1578,19 @@ export class AgentIslandService {
     this.publish();
   }
 
+  captureIssueConfirmation(sessionId: string): () => boolean {
+    let token = this.issueConfirmationTokens.get(sessionId);
+    if (!token) {
+      token = Symbol();
+      this.issueConfirmationTokens.set(sessionId, token);
+    }
+    return () => this.issueConfirmationTokens.get(sessionId) === token;
+  }
+
+  invalidateIssueConfirmations(sessionId: string): void {
+    this.issueConfirmationTokens.delete(sessionId);
+  }
+
   captureInteractionEpoch(sessionId: string): number {
     const current = this.interactionEpochBySession.get(sessionId);
     if (current !== undefined) return current;
@@ -1620,8 +1635,8 @@ export class AgentIslandService {
     this.publish();
   }
 
-  handleInteractionDismissed(sessionId: string, requestId: string): void {
-    retireAnsweredMobileNotifications(sessionId, requestId);
+  handleInteractionDismissed(sessionId: string, requestId: string, options?: { localOnly: boolean }): void {
+    if (!options?.localOnly) retireAnsweredMobileNotifications(sessionId, requestId);
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
@@ -1638,7 +1653,7 @@ export class AgentIslandService {
     sessionId: string,
     requestId: string,
     detail: string,
-    kind: 'plugin_setup' | 'input_handoff' = 'plugin_setup',
+    kind: 'plugin_setup' | 'input_handoff' | 'issue_confirm' = 'plugin_setup',
   ): void {
     const hydrated = this.hydrateMeta({ sessionId });
     this.ensureLocalizedStrings();
@@ -1657,9 +1672,7 @@ export class AgentIslandService {
     applyAgentIslandInteractionRequest(
       this.state,
       hydrated,
-      kind === 'input_handoff'
-        ? { kind: 'input_handoff', requestId, detail }
-        : { kind: 'plugin_setup', requestId, detail },
+      { kind, requestId, detail },
       Date.now(),
     );
     this.ensureMetadata(hydrated.sessionId);
@@ -1744,6 +1757,7 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.delete(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     this.interactionEpochBySession.delete(sessionId);
+    this.invalidateIssueConfirmations(sessionId);
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
     for (const key of this.userPromptRollbackTokens.keys()) {
@@ -1771,6 +1785,7 @@ export class AgentIslandService {
   }
 
   handleSessionStopped(sessionId: string, providerTurnId: string | null = null): void {
+    this.invalidateIssueConfirmations(sessionId);
     this.advanceInteractionEpoch(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     if (providerTurnId) {
@@ -3119,7 +3134,9 @@ export class AgentIslandService {
 
   private hasActiveSidebarFallbackRules(): boolean {
     const rules = this.sidebarVisibility?.fallbackRules;
-    return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
+    return Boolean(
+      rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideGroupChat || rules.hideTeammates),
+    );
   }
 
   private isLocalSessionSidebarHidden(
@@ -3153,6 +3170,7 @@ export class AgentIslandService {
       if (
         !rules.hideAutomations
         && !rules.hideIm
+        && !rules.hideGroupChat
         && !rules.hideTeammates
         && activity
         && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity))

@@ -28,6 +28,7 @@ export type RsbBrowserBridgeTabOp =
   | {
       op: 'probe';
     }
+  | { op: 'confirm-pin'; tabId: string; webContentsId: number }
   | {
       op: 'list';
       sessionId: string;

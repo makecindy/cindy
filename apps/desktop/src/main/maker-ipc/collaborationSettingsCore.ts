@@ -2,7 +2,7 @@ import { isBotRotationSettings } from '../../shared/botRotationSettings.js';
 import path from 'node:path';
 import { parseRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { collaborationSettingsDefaults, notifyBotRotationIntervalChanged, type CollaborationSettings } from '../maker-host/collaborationSettingsCore.js';
-import { createCollaborationSettingsStore } from '../maker-host/collaborationSettingsStoreCore.js';
+import { collaborationPortableOptions, createCollaborationSettingsStore } from '../maker-host/collaborationSettingsStoreCore.js';
 import { portableOverrideSettings, type PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { captureBotResourceRoot } from './botReadStateCore.js';
@@ -106,7 +106,7 @@ export function createCollaborationPortableSettings(
   profile: string, log: Parameters<typeof createCollaborationSettingsStore>[1],
 ): PortableOverrideSettings {
   const file = path.join(profile, 'collaboration-settings.json');
-  const portable = portableOverrideSettings(createCollaborationSettingsStore(() => file, log));
+  const portable = portableOverrideSettings(createCollaborationSettingsStore(() => file, log), collaborationPortableOptions);
   return {
     readCustomized: () => portable.readCustomized(),
     async applyPatch(select, assertWritable, publishLocked) {
