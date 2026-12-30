@@ -105,6 +105,9 @@ export function withProjectCheckout(
   const checkoutContinuationListeners = new Set<
     (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void
   >();
+  function isCheckoutInProgress() {
+    return switching || activePromotionContinuationId !== undefined;
+  }
   function ensurePendingContinuationId(): number {
     if (pendingContinuationId === undefined) {
       pendingContinuationId = nextContinuationId++;
@@ -221,7 +224,7 @@ export function withProjectCheckout(
         activePromotionContinuationId = continuationId;
         retiredContinuationByHandle.set(loopHandle, continuationId);
         yield { ...event, turnContinuationId: continuationId };
-        switching = true;
+        let release: (() => void) | undefined;
         const abort = () => input.abort.abort();
         const signal = input.abort.signal;
         input.opts?.signal?.addEventListener('abort', abort, { once: true });
@@ -232,6 +235,9 @@ export function withProjectCheckout(
         try {
           yield { type: 'status', data: { status: 'Preparing isolated worktree', isRunning: true }, source: event.source };
           signal.throwIfAborted();
+          release = await snapshot.acquireCheckoutLock?.(signal);
+          signal.throwIfAborted();
+          switching = true;
           await Promise.all(updates);
           signal.throwIfAborted();
           handleClosedForSwitch = true;
@@ -309,6 +315,7 @@ export function withProjectCheckout(
           activePromotionContinuationId = undefined;
           pending = undefined;
           switching = false;
+          release?.();
           input.opts?.signal?.removeEventListener('abort', abort);
         }
         if (parkedForRetry) break;
@@ -339,7 +346,7 @@ export function withProjectCheckout(
         if (reopenMode === null && !currentClosed) current.setInteractionResolver(next);
       };
       if (key === 'send' && (!snapshot.activated || reopenMode !== null)) return async (message: UserMessage, opts?: SendOptions) => {
-        if (switching || reopening || closed) throw new Error('Project checkout in progress');
+        if (isCheckoutInProgress() || reopening || closed) throw new Error('Project checkout in progress');
         let target = current;
         let isWritableRetry = false;
         if (reopenMode !== null) {
@@ -413,8 +420,7 @@ export function withProjectCheckout(
           throw error;
         }
       };
-      const checkoutTransitionActive =
-        switching || reopening || activePromotionContinuationId !== undefined || reopenMode !== null;
+      const checkoutTransitionActive = isCheckoutInProgress() || reopening || reopenMode !== null;
       if (key === 'steer' && checkoutTransitionActive) return async () => { throw new Error('Project checkout in progress'); };
       if (key === 'steer' && snapshot.recoveredProject?.root && !snapshot.activated) {
         return async (message: UserMessage, opts?: SendOptions) => {
@@ -430,21 +436,20 @@ export function withProjectCheckout(
       if (key === 'abort') return async () => {
         pending?.abort.abort();
         activeReopenAbort?.abort();
-        if (reopenMode === null && !currentClosed && (!switching || current !== activeInitial)) await current.abort();
+        if (reopenMode === null && !currentClosed && (!isCheckoutInProgress() || current !== activeInitial)) await current.abort();
       };
       if (key === 'isTurnRunning' || key === 'hasPendingHostOperation') {
         const currentMethod = key;
         return () => !closed && (
-          switching ||
+          isCheckoutInProgress() ||
           reopening ||
           pendingContinuationId !== undefined ||
-          activePromotionContinuationId !== undefined ||
           (reopenMode === null && !currentClosed && Boolean(current[currentMethod]?.()))
         );
       }
       if (key === 'isAwaitingBackgroundTasks') {
-        return () => !closed && !switching && !reopening && reopenMode === null && !currentClosed &&
-          pendingContinuationId === undefined && activePromotionContinuationId === undefined &&
+        return () => !closed && !isCheckoutInProgress() && !reopening && reopenMode === null && !currentClosed &&
+          pendingContinuationId === undefined &&
           current.isAwaitingBackgroundTasks?.() === true;
       }
       if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {

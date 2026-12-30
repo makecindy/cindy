@@ -5,7 +5,7 @@ import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import type { ProjectBinding } from './recoveredProjectCore.js';
-import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath, isRecoveredProjectReservation, recoveredProjectKey } from '../../shared/managedWorktreePaths.js';
@@ -130,6 +130,7 @@ export async function prepareProjectCheckout(
     snapshot: {
       commit, isOwnerTurn,
       ...(recoveredProject ? { recoveredProject } : {}),
+      acquireCheckoutLock: signal => acquireSendToSessionLock(id, undefined, () => 'project-checkout', signal),
       async activate(signal) {
         if (recoveredProject && !isOwnerTurn()) throw new Error('Project checkout requires the task owner');
         await activate(signal);
