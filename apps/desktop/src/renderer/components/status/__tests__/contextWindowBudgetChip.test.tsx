@@ -1615,24 +1615,27 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     const triggerA = shellA.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
     const triggerB = shellB.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
 
-    // Open A via non-pointer click (focus path), then open B so the status-bar coordinator closes A
     fireEvent.click(triggerA);
     await waitFor(() => {
       expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).not.toBeNull();
     });
 
-    fireEvent.click(triggerB);
-    await waitFor(() => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(triggerB);
+      });
       expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).toBeNull();
       expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
-    });
 
-    // Wait a tick for Radix onCloseAutoFocus microtask/timeout to flush; B must remain open and focus must not bounce back to A
-    await act(async () => {
-      await new Promise((resolve) => window.setTimeout(resolve, 20));
-    });
-    expect(document.activeElement).not.toBe(triggerA);
-    expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(document.activeElement).not.toBe(triggerA);
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
