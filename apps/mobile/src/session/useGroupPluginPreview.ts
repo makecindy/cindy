@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { groupPluginCaption, groupPluginPresentation, groupPluginUrls, resolveGroupPluginLinks, type BotGroupPluginCard, type GroupPluginLinkResult, groupPluginPreviews, groupPluginSummary, groupPluginSummaryReference } from '@cindy/maker-shared/botGroupChat';
+import { groupPluginCaption, resolveGroupPluginLinks, type BotGroupPluginCard, type GroupPluginLinkResult, groupPluginPreviews, groupPluginSummary, groupPluginSummaryReference } from '@cindy/maker-shared/botGroupChat';
+import { groupPluginPresentation, groupPluginUrls } from '../../../../packages/maker-shared/src/botGroupPluginPreview';
 import { readGroupPluginPreview } from '@/plugins/groupPluginShare';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';

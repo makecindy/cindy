@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { buildBotGroupPluginCard, readBotGroupPluginCard, groupPluginUrls, groupPluginPresentation, groupPluginCaption, groupPluginSummary, marketPluginPreviews, mergePublicMarketPreview } from '../botGroupPluginShare.js';
+import { buildBotGroupPluginCard, readBotGroupPluginCard, groupPluginCaption, groupPluginSummary, marketPluginPreviews, mergePublicMarketPreview } from '../botGroupPluginShare.js';
+import { groupPluginPresentation, groupPluginUrls } from '../botGroupPluginPreview.js';
 import { groupPluginLink, groupPluginMessage, organizationPluginReference, publicGroupPlugin, groupPluginSharePath, groupPluginPreviews } from '../botGroupPluginShare.js';
 
 const base = 'https://share.cindy.app';
