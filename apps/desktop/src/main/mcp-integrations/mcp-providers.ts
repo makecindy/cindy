@@ -2257,6 +2257,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         title,
         useWorktree,
         baseRef,
+        sparseProfile,
         workingDir,
         projectDir,
         agentKind,
@@ -2314,6 +2315,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               recordCreation = await captureBotCreatedTaskResponsibility(dispatcherSessionId, { remoteDeviceId: device });
               return { title: title?.trim() || undefined, projectDir, workingDir,
                 useWorktree, ...(baseRef !== undefined ? { baseRef } : {}),
+                ...(sparseProfile !== undefined ? { sparseProfile } : {}),
                 ...(modelGroup !== undefined ? { modelGroup } : {}),
                 agentKind, ...(agentKind === 'acp' && providerId ? { providerId } : {}), model, effort, fast, agentDeviceId,
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
@@ -2405,6 +2407,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             title,
             useWorktree,
             ...(baseRef !== undefined ? { baseRef } : {}),
+            ...(sparseProfile !== undefined ? { sparseProfile } : {}),
             workingDir,
             projectDir,
             ...(hasExecutionOverrides

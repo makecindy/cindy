@@ -10,6 +10,7 @@ import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { readWindowBehaviorSettings } from '../window-behavior-settings-store.js';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag.js';
+import { networkFileKeyArguments } from '../networkFileKey.js';
 import { mcpAppRetentionV2Enabled } from '../mcp-apps/retentionV2Flag.js';
 import {
   createVoiceGlobalShortcutSupportedArgument,
@@ -82,6 +83,7 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
         RSB_SHARE_BASE_URL_ARGUMENT + getBuildClientEndpoint('shareBaseUrl'),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ...networkFileKeyArguments(),
       ],
       sandbox: true,
       contextIsolation: true,

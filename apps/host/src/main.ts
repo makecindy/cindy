@@ -543,6 +543,9 @@ import { shouldKeepSilentDispatchOpen, type QuietArchiveAttempt } from '../../de
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
+import { wireAsyncUserQuestions } from './assembly/async-user-questions.js';
+import { createHostSchedulerScriptUsage } from './assembly/scheduler-script-usage.js';
+import { hostChatAttachments } from './media-store.js';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery, imClaimPersistence } from './message-store.js';
@@ -1338,6 +1341,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       stopPluginAuthorization?.(); stopPluginAuthorization = null;
       offRemotePluginSetupChange?.(); offRemotePluginSetupChange = null;
       plugins?.authorization.cancelPending();
+      asyncQuestions.clear();
       interactionBroker.dispose();
       await pluginGateway?.host.reset();
       await requestsDrained;
@@ -1726,6 +1730,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     getCodexBinary: () => harnessBinaryPaths.codex,
     getClaudeBinary: () => harnessBinaryPaths['claude-code'],
+    getPiBinary: () => harnessBinaryPaths.pi,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -2141,9 +2146,32 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     turnNotification: {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
+    asyncQuestions: asyncQuestions.tools,
+    subscriptionUsage: {
+      isCallerBlocked: id => isSharedGuestTurnActive(id) || isSessionSharedTaskActive(id) || inputQueue.isActiveInputGuestScoped(id),
+      readLocal: readDefaultSubscriptionUsage,
+      readSessionAccount: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
+      scriptUsage: () => createHostSchedulerScriptUsage({
+        deviceLink: () => deviceLink,
+        held: () => inputQueue.isHeldForDesktop(),
+        holdGeneration: () => inputQueue.profileHoldGeneration(),
+        selfDeviceId: () => currentDeviceId,
+      }),
+      link: () => deviceLink,
+    },
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
+    },
+    imChannels: {
+      holdGeneration: () => inputQueue.profileHoldGeneration(),
+      getInputState: id => inputQueue.taskActionInput(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      authorizePath: request => pluginGateway?.authorizeSessionPath(request)
+        ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
+      getPersonalDiscordIm: check => telegram?.personalDiscordIm?.(check) ?? null,
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
@@ -2241,8 +2269,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
 
   const pluginRuntime = plugins;
+  const gatewayOwnerStamp = getActiveDataOwnerPushStamp();
   pluginGateway = createHostPluginGateway({ maintenance, runtime: pluginRuntime, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    openExternal: async url => { await openSystemBrowser(url); },
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    onCustomMcpChanged: () => { if (pluginRuntime.current()) broadcastMcpChanged(gatewayOwnerStamp); },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: () => assertHostIpcWritable(),
@@ -3028,7 +3060,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
   baseSources: {
     turn: () => agentGraph ? inputQueue.maintenanceTurns(listHostInTurnSessionIds()) : null,
     'queue-write': () => inputQueue.maintenanceWrites(),
-    interaction: () => interactionBroker.pendingCount(),
+    interaction: () => interactionBroker.blockingPendingCount(),
     scheduler: () => hostScheduler.maintenanceActiveCount(),
     background: () => {
       if (!agentGraph) return null;
@@ -3156,6 +3188,19 @@ const readSessionForRun = createHostSessionReader(botId => companionAssembly?.ru
 const interactionBroker = createInteractionBroker({
   hub: eventHub,
   onPendingInteraction: (sessionId: string) => inputQueue.wakePresetSilentTurnForInteraction(sessionId),
+  onBlockingInteractionResolved: (sessionId: string) => inputQueue.onInteractionResolved(sessionId),
+});
+const asyncQuestions = wireAsyncUserQuestions({
+  isReady: () => runtime.state === 'ready',
+  isBoundaryPending: isAppSessionBoundaryPending,
+  getInputQueue: () => inputQueue,
+  getSession: id => agentGraph?.maker.getSession(id),
+  interactionBroker,
+  attachments: {
+    ingestChatImageBuffer: params => hostChatAttachments.ingestChatImageBuffer(params),
+    ingestChatImageFromPath: params => hostChatAttachments.ingestChatImageFromPath(params),
+    onPersistFailure: info => hostLog.warn('Failed to persist ask_user_question image attachment', info),
+  },
 });
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
@@ -3165,11 +3210,20 @@ const fileConfirmation = new GhostGrantConfirmBridge({
 });
 const interactions = {
   ...interactionBroker,
+  hasPendingBlocking: (sessionId: string) => interactionBroker.hasPendingBlocking(sessionId)
+    || (orca?.pendingConfirmations(sessionId)?.length ?? 0) > 0
+    || fileConfirmation.pendingSnapshots(sessionId).length > 0
+    || (plugins?.authorization.bridge.pendingSnapshots(sessionId)?.length ?? 0) > 0,
   pending: (sessionId: string) => [...interactionBroker.pending(sessionId),
     ...(orca?.pendingConfirmations(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request })),
     ...fileConfirmation.pendingSnapshots(sessionId).map(({ request }) => ({ requestId: request.requestId, request })),
     ...(plugins?.authorization.bridge.pendingSnapshots(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request }))],
-  respond: (sessionId: string | null, requestId: string, decision: unknown) => {
+  respond: async (
+    sessionId: string | null,
+    requestId: string,
+    decision: unknown,
+    origin?: { trustedLocalRenderer?: boolean; remote?: boolean },
+  ) => {
     const orcaDecision = orca?.respond(sessionId, requestId, decision);
     if (orcaDecision !== undefined) return orcaDecision;
     const pending = fileConfirmation.pendingSnapshots().find(item => item.request.requestId === requestId);
@@ -3181,6 +3235,14 @@ const interactions = {
       return Boolean(command && (!sessionId || sessionId === setup.sessionId) && !isAppSessionBoundaryPending()
         && plugins?.authorization.bridge.resolve(requestId, command));
     }
+    const asyncResult = await asyncQuestions.respondIfAsyncQuestion({
+      sessionId,
+      requestId,
+      decision,
+      trustedLocalRenderer: origin?.trustedLocalRenderer === true,
+      remote: origin?.remote === true,
+    });
+    if (asyncResult !== null) return asyncResult.accepted;
     return interactionBroker.respond(sessionId, requestId, decision);
   },
   detach: (id: string, reason?: string) => {
@@ -3393,6 +3455,7 @@ const inputQueue = createInputQueue({
     getOwner: getCurrentDbClientSnapshot, assertCurrent, remoteAttachments: hostRemoteAttachments.attachmentsPort,
   }),
   interactions,
+  bindAsyncQuestionDispatcher: (session: Session) => asyncQuestions.bindSession(session),
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
@@ -5366,6 +5429,7 @@ const serverDeps = {
     projection: (sessionId: string) => inputQueue.getProjection(sessionId),
   },
   interactions,
+  bindAsyncQuestionDispatcher: (session: Session) => asyncQuestions.bindSession(session),
   agentCommands: async (input: { agentKind?: string; sessionId?: string }) => {
     const rawKind = String(input.agentKind ?? '');
     if (rawKind === 'acp') return { success: false, error: "Agent 'acp' is not registered" };
@@ -5602,6 +5666,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     hostTools?.close();
     retireMaintenanceHolder('hostTerminal');
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
+    asyncQuestions.clear();
     interactionBroker.dispose();
     await attempt(() => agentAuth?.close());
     await attempt(() => modelAccess?.close());
@@ -5817,6 +5882,7 @@ const accountSwitcher = createHostAccountSwitcher({
     offRemotePluginSetupChange?.();
     offRemotePluginSetupChange = null;
     plugins?.authorization.cancelPending();
+    asyncQuestions.clear();
     interactionBroker.dispose();
     await pluginGateway?.host.reset();
     await requestsDrained;

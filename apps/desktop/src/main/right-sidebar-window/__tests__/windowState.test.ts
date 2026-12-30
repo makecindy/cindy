@@ -40,6 +40,7 @@ vi.mock('../../windowHiddenBroadcast.js', () => ({
 }));
 
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../../shared/mcpAppRetentionFlag';
+import { networkFileKeyArguments } from '../../networkFileKey';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../shared/windowSlashCommands';
 import {
   createVoiceGlobalShortcutSupportedArgument,
@@ -79,6 +80,7 @@ describe('createRightSidebarWindow window state', () => {
       voiceShortcut,
       '--cindy-share-base-url=https://share.example.test/site',
       ...(client ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+      ...networkFileKeyArguments(),
     ]);
   });
 
@@ -96,6 +98,7 @@ describe('createRightSidebarWindow window state', () => {
           createVoiceGlobalShortcutSupportedArgument(supportsGlobalVoiceShortcut(process.platform, process.env)),
           '--cindy-share-base-url=https://share.example.test/site',
           ...(enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+          ...networkFileKeyArguments(),
         ],
       });
     }
