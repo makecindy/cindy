@@ -5445,26 +5445,37 @@ assertRouteCurrent();
     let threadTouchedPlanMode = false;
     let planModeDefaultMarkerNeeded = false;
     let proposedPlanText: string | null = null;
+    const unattributedPlanCleanupTurnIds = new Set<string>();
     function clearPlanCycleState(clearPendingTurnStart = false): void {
       proposedPlanText = null;
       planCycleActive = false;
       planCyclePreserveArmed = false;
       currentTurnPlanModeActive = false;
       if (clearPendingTurnStart) pendingTurnStartPlanMode = null;
+      unattributedPlanCleanupTurnIds.clear();
     }
     const isSoleCurrentPendingStart = (): boolean => {
       if (inFlightStarts.size !== 1) return false;
       const [onlyStart] = inFlightStarts.values();
       return onlyStart?.sendGen === sendGeneration;
     };
-    const canClearPlanCycleForTurn = (
+    const settlePlanCycleForTerminalTurn = (
       turnId: string | null | undefined,
       matchesCurrentTurn: boolean,
-    ): boolean => {
+      clearPendingTurnStart = false,
+    ): void => {
       const origin = turnId ? turnOriginByTurnId.get(turnId) : undefined;
-      if (origin !== undefined) return origin.sendGen === sendGeneration;
-      if (matchesCurrentTurn) return true;
-      return isSoleCurrentPendingStart();
+      if (origin !== undefined) {
+        if (origin.sendGen === sendGeneration) clearPlanCycleState(clearPendingTurnStart);
+        return;
+      }
+      if (matchesCurrentTurn || isSoleCurrentPendingStart()) {
+        clearPlanCycleState(clearPendingTurnStart);
+        return;
+      }
+      if (turnId && planCycleActive && isTurnStartPending) {
+        unattributedPlanCleanupTurnIds.add(turnId);
+      }
     };
     const endPlanCycleAfterPreStartFailure = (reason: string): void => {
       if (!planCycleActive) return;
@@ -11269,6 +11280,7 @@ assertRouteCurrent();
       abandonBufferedTurns(`send cancelled ${stage}`);
       const staleTurnId = resp?.turn?.id;
       if (!staleTurnId) return;
+      unattributedPlanCleanupTurnIds.delete(staleTurnId);
       terminalErroredTurnIds.add(staleTurnId);
       if (!threadId) return;
       host
@@ -12110,8 +12122,8 @@ assertRouteCurrent();
       });
 
       if (suppressTerminalUi) {
-        if (!overloadRetryPending() && canClearPlanCycleForTurn(turn.id, wasCurrentTurn)) {
-          clearPlanCycleState();
+        if (!overloadRetryPending()) {
+          settlePlanCycleForTerminalTurn(turn.id, wasCurrentTurn);
         }
         if (unsettledBeforeEndTurn.length > 0) {
           emitCodexUsageReceipt(
@@ -12155,9 +12167,7 @@ assertRouteCurrent();
       );
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
-        if (canClearPlanCycleForTurn(turn.id, wasCurrentTurn)) {
-          clearPlanCycleState();
-        }
+        settlePlanCycleForTerminalTurn(turn.id, wasCurrentTurn);
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
@@ -13874,9 +13884,7 @@ assertRouteCurrent();
         isTurnInFlight = false;
         currentTurnId = null;
         if (!wasTurnRunning) return;
-        if (canClearPlanCycleForTurn(terminalTurnId, matchesActiveTurn)) {
-          clearPlanCycleState(targetsPendingTurn);
-        }
+        settlePlanCycleForTerminalTurn(terminalTurnId, matchesActiveTurn, targetsPendingTurn);
         revokeOverloadRetryOnTerminalSettle('terminal error notification');
         cancelActiveYieldContinuation('terminal error');
         eventQueue.push({
@@ -14080,6 +14088,7 @@ assertRouteCurrent();
         pendingTightenInterrupt = false;
         pendingWritableRootRevocationInterrupt = false;
         turnsCompletedBeforeStartResp.clear();
+        unattributedPlanCleanupTurnIds.clear();
         discardOverloadRetry('new send');
         compactionStormTracker.reset();
         const mySendGen = ++sendGeneration;
@@ -14311,6 +14320,7 @@ assertRouteCurrent();
                 turnRetryTracker.reset();
               }
             }
+            const hadDeferredPlanCleanup = unattributedPlanCleanupTurnIds.delete(resp.turn.id);
             const alreadyCompleted = turnsCompletedBeforeStartResp.has(resp.turn.id);
             if (Object.hasOwn(resp, 'serviceTier')) {
               const acceptedServiceTier = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -14363,6 +14373,13 @@ assertRouteCurrent();
               }
               discardPendingSpawnLineage(resp.turn.id);
             } else {
+              if (
+                hadDeferredPlanCleanup
+                && !overloadRetryPending()
+                && (startEntry?.sendGen ?? mySendGen) === sendGeneration
+              ) {
+                clearPlanCycleState(true);
+              }
               bufferedTurnEventQueues.delete(resp.turn.id);
               settleBufferedTurnReconcile(resp.turn.id, false);
             }
