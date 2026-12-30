@@ -91,12 +91,17 @@ Object.assign(window, { providerSourcesFixture: {
   subscriptionControl,
   devices: [{ deviceId: 'fixture-host', name: 'Studio', platform: 'darwin' }],
   catalogs: new Map([['fixture-host', { providers: entries, loading: false, error: null }]]),
-  received: { received, loaded: true },
 } });
 
 mountPage({
   route: '/settings?tab=providers&connect=anthropic',
   host: ctx => {
+    let sharedName = 'Anthropic';
+    if (ctx.case === 'received-rename') {
+      setDataOwnerGeneration('fixture-invitee');
+      received[0].status = 'active';
+      notes['fixture-received'] = '项目组';
+    }
     if (ctx.case === 'received-note') {
       setDataOwnerGeneration('fixture-invitee');
       received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',
@@ -171,7 +176,16 @@ mountPage({
         onLocalModelStatus: subscription('localModelStatus'),
         onProviderOAuthProgress: subscription('providerOAuthProgress'),
       },
-      deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
+      deviceLink: {
+        listDevices: async () => ({ devices: [] }),
+        getState: async () => ({ remoteControlEnabled: true }),
+        invoke: async (deviceId: string, channel: string) => {
+          if (deviceId === 'share:fixture-received' && channel === 'maker:provider:list') {
+            return { providers: [provider('anthropic', sharedName)] };
+          }
+          throw new Error('Unexpected device catalog request');
+        },
+      },
       providerShare: {
         readReceivedNotes: async () => ({ ...notes }),
         setReceivedNote: async (owner: unknown, shareId: string, note: string) => {
@@ -179,8 +193,13 @@ mountPage({
           (window as unknown as { __uiPage: { emit(name: string, value: unknown): void } }).__uiPage.emit('receivedNotesChanged', owner);
         },
         onReceivedNotesChanged: subscription('receivedNotesChanged'),
-        command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
-          : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),
+        command: async ({ action }: { action: string }) => {
+          if (action === 'received') return received;
+          if (action === 'retry-model-catalog') sharedName = 'Studio Gateway';
+          if (action === 'get-credential-consent') return { skip: false };
+          return { ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
+            : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] };
+        },
         onOwnedChanged: subscription('ownedChanged'),
         onReceivedChanged: subscription('receivedChanged'),
       },

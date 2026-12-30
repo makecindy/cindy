@@ -4,7 +4,7 @@ export default {
   name: 'remote-task-shortcuts',
   entry: './fixture.tsx',
   viewport: { width: 480, height: 166 },
-  real: 'Desktop task header, shortcut query, remote game button, tooltip and multi-game menu beside the desktop control',
+  real: 'Desktop task header, shortcut query, remote game button, tooltip and multi-game menu beside the desktop control; the same button read from cards on this computer',
   notCovered: 'Device connection and game data are fixtures. No remote machine or preview server is opened.',
   stubs: {
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
@@ -16,6 +16,7 @@ export default {
   },
   cases: {
     default: { about: 'One game opens directly from the title bar' },
+    local: { about: 'A task on this computer shows the game button without the remote desktop control' },
     multiple: { about: 'A single menu lists both games without crowding the title', viewport: { width: 360, height: 215 } },
     crowded: { about: 'The final shortcut is reachable by wheel in a short window', viewport: { width: 1280, height: 420 } },
   },
@@ -23,6 +24,13 @@ export default {
     const game = page.locator('header button:has(svg[class*="gamepad"])');
     await game.waitFor();
     const desktop = page.locator('header button:has(svg.lucide-monitor)');
+    if (ui.case === 'local') {
+      assert.equal(await desktop.count(), 0);
+      await game.hover();
+      await page.getByRole('tooltip', { name: /Orbit/ }).waitFor();
+      await ui.capture('shortcut');
+      return;
+    }
     const a = await game.boundingBox();
     const b = await desktop.boundingBox();
     assert.ok(a && b && a.x + a.width <= b.x);
