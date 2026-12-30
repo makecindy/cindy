@@ -301,6 +301,14 @@ export function parseSecondaryWindowUrlTarget(
   }
 }
 
+export function getSecondaryWindowSessionDeviceId(win: BrowserWindow): string | null {
+  const meta = secondaryWindowMeta.get(win);
+  const { target } = parseSecondaryWindowUrlTarget(readWindowUrl(win), meta);
+  if (!target) return null;
+  if (target.kind === 'session') return normalizeDeviceId(target.deviceId);
+  return target.kind === 'companion' ? normalizeDeviceId(target.deviceId) ?? 'local' : null;
+}
+
 export function registerSecondaryAppWindow(
   win: BrowserWindow,
   bootInfo: SecondaryWindowBootInfo,

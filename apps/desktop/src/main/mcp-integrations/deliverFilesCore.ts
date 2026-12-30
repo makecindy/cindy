@@ -45,7 +45,13 @@ async function checkLocalFile(input: string, ctx: DeliveryContext, checks: Array
     if (!stat.isFile() || stat.nlink !== 1n || before.dev !== stat.dev || before.ino !== stat.ino || await fs.realpath(candidate) !== target) {
       return failure('文件已改变，请重试。');
     }
-    return { ok: true as const, target, size: Number(stat.size) };
+    const stillCurrent = async () => {
+      if (await fs.realpath(candidate) !== target || !await authorizedSessionPathStillBound(root, target)) return false;
+      const now = await fs.lstat(target, { bigint: true });
+      return now.isFile() && now.nlink === 1n && now.dev === stat.dev && now.ino === stat.ino
+        && now.size === stat.size && now.mtimeNs === stat.mtimeNs && now.ctimeNs === stat.ctimeNs;
+    };
+    return { ok: true as const, target, size: Number(stat.size), stillCurrent };
   } finally {
     await handle.close();
   }
@@ -59,13 +65,14 @@ async function checkRemoteFile(input: string, ctx: DeliveryContext, host: string
   }
   const stat = await ctx.statRemote(host, ctx.workingDir, rel);
   if (stat.type !== 'file') return failure('请选择普通文件。');
-  return { ok: true as const, target, size: stat.size };
+  return { ok: true as const, target, size: stat.size, stillCurrent: undefined };
 }
 
 export async function deliverFiles(files: readonly { path: string; title?: string }[], ctx: DeliveryContext) {
   if (!files.length || files.length > 20) return failure('一次可交付 1–20 个文件。');
   const refs = new Map<string, ReturnType<typeof deliveryReference>>();
   const checks = [ctx.isCurrent];
+  const versions: Array<() => Promise<boolean>> = [];
   for (const [index, file] of files.entries()) {
     if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
     if (!file.path.trim() || blocked.test(file.path)) return failure('路径无效或涉及敏感文件。');
@@ -76,6 +83,7 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
       if (!result.ok) return result;
       const { target, size } = result;
       if (!Number.isSafeInteger(size) || size <= 0) return failure(`第 ${index + 1} 个文件为空或大小无效。`);
+      if (files.length > 1 && result.stillCurrent) versions.push(result.stillCurrent);
       if (refs.has(target)) continue;
       const ref = deliveryReference(target, size, file.title);
       if (ctx.remoteHostId && ctx.sessionId) {
@@ -88,6 +96,12 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
     }
   }
   if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
+  if (versions.length) {
+    const valid = await Promise.all(versions.map(check => check().catch(() => false)));
+    if (!checks.every(check => check())) return failure('任务或权限已改变，请重试。');
+    const changed = valid.indexOf(false);
+    if (changed !== -1) return failure(`第 ${changed + 1} 个文件已改变或无法读取，请核对后重试。`);
+  }
   const result = { ok: true, xdt_delivered_files: [...refs.values()], message: '已在当前任务生成文件卡片。回复中简述内容即可。未确认下载、云同步或外部发送。' };
   return Buffer.byteLength(JSON.stringify(result)) <= 8192 ? result : failure('文件路径或标题过长，请缩短或分批交付。');
 }

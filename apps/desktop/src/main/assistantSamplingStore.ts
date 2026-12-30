@@ -17,7 +17,7 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
       atomicWriteFileSync(file, JSON.stringify(entry));
       return { ...entry, file };
     },
-    list(sessionId: string): PendingSamplingSettlement[] {
+    list(sessionId?: string): PendingSamplingSettlement[] {
       const root = directory();
       let names: string[];
       try { names = fs.readdirSync(root); }
@@ -32,7 +32,7 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
           || !entry.patch || typeof entry.patch !== 'object' || entry.patch.samplingAttemptPending !== false) {
           throw new Error('INVALID_SAMPLING_SETTLEMENT');
         }
-        return entry.sessionId === sessionId ? [{ ...entry, file }] : [];
+        return sessionId === undefined || entry.sessionId === sessionId ? [{ ...entry, file }] : [];
       });
     },
     acknowledge(entry: PendingSamplingSettlement): void {

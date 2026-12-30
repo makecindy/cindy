@@ -651,6 +651,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
+      changeChecks.cancelFor(id);
       pipeQueries.cancelMediaPreferences(id);
       pipeQueries.invalidatePlugin(id);
       options.invalidateFileConfirmations(id);
@@ -730,10 +731,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const notify = new GhostNotifySlot({ onAccepted: id => recordPluginCall(id, 'interaction'), getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const badge = new GhostBadgeSlot({
     getGhost,
-    mark: (ghostId, summary, at) => {
+    mark: ({ ghostId, summary, at, needsAction }) => {
       if (!canWritePluginProjection()) return false;
       try {
-        for (const evictedId of markGhostUnread(ghostId, summary, at).evicted) {
+        for (const evictedId of markGhostUnread(ghostId, summary, at, needsAction).evicted) {
           publish('ghosts:badge', { ghostId: evictedId, unread: false });
         }
         return true;
@@ -1203,6 +1204,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     onStateChanged: (id, state) => {
       cardDelivery.stateChanged(id, state);
       if (state !== 'running' && state !== 'starting') {
+        changeChecks.cancelFor(id);
         pipeQueries.cancelMediaPreferences(id);
         disposeRuntimeHostServices(id);
       }
@@ -1716,12 +1718,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
                   try {
                     const entry = readGhostUnread(targetStoragePart);
                     if (entry) {
-                      publish('ghosts:badge', {
-                        ghostId: targetStoragePart,
-                        unread: true,
-                        ...(entry.summary ? { summary: entry.summary } : {}),
-                        at: entry.at,
-                      });
+                      publish('ghosts:badge', { ...entry, unread: true });
                     }
                   } catch (error) {
                     log.warn('ghost unread resume failed', {
